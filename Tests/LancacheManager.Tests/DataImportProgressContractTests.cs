@@ -60,8 +60,7 @@ public class DataImportProgressContractTests
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!);
 
         var result = await controller.ImportLancacheManagerAsync(
-            new DataMigrationImportRequest { ConnectionString = "Host=source;Database=history" },
-            CancellationToken.None);
+            new DataMigrationImportRequest { ConnectionString = "Host=source;Database=history" });
 
         var refused = Assert.IsType<ConflictObjectResult>(result);
         var conflict = Assert.IsType<OperationConflictResponse>(refused.Value);
@@ -112,8 +111,7 @@ public class DataImportProgressContractTests
         var sourceConnection = new NpgsqlConnectionStringBuilder(source.ConnectionString) { Host = "localhost" };
 
         await controller.ImportLancacheManagerAsync(
-            new DataMigrationImportRequest { ConnectionString = sourceConnection.ConnectionString },
-            CancellationToken.None);
+            new DataMigrationImportRequest { ConnectionString = sourceConnection.ConnectionString });
 
         var run = Assert.Single(tracker.GetRuns().Runs);
         Assert.Equal("failed", run.Status);
@@ -172,8 +170,7 @@ public class DataImportProgressContractTests
         var sourceConnection = new NpgsqlConnectionStringBuilder(source.ConnectionString) { Host = "localhost" };
 
         await controller.ImportLancacheManagerAsync(
-            new DataMigrationImportRequest { ConnectionString = sourceConnection.ConnectionString },
-            CancellationToken.None);
+            new DataMigrationImportRequest { ConnectionString = sourceConnection.ConnectionString });
 
         var sent = await SentCompletionAsync(notifications);
         Assert.True(sent.GetProperty("success").GetBoolean());
@@ -202,7 +199,7 @@ public class DataImportProgressContractTests
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!);
         var start = typeof(DataMigrationController).GetMethod("StartImportAsync",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var starting = (Task)start.Invoke(controller, ["LancacheManager Import", CancellationToken.None])!;
+        var starting = (Task)start.Invoke(controller, ["LancacheManager Import"])!;
         await starting;
         var started = starting.GetType().GetProperty("Result")!.GetValue(starting)!;
         var id = (Guid?)started.GetType().GetField("Item1")!.GetValue(started);
@@ -235,8 +232,7 @@ public class DataImportProgressContractTests
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!);
 
         var result = await controller.ImportLancacheManagerAsync(
-            new DataMigrationImportRequest { ConnectionString = "Port=5432" },
-            CancellationToken.None);
+            new DataMigrationImportRequest { ConnectionString = "Port=5432" });
 
         var refused = Assert.IsType<BadRequestObjectResult>(result);
         Assert.Equal("errors.dataImport.invalidSource", Assert.IsType<ErrorResponse>(refused.Value).StageKey);

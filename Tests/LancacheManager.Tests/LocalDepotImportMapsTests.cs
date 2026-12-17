@@ -16,8 +16,9 @@ public sealed class LocalDepotImportMapsTests
         host.WriteDepotFile();
 
         await host.Service.ImportFromLocalFileAsync(
-            CancellationToken.None, new RunNotice(NotificationMode.All, RunTrigger.Manual),
-            new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously))
+            new RunNotice(NotificationMode.All, RunTrigger.Manual),
+            new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously),
+            CancellationToken.None)
             .WaitAsync(ForceStoppedCrawlHost.Timeout);
 
         var found = host.Service.GetProgress().DepotMappingsFound;

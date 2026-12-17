@@ -31,7 +31,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             starts++;
             active = tracker.RegisterOperation(OperationType.EvictionScan, "Eviction Scan", new CancellationTokenSource());
             return Task.FromResult<Guid?>(null);
-        }, CancellationToken.None, OperationRequestKey.Plain);
+        }, OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.AlreadyRunning, result.Status);
         Assert.NotEqual(OperationStartStatus.Queued, result.Status);
         Assert.Equal(active, result.OperationId);
@@ -164,7 +164,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             "Cache File Scan",
             () => Task.FromResult<Guid?>(startedId = tracker.RegisterOperation(
                 OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource())),
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain);
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         tracker.CompleteOperation(blockerId, success: true);
@@ -220,7 +220,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
                 Interlocked.Increment(ref startCalls);
                 return Task.FromResult<Guid?>(startedId);
             },
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain);
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(0, Volatile.Read(ref startCalls));
@@ -265,7 +265,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
                 Interlocked.Increment(ref startCalls);
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            new GameDetectionRequestKey(DetectionScanType.Full));
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(OperationCancelResult.Requested, tracker.CancelOperation(waitingRun.OperationId));
@@ -305,7 +305,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             "Eviction Scan",
             () => Task.FromResult<Guid?>(
                 Interlocked.Increment(ref startCalls) == 1 ? null : startedId),
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain);
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         tracker.CompleteOperation(blockerId, success: true);
@@ -339,7 +339,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             "Eviction Scan",
             () => Task.FromResult<Guid?>(
                 Interlocked.Increment(ref startCalls) == 1 ? null : startedId),
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain);
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.NotEqual(Guid.Empty, waitingRun.OperationId);
@@ -450,11 +450,11 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             Type = type;
             Scope = scope;
@@ -464,13 +464,14 @@ public sealed class ScheduledHeavyOperationWaitlistTests
             return Task.FromResult(_response);
         }
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type,
             ConflictScope scope,
             Func<Task<Guid?>> start,
-            CancellationToken ct, OperationRequestKey requestKey) => throw new NotSupportedException();
+            OperationRequestKey requestKey,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     private sealed class TestCacheSizeScanScheduledService : CacheSizeScanScheduledService
@@ -491,7 +492,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
         {
         }
 
-        public Task InvokeScheduledAsync(CancellationToken ct) => base.ExecuteWorkAsync(ct);
+        public Task InvokeScheduledAsync(CancellationToken cancellationToken) => base.ExecuteWorkAsync(cancellationToken);
     }
 
     private sealed class TestGameDetectionService : GameDetectionService
@@ -509,7 +510,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
         {
         }
 
-        public Task InvokeScheduledAsync(CancellationToken ct) => base.ExecuteWorkAsync(ct);
+        public Task InvokeScheduledAsync(CancellationToken cancellationToken) => base.ExecuteWorkAsync(cancellationToken);
     }
 
     private sealed class TestCacheReconciliationService : CacheReconciliationService
@@ -539,9 +540,9 @@ public sealed class ScheduledHeavyOperationWaitlistTests
         {
         }
 
-        public Task InvokeScheduledAsync(IServiceProvider scopedServices, CancellationToken ct)
-            => base.ExecuteWorkAsync(scopedServices, ct);
+        public Task InvokeScheduledAsync(IServiceProvider scopedServices, CancellationToken cancellationToken)
+            => base.ExecuteWorkAsync(scopedServices, cancellationToken);
 
-        public Task InvokeStartupAsync(CancellationToken ct) => base.OnStartupAsync(ct);
+        public Task InvokeStartupAsync(CancellationToken cancellationToken) => base.OnStartupAsync(cancellationToken);
     }
 }

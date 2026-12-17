@@ -67,18 +67,19 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 logEntriesRemoved = game.LogEntriesRemoved;
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress(report),
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             logEntriesRemoved = service.LogEntriesRemoved;
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
@@ -161,9 +162,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -234,17 +235,18 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress(report),
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
 
@@ -310,17 +312,18 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     recordProgress,
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 recordProgress,
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
 
@@ -398,17 +401,18 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress(report),
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
 
@@ -467,9 +471,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -534,17 +538,18 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress(report),
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
 
@@ -606,9 +611,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -658,9 +663,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -719,9 +724,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -783,17 +788,18 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress(report),
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
 
@@ -834,9 +840,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -880,9 +886,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -924,9 +930,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -972,17 +978,18 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress(report),
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
 
@@ -1039,18 +1046,19 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 entityKept = game.EntityKept;
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress(report),
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             entityKept = service.EntityKept;
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
@@ -1119,9 +1127,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -1164,9 +1172,9 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -1208,17 +1216,18 @@ public sealed class RemovalLogStepTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
 
             var service = await harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress(report),
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         });
 
@@ -1287,9 +1296,9 @@ public sealed class RemovalLogStepTests
                 runId = operationId;
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -1340,9 +1349,9 @@ public sealed class RemovalLogStepTests
             Task<CacheManagementService.GameCacheRemovalReport>> removeFunc =
             (operationId, cancellationToken, onProgress) => harness.Manager.RemoveGameFromCacheAsync(
                 SteamAppId,
-                cancellationToken,
                 onProgress,
-                operationId);
+                operationId,
+                cancellationToken);
         Func<long, Task> onSuccess = appId =>
         {
             detectionRemovals.Add(appId);
@@ -1481,9 +1490,9 @@ public sealed class RemovalLogStepTests
             Task<CacheManagementService.GameCacheRemovalReport>> removeFunc =
             (operationId, cancellationToken, onProgress) => harness.Manager.RemoveGameFromCacheAsync(
                 SteamAppId,
-                cancellationToken,
                 onProgress,
-                operationId);
+                operationId,
+                cancellationToken);
         Func<long, Task> onSuccess = _ => Task.CompletedTask;
 
         Func<CancellationToken, Task> preflightAsync = _ => Task.CompletedTask;
@@ -1550,7 +1559,7 @@ public sealed class RemovalLogStepTests
         harness.Importer.OnRead = _ => Task.FromResult(false);
 
         var accepted = Assert.IsType<AcceptedResult>(await harness.CreateCacheController()
-            .ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles));
+            .ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles));
         var operationId = Assert.IsType<CacheOperationResponse>(accepted.Value).OperationId!.Value;
         var terminal = await harness.WaitForTerminalAsync(operationId);
         SignalRNotifications.ServiceRemovalComplete? complete = null;
@@ -1594,7 +1603,8 @@ public sealed class RemovalLogStepTests
             TimeProvider.System);
         var reservation = await processor.TryReserveProcessingGateAsync();
         Assert.NotNull(reservation);
-        using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        using CancellationTokenSource wait = new();
+        wait.CancelAfter(TimeSpan.FromSeconds(1));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processor.ReadToEndAsync(
             new ResolvedDatasource { Name = "alpha", LogPath = Root() },

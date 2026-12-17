@@ -371,6 +371,8 @@ export interface DatasourceInfo {
   logsWritable: boolean;
   /** The logs folder refuses writes because its disk or quota has no space left. */
   logsDiskFull: boolean;
+  /** The log folder did not answer in time when checking datasource capabilities. */
+  logsNotAnswering: boolean;
   enabled: boolean;
   /** Configured selection. Absent only on responses from older servers. */
   schemeOverride?: DatasourceSchemeOverride;
@@ -406,6 +408,8 @@ export interface DatasourceLogPosition {
   datasource: string;
   position: number;
   totalLines: number;
+  /** True when no line total is stored yet and the first-run line count did not finish within the request budget. */
+  totalLinesUnknown: boolean;
   logPath: string;
   enabled: boolean;
   layout?: 'monolithic' | 'bare_metal' | 'mixed';
@@ -440,6 +444,8 @@ export interface DatasourceServiceCounts {
   enabled: boolean;
   /** True when this datasource's log counts could not be read; `serviceCounts` is then empty. */
   countFailed: boolean;
+  /** True when the count wait timed out while another log operation held the logs. */
+  countQueued: boolean;
   serviceCounts: Record<string, number>;
 }
 

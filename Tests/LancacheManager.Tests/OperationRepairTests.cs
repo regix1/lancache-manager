@@ -326,6 +326,47 @@ public sealed class OperationRepairTests : IDisposable
     }
 
     [Fact]
+    public async Task UnreadableRepairFileStaysOnDiskWhenReplacementSaveFailsAsync()
+    {
+        string root = Path.Combine(_root, "full-repair-save-fails");
+        await using DispatchHarness harness = await DispatchHarness.CreateAsync(root, start: false);
+        string path = RepairFilePath(Path.Combine(root, "state"));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        const string Original = "not-json";
+        File.WriteAllText(path, Original);
+        harness.State.FailNextRepairWrite = true;
+
+        using IHost failedHost = harness.Repairs.CreateHost();
+        await Assert.ThrowsAsync<IOException>(() => failedHost.StartAsync(CancellationToken.None));
+
+        Assert.True(File.Exists(path));
+        Assert.Equal(Original, File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFiles(Path.GetDirectoryName(path)!, "operation_repairs.json*"));
+
+        await using RepairHarness restarted = await RepairHarness.CreateAsync(
+            Path.Combine(root, "state"),
+            start: false,
+            registrations: services =>
+            {
+                services.AddScoped(_ => harness.CreateContext());
+                services.AddSingleton(harness.Datasources);
+                services.AddSingleton(harness.Capabilities);
+            });
+        restarted.StateService.SetSetupCompleted(false);
+        using IHost recoveredHost = restarted.CreateHost();
+        await recoveredHost.StartAsync(CancellationToken.None);
+
+        OperationRepair fullRepair = Assert.Single(restarted.Owner.GetPendingRepairs());
+        Assert.True(fullRepair.CacheClearing?.FullRepair);
+        Assert.Equal("alpha", Assert.Single(fullRepair.Sources).Datasource);
+        string setAside = Assert.Single(
+            Directory.GetFiles(Path.GetDirectoryName(path)!, "operation_repairs.json.*"),
+            file => !string.Equals(file, path, StringComparison.Ordinal)
+                && !file.EndsWith(".tmp", StringComparison.Ordinal));
+        Assert.Equal(Original, File.ReadAllText(setAside));
+    }
+
+    [Fact]
     public async Task AKeylessRemovalFromAnOlderVersionGivesOnlyItsDatasourceAFullRepairAndEveryOtherRecordFinishesAsync()
     {
         await using var harness = await DispatchHarness.CreateAsync(
@@ -741,7 +782,7 @@ public sealed class OperationRepairTests : IDisposable
             ConflictScope.Bulk(),
             "Corruption Detection",
             async () => await detection.StartDetectionAsync(),
-            CancellationToken.None, new CorruptionDetectionRequestKey(null, null, null));
+            new CorruptionDetectionRequestKey(null, null, null));
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // The blocker ends, so promotion passes the conflict check and takes the waiter; its start
@@ -968,10 +1009,10 @@ public sealed class OperationRepairTests : IDisposable
             _root,
             start: false,
             stateService: state,
-            onRestore: (operationId, stoppingToken) =>
+            onRestore: (operationId, cancellationToken) =>
             {
                 entered.TrySetResult(operationId);
-                release.Wait(stoppingToken);
+                release.Wait(cancellationToken);
             }))
         {
             Task? startup = null;
@@ -1325,7 +1366,7 @@ public sealed class OperationRepairTests : IDisposable
             stateRoot,
             start: false,
             stateService: state,
-            apply: (pending, stoppingToken) => owner!.ApplyBaseAsync(pending, stoppingToken),
+            apply: (pending, cancellationToken) => owner!.ApplyBaseAsync(pending, cancellationToken),
             waitUntil: (_, _) =>
             {
                 Interlocked.Increment(ref retries);
@@ -1493,6 +1534,7 @@ public sealed class OperationRepairTests : IDisposable
                 if (call == 1)
                 {
                     firstEntered.TrySetResult(true);
+                    // TaskCompletionSource.Task takes no token
                     await releaseFirst.Task.WaitAsync(cancellationToken);
                 }
                 Interlocked.Decrement(ref active);
@@ -1535,6 +1577,7 @@ public sealed class OperationRepairTests : IDisposable
                 acceptedOutcome = accepted.Outcome;
                 Interlocked.Increment(ref calls);
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
         var repair = NewRemovalRepair(OperationType.GameRemoval, new CacheRepairTarget { SteamAppId = 480 });
@@ -1699,6 +1742,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 Interlocked.Increment(ref calls);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
         var prepared = NewRemovalRepair(OperationType.GameRemoval, new CacheRepairTarget { SteamAppId = 480 });
@@ -1872,6 +1916,7 @@ public sealed class OperationRepairTests : IDisposable
             waitUntil: async (retryAt, cancellationToken) =>
             {
                 retryStarted.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await releaseRetry.Task.WaitAsync(cancellationToken);
                 now = retryAt;
             });
@@ -2209,6 +2254,7 @@ public sealed class OperationRepairTests : IDisposable
             waitUntil: async (expiry, cancellationToken) =>
             {
                 waitStarted.TrySetResult(expiry);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             },
             apply: (_, _) =>
@@ -2419,6 +2465,7 @@ public sealed class OperationRepairTests : IDisposable
                 {
                     throw new IOException("Injected repair failure.");
                 }
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             },
             registrations: services => services.AddSingleton<ISignalRNotificationService>(
@@ -2601,6 +2648,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -2638,6 +2686,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -2679,6 +2728,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -2711,6 +2761,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -2768,6 +2819,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -2798,6 +2850,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -2853,6 +2906,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -2896,6 +2950,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -2965,6 +3020,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -3024,6 +3080,7 @@ public sealed class OperationRepairTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult(true);
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
 
@@ -3454,6 +3511,7 @@ public sealed class OperationRepairTests : IDisposable
                 if (repair.Id == first)
                 {
                     firstEntered.TrySetResult(true);
+                    // TaskCompletionSource.Task takes no token
                     await releaseFirst.Task.WaitAsync(cancellationToken);
                 }
             });
@@ -4176,7 +4234,7 @@ public sealed class OperationRepairTests : IDisposable
         return repairs;
     }
 
-    private static OperationRepair NewRemovalRepair(OperationType type, CacheRepairTarget target)
+    internal static OperationRepair NewRemovalRepair(OperationType type, CacheRepairTarget target)
     {
         return new OperationRepair
         {
@@ -4321,7 +4379,7 @@ public sealed class OperationRepairTests : IDisposable
             parts.SteamAuthStorage);
     }
 
-    private static (IPathResolver Resolver, SecureStateEncryptionService Encryption,
+    internal static (IPathResolver Resolver, SecureStateEncryptionService Encryption,
         SteamAuthStorageService SteamAuthStorage) StateParts(string root)
     {
         var configuration = new ConfigurationBuilder().Build();
@@ -4429,6 +4487,7 @@ public sealed class OperationRepairTests : IDisposable
             Calls++;
             ProcessNames = processNames;
             WaitStarted.TrySetResult(true);
+            // TaskCompletionSource.Task takes no token
             await Release.Task.WaitAsync(cancellationToken);
         }
     }
@@ -4497,7 +4556,8 @@ public sealed class OperationRepairTests : IDisposable
             Func<DateTime, CancellationToken, Task>? waitUntil,
             Action<Guid, CancellationToken>? onRestore,
             Action<IServiceCollection>? registrations,
-            ILogger<OperationStateService>? logger)
+            ILogger<OperationStateService>? logger,
+            Func<CancellationToken, Task>? clearOrphaned)
         {
             StateService = stateService ?? CreateStateService(root);
             StateService.SetSetupCompleted(true);
@@ -4530,7 +4590,8 @@ public sealed class OperationRepairTests : IDisposable
                 apply,
                 now,
                 waitUntil,
-                onRestore);
+                onRestore,
+                clearOrphaned);
         }
 
         internal static async Task<RepairHarness> CreateAsync(
@@ -4543,7 +4604,8 @@ public sealed class OperationRepairTests : IDisposable
             Func<DateTime, CancellationToken, Task>? waitUntil = null,
             Action<Guid, CancellationToken>? onRestore = null,
             Action<IServiceCollection>? registrations = null,
-            ILogger<OperationStateService>? logger = null)
+            ILogger<OperationStateService>? logger = null,
+            Func<CancellationToken, Task>? clearOrphaned = null)
         {
             var harness = new RepairHarness(
                 root,
@@ -4554,7 +4616,8 @@ public sealed class OperationRepairTests : IDisposable
                 waitUntil,
                 onRestore,
                 registrations,
-                logger);
+                logger,
+                clearOrphaned);
             if (start)
             {
                 await harness.Owner.StartAsync(CancellationToken.None);
@@ -4588,6 +4651,7 @@ public sealed class OperationRepairTests : IDisposable
         private readonly Func<DateTime> _now;
         private readonly Func<DateTime, CancellationToken, Task>? _waitUntil;
         private readonly Action<Guid, CancellationToken>? _onRestore;
+        private readonly Func<CancellationToken, Task>? _clearOrphaned;
         private readonly IUnifiedOperationTracker _operationTracker;
 
         public int RestoreCalls { get; private set; }
@@ -4606,7 +4670,8 @@ public sealed class OperationRepairTests : IDisposable
             Func<OperationRepair, CancellationToken, Task>? apply,
             Func<DateTime>? now,
             Func<DateTime, CancellationToken, Task>? waitUntil,
-            Action<Guid, CancellationToken>? onRestore)
+            Action<Guid, CancellationToken>? onRestore,
+            Func<CancellationToken, Task>? clearOrphaned)
             : base(
                 logger,
                 configuration,
@@ -4620,16 +4685,17 @@ public sealed class OperationRepairTests : IDisposable
             _now = now ?? (() => DateTime.UtcNow);
             _waitUntil = waitUntil;
             _onRestore = onRestore;
+            _clearOrphaned = clearOrphaned;
             _operationTracker = operationTracker;
         }
 
         protected override DateTime UtcNow => _now();
 
-        protected override Task RestoreOwnerAsync(OperationRepair repair, CancellationToken stoppingToken)
+        protected override Task RestoreOwnerAsync(OperationRepair repair, CancellationToken cancellationToken)
         {
-            stoppingToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             RestoreCalls++;
-            _onRestore?.Invoke(repair.Id, stoppingToken);
+            _onRestore?.Invoke(repair.Id, cancellationToken);
             var source = new CancellationTokenSource();
             // A cache clear restores its retained metrics as the row's metadata, as the real
             // owner does, so the row can tell a full repair from a clear.
@@ -4648,39 +4714,39 @@ public sealed class OperationRepairTests : IDisposable
             return Task.CompletedTask;
         }
 
-        protected override Task ClearOrphanedCorruptionPresentationAsync(CancellationToken stoppingToken)
+        protected override Task ClearOrphanedCorruptionPresentationAsync(CancellationToken cancellationToken)
         {
-            return Task.CompletedTask;
+            return _clearOrphaned?.Invoke(cancellationToken) ?? Task.CompletedTask;
         }
 
         protected override Task PruneEvictionScanCheckpointsAsync(
             DateTime cutoff,
             IReadOnlySet<Guid> retainedScanIds,
-            CancellationToken stoppingToken)
+            CancellationToken cancellationToken)
         {
             PruneCalls++;
             return Task.CompletedTask;
         }
 
-        internal Task RunMaintenanceAsync(CancellationToken stoppingToken)
+        internal Task RunMaintenanceAsync(CancellationToken cancellationToken)
         {
-            return ExecuteWorkAsync(stoppingToken);
+            return ExecuteWorkAsync(cancellationToken);
         }
 
-        protected override Task ApplyRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+        protected override Task ApplyRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
         {
-            return _apply(repair, stoppingToken);
+            return _apply(repair, cancellationToken);
         }
 
-        internal Task ApplyBaseAsync(OperationRepair repair, CancellationToken stoppingToken)
+        internal Task ApplyBaseAsync(OperationRepair repair, CancellationToken cancellationToken)
         {
-            return base.ApplyRepairAsync(repair, stoppingToken);
+            return base.ApplyRepairAsync(repair, cancellationToken);
         }
 
-        protected override Task WaitUntilAsync(DateTime retryAtUtc, CancellationToken stoppingToken)
+        protected override Task WaitUntilAsync(DateTime retryAtUtc, CancellationToken cancellationToken)
         {
-            return _waitUntil?.Invoke(retryAtUtc, stoppingToken)
-                ?? base.WaitUntilAsync(retryAtUtc, stoppingToken);
+            return _waitUntil?.Invoke(retryAtUtc, cancellationToken)
+                ?? base.WaitUntilAsync(retryAtUtc, cancellationToken);
         }
     }
 
@@ -4827,8 +4893,8 @@ public sealed class OperationRepairTests : IDisposable
                 Path.Combine(root, "state"),
                 start: start,
                 stateService: harness.State,
-                apply: async (repair, stoppingToken) =>
-                    await (await harness._owner.Task).ApplyBaseAsync(repair, stoppingToken),
+                apply: async (repair, cancellationToken) =>
+                    await (await harness._owner.Task).ApplyBaseAsync(repair, cancellationToken),
                 now: () => harness.Now,
                 waitUntil: (retryAt, _) =>
                 {
@@ -5012,12 +5078,13 @@ public sealed class OperationRepairTests : IDisposable
                 harness.Capabilities,
                 CacheScanGateHarness.Idle())
         {
-            public override async Task ReconcileRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+            public override async Task ReconcileRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
             {
                 Interlocked.Increment(ref harness._scans);
                 if (harness.HoldScans)
                 {
-                    await harness.ScanRelease.Task.WaitAsync(stoppingToken);
+                    // TaskCompletionSource.Task takes no token
+                    await harness.ScanRelease.Task.WaitAsync(cancellationToken);
                 }
                 if (harness.FailScans > 0)
                 {

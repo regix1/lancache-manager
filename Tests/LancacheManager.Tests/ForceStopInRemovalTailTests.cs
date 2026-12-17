@@ -51,7 +51,7 @@ public sealed class ForceStopInRemovalTailTests
                 if (type == OperationType.GameRemoval)
                 {
                     var games = harness.CreateGamesController(queue.Queue, queue.Checker, prefill.Daemon);
-                    await games.RemoveGameFromCacheAsync(570, CancellationToken.None, CacheRemovalScope.CacheFiles);
+                    await games.RemoveGameFromCacheAsync(570, CacheRemovalScope.CacheFiles);
                 }
                 else
                 {
@@ -62,7 +62,7 @@ public sealed class ForceStopInRemovalTailTests
                     {
                         HttpContext = new DefaultHttpContext { RequestServices = requestServices }
                     };
-                    await cache.ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+                    await cache.ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
                 }
 
                 removalId = Assert.Single(harness.Tracker.GetActiveOperations(type)).Id;

@@ -52,7 +52,8 @@ public sealed class DaemonSocketMountLossTests : IDisposable
         using var client = new SocketDaemonClient(socketPath, sharedSecret: null, logger: NullLogger<SocketDaemonClient>.Instance)
         { SignInLostStageKey = "errors.steam.signInLost" };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using CancellationTokenSource cts = new();
+        cts.CancelAfter(TimeSpan.FromSeconds(2));
         var elapsed = Stopwatch.StartNew();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.ConnectAsync(cts.Token));
         elapsed.Stop();

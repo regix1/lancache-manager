@@ -1213,7 +1213,7 @@ public class StatusCheckTests
     {
         public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async Task<CacheDomainsList> GetDomainsAsync(bool forceRefresh, CancellationToken cancellationToken)
+        public async Task<(CacheDomainsList List, DomainsSource Source)> GetDomainsAsync(bool forceRefresh, CancellationToken cancellationToken)
         {
             Reached.TrySetResult();
             await Task.Delay(Timeout.Infinite, cancellationToken);
@@ -1228,6 +1228,7 @@ public class StatusCheckTests
         public Task<Dictionary<string, DateTime>> GetAddedDatesAsync(
             IReadOnlyCollection<string> failingEntries,
             IReadOnlyCollection<string> knownEntries,
+            DomainsSource source,
             CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 

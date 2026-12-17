@@ -3,6 +3,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 
 namespace LancacheManager.Core.Services;
 
@@ -13,13 +14,13 @@ namespace LancacheManager.Core.Services;
 /// </summary>
 public class DirectoryPermissionMonitorService : ScheduledBackgroundService
 {
-    private readonly IPathResolver _pathResolver;
     private readonly DatasourceService _datasourceService;
     private readonly ISignalRNotificationService _signalRNotificationService;
     private readonly IStateService _stateService;
 
-    // Last known write access per datasource. A move between two causes that both refuse writes is a change too.
-    private readonly Dictionary<string, (DirectoryWriteAccess CacheAccess, DirectoryWriteAccess LogsAccess)> _lastKnownState = new();
+    // Last known write access per datasource folder. A move between two causes that both refuse writes is a change too.
+    private readonly Dictionary<string, (DirectoryWriteAccess? CacheAccess, DirectoryWriteAccess? LogsAccess)> _lastKnownState = new();
+    private long _lastStallTransitionCount;
 
     protected override string ServiceName => "DirectoryPermissionMonitor";
     protected override TimeSpan Interval => TimeSpan.FromSeconds(30);
@@ -35,92 +36,108 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
         IStateService stateService)
         : base(logger, configuration)
     {
-        _pathResolver = pathResolver;
+        _ = pathResolver;
         _datasourceService = datasourceService;
         _signalRNotificationService = signalRNotificationService;
         _stateService = stateService;
     }
 
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
         // Wait for setup to complete so datasource paths are configured
-        await _stateService.WaitForSetupCompletedAsync(stoppingToken);
+        await _stateService.WaitForSetupCompletedAsync(cancellationToken);
 
         // Initialize last known state from current permissions
-        var datasources = _datasourceService.GetDatasources();
-        foreach (var ds in datasources)
+        IReadOnlyList<ResolvedDatasource> datasources = _datasourceService.GetDatasources();
+        (ResolvedDatasource Datasource, DirectoryWriteAccess? CacheAccess, long CacheSequence, DirectoryWriteAccess? LogsAccess, long LogsSequence, ServiceUnavailableException? StallError)[] probed =
+            await Task.WhenAll(datasources.Select(ds => _datasourceService.ProbeDatasourceAccessAsync(ds, cancellationToken)));
+        ServiceUnavailableException? stallError = null;
+        foreach ((ResolvedDatasource ds, DirectoryWriteAccess? cacheAccess, long cacheSequence, DirectoryWriteAccess? logsAccess, long logsSequence, ServiceUnavailableException? dsStallError) in probed)
         {
-            var cacheAccess = PathResolverBase.ProbeWriteAccess(_pathResolver, ds.CachePath);
-            var logsAccess = await LogMount.AskAsync(
-                () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.LogPath), ds.LogPath, stoppingToken);
-
-            _lastKnownState[ds.Name] = (CacheAccess: cacheAccess, LogsAccess: logsAccess);
+            stallError ??= dsStallError;
+            (DirectoryWriteAccess? currentCache, DirectoryWriteAccess? currentLogs) =
+                _datasourceService.CommitWriteAccess(ds, cacheAccess, cacheSequence, logsAccess, logsSequence);
+            string datasourceKey = ds.Name;
+            if (currentCache.HasValue || currentLogs.HasValue)
+            {
+                _lastKnownState[datasourceKey] = (CacheAccess: currentCache, LogsAccess: currentLogs);
+            }
 
             // Surface a not-writable directory once at startup with an accurate reason. This is a
             // single message per datasource per boot, not the per-poll spam it replaces.
-            if (cacheAccess != DirectoryWriteAccess.Writable)
+            if (currentCache.HasValue && currentCache.Value != DirectoryWriteAccess.Writable)
             {
                 _logger.LogWarning(
                     "Datasource '{Name}': cache directory is not writable at {Path}. {Reason}",
-                    ds.Name, ds.CachePath, DescribeDenial(cacheAccess));
+                    ds.Name, ds.CachePath, DescribeDenial(currentCache.Value));
             }
 
-            if (logsAccess != DirectoryWriteAccess.Writable)
+            if (currentLogs.HasValue && currentLogs.Value != DirectoryWriteAccess.Writable)
             {
                 _logger.LogWarning(
                     "Datasource '{Name}': logs directory is not writable at {Path}. {Reason}",
-                    ds.Name, ds.LogPath, DescribeDenial(logsAccess));
+                    ds.Name, ds.LogPath, DescribeDenial(currentLogs.Value));
             }
+        }
+
+        if (stallError is not null)
+        {
+            throw stallError;
         }
 
         _logger.LogInformation("DirectoryPermissionMonitor initialized with {Count} datasource(s)", datasources.Count);
         await Task.CompletedTask;
     }
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
-        var datasources = _datasourceService.GetDatasources();
-        var hasChanges = false;
-        // Kept only once the refresh and the push below have run: a log mount that stops answering partway
-        // leaves the last answered state, so the next run still sees the change.
-        var currentState = new Dictionary<string, (DirectoryWriteAccess CacheAccess, DirectoryWriteAccess LogsAccess)>();
+        IReadOnlyList<ResolvedDatasource> datasources = _datasourceService.GetDatasources();
+        bool anyChanged = false;
+        ServiceUnavailableException? stallError = null;
 
-        foreach (var ds in datasources)
+        (ResolvedDatasource Datasource, DirectoryWriteAccess? CacheAccess, long CacheSequence, DirectoryWriteAccess? LogsAccess, long LogsSequence, ServiceUnavailableException? StallError)[] probed =
+            await Task.WhenAll(datasources.Select(ds => _datasourceService.ProbeDatasourceAccessAsync(ds, cancellationToken)));
+        foreach ((ResolvedDatasource ds, DirectoryWriteAccess? cacheAccess, long cacheSequence, DirectoryWriteAccess? logsAccess, long logsSequence, ServiceUnavailableException? dsStallError) in probed)
         {
-            var cacheAccess = PathResolverBase.ProbeWriteAccess(_pathResolver, ds.CachePath);
-            var logsAccess = await LogMount.AskAsync(
-                () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.LogPath), ds.LogPath, stoppingToken);
-
-            if (_lastKnownState.TryGetValue(ds.Name, out var lastState))
+            stallError ??= dsStallError;
+            if (!cacheAccess.HasValue && !logsAccess.HasValue)
             {
-                if (lastState.CacheAccess != cacheAccess || lastState.LogsAccess != logsAccess)
-                {
-                    hasChanges = true;
+                continue;
+            }
 
-                    // Log once per change per directory. Unchanged state is throttled: nothing is logged here on a
-                    // poll where neither folder's access moved.
-                    LogWriteAccessTransition(ds.Name, "cache", ds.CachePath, lastState.CacheAccess, cacheAccess);
-                    LogWriteAccessTransition(ds.Name, "logs", ds.LogPath, lastState.LogsAccess, logsAccess);
+            (DirectoryWriteAccess? currentCache, DirectoryWriteAccess? currentLogs) =
+                _datasourceService.CommitWriteAccess(ds, cacheAccess, cacheSequence, logsAccess, logsSequence);
+
+            string datasourceKey = ds.Name;
+            _lastKnownState.TryGetValue(datasourceKey, out (DirectoryWriteAccess? CacheAccess, DirectoryWriteAccess? LogsAccess) lastState);
+
+            if (currentCache.HasValue && lastState.CacheAccess != currentCache.Value)
+            {
+                anyChanged = true;
+
+                // Log once per change per directory. Unchanged state is throttled: nothing is logged here on a
+                // poll where neither folder's access moved.
+                if (lastState.CacheAccess.HasValue)
+                {
+                    LogWriteAccessTransition(ds.Name, "cache", ds.CachePath, lastState.CacheAccess.Value, currentCache.Value);
                 }
             }
-            else
+
+            if (currentLogs.HasValue && lastState.LogsAccess != currentLogs.Value)
             {
-                // New datasource not previously tracked
-                hasChanges = true;
+                anyChanged = true;
+                if (lastState.LogsAccess.HasValue)
+                {
+                    LogWriteAccessTransition(ds.Name, "logs", ds.LogPath, lastState.LogsAccess.Value, currentLogs.Value);
+                }
             }
 
-            currentState[ds.Name] = (CacheAccess: cacheAccess, LogsAccess: logsAccess);
+            _lastKnownState[datasourceKey] = (currentCache ?? lastState.CacheAccess, currentLogs ?? lastState.LogsAccess);
         }
 
-        if (hasChanges)
+        long stallTransitions = LogMount.StallTransitionCount;
+        if (anyChanged || stallTransitions != _lastStallTransitionCount)
         {
-            // Update cached permission flags on DatasourceService
-            await LogMount.AskAsync(() =>
-            {
-                _datasourceService.RefreshPermissions();
-                return true;
-            }, string.Join(", ", datasources.Select(source => source.LogPath)), stoppingToken);
-
             // Broadcast permission change to all connected clients. Guests receive it too, so it carries no
             // writability: each account holder's page reloads the details from GET /api/system/permissions.
             await _signalRNotificationService.NotifyAllAsync(
@@ -128,9 +145,11 @@ public class DirectoryPermissionMonitorService : ScheduledBackgroundService
                 new { timestamp = DateTime.UtcNow });
         }
 
-        foreach (var (name, state) in currentState)
+        _lastStallTransitionCount = stallTransitions;
+
+        if (stallError is not null)
         {
-            _lastKnownState[name] = state;
+            throw stallError;
         }
     }
 

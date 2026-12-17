@@ -3,6 +3,8 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Infrastructure.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -40,12 +42,17 @@ public sealed class DepotImportRequestEndTests
             container.GetRequiredService<IOperationConflictChecker>(),
             container.GetRequiredService<IOperationWaitlist>());
 
+        // The request ends the way ASP.NET ends it, through the token the action could read from its request.
         using var request = new CancellationTokenSource();
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext { RequestAborted = request.Token }
+        };
         if (order == RequestEndsWhileTheImportRuns)
         {
             // The import's read of the mappings table waits until the request has ended.
             host.ReadGate.Arm();
-            var answer = controller.ImportDepotMappingsAsync(source, request.Token);
+            var answer = controller.ImportDepotMappingsAsync(source);
             await Task.WhenAny(host.ReadGate.Entered.Task, answer).WaitAsync(ForceStoppedCrawlHost.Timeout);
             Assert.True(host.ReadGate.Entered.Task.IsCompleted, $"The {source} import ended before it read the mappings table");
             await request.CancelAsync();
@@ -54,7 +61,7 @@ public sealed class DepotImportRequestEndTests
         }
         else
         {
-            await controller.ImportDepotMappingsAsync(source, request.Token).WaitAsync(ForceStoppedCrawlHost.Timeout);
+            await controller.ImportDepotMappingsAsync(source).WaitAsync(ForceStoppedCrawlHost.Timeout);
             await request.CancelAsync();
         }
 

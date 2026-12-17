@@ -147,6 +147,7 @@ export const SIGNALR_EVENTS = [
   'DefaultGuestThemeChanged',
   'CacheSliceSizeChanged',
   'CacheRemovalModeChanged',
+  'NginxReopenAvailabilityChanged',
 
   // Auth / Guest Mode
   'GuestModeLockChanged',

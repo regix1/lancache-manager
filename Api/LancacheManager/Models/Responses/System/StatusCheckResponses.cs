@@ -344,4 +344,5 @@ public class SetResolverModeResponse
 public class GetDomainsResponse
 {
     public List<CacheDomainService> Services { get; set; } = new();
+    public DomainsSource DomainsSource { get; set; } = new();
 }

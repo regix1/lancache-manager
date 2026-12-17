@@ -122,14 +122,14 @@ public class CanceledWaitingHistoryUpgradeTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             var outcome = await queue.EnqueueAsync(
-                type, scope, displayName, start, ct, requestKey, reportRefusal, notice, target);
+                type, scope, displayName, start, requestKey, reportRefusal, notice, target, cancellationToken);
             if (_passThrough || outcome.Status != OperationStartStatus.Queued)
             {
                 return outcome;
@@ -144,10 +144,10 @@ public class CanceledWaitingHistoryUpgradeTests
         }
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
-            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
-            => queue.StartUnlessBusyAsync(type, scope, start, ct, requestKey);
+            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, OperationRequestKey requestKey, CancellationToken cancellationToken)
+            => queue.StartUnlessBusyAsync(type, scope, start, requestKey, cancellationToken);
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct)
-            => queue.RunLockedAsync(section, ct);
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken)
+            => queue.RunLockedAsync(section, cancellationToken);
     }
 }

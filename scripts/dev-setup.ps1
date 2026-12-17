@@ -24,10 +24,22 @@ try {
 if (-not $pgReady) {
     Write-Host "Starting PostgreSQL Docker container..." -ForegroundColor Cyan
     $existing = docker ps -a --filter "name=$CONTAINER_NAME" --format "{{.Names}}" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to check existing Docker containers (exit code $LASTEXITCODE)."
+        exit 1
+    }
     if ($existing -eq $CONTAINER_NAME) {
         docker start $CONTAINER_NAME
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to start existing PostgreSQL container '$CONTAINER_NAME' (exit code $LASTEXITCODE)."
+            exit 1
+        }
     } else {
         docker run -d --name $CONTAINER_NAME -e POSTGRES_PASSWORD=$PG_PASSWORD -e POSTGRES_USER=$PG_USER -e POSTGRES_DB=$PG_DATABASE -p "${PG_PORT}:5432" postgres:17-alpine
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to create PostgreSQL container '$CONTAINER_NAME' (exit code $LASTEXITCODE)."
+            exit 1
+        }
     }
 
     Write-Host "Waiting for PostgreSQL..." -ForegroundColor Cyan
@@ -48,27 +60,57 @@ if (-not $pgReady) {
 }
 
 # Create database and user via docker exec on any running postgres container
-$anyPostgres = docker ps --filter "ancestor=postgres" --format "{{.Names}}" 2>$null | Select-Object -First 1
+$ancestorContainers = @(docker ps --filter "ancestor=postgres" --format "{{.Names}}" 2>$null)
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Failed to list running PostgreSQL containers by image (exit code $LASTEXITCODE)."
+    exit 1
+}
+$anyPostgres = $ancestorContainers | Select-Object -First 1
 if (-not $anyPostgres) {
-    $anyPostgres = docker ps --filter "name=postgres" --format "{{.Names}}" 2>$null | Select-Object -First 1
+    $namedContainers = @(docker ps --filter "name=postgres" --format "{{.Names}}" 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to list running PostgreSQL containers by name (exit code $LASTEXITCODE)."
+        exit 1
+    }
+    $anyPostgres = $namedContainers | Select-Object -First 1
 }
 
 if ($anyPostgres) {
     Write-Host "Creating database and user via container '$anyPostgres'..." -ForegroundColor Cyan
     # Create user if not exists
     $userExists = (docker exec $anyPostgres psql -U postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='$PG_USER'" 2>$null) -join ""
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to query PostgreSQL roles in container '$anyPostgres' (exit code $LASTEXITCODE)."
+        exit 1
+    }
     if ($userExists.Trim() -ne "1") {
         docker exec $anyPostgres psql -U postgres -c "CREATE USER $PG_USER WITH SUPERUSER PASSWORD '$PG_PASSWORD'" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to create PostgreSQL user '$PG_USER' in container '$anyPostgres' (exit code $LASTEXITCODE)."
+            exit 1
+        }
         Write-Host "  Created user '$PG_USER'" -ForegroundColor Green
     } else {
         # Ensure password is set (may have been created without one)
         docker exec $anyPostgres psql -U postgres -c "ALTER USER $PG_USER WITH PASSWORD '$PG_PASSWORD'" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to update PostgreSQL user '$PG_USER' password in container '$anyPostgres' (exit code $LASTEXITCODE)."
+            exit 1
+        }
         Write-Host "  User '$PG_USER' already exists (password updated)" -ForegroundColor Gray
     }
     # Create database if not exists
     $dbExists = (docker exec $anyPostgres psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$PG_DATABASE'" 2>$null) -join ""
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to query PostgreSQL databases in container '$anyPostgres' (exit code $LASTEXITCODE)."
+        exit 1
+    }
     if ($dbExists.Trim() -ne "1") {
         docker exec $anyPostgres psql -U postgres -c "CREATE DATABASE $PG_DATABASE OWNER $PG_USER" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to create PostgreSQL database '$PG_DATABASE' in container '$anyPostgres' (exit code $LASTEXITCODE)."
+            exit 1
+        }
         Write-Host "  Created database '$PG_DATABASE'" -ForegroundColor Green
     } else {
         Write-Host "  Database '$PG_DATABASE' already exists" -ForegroundColor Gray

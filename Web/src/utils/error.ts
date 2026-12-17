@@ -10,6 +10,14 @@ export function isAbortError(error: unknown): boolean {
 }
 
 /**
+ * True when a request's own deadline (`AbortSignal.timeout`) ended it. The browser stopped waiting,
+ * not the server, so a write may still have been stored.
+ */
+export function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError';
+}
+
+/**
  * True when the response was a 400, which is all a status code can say. It is NOT evidence that
  * the server declined rather than failed: most gated routes answer 400 for a refusal AND for a
  * fleet whose datasources disagree about their cache-key scheme, and the two are identical on the
@@ -65,7 +73,7 @@ export function getErrorMessage(error: unknown): string {
     }
     return i18n.t('common.errors.requestFailed');
   }
-  if (error instanceof Error && error.name === 'TimeoutError') {
+  if (isTimeoutError(error)) {
     return i18n.t('errors.http.timeout');
   }
   // fetch() rejects with a TypeError when the server cannot be reached, worded differently by each

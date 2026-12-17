@@ -73,11 +73,11 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     /// Basic validation (required fields, format) is handled by FluentValidation.
     /// This method handles business logic validation that requires database access.
     /// </remarks>
-    protected override async Task ValidateCreateAsync(CreateClientGroupRequest request, CancellationToken ct)
+    protected override async Task ValidateCreateAsync(CreateClientGroupRequest request)
     {
         // Basic validation is handled automatically by FluentValidation (see CreateClientGroupRequestValidator)
         // Check for duplicate nickname (business logic validation)
-        var existing = await _clientGroupsRepository.GetByNicknameAsync(request.Nickname, ct);
+        ClientGroup? existing = await _clientGroupsRepository.GetByNicknameAsync(request.Nickname);
         if (existing != null)
         {
             throw new ValidationException("A client group with this nickname already exists")
@@ -94,11 +94,11 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     /// Basic validation (required fields, format) is handled by FluentValidation.
     /// This method handles business logic validation that requires database access.
     /// </remarks>
-    protected override async Task ValidateUpdateAsync(long id, UpdateClientGroupRequest request, ClientGroup existingEntity, CancellationToken ct)
+    protected override async Task ValidateUpdateAsync(long id, UpdateClientGroupRequest request, ClientGroup existingEntity)
     {
         // Basic validation is handled automatically by FluentValidation (see UpdateClientGroupRequestValidator)
         // Check for duplicate nickname (excluding self) - business logic validation
-        var duplicate = await _clientGroupsRepository.GetByNicknameAsync(request.Nickname, ct);
+        ClientGroup? duplicate = await _clientGroupsRepository.GetByNicknameAsync(request.Nickname);
         if (duplicate != null && duplicate.Id != id)
         {
             throw new ValidationException("A client group with this nickname already exists")
@@ -139,16 +139,16 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
 
     // ===== Post-Create Hook =====
 
-    protected override async Task<ClientGroup> PostCreateAsync(ClientGroup entity, CreateClientGroupRequest request, CancellationToken ct)
+    protected override async Task<ClientGroup> PostCreateAsync(ClientGroup entity, CreateClientGroupRequest request)
     {
         // Add initial IPs if provided
         if (request.InitialIps?.Count > 0)
         {
             var desiredIps = ClientIpList.Normalize(request.InitialIps, out _);
-            await _clientGroupsRepository.SetMembersAsync(entity.Id, desiredIps, ct);
+            await _clientGroupsRepository.SetMembersAsync(entity.Id, desiredIps);
 
             // Refresh to get updated members
-            entity = await _clientGroupsRepository.GetByIdAsync(entity.Id, ct) ?? entity;
+            entity = await _clientGroupsRepository.GetByIdAsync(entity.Id) ?? entity;
         }
         return entity;
     }
@@ -166,19 +166,33 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     [HttpPost]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(CreateClientGroupResponse), StatusCodes.Status201Created)]
-    public override async Task<IActionResult> CreateAsync([FromBody] CreateClientGroupRequest request, CancellationToken ct = default)
+    public override async Task<IActionResult> CreateAsync([FromBody] CreateClientGroupRequest request)
     {
         // The initial addresses are a member save, so a member save of another group taking the same
         // address at the same moment would otherwise fail this create on the unique address index
         // and leave the new group saved with none of them.
-        await _stampedWriteLock.WaitAsync(ct);
+        // The create takes no request token: a disconnect after the group row is saved would otherwise leave it
+        // without its addresses, without the discard below and without its push.
+        await _stampedWriteLock.WaitAsync(CancellationToken.None);
         try
         {
-            await ValidateCreateAsync(request, ct);
+            await ValidateCreateAsync(request);
 
             var entity = FromCreateRequest(request);
-            var created = await _repository.CreateAsync(entity, ct);
-            created = await PostCreateAsync(created, request, ct);
+            ClientGroup created = await _repository.CreateAsync(entity, CancellationToken.None);
+            try
+            {
+                created = await PostCreateAsync(created, request);
+            }
+            catch (Exception ex)
+            {
+                // The answer is an error, so the group must not stay saved without the addresses it was
+                // created with: a retry would then be refused as a duplicate nickname.
+                _logger.LogWarning(ex, "Discarded {Resource} {Nickname}: its addresses could not be saved",
+                    ResourceName, created.Nickname);
+                await _clientGroupsRepository.DeleteAsync(created.Id, CancellationToken.None);
+                throw;
+            }
 
             var dto = ToDto(created);
 
@@ -194,7 +208,7 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
             // that asked for no addresses is a different thing and still succeeds.
             if (rejectedIps.Count > 0 && dto.MemberIps.Count == 0)
             {
-                await _clientGroupsRepository.DeleteAsync(created.Id, ct);
+                await _clientGroupsRepository.DeleteAsync(created.Id, CancellationToken.None);
 
                 _logger.LogWarning(
                     "Discarded {Resource} {Nickname}: none of the {Count} requested addresses could be taken",
@@ -244,12 +258,12 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     [HttpPut("{id:long}/members")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(SetMembersResponse), StatusCodes.Status200OK)]
-    public async Task<IActionResult> SetMembersAsync(long id, [FromBody] SetMembersRequest request, CancellationToken ct = default)
+    public async Task<IActionResult> SetMembersAsync(long id, [FromBody] SetMembersRequest request)
     {
-        await _stampedWriteLock.WaitAsync(ct);
+        await _stampedWriteLock.WaitAsync();
         try
         {
-            var group = await _clientGroupsRepository.GetByIdOrThrowAsync(id, ResourceName, ct);
+            ClientGroup group = await _clientGroupsRepository.GetByIdOrThrowAsync(id, ResourceName);
 
             // The list is the whole membership, so saving one built from a copy someone else has since
             // changed erases their change with nothing to show for it. Handing the group back as it now
@@ -275,9 +289,9 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
                 });
             }
 
-            var rejectedIps = await _clientGroupsRepository.SetMembersAsync(id, desiredIps, ct);
+            List<string> rejectedIps = await _clientGroupsRepository.SetMembersAsync(id, desiredIps);
 
-            var updated = await _clientGroupsRepository.GetByIdAsync(id, ct);
+            ClientGroup? updated = await _clientGroupsRepository.GetByIdAsync(id);
             if (updated is null)
             {
                 // A delete that landed between the save and this re-read leaves nothing to report,
@@ -311,9 +325,9 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     [HttpGet("mapping")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(Dictionary<string, ClientGroupAssignment>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<Dictionary<string, ClientGroupAssignment>>> GetMappingAsync(CancellationToken ct = default)
+    public async Task<ActionResult<Dictionary<string, ClientGroupAssignment>>> GetMappingAsync(CancellationToken cancellationToken = default)
     {
-        var mapping = await _clientGroupsRepository.GetIpMappingAsync(ct);
+        Dictionary<string, ClientGroupAssignment> mapping = await _clientGroupsRepository.GetIpMappingAsync(cancellationToken);
         return Ok(mapping);
     }
 
@@ -322,7 +336,7 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     /// guest nickname switch is on, because the list is what labels clients with nicknames.
     /// </summary>
     [HttpGet]
-    public override async Task<IActionResult> GetAllAsync(CancellationToken ct = default)
+    public override async Task<IActionResult> GetAllAsync(CancellationToken cancellationToken = default)
     {
         // Read through the services rather than the constructor, which tests build with four arguments.
         var services = HttpContext.RequestServices;
@@ -335,13 +349,13 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
             return Forbid();
         }
 
-        return await base.GetAllAsync(ct);
+        return await base.GetAllAsync(cancellationToken);
     }
 
     [HttpGet("{id}")]
     [Authorize(Policy = "AccountHolder")]
-    public override Task<IActionResult> GetByIdAsync(long id, CancellationToken ct = default)
-        => base.GetByIdAsync(id, ct);
+    public override Task<IActionResult> GetByIdAsync(long id, CancellationToken cancellationToken = default)
+        => base.GetByIdAsync(id, cancellationToken);
 
     /// <summary>
     /// Updates a client group's fields (nickname, description, row-display setting).
@@ -355,12 +369,12 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     [HttpPut("{id}")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(ClientGroupDto), StatusCodes.Status200OK)]
-    public override async Task<IActionResult> UpdateAsync(long id, [FromBody] UpdateClientGroupRequest request, CancellationToken ct = default)
+    public override async Task<IActionResult> UpdateAsync(long id, [FromBody] UpdateClientGroupRequest request)
     {
-        await _stampedWriteLock.WaitAsync(ct);
+        await _stampedWriteLock.WaitAsync();
         try
         {
-            var group = await _clientGroupsRepository.GetByIdOrThrowAsync(id, ResourceName, ct);
+            ClientGroup group = await _clientGroupsRepository.GetByIdOrThrowAsync(id, ResourceName);
 
             // An edit session writes the fields before it writes the addresses, and this write moves the
             // stamp, so a stamp checked only on the address save can never see anything but what this
@@ -377,7 +391,7 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
                 });
             }
 
-            return await base.UpdateAsync(id, request, ct);
+            return await base.UpdateAsync(id, request);
         }
         finally
         {
@@ -395,14 +409,14 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     [HttpDelete("{id}")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public override async Task<IActionResult> DeleteAsync(long id, CancellationToken ct = default)
+    public override async Task<IActionResult> DeleteAsync(long id)
     {
         // The delete takes the group's member rows with it, so a member save between its read and its
         // write would otherwise save onto a group that is gone and fail with a 500.
-        await _stampedWriteLock.WaitAsync(ct);
+        await _stampedWriteLock.WaitAsync();
         try
         {
-            return await base.DeleteAsync(id, ct);
+            return await base.DeleteAsync(id);
         }
         finally
         {

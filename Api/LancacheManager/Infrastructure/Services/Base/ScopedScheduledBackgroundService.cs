@@ -17,10 +17,10 @@ public abstract class ScopedScheduledBackgroundService : ScheduledBackgroundServ
         _serviceProvider = serviceProvider;
     }
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         using var scope = _serviceProvider.CreateScope();
-        await ExecuteWorkAsync(scope.ServiceProvider, stoppingToken);
+        await ExecuteWorkAsync(scope.ServiceProvider, cancellationToken);
     }
 
     /// <summary>
@@ -28,5 +28,5 @@ public abstract class ScopedScheduledBackgroundService : ScheduledBackgroundServ
     /// </summary>
     protected abstract Task ExecuteWorkAsync(
         IServiceProvider scopedServices,
-        CancellationToken stoppingToken);
+        CancellationToken cancellationToken);
 }

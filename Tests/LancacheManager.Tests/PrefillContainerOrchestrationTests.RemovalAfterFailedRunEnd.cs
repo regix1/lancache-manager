@@ -69,7 +69,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var checker = new OperationConflictChecker(harness.Tracker, harness.Owner, NullLogger<OperationConflictChecker>.Instance);
         var queue = new OperationWaitlistService(harness.Tracker, checker, NullLogger<OperationWaitlistService>.Instance);
         var controller = harness.CreateGamesController(queue, checker, daemon);
-        var answer = await controller.RemoveGameFromCacheAsync(570, CancellationToken.None, CacheRemovalScope.CacheFiles);
+        var answer = await controller.RemoveGameFromCacheAsync(570, CacheRemovalScope.CacheFiles);
         var removalId = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(answer).Value) switch
         {
             { Status: OperationStartStatus.Queued, OperationId: var waiting } => waiting,

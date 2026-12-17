@@ -174,7 +174,7 @@ public class ThemeController : ControllerBase
                 else
                 {
                     // Parse JSON file
-                    var content = await System.IO.File.ReadAllTextAsync(file);
+                    string content = await System.IO.File.ReadAllTextAsync(file);
                     using var doc = JsonDocument.Parse(content);
                     var root = doc.RootElement;
 
@@ -212,7 +212,7 @@ public class ThemeController : ControllerBase
     /// </remarks>
     [HttpGet("{id}")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetThemeAsync(string id)
+    public async Task<IActionResult> GetThemeAsync(string id, CancellationToken cancellationToken = default)
     {
         // Sanitize ID to prevent path traversal
         id = Regex.Replace(id, @"[^a-zA-Z0-9-_]", "");
@@ -221,7 +221,7 @@ public class ThemeController : ControllerBase
         var tomlPath = Path.Combine(_themesPath, $"{id}.toml");
         if (System.IO.File.Exists(tomlPath))
         {
-            var tomlContent = await System.IO.File.ReadAllTextAsync(tomlPath);
+            string tomlContent = await System.IO.File.ReadAllTextAsync(tomlPath, cancellationToken);
             // Return TOML content directly with proper content type
             return Content(tomlContent, "application/toml");
         }
@@ -234,7 +234,7 @@ public class ThemeController : ControllerBase
             return NotFound(ApiResponse.Error("Theme not found"));
         }
 
-        var content = await System.IO.File.ReadAllTextAsync(jsonPath);
+        string content = await System.IO.File.ReadAllTextAsync(jsonPath, cancellationToken);
         var jsonTheme = JsonSerializer.Deserialize<JsonElement>(content);
 
         return Ok(jsonTheme);

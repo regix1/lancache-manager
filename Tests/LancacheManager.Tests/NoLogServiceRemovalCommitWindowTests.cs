@@ -113,7 +113,8 @@ public sealed class NoLogServiceRemovalCommitWindowTests
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         while (!import.IsCompleted)
         {
             await using var command = new NpgsqlCommand("""

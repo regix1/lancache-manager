@@ -22,13 +22,13 @@ public sealed class CountBehindParkedRemovalTests
         var removal = await queue.EnqueueAsync(
             OperationType.ServiceRemoval, ConflictScope.Service("steam"), "Service Removal (steam)",
             Start(tracker, started, "removal", OperationType.ServiceRemoval, "service", "steam"),
-            CancellationToken.None, OperationRequestKey.Plain, target: "steam");
+            OperationRequestKey.Plain, target: "steam");
         Assert.Equal(OperationStartStatus.Queued, removal.Status);
 
         var count = await queue.EnqueueAsync(
             OperationType.CacheFileCount, ConflictScope.Service("steam"), "Cache File Count (steam)",
             Start(tracker, started, "count", OperationType.CacheFileCount, "service", "steam"),
-            CancellationToken.None, OperationRequestKey.Plain, target: "steam");
+            OperationRequestKey.Plain, target: "steam");
 
         Assert.True(count.Status != OperationStartStatus.Started,
             "A Steam count asked while the Steam service removal waits behind a game detection started beside the " +
@@ -51,13 +51,13 @@ public sealed class CountBehindParkedRemovalTests
         var removal = await queue.EnqueueAsync(
             OperationType.GameRemoval, ConflictScope.SteamGame(570), "Game Removal (570)",
             Start(tracker, started, "removal", OperationType.GameRemoval, "steam", "570", removalStarted),
-            CancellationToken.None, OperationRequestKey.Plain, target: "570");
+            OperationRequestKey.Plain, target: "570");
         Assert.Equal(OperationStartStatus.Queued, removal.Status);
 
         Task<OperationStartResponse> AskCountAsync() => queue.EnqueueAsync(
             OperationType.CacheFileCount, ConflictScope.SteamGame(570), "Cache File Count (570)",
             Start(tracker, started, "count", OperationType.CacheFileCount, "steam", "570"),
-            CancellationToken.None, OperationRequestKey.Plain, target: "570");
+            OperationRequestKey.Plain, target: "570");
 
         OperationStartResponse count;
         if (askedWhen == "before the blocker ends")

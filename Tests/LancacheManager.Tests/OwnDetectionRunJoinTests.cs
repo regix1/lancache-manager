@@ -88,7 +88,7 @@ public sealed class OwnDetectionRunJoinTests
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task<OperationStartResponse> EnqueueAsync(object?[] args)
         {
-            requested.Enqueue(((GameDetectionRequestKey)args[5]!).ScanType);
+            requested.Enqueue(((GameDetectionRequestKey)args[4]!).ScanType);
             if (requested.Count == 1)
             {
                 firstEntered.TrySetResult();

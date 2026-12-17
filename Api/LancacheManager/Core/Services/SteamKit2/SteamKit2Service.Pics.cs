@@ -17,11 +17,11 @@ public partial class SteamKit2Service
     private int _failedOrphanBatches;
 
     public bool TryStartRebuild(
-        CancellationToken cancellationToken = default,
         bool incrementalOnly = false,
         RunTrigger trigger = RunTrigger.Manual,
         RunNotice? notice = null,
-        TaskCompletionSource<Guid?>? started = null)
+        TaskCompletionSource<Guid?>? started = null,
+        CancellationToken cancellationToken = default)
     {
         if (!TryTakeDepotLock())
         {
@@ -78,7 +78,7 @@ public partial class SteamKit2Service
                 started?.TrySetResult(reporter.OperationId);
                 _picsCrawlRunning = true;
 
-                await ConnectAndBuildIndexAsync(reporter.Token, incrementalOnly).ConfigureAwait(false);
+                await ConnectAndBuildIndexAsync(incrementalOnly, reporter.Token).ConfigureAwait(false);
                 _logger.LogInformation("PICS crawl completed successfully");
             }
             catch (OperationCanceledException)
@@ -107,6 +107,19 @@ public partial class SteamKit2Service
                     stageKey: "signalr.depotMapping.mappingWriteBusy",
                     context: CreateDepotContext());
             }
+            catch (SteamLogonException ex)
+            {
+                _logger.LogError(ex, "Steam PICS depot crawl failed during Steam logon ({Result})", ex.Result);
+                _currentStatus = DepotScanPhase.Failed;
+                _lastErrorMessage = ex.Message;
+                Dictionary<string, object?> context = CreateDepotContext();
+                context["result"] = ex.Result;
+                await reporter.CompleteAsync(
+                    success: false,
+                    error: ex.StageKey,
+                    stageKey: ex.StageKey,
+                    context: context);
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Steam PICS depot crawl failed");
@@ -124,7 +137,7 @@ public partial class SteamKit2Service
                 // ends instead of waiting.
                 var version = Interlocked.Read(ref _sessionVersion);
                 if (!_hasPendingLoginOwner && _steamClient?.IsConnected == true
-                    && await _sessionGate.WaitAsync(TimeSpan.FromSeconds(5)))
+                    && await _sessionGate.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None))
                 {
                     try
                     {
@@ -218,25 +231,18 @@ public partial class SteamKit2Service
         }
 
         var started = false;
-        async Task<Guid?> StartAsync(CancellationToken runToken)
-        {
-            var registered = new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!TryStartRebuild(runToken, incrementalOnly, notice: notice, started: registered))
-            {
-                return null;
-            }
-
-            // A run that failed before it registered resolves null and did no work.
-            var operationId = await registered.Task;
-            started = operationId is not null;
-            return operationId;
-        }
 
         // A crawl joins only a crawl of the same mode; a full crawl asked during an incremental one runs after it.
         var requestKey = DepotMappingRequestKey.Crawl(incrementalOnly);
         var conflict = await queue.StartUnlessBusyAsync(
-            OperationType.DepotMapping, ConflictScope.Bulk(), () => StartAsync(cancellationToken), cancellationToken,
-            requestKey);
+            OperationType.DepotMapping, ConflictScope.Bulk(),
+            async () =>
+            {
+                Guid? operationId = await StartRebuildAsync(incrementalOnly, notice, cancellationToken);
+                started = operationId is not null;
+                return operationId;
+            },
+            requestKey, cancellationToken);
         if (conflict != null)
         {
             // A crawl blocked by another job waits on the queue's card and starts when that job ends.
@@ -244,10 +250,32 @@ public partial class SteamKit2Service
             // waiting crawl starts; the crawl's own card cancels it from then on.
             await queue.EnqueueAsync(
                 OperationType.DepotMapping, ConflictScope.Bulk(), "Depot Mapping",
-                () => StartAsync(CancellationToken.None), cancellationToken, requestKey, notice: notice);
+                async () =>
+                {
+                    Guid? operationId = await StartRebuildAsync(incrementalOnly, notice, CancellationToken.None);
+                    started = operationId is not null;
+                    return operationId;
+                },
+                requestKey,
+                reportRefusal: false, notice: notice, target: null, cancellationToken);
         }
 
         return started;
+    }
+
+    internal async Task<Guid?> StartRebuildAsync(
+        bool incrementalOnly,
+        RunNotice notice,
+        CancellationToken cancellationToken)
+    {
+        TaskCompletionSource<Guid?> registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!TryStartRebuild(incrementalOnly, notice: notice, started: registered, cancellationToken: cancellationToken))
+        {
+            return null;
+        }
+
+        // A run that failed before it registered resolves null and did no work.
+        return await registered.Task;
     }
 
     /// <summary>
@@ -297,16 +325,16 @@ public partial class SteamKit2Service
     }
 
     private MappingOperationReporter CreateDepotMappingReporter(
-        CancellationToken token,
-        RunNotice notice) =>
+        RunNotice notice,
+        CancellationToken cancellationToken) =>
         new(
             _notifications,
             _operationTracker,
             MappingOperations.Steam,
             notice,
-            token,
             _logger,
-            CreateDepotPayloadFactories());
+            CreateDepotPayloadFactories(),
+            cancellationToken: cancellationToken);
 
     /// <summary>
     /// The reporter every rebuild-style depot run uses (PICS, GitHub, local import, apply-to-downloads),
@@ -316,7 +344,7 @@ public partial class SteamKit2Service
     /// </summary>
     private MappingOperationReporter CreateTrackedRebuildReporter(CancellationTokenSource runCts, RunNotice notice)
     {
-        var reporter = CreateDepotMappingReporter(runCts.Token, notice);
+        MappingOperationReporter reporter = CreateDepotMappingReporter(notice, runCts.Token);
         _currentMappingReporter = reporter;
         return reporter;
     }
@@ -430,12 +458,12 @@ public partial class SteamKit2Service
     private static bool ContextBool(Dictionary<string, object?>? context, string key) =>
         context?.TryGetValue(key, out var value) == true && value is bool flag && flag;
 
-    private async Task ConnectAndBuildIndexAsync(CancellationToken ct, bool incrementalOnly)
+    private async Task ConnectAndBuildIndexAsync(bool incrementalOnly, CancellationToken cancellationToken)
     {
         try
         {
-            await EnsureSessionAsync(ct);
-            await BuildDepotIndexAsync(ct, incrementalOnly);
+            await EnsureSessionAsync(cancellationToken);
+            await BuildDepotIndexAsync(incrementalOnly, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -447,14 +475,14 @@ public partial class SteamKit2Service
     /// <summary>
     /// Build depot index by querying PICS for all apps
     /// </summary>
-    private async Task BuildDepotIndexAsync(CancellationToken ct, bool incrementalOnly)
+    private async Task BuildDepotIndexAsync(bool incrementalOnly, CancellationToken cancellationToken)
     {
         var finished = false;
         try
         {
-            var (appIds, isIncremental) = await PrepareForScanAsync(ct, incrementalOnly);
-            await ProcessAppBatchesAsync(appIds, ct);
-            await FinalizeAndNotifyAsync(isIncremental, ct);
+            (List<uint> appIds, bool isIncremental) = await PrepareForScanAsync(incrementalOnly, cancellationToken);
+            await ProcessAppBatchesAsync(appIds, cancellationToken);
+            await FinalizeAndNotifyAsync(isIncremental, cancellationToken);
             finished = true;
         }
         catch (OperationCanceledException)
@@ -492,11 +520,11 @@ public partial class SteamKit2Service
     /// <summary>
     /// Prepare for depot index scan: load existing data, determine scan mode, and enumerate app IDs
     /// </summary>
-    private async Task<(List<uint> appIds, bool isIncremental)> PrepareForScanAsync(CancellationToken ct, bool incrementalOnly)
+    private async Task<(List<uint> appIds, bool isIncremental)> PrepareForScanAsync(bool incrementalOnly, CancellationToken cancellationToken)
     {
-        await PinBaselineAsync(ct);
+        await PinBaselineAsync(cancellationToken);
         var baseline = await GetDepotBaselineAsync();
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         if (incrementalOnly && !baseline.HasUsableBaseline)
             throw new InvalidOperationException("A full scan or a committed depot snapshot is required before incremental updates");
         _currentStatus = DepotScanPhase.Connecting;
@@ -515,20 +543,20 @@ public partial class SteamKit2Service
                 try
                 {
                     using var scopedDb = _scopeFactory.CreateScopedDbContext();
-                    var dbCount = await scopedDb.DbContext.SteamDepotMappings.CountAsync();
+                    int dbCount = await scopedDb.DbContext.SteamDepotMappings.CountAsync(cancellationToken);
                     _logger.LogInformation("Database has {Count} depot mappings", dbCount);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     _logger.LogWarning(ex, "Failed to count database depot mappings");
                 }
-            });
+            }, cancellationToken);
         }
 
         // Load existing data from JSON file if it exists
         var existingData = await _picsDataService.LoadFromJsonAsync();
         // The file read takes no token; a run stopped during it ends here, before it clears or loads the maps.
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         bool hasExistingJsonData = existingData?.DepotMappings?.Any() == true;
         bool hasExistingDatabaseData = estimatedDatabaseDepotCount > 1000; // Require substantial database data (not just a few mappings)
         bool hasExistingData = hasExistingJsonData || hasExistingDatabaseData;
@@ -556,7 +584,7 @@ public partial class SteamKit2Service
             _logger.LogInformation("Incremental update mode - loading existing data");
 
             // Load existing mappings from database first
-            await LoadDepotMappingsAsync(cancellationToken: ct);
+            await LoadDepotMappingsAsync(cancellationToken: cancellationToken);
             _logger.LogInformation("Loaded {Count} mappings from database into memory", _depotToAppMappings.Count);
 
             // Load change number from JSON if available
@@ -580,7 +608,7 @@ public partial class SteamKit2Service
         }
 
         // Enumerate every appid by crawling the PICS changelist
-        List<uint> appIds = await GetAppIdsViaPicsAsync(ct, incrementalOnly);
+        List<uint> appIds = await GetAppIdsViaPicsAsync(cancellationToken, incrementalOnly);
         _logger.LogInformation("Retrieved {Count} app IDs from PICS", appIds.Count);
 
         return (appIds, incrementalOnly);
@@ -589,7 +617,7 @@ public partial class SteamKit2Service
     /// <summary>
     /// Process app batches: fetch product info, scan depots, and send progress updates
     /// </summary>
-    private async Task ProcessAppBatchesAsync(List<uint> appIds, CancellationToken ct)
+    private async Task ProcessAppBatchesAsync(List<uint> appIds, CancellationToken cancellationToken)
     {
         // The total counts the work actually scheduled for a batch: every id here is chunked into a batch below, and
         // the apps discovered mid-run are counted as they join a batch.
@@ -611,7 +639,7 @@ public partial class SteamKit2Service
 
         foreach (var batch in allBatches)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Every id in the batch is finished work once the run takes the batch on. Steam either
             // describes it or reports it unknown, and a batch that fails is logged and never retried,
@@ -625,7 +653,7 @@ public partial class SteamKit2Service
                     _processedBatches + 1, allBatches.Count, batch.Length);
 
                 // Fetch product info (tokens + requests + product info) in one call
-                var productCallbacks = await FetchProductInfoBatchAsync(batch, ct);
+                IReadOnlyList<SteamApps.PICSProductInfoCallback> productCallbacks = await FetchProductInfoBatchAsync(batch, cancellationToken);
 
                 int appsInThisBatch = 0, unknownInThisBatch = 0;
                 var dlcAppsToScan = new List<uint>();
@@ -663,7 +691,7 @@ public partial class SteamKit2Service
 
                         try
                         {
-                            var dlcProductCallbacks = await FetchProductInfoBatchAsync(dlcBatch, ct);
+                            IReadOnlyList<SteamApps.PICSProductInfoCallback> dlcProductCallbacks = await FetchProductInfoBatchAsync(dlcBatch, cancellationToken);
 
                             foreach (var dlcCb in dlcProductCallbacks)
                             {
@@ -741,7 +769,7 @@ public partial class SteamKit2Service
     /// <summary>
     /// Finalize depot index build: save to JSON/database, apply mappings, and send completion notification
     /// </summary>
-    private async Task FinalizeAndNotifyAsync(bool incrementalOnly, CancellationToken ct)
+    private async Task FinalizeAndNotifyAsync(bool incrementalOnly, CancellationToken cancellationToken)
     {
         _currentStatus = DepotScanPhase.Saving;
         _logger.LogInformation("Depot index built. Total depot mappings: {Count}", _depotToAppMappings.Count);
@@ -753,7 +781,7 @@ public partial class SteamKit2Service
             "signalr.depotMapping.saving");
 
         // Final save - use merge for incremental, full save for complete rebuild
-        await SaveAllMappingsToJsonAsync(incrementalOnly, ct);
+        await SaveAllMappingsToJsonAsync(incrementalOnly, cancellationToken);
 
         // Resolve orphan depots BEFORE DB import: depots observed in Downloads but not found during PICS enumeration
         // This handles delisted/removed games whose depots are still served by the lancache
@@ -766,7 +794,7 @@ public partial class SteamKit2Service
         List<uint> orphanDepotIds = [];
         try
         {
-            orphanDepotIds = await ResolveOrphanDepotsAsync(ct);
+            orphanDepotIds = await ResolveOrphanDepotsAsync(cancellationToken);
             if (orphanDepotIds.Count > 0)
             {
                 _logger.LogInformation("Resolved {Count} orphan depots - saving updated mappings", orphanDepotIds.Count);
@@ -779,7 +807,7 @@ public partial class SteamKit2Service
             _logger.LogWarning(ex, "Orphan depot resolution failed (non-fatal)");
             _failedOrphanBatches++;
         }
-        if (orphanDepotIds.Count > 0) await SaveAllMappingsToJsonAsync(incrementalOnly, ct);
+        if (orphanDepotIds.Count > 0) await SaveAllMappingsToJsonAsync(incrementalOnly, cancellationToken);
 
         _currentStatus = DepotScanPhase.Importing;
         await SendPostProcessingProgressAsync(
@@ -790,7 +818,7 @@ public partial class SteamKit2Service
         // Single DB import - includes both main scan results and any orphan-resolved mappings
         try
         {
-            await ImportJsonToDatabaseAsync(ct);
+            await ImportJsonToDatabaseAsync(cancellationToken);
             _logger.LogInformation("Database import completed successfully");
 
             // Tag orphan-resolved mappings with a distinct source so their rows say how they were found
@@ -800,7 +828,7 @@ public partial class SteamKit2Service
                 var orphanDepotIdsLong = orphanDepotIds.Select(id => (long)id).ToList();
                 await scopedDb.DbContext.SteamDepotMappings
                     .Where(m => orphanDepotIdsLong.Contains(m.DepotId))
-                    .ExecuteUpdateAsync(s => s.SetProperty(m => m.Source, "orphan-resolved"), ct);
+                    .ExecuteUpdateAsync(s => s.SetProperty(m => m.Source, "orphan-resolved"), cancellationToken);
                 _logger.LogInformation("Tagged {Count} orphan depot mapping(s) with source 'orphan-resolved'", orphanDepotIds.Count);
             }
         }
@@ -822,13 +850,13 @@ public partial class SteamKit2Service
         // A full crawl holds only what it found, while the table also holds every other source's
         // mappings; naming from the table renames a depot whose owner changed and keeps the names of
         // depots only another source maps.
-        if (!incrementalOnly) await LoadDepotMappingsAsync(replace: true, ct);
+        if (!incrementalOnly) await LoadDepotMappingsAsync(replace: true, cancellationToken);
         var (downloadsUpdated, downloadsNotFound) = await ApplyDepotMappingsAsync(
             _currentMappingReporter,
-            ct,
             progressStart: 95,
             progressEnd: 99,
-            replace: !incrementalOnly);
+            replace: !incrementalOnly,
+            cancellationToken: cancellationToken);
 
         // Capture the success metrics BY VALUE so the onTerminalEmit closure (which fires exactly
         // once inside CompleteOperation, after RunAsync sets success=true) builds the typed
@@ -860,7 +888,7 @@ public partial class SteamKit2Service
                 mappingsApplied: _emitDownloadsUpdated),
             commit: () =>
             {
-                ct.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 UpdateLastCrawlTime(changeNumber, fullScan: !incrementalOnly);
                 _currentStatus = DepotScanPhase.Completed;
             });
@@ -964,7 +992,7 @@ public partial class SteamKit2Service
     /// 2. Provides a safety net if Steam conditions change during scan startup
     /// 3. For manual full scans, user has already been informed - just proceed with Web API
     /// </summary>
-    private async Task<List<uint>> GetAppIdsViaPicsAsync(CancellationToken ct, bool incrementalOnly = false)
+    private async Task<List<uint>> GetAppIdsViaPicsAsync(CancellationToken cancellationToken, bool incrementalOnly = false)
     {
         if (_steamApps is null)
         {
@@ -985,7 +1013,7 @@ public partial class SteamKit2Service
             _logger.LogInformation("Full scan requested - enumerating all apps via Web API V2/V1");
             try
             {
-                var webApiAppIds = await GetAppIdsViaWebApiAsync(ct);
+                List<uint> webApiAppIds = await GetAppIdsViaWebApiAsync(cancellationToken);
 
                 // Success! Add all app IDs to our collection
                 foreach (var appId in webApiAppIds)
@@ -997,7 +1025,7 @@ public partial class SteamKit2Service
 
                 // IMPORTANT: Get and save current change number for future incremental updates
                 // Even though we're using Web API for app enumeration, we still need the PICS change number
-                var latestChangeNumber = await GetPicsChangeNumberAsync(ct);
+                uint latestChangeNumber = await GetPicsChangeNumberAsync(cancellationToken);
 
                 if (latestChangeNumber > _lastChangeNumberSeen)
                 {
@@ -1009,7 +1037,7 @@ public partial class SteamKit2Service
                 var appList = allApps.OrderBy(id => id).ToList();
                 return appList;
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // The person canceled the run (X or force stop); wrapping the cancel would end the card red.
                 throw;
@@ -1033,7 +1061,7 @@ public partial class SteamKit2Service
         uint since = _lastChangeNumberSeen;
 
         // Get current change number
-        var currentChangeNumber = await GetPicsChangeNumberAsync(ct);
+        uint currentChangeNumber = await GetPicsChangeNumberAsync(cancellationToken);
 
         _logger.LogInformation("Incremental update from saved change #{FromChange} to #{CurrentChange}", since, currentChangeNumber);
 
@@ -1046,20 +1074,20 @@ public partial class SteamKit2Service
 
         while (since < currentChangeNumber)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
             var currentSince = since;
             var changes = await RunPicsWithRecoveryAsync(async () =>
             {
                 var job = _steamApps.PICSGetChangesSince(currentSince, true, true);
-                return await WaitForCallbackAsync(job, ct);
-            }, "PICS incremental changes", ct);
+                return await WaitForCallbackAsync(job, cancellationToken);
+            }, "PICS incremental changes", cancellationToken);
 
             // Steam knows the change number but refuses to list that many changed apps at once, and the
             // request takes no upper bound to split it by, so the changed apps come from their own change numbers.
             if (!changes.RequiresFullUpdate && changes.RequiresFullAppUpdate)
             {
-                allApps.UnionWith(await GetAppsChangedSinceAsync(currentSince, currentChangeNumber, ct));
+                allApps.UnionWith(await GetAppsChangedSinceAsync(currentSince, currentChangeNumber, cancellationToken));
                 break;
             }
 
@@ -1084,7 +1112,7 @@ public partial class SteamKit2Service
                 if (changes.AppChanges.Count == 0)
                 {
                     since += 500;
-                    await Task.Delay(100, ct);
+                    await Task.Delay(100, cancellationToken);
                     continue;
                 }
                 last = (uint)Math.Min((long)currentChangeNumber, (long)since + Math.Max(1, changes.AppChanges.Count));
@@ -1095,7 +1123,7 @@ public partial class SteamKit2Service
             if (allApps.Count >= 500000)
                 break;
 
-            await Task.Delay(100, ct);
+            await Task.Delay(100, cancellationToken);
         }
 
         var list = allApps.ToList();
@@ -1110,7 +1138,7 @@ public partial class SteamKit2Service
     /// A metadata-only request carries each app's change number without its app info and needs no access token.
     /// Apps the mappings do not know yet are listed by the next run in which they change, or by a full scan.
     /// </summary>
-    private async Task<List<uint>> GetAppsChangedSinceAsync(uint since, uint currentChangeNumber, CancellationToken ct)
+    private async Task<List<uint>> GetAppsChangedSinceAsync(uint since, uint currentChangeNumber, CancellationToken cancellationToken)
     {
         var knownApps = _depotToAppMappings.Values.SelectMany(apps => apps)
             .Concat(_depotOwners.Values)
@@ -1125,8 +1153,8 @@ public partial class SteamKit2Service
             {
                 var requests = batch.Select(appId => new SteamApps.PICSRequest(appId));
                 var job = _steamApps!.PICSGetProductInfo(requests, Enumerable.Empty<SteamApps.PICSRequest>(), metaDataOnly: true);
-                return await WaitForProductInfoAsync(job, ct);
-            }, "PICS change number batch", ct);
+                return await WaitForProductInfoAsync(job, cancellationToken);
+            }, "PICS change number batch", cancellationToken);
 
             foreach (var callback in callbacks)
             {
@@ -1146,12 +1174,12 @@ public partial class SteamKit2Service
     /// Enumerate all app IDs via Steam Web API V2/V1 for a full crawl
     /// Falls back from V2 (no auth) to V1 (with API key)
     /// </summary>
-    private async Task<List<uint>> GetAppIdsViaWebApiAsync(CancellationToken ct)
+    private async Task<List<uint>> GetAppIdsViaWebApiAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Attempting to enumerate app IDs via Steam Web API (V2/V1 fallback)");
 
         // Check if Web API is operational (force refresh to ensure latest configuration)
-        var status = await _steamWebApiService.GetApiStatusAsync(forceRefresh: true, ct);
+        SteamWebApiService.ApiStatus status = await _steamWebApiService.GetApiStatusAsync(forceRefresh: true, cancellationToken);
 
         if (!status.IsFullyOperational)
         {
@@ -1175,7 +1203,7 @@ public partial class SteamKit2Service
         }
 
         // Get app list from Web API (V2 or V1 with key)
-        var apps = await _steamWebApiService.GetAppListAsync(ct);
+        List<SteamWebApiService.SteamApp>? apps = await _steamWebApiService.GetAppListAsync(cancellationToken);
 
         if (apps == null || apps.Count == 0)
         {
@@ -1191,7 +1219,7 @@ public partial class SteamKit2Service
         return appIds;
     }
 
-    private async Task<T> WaitForCallbackAsync<T>(AsyncJob<T> job, CancellationToken ct, TimeSpan? timeout = null) where T : CallbackMsg
+    private async Task<T> WaitForCallbackAsync<T>(AsyncJob<T> job, CancellationToken cancellationToken, TimeSpan? timeout = null) where T : CallbackMsg
     {
         if (_manager is null)
         {
@@ -1211,7 +1239,7 @@ public partial class SteamKit2Service
         };
 
         using var subscription = _manager.Subscribe(handler!);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // Use longer timeout for PICS operations which can be slow with unreliable connections
         var limit = timeout ?? TimeSpan.FromMinutes(5);
         linkedCts.CancelAfter(limit);
@@ -1230,7 +1258,7 @@ public partial class SteamKit2Service
             // A job Steam answered in the same turn its limit fired was answered; the loop returns it.
             if (linkedCts.Token.IsCancellationRequested && !tcs.Task.IsCompleted)
             {
-                ct.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 // The limit ran out, not the run: Steam never answered this job, which is a failure, not a cancel.
                 throw new TimeoutException($"Steam did not answer the PICS request within {limit.TotalMinutes:0} minutes");
             }
@@ -1242,7 +1270,7 @@ public partial class SteamKit2Service
 
     private async Task<IReadOnlyList<SteamApps.PICSProductInfoCallback>> WaitForProductInfoAsync(
         AsyncJobMultiple<SteamApps.PICSProductInfoCallback> job,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (_manager is null)
         {
@@ -1267,7 +1295,7 @@ public partial class SteamKit2Service
         };
 
         using var subscription = _manager.Subscribe(handler!);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var limit = TimeSpan.FromMinutes(10);
         linkedCts.CancelAfter(limit); // batches can be slow, especially with reconnections
 
@@ -1288,7 +1316,7 @@ public partial class SteamKit2Service
         // A job Steam answered in the same turn its limit fired was answered; the loop returns it.
         if (!isCompleted && linkedCts.Token.IsCancellationRequested)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             // The limit ran out, not the run: Steam never answered this job, which is a failure, not a cancel.
             throw new TimeoutException($"Steam did not answer the PICS request within {limit.TotalMinutes:0} minutes");
         }

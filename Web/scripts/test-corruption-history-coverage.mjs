@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { scanRow } from './removal-managers.mjs';
 import { compileTree } from './transpile-module.mjs';
 
 /**
@@ -16,17 +17,8 @@ const { validateCorruptionScanHistory } = await import(
 const structuralScan = (coverage) => ({
   scans: [
     {
-      scanId: '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b',
-      detectionMethod: 'structural',
-      isCurrent: true,
-      completedAtUtc: '2026-10-04T20:00:00Z',
-      settings: { minStableAgeSeconds: 600, maxPrefixBytes: 65_535 },
-      contractVersion: 4,
-      corruptionCounts: { steam: 1 },
-      detectionCounts: { structural: 1 },
+      ...scanRow('6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b', '2026-10-04T20:00:00Z', true),
       coverage,
-      totalServicesWithCorruption: 1,
-      totalCorruptedChunks: 1,
       scanMode: 'incremental'
     }
   ]

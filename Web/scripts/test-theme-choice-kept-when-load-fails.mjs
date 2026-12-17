@@ -24,7 +24,7 @@ const PREFERENCES_SERVICE = moduleUrl(
   `export default {
      setPreference: async (key, value) => {
        globalThis.__themePreferenceSaves.push([key, value]);
-       return true;
+       return 'saved';
      },
      loadPreferences: async () => globalThis.__themeServerPreferences
    };`
@@ -168,7 +168,7 @@ test('saving an edited theme that was deleted in another window during the save 
       const { hooks, draw, unmount } = hookStore();
       const Manager = themeManagerOn(hooks, {
         themeService: page.themeService,
-        preferencesService: { setPreference: async () => true },
+        preferencesService: { setPreference: async () => 'saved' },
         ApiService: { getFetchOptions: (options) => options },
         useNotifications: () => ({ addNotification: (notice) => notified.push([notice.message]) }),
         useErrorHandler: () => ({ notifyError: (...args) => notified.push(args) }),

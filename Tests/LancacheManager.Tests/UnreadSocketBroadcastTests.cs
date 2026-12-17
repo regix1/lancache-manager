@@ -200,7 +200,8 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
             // Closing the stalled socket ends a send that still waits on it.
             stalled?.Dispose();
             reading?.Dispose();
-            using var stop = new CancellationTokenSource(Timeout);
+            using CancellationTokenSource stop = new();
+            stop.CancelAfter(Timeout);
             await app.StopAsync(stop.Token);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
@@ -293,7 +294,8 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
         public async Task ReadUntilAsync(string marker)
         {
             var buffer = new byte[1024];
-            using var deadline = new CancellationTokenSource(Timeout);
+            using CancellationTokenSource deadline = new();
+            deadline.CancelAfter(Timeout);
             while (true)
             {
                 lock (_read)

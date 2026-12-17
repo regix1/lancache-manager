@@ -158,6 +158,7 @@ public partial class OperationStateService
                 _admissionGate.Release();
             }
 
+            // _workChanged.Task and the shared repair task from ClaimRepairTask take no caller token
             await blocker.WaitAsync(cancellationToken);
         }
     }
@@ -391,14 +392,14 @@ public partial class OperationStateService
         string? error,
         Action<OperationRepair>? update,
         bool forceStop,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         OperationRepair? saved = null;
         var nextPhase = OperationRepairPhase.Repairing;
         var refreshDownloads = false;
         var saveFailed = false;
         var startRetry = false;
-        await _admissionGate.WaitAsync(stoppingToken);
+        await _admissionGate.WaitAsync(cancellationToken);
         try
         {
             var phase = _completedRepairs.ContainsKey(operationId)
@@ -435,9 +436,9 @@ public partial class OperationStateService
                                 // A failure's values are saved beside its key here as they are beside Error below.
                                 if (!success && !canceled) update?.Invoke(next);
                             },
-                            stoppingToken);
+                            cancellationToken);
                     }
-                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
                         throw;
                     }
@@ -452,9 +453,9 @@ public partial class OperationStateService
                 {
                     try
                     {
-                        await SaveRepairCoreAsync(GetRequiredRepair(operationId), update, stoppingToken);
+                        await SaveRepairCoreAsync(GetRequiredRepair(operationId), update, cancellationToken);
                     }
-                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
                         throw;
                     }
@@ -526,9 +527,9 @@ public partial class OperationStateService
                         }
                         saved = next;
                     },
-                    stoppingToken);
+                    cancellationToken);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
@@ -550,7 +551,7 @@ public partial class OperationStateService
                     error,
                     update,
                     forceStop,
-                    stoppingToken);
+                    cancellationToken);
                 startRetry = _pendingOutcomes.TryAdd(operationId, retry);
                 if (!startRetry && !forceStop)
                 {
@@ -590,11 +591,11 @@ public partial class OperationStateService
                 {
                     if (wait)
                     {
-                        await WaitUntilAsync(UtcNow.Add(_repairRetryDelay), stoppingToken);
+                        await WaitUntilAsync(UtcNow.Add(_repairRetryDelay), cancellationToken);
                     }
 
                     Func<Task> call;
-                    await _admissionGate.WaitAsync(stoppingToken);
+                    await _admissionGate.WaitAsync(cancellationToken);
                     try
                     {
                         // An owner's outcome that landed on its own already settled this retry.
@@ -611,7 +612,7 @@ public partial class OperationStateService
                     await call();
 
                     OperationRepairPhase? landed = null;
-                    await _admissionGate.WaitAsync(stoppingToken);
+                    await _admissionGate.WaitAsync(cancellationToken);
                     try
                     {
                         var stored = _completedRepairs.ContainsKey(operationId)
@@ -641,7 +642,7 @@ public partial class OperationStateService
                         return;
                     }
                 }
-            });
+            }, cancellationToken);
         }
         if (saveFailed)
         {
@@ -657,7 +658,7 @@ public partial class OperationStateService
                     .NotifyAllAsync(SignalREvents.DownloadsRefresh);
             }
             CleanupCompletedRepairReceipts(saved!);
-            await ForgetCompletedLogRepairAsync(operationId, stoppingToken);
+            await ForgetCompletedLogRepairAsync(operationId, cancellationToken);
         }
         if (forceStop)
         {
@@ -695,6 +696,7 @@ public partial class OperationStateService
 
     public async Task WaitForRecoveryOwnershipAsync(CancellationToken cancellationToken)
     {
+        // _recoveryOwnership.Task is a TaskCompletionSource task and takes no token
         await _recoveryOwnership.Task.WaitAsync(cancellationToken);
     }
 
@@ -818,6 +820,7 @@ public partial class OperationStateService
             {
                 List<OperationRepair> loaded;
                 var changed = false;
+                Exception? unreadableFileError = null;
                 try
                 {
                     loaded = _stateService.LoadOperationRepairs().Select(CopyRepair).ToList();
@@ -844,12 +847,12 @@ public partial class OperationStateService
                             .SelectMany(repair => repair.Sources)
                             .Where(LogStepUnfinished)
                             .Select(source => source.Datasource));
-                        await using var scope = _scopes.CreateAsyncScope();
-                        var capabilityService = scope.ServiceProvider.GetRequiredService<DatasourceCapabilityService>();
-                        var fullRepairs = scope.ServiceProvider.GetRequiredService<DatasourceService>().GetDatasources()
+                        await using AsyncServiceScope scope = _scopes.CreateAsyncScope();
+                        DatasourceCapabilityService capabilityService = scope.ServiceProvider.GetRequiredService<DatasourceCapabilityService>();
+                        List<ResolvedDatasource> touchedDatasources = scope.ServiceProvider.GetRequiredService<DatasourceService>().GetDatasources()
                             .Where(datasource => touched.Contains(datasource.Name))
-                            .Select(datasource => NewFullRepair(datasource, capabilityService))
                             .ToList();
+                        List<OperationRepair> fullRepairs = await NewFullRepairsAsync(touchedDatasources, capabilityService, cancellationToken);
 
                         foreach (var repair in keyless.Where(repair => repair.Phase != OperationRepairPhase.Completed))
                         {
@@ -882,17 +885,18 @@ public partial class OperationStateService
                 catch (Exception ex) when (ex is InvalidDataException or JsonException)
                 {
                     // Salvaging the readable rows would silently drop whichever pending repair sat
-                    // in a damaged one, so every datasource gets one full repair instead.
-                    var movedTo = _stateService.SetAsideOperationRepairs();
-                    _logger.LogError(
-                        ex,
-                        "Moved the unreadable operation repair file to {Path}; every datasource gets a full cache repair",
-                        movedTo);
-                    await using var scope = _scopes.CreateAsyncScope();
-                    var capabilityService = scope.ServiceProvider.GetRequiredService<DatasourceCapabilityService>();
-                    loaded = scope.ServiceProvider.GetRequiredService<DatasourceService>().GetDatasources()
-                        .Select(datasource => NewFullRepair(datasource, capabilityService))
-                        .ToList();
+                    // in a damaged one, so every datasource gets one full repair instead. Keep the
+                    // unreadable file on disk until the replacement repairs are built and flushed,
+                    // so a stalled log mount, host stop, or failed save leaves recovery intact for
+                    // the next start.
+                    unreadableFileError = ex;
+                    await using AsyncServiceScope scope = _scopes.CreateAsyncScope();
+                    DatasourceCapabilityService capabilityService = scope.ServiceProvider.GetRequiredService<DatasourceCapabilityService>();
+                    loaded = await NewFullRepairsAsync(
+                        scope.ServiceProvider.GetRequiredService<DatasourceService>().GetDatasources(),
+                        capabilityService,
+                        cancellationToken);
+                    changed = true;
                 }
 
                 var replacements = new List<OperationRepair>(loaded.Count);
@@ -920,7 +924,16 @@ public partial class OperationStateService
 
                 if (changed)
                 {
-                    _stateService.SaveOperationRepairs(replacements.Concat(_droppedKeylessRepairs).ToList());
+                    string? movedTo = _stateService.SaveOperationRepairs(
+                        replacements.Concat(_droppedKeylessRepairs).ToList(),
+                        setAsideUnreadable: unreadableFileError is not null);
+                    if (movedTo is not null)
+                    {
+                        _logger.LogError(
+                            unreadableFileError,
+                            "Moved the unreadable operation repair file to {Path}; every datasource gets a full cache repair",
+                            movedTo);
+                    }
                 }
 
                 var forgotten = replacements
@@ -968,9 +981,24 @@ public partial class OperationStateService
         }
     }
 
-    private OperationRepair NewFullRepair(ResolvedDatasource datasource, DatasourceCapabilityService capabilityService)
+    private async Task<List<OperationRepair>> NewFullRepairsAsync(
+        IReadOnlyList<ResolvedDatasource> datasources,
+        DatasourceCapabilityService capabilityService,
+        CancellationToken cancellationToken)
     {
-        var capabilities = capabilityService.GetCapabilities(datasource);
+        DatasourceCapabilities[] capabilities = await Task.WhenAll(
+            datasources.Select(datasource => capabilityService.GetCapabilitiesAsync(datasource, cancellationToken)));
+        List<OperationRepair> repairs = new(datasources.Count);
+        for (int index = 0; index < datasources.Count; index++)
+        {
+            repairs.Add(NewFullRepair(datasources[index], capabilities[index]));
+        }
+
+        return repairs;
+    }
+
+    private OperationRepair NewFullRepair(ResolvedDatasource datasource, DatasourceCapabilities capabilities)
+    {
         return new OperationRepair
         {
             Id = Guid.NewGuid(),
@@ -1008,16 +1036,16 @@ public partial class OperationStateService
         };
     }
 
-    private void StartRecovery(CancellationToken stoppingToken)
+    private void StartRecovery(CancellationToken cancellationToken)
     {
-        _recoveryTask ??= RecoverAfterSetupAsync(stoppingToken);
-        _ = ObserveRecoveryAsync(_recoveryTask, stoppingToken);
+        _recoveryTask ??= RecoverAfterSetupAsync(cancellationToken);
+        _ = ObserveRecoveryAsync(_recoveryTask, cancellationToken);
     }
 
-    private async Task RecoverAfterSetupAsync(CancellationToken stoppingToken)
+    private async Task RecoverAfterSetupAsync(CancellationToken cancellationToken)
     {
-        await _stateService.WaitForSetupCompletedAsync(stoppingToken);
-        await ClearOrphanedCorruptionPresentationAsync(stoppingToken);
+        await _stateService.WaitForSetupCompletedAsync(cancellationToken);
+        await ClearOrphanedCorruptionPresentationAsync(cancellationToken);
 
         var cleaned = new HashSet<Guid>();
         foreach (var repair in _droppedKeylessRepairs)
@@ -1043,12 +1071,12 @@ public partial class OperationStateService
                 var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 var checkpoints = await context.EvictionScanCheckpoints
                     .Where(checkpoint => scanIds.Contains(checkpoint.OperationId))
-                    .ToListAsync(stoppingToken);
+                    .ToListAsync(cancellationToken);
                 context.EvictionScanCheckpoints.RemoveRange(checkpoints);
-                await context.SaveChangesAsync(stoppingToken);
+                await context.SaveChangesAsync(cancellationToken);
                 checkpointsDeleted = true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(
                     ex,
@@ -1065,7 +1093,7 @@ public partial class OperationStateService
         if (cleaned.Count > 0)
         {
             // A record whose cleanup is still pending stays in the file, so the next start tries again.
-            await _repairStateGate.WaitAsync(stoppingToken);
+            await _repairStateGate.WaitAsync(cancellationToken);
             try
             {
                 _droppedKeylessRepairs = _droppedKeylessRepairs
@@ -1094,7 +1122,7 @@ public partial class OperationStateService
         var running = new List<Task>();
         foreach (var repair in repairs)
         {
-            stoppingToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             if (repair.Phase == OperationRepairPhase.Completed)
             {
                 CleanupCompletedRepairReceipts(repair);
@@ -1110,22 +1138,22 @@ public partial class OperationStateService
     }
 
     protected virtual async Task ClearOrphanedCorruptionPresentationAsync(
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         await using (var scope = _scopes.CreateAsyncScope())
         {
             await scope.ServiceProvider.GetRequiredService<CorruptionDetectionService>()
-                .ClearOrphanedPresentationAsync(stoppingToken);
+                .ClearOrphanedPresentationAsync(cancellationToken);
         }
     }
 
-    private async Task ObserveRecoveryAsync(Task recoveryTask, CancellationToken stoppingToken)
+    private async Task ObserveRecoveryAsync(Task recoveryTask, CancellationToken cancellationToken)
     {
         try
         {
             await recoveryTask;
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (Exception ex)
@@ -1152,7 +1180,7 @@ public partial class OperationStateService
     private async Task RunRepairAsync(
         Guid operationId,
         bool recovery,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var completed = false;
         string? failure = null;
@@ -1160,8 +1188,8 @@ public partial class OperationStateService
         {
             if (recovery)
             {
-                await _stateService.WaitForSetupCompletedAsync(stoppingToken);
-                await RestoreOwnerAsync(CopyRepair(GetRequiredRepair(operationId)), stoppingToken);
+                await _stateService.WaitForSetupCompletedAsync(cancellationToken);
+                await RestoreOwnerAsync(CopyRepair(GetRequiredRepair(operationId)), cancellationToken);
                 // The restored card ends at once and shows the repair while it runs.
                 var refused = false;
                 var restored = GetRequiredRepair(operationId);
@@ -1174,7 +1202,7 @@ public partial class OperationStateService
                     {
                         _operationTracker.BeginRepair(operationId);
                         return Task.FromResult(PrefillRunsBesideClear(restored, scope.ServiceProvider));
-                    }, stoppingToken);
+                    }, cancellationToken);
                 }
                 else if (restored.Phase != OperationRepairPhase.Completed)
                 {
@@ -1191,34 +1219,34 @@ public partial class OperationStateService
 
             while (true)
             {
-                stoppingToken.ThrowIfCancellationRequested();
-                await WaitForRunningWorkAsync(operationId, stoppingToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                await WaitForRunningWorkAsync(operationId, cancellationToken);
 
                 var repair = CopyRepair(GetRequiredRepair(operationId));
                 if (repair.Phase == OperationRepairPhase.Completed)
                 {
                     CleanupCompletedRepairReceipts(repair);
-                    await ForgetCompletedLogRepairAsync(operationId, stoppingToken);
+                    await ForgetCompletedLogRepairAsync(operationId, cancellationToken);
                     completed = true;
                     return;
                 }
 
                 if (repair.RetryAtUtc is { } scheduledRetryAt && scheduledRetryAt > UtcNow)
                 {
-                    await WaitUntilAsync(scheduledRetryAt, stoppingToken);
+                    await WaitUntilAsync(scheduledRetryAt, cancellationToken);
                     continue;
                 }
 
                 try
                 {
-                    await _repairGate.WaitAsync(stoppingToken);
+                    await _repairGate.WaitAsync(cancellationToken);
                     try
                     {
                         repair = CopyRepair(GetRequiredRepair(operationId));
                         // Waited for only inside the gate: every child a repair starts runs under
                         // it, so this wait never sees another repair's own child.
-                        await WaitForNativeProcessesAsync(repair, stoppingToken);
-                        await ApplyRepairAsync(repair, stoppingToken);
+                        await WaitForNativeProcessesAsync(repair, cancellationToken);
+                        await ApplyRepairAsync(repair, cancellationToken);
                         await SaveRepairCoreAsync(
                             GetRequiredRepair(operationId),
                             next =>
@@ -1227,7 +1255,7 @@ public partial class OperationStateService
                                 next.RetryAtUtc = null;
                                 next.CompletedAt = UtcNow;
                             },
-                            stoppingToken);
+                            cancellationToken);
                         CleanupCompletedRepairReceipts(GetRequiredRepair(operationId));
                     }
                     finally
@@ -1235,11 +1263,11 @@ public partial class OperationStateService
                         _repairGate.Release();
                     }
 
-                    await ForgetCompletedLogRepairAsync(operationId, stoppingToken);
+                    await ForgetCompletedLogRepairAsync(operationId, cancellationToken);
                     completed = true;
                     return;
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -1256,11 +1284,12 @@ public partial class OperationStateService
                         // A refusal's key reaches the card, which shows it in the reader's language; any
                         // other failure's own text is in the log above, and the card names only that.
                         failure = ex is ApiException { StageKey: { } refusalKey } ? refusalKey : "errors.operations.repairFailed";
-                        // An attempt can change rows before it fails, so the download views read again, as at a
-                        // repair's finished end.
+                        // An attempt can change rows or log positions before it fails, so the download and
+                        // datasource views read again, as at a repair's finished end.
                         await using var scope = _scopes.CreateAsyncScope();
-                        await scope.ServiceProvider.GetRequiredService<ISignalRNotificationService>()
-                            .NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+                        ISignalRNotificationService notifications = scope.ServiceProvider.GetRequiredService<ISignalRNotificationService>();
+                        await notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+                        await notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
                         return;
                     }
 
@@ -1270,9 +1299,9 @@ public partial class OperationStateService
                         await SaveRepairAsync(
                             operationId,
                             next => next.RetryAtUtc = retryAt,
-                            stoppingToken);
+                            cancellationToken);
                     }
-                    catch (Exception saveException)
+                    catch (Exception saveException) when (!cancellationToken.IsCancellationRequested)
                     {
                         _logger.LogError(
                             saveException,
@@ -1280,7 +1309,7 @@ public partial class OperationStateService
                             operationId);
                     }
 
-                    await WaitUntilAsync(retryAt, stoppingToken);
+                    await WaitUntilAsync(retryAt, cancellationToken);
                 }
             }
         }
@@ -1310,12 +1339,12 @@ public partial class OperationStateService
         }
     }
 
-    private async Task WaitForRunningWorkAsync(Guid operationId, CancellationToken stoppingToken)
+    private async Task WaitForRunningWorkAsync(Guid operationId, CancellationToken cancellationToken)
     {
         while (true)
         {
             Task workChanged;
-            await _admissionGate.WaitAsync(stoppingToken);
+            await _admissionGate.WaitAsync(cancellationToken);
             try
             {
                 // A retried repair skips job admission, and a failed-out repair let waiting jobs start,
@@ -1343,7 +1372,7 @@ public partial class OperationStateService
                 }
                 // A job that ends signals no repair work, so the wait looks again each second.
                 workChanged = jobRunning
-                    ? Task.WhenAny(_workChanged.Task, Task.Delay(TimeSpan.FromSeconds(1), stoppingToken))
+                    ? Task.WhenAny(_workChanged.Task, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken))
                     : _workChanged.Task;
             }
             finally
@@ -1351,16 +1380,17 @@ public partial class OperationStateService
                 _admissionGate.Release();
             }
 
-            await workChanged.WaitAsync(stoppingToken);
+            // _workChanged.Task and Task.WhenAny take no token
+            await workChanged.WaitAsync(cancellationToken);
         }
     }
 
-    private async Task MaintainRepairsAsync(CancellationToken stoppingToken)
+    private async Task MaintainRepairsAsync(CancellationToken cancellationToken)
     {
-        await WaitForRecoveryOwnershipAsync(stoppingToken);
+        await WaitForRecoveryOwnershipAsync(cancellationToken);
         var cutoff = UtcNow - _completedRepairRetention;
 
-        await _repairStateGate.WaitAsync(stoppingToken);
+        await _repairStateGate.WaitAsync(cancellationToken);
         try
         {
             var cleanupAccepted = _repairs.Values
@@ -1413,7 +1443,7 @@ public partial class OperationStateService
                 .Where(repair => repair.EvictionScanId.HasValue)
                 .Select(repair => repair.EvictionScanId!.Value)
                 .ToHashSet();
-            await PruneEvictionScanCheckpointsAsync(cutoff, retainedScanIds, stoppingToken);
+            await PruneEvictionScanCheckpointsAsync(cutoff, retainedScanIds, cancellationToken);
         }
 
         foreach (var repair in _repairs.Values.Where(repair => repair.Phase == OperationRepairPhase.Repairing))
@@ -1602,26 +1632,43 @@ public partial class OperationStateService
     protected virtual async Task PruneEvictionScanCheckpointsAsync(
         DateTime cutoff,
         IReadOnlySet<Guid> retainedScanIds,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
-        await using var scope = _scopes.CreateAsyncScope();
-        var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var oldFinalized = await context.EvictionScanCheckpoints
-            .Where(checkpoint => checkpoint.FinalizedAtUtc < cutoff)
-            .ToListAsync(stoppingToken);
-        var removable = oldFinalized
-            .Where(checkpoint => !retainedScanIds.Contains(checkpoint.OperationId))
-            .ToList();
-        if (removable.Count == 0)
+        await using AsyncServiceScope scope = _scopes.CreateAsyncScope();
+        AppDbContext context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        int removedCount;
+        if (context.Database.IsRelational())
+        {
+            Guid[] retainedIds = retainedScanIds.ToArray();
+            removedCount = await context.EvictionScanCheckpoints
+                .Where(checkpoint => checkpoint.FinalizedAtUtc < cutoff
+                    && !retainedIds.Contains(checkpoint.OperationId))
+                .ExecuteDeleteAsync(cancellationToken);
+        }
+        else
+        {
+            List<EvictionScanCheckpoint> oldFinalized = await context.EvictionScanCheckpoints
+                .Where(checkpoint => checkpoint.FinalizedAtUtc < cutoff)
+                .ToListAsync(cancellationToken);
+            List<EvictionScanCheckpoint> removable = oldFinalized
+                .Where(checkpoint => !retainedScanIds.Contains(checkpoint.OperationId))
+                .ToList();
+            removedCount = removable.Count;
+            if (removedCount > 0)
+            {
+                context.EvictionScanCheckpoints.RemoveRange(removable);
+                await context.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        if (removedCount == 0)
         {
             return;
         }
 
-        context.EvictionScanCheckpoints.RemoveRange(removable);
-        await context.SaveChangesAsync(stoppingToken);
         _logger.LogInformation(
             "Removed {Count} finalized eviction scan checkpoints older than the repair retention window",
-            removable.Count);
+            removedCount);
     }
 
     private async Task SaveRepairCoreAsync(
@@ -1698,9 +1745,9 @@ public partial class OperationStateService
 
     private async Task ForgetCompletedLogRepairAsync(
         Guid operationId,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
-        await _repairStateGate.WaitAsync(stoppingToken);
+        await _repairStateGate.WaitAsync(cancellationToken);
         try
         {
             if (!_repairs.TryGetValue(operationId, out var repair)
@@ -2081,15 +2128,15 @@ public partial class OperationStateService
 
     protected virtual DateTime UtcNow => DateTime.UtcNow;
 
-    protected virtual Task WaitUntilAsync(DateTime retryAtUtc, CancellationToken stoppingToken)
+    protected virtual Task WaitUntilAsync(DateTime retryAtUtc, CancellationToken cancellationToken)
     {
         var remaining = retryAtUtc - UtcNow;
         return remaining > TimeSpan.Zero
-            ? Task.Delay(remaining, stoppingToken)
+            ? Task.Delay(remaining, cancellationToken)
             : Task.CompletedTask;
     }
 
-    private async Task WaitForNativeProcessesAsync(OperationRepair repair, CancellationToken stoppingToken)
+    private async Task WaitForNativeProcessesAsync(OperationRepair repair, CancellationToken cancellationToken)
     {
         if (!repair.Sources.Any(source => source.NativeLaunchAuthorized))
         {
@@ -2102,13 +2149,13 @@ public partial class OperationStateService
             .Where(name => name != "rsync" || _startupRepairs.ContainsKey(repair.Id))
             .ToList();
         // A killed binary stuck in uninterruptible IO must not hold the queue forever.
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        using CancellationTokenSource bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         bound.CancelAfter(_repairRetryDelay);
         try
         {
             await _processManager.WaitForProcessesExitAsync(processNames, bound.Token);
         }
-        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // The key reaches the repair card when the repair fails out; the text stays for the log.
             throw new ServiceUnavailableException(
@@ -2161,17 +2208,17 @@ public partial class OperationStateService
         };
     }
 
-    protected virtual Task RestoreOwnerAsync(OperationRepair repair, CancellationToken stoppingToken)
+    protected virtual Task RestoreOwnerAsync(OperationRepair repair, CancellationToken cancellationToken)
     {
-        return DispatchRestoreRepairAsync(repair, stoppingToken);
+        return DispatchRestoreRepairAsync(repair, cancellationToken);
     }
 
-    protected virtual Task ApplyRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+    protected virtual Task ApplyRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
     {
-        return DispatchRepairAsync(repair, stoppingToken);
+        return DispatchRepairAsync(repair, cancellationToken);
     }
 
-    private async Task DispatchRestoreRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+    private async Task DispatchRestoreRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
     {
         await using var scope = _scopes.CreateAsyncScope();
         var services = scope.ServiceProvider;
@@ -2179,40 +2226,40 @@ public partial class OperationStateService
         {
             case OperationType.CacheClearing:
                 await services.GetRequiredService<CacheClearingService>()
-                    .RestoreRepairAsync(repair, stoppingToken);
+                    .RestoreRepairAsync(repair, cancellationToken);
                 break;
             case OperationType.LogProcessing:
                 await services.GetRequiredService<RustLogProcessorService>()
-                    .RestoreRepairAsync(repair, stoppingToken);
+                    .RestoreRepairAsync(repair, cancellationToken);
                 break;
             case OperationType.LogRemoval:
                 await services.GetRequiredService<RustLogRemovalService>()
-                    .RestoreRepairAsync(repair, stoppingToken);
+                    .RestoreRepairAsync(repair, cancellationToken);
                 break;
             case OperationType.GameRemoval:
             case OperationType.ServiceRemoval:
                 await services.GetRequiredService<CacheManagementService>()
-                    .RestoreRepairAsync(repair, stoppingToken);
+                    .RestoreRepairAsync(repair, cancellationToken);
                 break;
             case OperationType.CorruptionRemoval:
                 await services.GetRequiredService<CorruptionDetectionService>()
-                    .RestoreRepairAsync(repair, stoppingToken);
+                    .RestoreRepairAsync(repair, cancellationToken);
                 break;
             case OperationType.GameDetection:
                 await services.GetRequiredService<GameCacheDetectionService>()
-                    .RestoreRepairAsync(repair, stoppingToken);
+                    .RestoreRepairAsync(repair, cancellationToken);
                 break;
             case OperationType.EvictionScan:
             case OperationType.EvictionRemoval:
                 await services.GetRequiredService<CacheReconciliationService>()
-                    .RestoreRepairAsync(repair, stoppingToken);
+                    .RestoreRepairAsync(repair, cancellationToken);
                 break;
             default:
                 throw new InvalidDataException($"Operation type {repair.Type} has no repair owner.");
         }
     }
 
-    private async Task DispatchRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+    private async Task DispatchRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
     {
         // Only this attempt's own steps see the limit; children of other jobs keep running
         // unbounded. It is set inside this async method because the caller ends the repair, and
@@ -2235,9 +2282,10 @@ public partial class OperationStateService
             var pathComparison = OperatingSystem.IsWindows()
                 ? StringComparison.OrdinalIgnoreCase
                 : StringComparison.Ordinal;
-            foreach (var source in applied.Sources.Where(source => source.NativeLaunchAuthorized).ToList())
+            var sourcesToVerify = new List<(OperationRepairSource Source, ResolvedDatasource Current)>();
+            foreach (OperationRepairSource source in applied.Sources.Where(source => source.NativeLaunchAuthorized).ToList())
             {
-                var current = datasourceService.GetDatasource(source.Datasource);
+                ResolvedDatasource? current = datasourceService.GetDatasource(source.Datasource);
                 if (current is null
                     || (source.LogRoot is not null
                         && !string.Equals(source.LogRoot, current.LogPath, pathComparison))
@@ -2253,22 +2301,35 @@ public partial class OperationStateService
                     applied.Sources.Remove(source);
                     removedOrChanged.Add(source.Datasource);
                 }
-                else if (source.KeyScheme is not null
-                    && !string.Equals(
-                        source.KeyScheme,
-                        DatasourceCapabilityService.GetSchemeWireValue(capabilityService.GetCapabilities(current)),
-                        StringComparison.Ordinal))
+                else if (source.KeyScheme is not null)
                 {
-                    // Its log files no longer prove the key recipe it launched with (mixed or unknown
-                    // evidence), so the cache scan leaves it out and the next eviction scan rechecks it. The
-                    // log step, the row cleanup and the position reset still run; a corruption removal's log
-                    // step reads the stored launch recipe, never this copy.
-                    _logger.LogWarning(
-                        "Skipped the cache scan of datasource {Datasource} in operation repair {OperationId} because its log layout changed after the repair was prepared",
-                        source.Datasource,
-                        repair.Id);
-                    source.KeyScheme = null;
-                    layoutChanged.Add(source.Datasource);
+                    sourcesToVerify.Add((source, current));
+                }
+            }
+
+            if (sourcesToVerify.Count > 0)
+            {
+                DatasourceCapabilities[] capabilities = await Task.WhenAll(
+                    sourcesToVerify.Select(pair => capabilityService.GetCapabilitiesAsync(pair.Current, cancellationToken)));
+                for (int index = 0; index < sourcesToVerify.Count; index++)
+                {
+                    OperationRepairSource source = sourcesToVerify[index].Source;
+                    if (!string.Equals(
+                        source.KeyScheme,
+                        DatasourceCapabilityService.GetSchemeWireValue(capabilities[index]),
+                        StringComparison.Ordinal))
+                    {
+                        // Its log files no longer prove the key recipe it launched with (mixed or unknown
+                        // evidence), so the cache scan leaves it out and the next eviction scan rechecks it. The
+                        // log step, the row cleanup and the position reset still run; a corruption removal's log
+                        // step reads the stored launch recipe, never this copy.
+                        _logger.LogWarning(
+                            "Skipped the cache scan of datasource {Datasource} in operation repair {OperationId} because its log layout changed after the repair was prepared",
+                            source.Datasource,
+                            repair.Id);
+                        source.KeyScheme = null;
+                        layoutChanged.Add(source.Datasource);
+                    }
                 }
             }
 
@@ -2289,7 +2350,7 @@ public partial class OperationStateService
         // repair never pauses the import.
         if (launchedSources.Any(source => source.ResetLogPositions && LogStepUnfinished(source)))
         {
-            await using (await LockLogFilesAsync(repair.Id, repair.Type, LogFileLockKind.Rows, stoppingToken))
+            await using (await LockLogFilesAsync(repair.Id, repair.Type, LogFileLockKind.Rows, cancellationToken))
             {
                 // Read again under the lock: an owner marks its source kept before it releases it.
                 var appliedNames = launchedSources
@@ -2301,7 +2362,7 @@ public partial class OperationStateService
                         && LogStepUnfinished(source)
                         && appliedNames.Contains(source.Datasource)))
                 {
-                    await logProcessor.ResetLogPosition(source.Datasource);
+                    await logProcessor.ResetLogPosition(source.Datasource, cancellationToken);
                     // A cache clear has no log step to redo, so its reset is the whole step and a
                     // retried attempt leaves the positions the import has read since.
                     if (repair.Type == OperationType.CacheClearing)
@@ -2341,7 +2402,7 @@ public partial class OperationStateService
                     && (download.IsActive
                         || (download.EndTimeUtc >= applied.StartedAt
                             && (download.CacheHitBytes > 0 || download.CacheMissBytes > 0))),
-                    stoppingToken);
+                    cancellationToken);
             skipsCacheScan = !clearSawTraffic;
         }
 
@@ -2351,35 +2412,35 @@ public partial class OperationStateService
             {
                 case OperationType.CacheClearing:
                     await services.GetRequiredService<CacheClearingService>()
-                        .ResumeRepairAsync(applied, stoppingToken);
+                        .ResumeRepairAsync(applied, cancellationToken);
                     await services.GetRequiredService<CacheReconciliationService>()
-                        .EvictClearedSourcesAsync(applied, skipsCacheScan, stoppingToken);
+                        .EvictClearedSourcesAsync(applied, skipsCacheScan, cancellationToken);
                     break;
                 case OperationType.LogProcessing:
                     await services.GetRequiredService<RustLogProcessorService>()
-                        .ResumeRepairAsync(applied, stoppingToken);
+                        .ResumeRepairAsync(applied, cancellationToken);
                     break;
                 case OperationType.LogRemoval:
                     await services.GetRequiredService<RustLogRemovalService>()
-                        .ResumeRepairAsync(applied, stoppingToken);
+                        .ResumeRepairAsync(applied, cancellationToken);
                     break;
                 case OperationType.GameRemoval:
                 case OperationType.ServiceRemoval:
                     await services.GetRequiredService<CacheManagementService>()
-                        .ResumeRepairAsync(applied, stoppingToken);
+                        .ResumeRepairAsync(applied, cancellationToken);
                     break;
                 case OperationType.CorruptionRemoval:
                     await services.GetRequiredService<CorruptionDetectionService>()
-                        .ResumeRepairAsync(applied, stoppingToken);
+                        .ResumeRepairAsync(applied, cancellationToken);
                     break;
                 case OperationType.GameDetection:
                     await services.GetRequiredService<GameCacheDetectionService>()
-                        .ResumeRepairAsync(applied, stoppingToken);
+                        .ResumeRepairAsync(applied, cancellationToken);
                     break;
                 case OperationType.EvictionScan:
                 case OperationType.EvictionRemoval:
                     await services.GetRequiredService<CacheReconciliationService>()
-                        .ResumeRepairAsync(applied, stoppingToken);
+                        .ResumeRepairAsync(applied, cancellationToken);
                     break;
                 default:
                     throw new InvalidDataException($"Operation type {applied.Type} has no repair owner.");
@@ -2430,7 +2491,7 @@ public partial class OperationStateService
         if (scannedSources.Count > 0)
         {
             await services.GetRequiredService<CacheReconciliationService>()
-                .ReconcileRepairAsync(applied, stoppingToken);
+                .ReconcileRepairAsync(applied, cancellationToken);
         }
         var unscannedSources = launchedSources.Except(scannedSources).ToList();
 
@@ -2439,7 +2500,7 @@ public partial class OperationStateService
         if (!evictionTailOwned && unscannedSources.Any(source => source.InvalidateCorruption))
         {
             await services.GetRequiredService<CorruptionDetectionService>()
-                .InvalidateRepairAsync(applied, stoppingToken);
+                .InvalidateRepairAsync(applied, cancellationToken);
             projectionsChanged = true;
         }
 
@@ -2451,7 +2512,7 @@ public partial class OperationStateService
         if (!evictionTailOwned && refreshDetection)
         {
             await services.GetRequiredService<GameCacheDetectionService>()
-                .RefreshDiskSummaryAndInvalidateAsync(stoppingToken);
+                .RefreshDiskSummaryAndInvalidateAsync(cancellationToken);
             if (applied.Type != OperationType.GameDetection)
             {
                 await services.GetRequiredService<CacheManagementService>().UpdateCachedScanAfterRepairAsync(applied);

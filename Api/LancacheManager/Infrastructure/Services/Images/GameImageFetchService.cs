@@ -89,15 +89,15 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         LoadStateOverrides(stateService);
     }
 
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
         // Wait for setup to complete before running scheduled image fetches.
         // Image fetching must only run AFTER all game detection, mapping, and DB saves complete.
-        await _stateService.WaitForSetupCompletedAsync(stoppingToken);
+        await _stateService.WaitForSetupCompletedAsync(cancellationToken);
 
         // Run the normal scheduled fetch path once at startup so "run on startup"
         // performs real work instead of only waiting for setup to finish.
-        await base.ExecuteWorkAsync(stoppingToken);
+        await base.ExecuteWorkAsync(cancellationToken);
     }
 
     /// <summary>
@@ -266,7 +266,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         // The key says what StartAsync asks for: a pass that reads the stored Epic URLs.
         var requestKey = new GameImageFetchRequestKey(RefreshEpicImageUrls: false);
         var conflict = await queue.StartUnlessBusyAsync(
-            OperationType.GameImageFetch, ConflictScope.Bulk(), StartAsync, cancellationToken, requestKey);
+            OperationType.GameImageFetch, ConflictScope.Bulk(), StartAsync, requestKey, cancellationToken);
         if (conflict == null)
         {
             return;
@@ -283,7 +283,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         // A pass blocked by another job waits on the queue's card and runs when that job ends.
         await queue.EnqueueAsync(
             OperationType.GameImageFetch, ConflictScope.Bulk(), "Game Image Fetch", StartAsync,
-            cancellationToken, requestKey, notice: notice);
+            requestKey, reportRefusal: false, notice: notice, target: null, cancellationToken);
     }
 
     /// <summary>
@@ -320,12 +320,12 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     /// SteamKit2 mapping trigger never fires for games it identified, and their banners would
     /// otherwise stay blank until the next scheduled tick up to half an hour later.
     /// </summary>
-    public async Task StartFetchForMissingArtAsync(bool gameNamesChanged, CancellationToken ct)
+    public async Task StartFetchForMissingArtAsync(bool gameNamesChanged, CancellationToken cancellationToken)
     {
         using var scope = _serviceProvider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var maxDownloadId = await db.Downloads.MaxAsync(d => (long?)d.Id, ct) ?? 0;
-        var steamImages = await db.GameImages.CountAsync(g => g.Service == "steam", ct);
+        long maxDownloadId = await db.Downloads.MaxAsync(d => (long?)d.Id, cancellationToken) ?? 0;
+        int steamImages = await db.GameImages.CountAsync(g => g.Service == "steam", cancellationToken);
         var scanKey = (MaxDownloadId: maxDownloadId, SteamImages: steamImages);
 
         lock (_artTriggerLock)
@@ -342,13 +342,13 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             .Where(d => d.SteamAppId != null && d.SteamAppId != 0 && !string.IsNullOrEmpty(d.GameName))
             .Select(d => d.SteamAppId!.Value)
             .Distinct()
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var existingSteamIds = await db.GameImages
             .AsNoTracking()
             .Where(g => g.Service == "steam")
             .Select(g => g.AppId)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var existingSet = existingSteamIds.ToHashSet();
 
@@ -370,13 +370,13 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
         if (anyNew)
         {
-            await StartFetchThroughQueueAsync();
+            await StartFetchThroughQueueAsync(cancellationToken);
         }
     }
 
     protected override async Task ExecuteWorkAsync(
         IServiceProvider scopedServices,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var queue = _serviceProvider.GetRequiredService<IOperationWaitlist>();
         var cardDecided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -384,7 +384,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
         // Counted before the queue's lock is taken below, so every other job's start through the queue
         // never waits on this query.
-        var totalDownloads = await scopedServices.GetRequiredService<AppDbContext>().Downloads.CountAsync(stoppingToken);
+        int totalDownloads = await scopedServices.GetRequiredService<AppDbContext>().Downloads.CountAsync(cancellationToken);
 
         async Task RunPassAsync()
         {
@@ -406,12 +406,12 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                     _eventNames,
                     $"{StageBase}.complete",
                     CurrentRunNotice,
-                    stoppingToken);
+                    cancellationToken);
 
                 var end = PassEnd.Stopped;
                 try
                 {
-                    end = await FetchImagesAsync(scopedServices, reporter, totalDownloads, stoppingToken, cardDecided);
+                    end = await FetchImagesAsync(scopedServices, reporter, totalDownloads, cancellationToken, cardDecided);
                 }
                 finally
                 {
@@ -434,7 +434,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             {
                 // Prevent concurrent execution - a programmatic trigger and a scheduled run can overlap. A run that
                 // loses this race did no work, so it returns before starting the reporter (no card).
-                if (!await _executionLock.WaitAsync(0, stoppingToken))
+                if (!await _executionLock.WaitAsync(0, cancellationToken))
                 {
                     _logger.LogDebug("[GameImageFetch] Skipping - another fetch is already running");
                     return null;
@@ -444,8 +444,8 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 await Task.WhenAny(cardDecided.Task, pass);
                 return null;
             },
-            stoppingToken,
-            new GameImageFetchRequestKey(RefreshEpicImageUrls: false));
+            new GameImageFetchRequestKey(RefreshEpicImageUrls: false),
+            cancellationToken);
         if (conflict != null)
         {
             // A pass already running covers this tick, so it shows no card, as a tick that finds the
@@ -468,7 +468,8 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
             var parked = await queue.EnqueueAsync(
                 OperationType.GameImageFetch, ConflictScope.Bulk(), "Game Image Fetch", StartParkedAsync,
-                stoppingToken, new GameImageFetchRequestKey(RefreshEpicImageUrls: false), notice: notice);
+                new GameImageFetchRequestKey(RefreshEpicImageUrls: false),
+                reportRefusal: false, notice: notice, target: null, cancellationToken);
 
             // A blocker gone by the queue's re-check starts the pass inside that call, and this tick's
             // run ends with it, as an unblocked tick's does. The answer decides, not parkedPass: a card
@@ -579,7 +580,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         IServiceProvider scopedServices,
         ScheduledRunReporter? reporter,
         int totalDownloads,
-        CancellationToken stoppingToken,
+        CancellationToken cancellationToken,
         TaskCompletionSource? cardDecided = null)
     {
         var db = scopedServices.GetRequiredService<AppDbContext>();
@@ -619,28 +620,28 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
         try
         {
-            var keyedDownloads = await LoadKeyedDownloadsAsync(db, stoppingToken);
+            List<(string Service, string GameKey)> keyedDownloads = await LoadKeyedDownloadsAsync(db, cancellationToken);
             var (steamMappedAppIds, steamCoveredKeys) = ResolveKeyedSteamApps(keyedDownloads);
 
             // A phase answers null when cancellation stopped it partway. The run ends there: no
             // summary log and no reporter completion, but the finally below still emits once so a
             // pass that ends early still tells clients it is over.
             var missingSteamCount = await FetchMissingSteamImagesAsync(
-                db, client, steamMappedAppIds, InBand(SteamBand), stoppingToken);
+                db, client, steamMappedAppIds, InBand(SteamBand), cancellationToken);
             if (missingSteamCount == null) return PassEnd.Stopped;
             await ReportBandAsync(reporter, SteamBand, 1, missingSteamCount.Value, missingSteamCount.Value);
 
             var missingEpicCount = await FetchMissingEpicImagesAsync(
-                db, client, InBand(EpicBand), stoppingToken);
+                db, client, InBand(EpicBand), cancellationToken);
             if (missingEpicCount == null) return PassEnd.Stopped;
             await ReportBandAsync(reporter, EpicBand, 1, missingEpicCount.Value, missingEpicCount.Value);
 
             var keyed = await FetchMissingKeyedImagesAsync(
-                scopedServices, reporter, db, client, keyedDownloads, steamCoveredKeys, InBand(KeyedBand), stoppingToken);
+                scopedServices, reporter, db, client, keyedDownloads, steamCoveredKeys, InBand(KeyedBand), cancellationToken);
             if (keyed == null) return PassEnd.Stopped;
             await ReportBandAsync(reporter, KeyedBand, 1, keyed.Value.Attempted, keyed.Value.Attempted);
 
-            var staleRefreshed = await RefreshStaleImagesAsync(db, client, InBand(StaleBand), stoppingToken);
+            int? staleRefreshed = await RefreshStaleImagesAsync(db, client, InBand(StaleBand), cancellationToken);
             if (staleRefreshed == null) return PassEnd.Stopped;
 
             _logger.LogInformation(
@@ -675,7 +676,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     /// </summary>
     private static async Task<List<(string Service, string GameKey)>> LoadKeyedDownloadsAsync(
         AppDbContext db,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var rows = await db.Downloads
             .AsNoTracking()
@@ -683,7 +684,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 && (d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId) != null)
             .Select(d => new { d.Service, GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId })
             .Distinct()
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         // The keyed services are the ones BannerSource names, so a Blizzard service called
         // `blizzard-eu` is fetched like `blizzard`.
@@ -734,14 +735,14 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         HttpClient client,
         IReadOnlyList<long> keyedSteamAppIds,
         ReportPhaseProgress report,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var steamAppIds = await db.Downloads
             .AsNoTracking()
             .Where(d => d.SteamAppId != null && d.SteamAppId != 0 && !string.IsNullOrEmpty(d.GameName))
             .Select(d => d.SteamAppId!.Value)
             .Distinct()
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         steamAppIds.AddRange(keyedSteamAppIds);
 
@@ -749,7 +750,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             .AsNoTracking()
             .Where(g => g.Service == "steam")
             .Select(g => g.AppId)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var missingSteamIds = steamAppIds
             .Distinct()
@@ -770,7 +771,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             .ToList();
 
         var picsUrlMap = await DownloadGameImageUrlQueries.GetLatestUrlsForSteamAppsAsync(
-            db, missingAppIdLongs, ct);
+            db, missingAppIdLongs, cancellationToken);
 
         // Pre-load SteamDepotMappings for parent app lookup (eliminates N+1 in FindParentAppId)
         var candidateDepotIds = missingAppIdLongs
@@ -787,7 +788,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             .AsNoTracking()
             .Where(m => candidateDepotIds.Contains(m.DepotId) && m.IsOwner)
             .Select(m => new { m.DepotId, m.AppId })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var depotOwnerLookup = depotOwnerMap
             .GroupBy(m => m.DepotId)
@@ -799,7 +800,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             .Where(d => d.SteamAppId != null && missingAppIdLongs.Contains(d.SteamAppId.Value) && d.DepotId.HasValue)
             .Select(d => new { AppId = d.SteamAppId!.Value, DepotId = d.DepotId!.Value })
             .Distinct()
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var downloadDepotLookup = downloadDepotMap
             .GroupBy(x => x.AppId)
@@ -808,14 +809,14 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         var done = 0;
         foreach (var batch in missingSteamIds.Chunk(50))
         {
-            if (ct.IsCancellationRequested) return null;
+            if (cancellationToken.IsCancellationRequested) return null;
 
             var tasks = batch.Select(appId =>
-                FetchSteamImageAsync(db, client, appId, picsUrlMap, depotOwnerLookup, downloadDepotLookup, ct));
+                FetchSteamImageAsync(db, client, appId, picsUrlMap, depotOwnerLookup, downloadDepotLookup, cancellationToken));
 
             var stored = await Task.WhenAll(tasks);
             var storedInBatch = stored.Count(wasStored => wasStored);
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(cancellationToken);
             db.ChangeTracker.Clear();
             await EmitIncrementalBannerUpdateAsync(storedInBatch);
 
@@ -835,18 +836,18 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         AppDbContext db,
         HttpClient client,
         ReportPhaseProgress report,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var epicMappings = await db.EpicGameMappings
             .AsNoTracking()
             .Where(m => m.ImageUrl != null)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var existingEpicIds = await db.GameImages
             .AsNoTracking()
             .Where(g => g.Service == "epicgames")
             .Select(g => g.AppId)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var missingEpicMappings = epicMappings
             .Where(m => !existingEpicIds.Contains(m.AppId))
@@ -855,14 +856,14 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         var done = 0;
         foreach (var batch in missingEpicMappings.Chunk(50))
         {
-            if (ct.IsCancellationRequested) return null;
+            if (cancellationToken.IsCancellationRequested) return null;
 
             var tasks = batch.Select(mapping =>
-                FetchEpicImageAsync(db, client, mapping, ct));
+                FetchEpicImageAsync(db, client, mapping, cancellationToken));
 
             var stored = await Task.WhenAll(tasks);
             var storedInBatch = stored.Count(wasStored => wasStored);
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(cancellationToken);
             db.ChangeTracker.Clear();
             await EmitIncrementalBannerUpdateAsync(storedInBatch);
 
@@ -892,11 +893,11 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         IReadOnlyList<(string Service, string GameKey)> keyedDownloads,
         HashSet<(string Service, string GameKey)> steamCoveredKeys,
         ReportPhaseProgress report,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        await BackfillXboxBannerUrlsAsync(scopedServices, reporter, ct);
+        await BackfillXboxBannerUrlsAsync(scopedServices, reporter, cancellationToken);
 
-        var xboxImageUrlByProductId = await LoadXboxBannerUrlsByProductIdAsync(db, keyedDownloads, ct);
+        Dictionary<string, string> xboxImageUrlByProductId = await LoadXboxBannerUrlsByProductIdAsync(db, keyedDownloads, cancellationToken);
 
         var keyedJobs = keyedDownloads
             .Select(t =>
@@ -921,7 +922,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 || g.Service == BannerSource.RiotService
                 || g.Service == BannerSource.XboxService)
             .Select(g => new { g.Service, g.AppId })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var existingKeyedSet = existingKeyedIds
             .Select(g => (g.Service, g.AppId))
@@ -935,15 +936,15 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         var done = 0;
         foreach (var batch in missingKeyedJobs.Chunk(50))
         {
-            if (ct.IsCancellationRequested) return null;
+            if (cancellationToken.IsCancellationRequested) return null;
 
             var tasks = batch.Select(job =>
-                FetchKeyedImageAsync(db, client, job.Service!, job.GameKey, job.Url!, ct));
+                FetchKeyedImageAsync(db, client, job.Service!, job.GameKey, job.Url!, cancellationToken));
 
             var added = await Task.WhenAll(tasks);
             var storedInBatch = added.Count(a => a);
             stored += storedInBatch;
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(cancellationToken);
             db.ChangeTracker.Clear();
             await EmitIncrementalBannerUpdateAsync(storedInBatch);
 
@@ -961,15 +962,15 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     /// (e.g. Minecraft Dungeons) would never get its banner here. Best-effort: a backfill failure must
     /// never abort the image run, so it leaves a warning on the run instead.
     /// </summary>
-    private async Task BackfillXboxBannerUrlsAsync(IServiceProvider scopedServices, ScheduledRunReporter? reporter, CancellationToken ct)
+    private async Task BackfillXboxBannerUrlsAsync(IServiceProvider scopedServices, ScheduledRunReporter? reporter, CancellationToken cancellationToken)
     {
         bool bannersFailed;
         try
         {
             var xboxMappingService = scopedServices.GetRequiredService<LancacheManager.Core.Services.Xbox.XboxMappingService>();
-            bannersFailed = (await xboxMappingService.BackfillMissingBannerArtAsync(ct)).Failed > 0;
+            bannersFailed = (await xboxMappingService.BackfillMissingBannerArtAsync(cancellationToken)).Failed > 0;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Shutdown - let cancellation propagate rather than logging it as a non-fatal failure.
             throw;
@@ -998,7 +999,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     private static async Task<Dictionary<string, string>> LoadXboxBannerUrlsByProductIdAsync(
         AppDbContext db,
         IReadOnlyList<(string Service, string GameKey)> keyedDownloads,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var xboxProductIds = keyedDownloads
             .Where(t => BannerSource.NormalizeService(t.Service) == BannerSource.XboxService)
@@ -1013,7 +1014,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         return await db.XboxGameMappings
             .AsNoTracking()
             .Where(m => m.ImageUrl != null && m.ImageUrl != "" && xboxProductIds.Contains(m.ProductId))
-            .ToDictionaryAsync(m => m.ProductId, m => m.ImageUrl!, StringComparer.Ordinal, ct);
+            .ToDictionaryAsync(m => m.ProductId, m => m.ImageUrl!, StringComparer.Ordinal, cancellationToken);
     }
 
     /// <summary>
@@ -1024,7 +1025,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         AppDbContext db,
         HttpClient client,
         ReportPhaseProgress report,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         // Ids first, rows a batch at a time. Every stored image is older than seven days once the
         // service has been up that long, so selecting the rows themselves would hold the whole image
@@ -1035,20 +1036,20 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             .AsNoTracking()
             .Where(g => g.FetchedAtUtc < staleCutoff)
             .Select(g => g.Id)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         var done = 0;
         var refreshed = 0;
         foreach (var batch in staleIds.Chunk(50))
         {
-            if (ct.IsCancellationRequested) return null;
+            if (cancellationToken.IsCancellationRequested) return null;
 
             // Loaded inside the loop rather than before it: the tracker is cleared after each save
             // below, so rows read ahead of their own batch would be detached by the time they were
             // edited and their new bytes would never reach the database.
             var images = await db.GameImages
                 .Where(g => batch.Contains(g.Id))
-                .ToListAsync(ct);
+                .ToListAsync(cancellationToken);
 
             // The Epic URL refresh moves a game's art by rewriting its mapping, never this row, so an
             // Epic banner is re-fetched from the mapping's URL. The stored one would bring back the
@@ -1058,7 +1059,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             var epicImageUrls = await db.EpicGameMappings
                 .AsNoTracking()
                 .Where(m => m.ImageUrl != null && epicAppIds.Contains(m.AppId))
-                .ToDictionaryAsync(m => m.AppId, m => m.ImageUrl!, ct);
+                .ToDictionaryAsync(m => m.AppId, m => m.ImageUrl!, cancellationToken);
             foreach (var image in images)
             {
                 if (image.Service == "epicgames" && epicImageUrls.TryGetValue(image.AppId, out var currentUrl))
@@ -1068,12 +1069,12 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             }
 
             var tasks = images.Select(image =>
-                RefreshImageAsync(client, image, ct));
+                RefreshImageAsync(client, image, cancellationToken));
 
             var changedInBatch = (await Task.WhenAll(tasks)).Count(changed => changed);
             refreshed += changedInBatch;
 
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(cancellationToken);
             db.ChangeTracker.Clear();
 
             // Published only when a batch actually produced different bytes, which is what keeps the
@@ -1111,7 +1112,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         string service,
         string gameKey,
         string url,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -1141,13 +1142,13 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 return true;
             }
 
-            await _httpThrottle.WaitAsync(ct);
+            await _httpThrottle.WaitAsync(cancellationToken);
             try
             {
-                var response = await client.GetAsync(url, ct);
+                HttpResponseMessage response = await client.GetAsync(url, cancellationToken);
                 if (!response.IsSuccessStatusCode) return false;
 
-                var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
                 if (bytes.Length < MinImageBytes)
                 {
                     _logger.LogDebug("[GameImageFetch] Skipping tiny image ({Size} bytes) for {Service} {GameKey} from {Url}", bytes.Length, service, gameKey, url);
@@ -1235,9 +1236,9 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         Dictionary<long, string> picsUrlMap,
         Dictionary<long, List<long>> depotOwnerLookup,
         Dictionary<long, List<long>> downloadDepotLookup,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        var imageBytes = await TryGetSteamImageAsync(client, appId, picsUrlMap, ct);
+        (byte[] bytes, string contentType, string sourceUrl)? imageBytes = await TryGetSteamImageAsync(client, appId, picsUrlMap, cancellationToken);
 
         if (imageBytes != null)
         {
@@ -1265,7 +1266,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
         _logger.LogInformation("[GameImageFetch] No image for app {AppId}, trying parent app {ParentAppId}", appId, parentAppId);
 
-        var parentBytes = await TryGetSteamImageAsync(client, parentAppId, picsUrlMap, ct);
+        (byte[] bytes, string contentType, string sourceUrl)? parentBytes = await TryGetSteamImageAsync(client, parentAppId, picsUrlMap, cancellationToken);
         if (parentBytes != null)
         {
             // Store under the ORIGINAL appId so frontend lookups work
@@ -1294,7 +1295,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     /// Returns the image bytes from the first domain that responds successfully,
     /// or null if all domains fail.
     /// </summary>
-    private async Task<byte[]?> TryFetchFromSteamCdnAsync(HttpClient client, long appId, CancellationToken ct)
+    private async Task<byte[]?> TryFetchFromSteamCdnAsync(HttpClient client, long appId, CancellationToken cancellationToken)
     {
         // First pass: try header.jpg across all CDN endpoints
         foreach (var (domain, basePath) in _steamCdnEndpoints)
@@ -1302,13 +1303,13 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             var url = GetSteamCdnImageUrl(domain, basePath, appId, "header.jpg");
             try
             {
-                await _httpThrottle.WaitAsync(ct);
+                await _httpThrottle.WaitAsync(cancellationToken);
                 try
                 {
-                    var response = await client.GetAsync(url, ct);
+                    HttpResponseMessage response = await client.GetAsync(url, cancellationToken);
                     if (!response.IsSuccessStatusCode) continue;
 
-                    var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                    byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
                     if (bytes.Length >= MinImageBytes)
                     {
                         _logger.LogDebug("[GameImageFetch] CDN hit for Steam app {AppId}: {Url}", appId, url);
@@ -1332,13 +1333,13 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
             var url = GetSteamCdnImageUrl(domain, basePath, appId, "capsule_616x353.jpg");
             try
             {
-                await _httpThrottle.WaitAsync(ct);
+                await _httpThrottle.WaitAsync(cancellationToken);
                 try
                 {
-                    var response = await client.GetAsync(url, ct);
+                    HttpResponseMessage response = await client.GetAsync(url, cancellationToken);
                     if (!response.IsSuccessStatusCode) continue;
 
-                    var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                    byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
                     if (bytes.Length >= MinImageBytes)
                     {
                         _logger.LogDebug("[GameImageFetch] CDN capsule hit for Steam app {AppId}: {Url}", appId, url);
@@ -1363,20 +1364,20 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         HttpClient client,
         string appId,
         Dictionary<long, string> picsUrlMap,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         // Tier 1: PICS-sourced URL from pre-loaded dictionary (eliminates per-game DB query)
         if (long.TryParse(appId, out var appIdLong) && picsUrlMap.TryGetValue(appIdLong, out var picsUrl))
         {
             try
             {
-                await _httpThrottle.WaitAsync(ct);
+                await _httpThrottle.WaitAsync(cancellationToken);
                 try
                 {
-                    var response = await client.GetAsync(picsUrl, ct);
+                    HttpResponseMessage response = await client.GetAsync(picsUrl, cancellationToken);
                     if (response.IsSuccessStatusCode)
                     {
-                        var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                        byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
                         if (bytes.Length >= MinImageBytes)
                         {
                             return (bytes, response.Content.Headers.ContentType?.MediaType ?? "image/jpeg", picsUrl);
@@ -1399,7 +1400,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         // Tier 2: Multi-CDN fallback (shared.akamai, shared.fastly, cdn.akamai)
         if (long.TryParse(appId, out var appIdForCdn))
         {
-            var cdnBytes = await TryFetchFromSteamCdnAsync(client, appIdForCdn, ct);
+            byte[]? cdnBytes = await TryFetchFromSteamCdnAsync(client, appIdForCdn, cancellationToken);
             if (cdnBytes != null)
             {
                 var sourceUrl = GetSteamHeaderImageUrl(appIdForCdn);
@@ -1408,18 +1409,18 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         }
 
         // Tier 3: Steam Store API fallback - newer games use hash-based paths that aren't predictable from the app ID alone
-        var storeUrl = await GetStoreHeaderImageUrlAsync(client, appId, ct);
+        string? storeUrl = await GetStoreHeaderImageUrlAsync(client, appId, cancellationToken);
         if (storeUrl != null)
         {
             try
             {
-                await _httpThrottle.WaitAsync(ct);
+                await _httpThrottle.WaitAsync(cancellationToken);
                 try
                 {
-                    var response = await client.GetAsync(storeUrl, ct);
+                    HttpResponseMessage response = await client.GetAsync(storeUrl, cancellationToken);
                     if (response.IsSuccessStatusCode)
                     {
-                        var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                        byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
                         if (bytes.Length >= MinImageBytes)
                         {
                             _logger.LogInformation("[GameImageFetch] Tier 3 (Store API) succeeded for Steam app {AppId}: {Url}", appId, storeUrl);
@@ -1450,19 +1451,19 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     private async Task<string?> GetStoreHeaderImageUrlAsync(
         HttpClient client,
         string appId,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         try
         {
-            await _httpThrottle.WaitAsync(ct);
+            await _httpThrottle.WaitAsync(cancellationToken);
             try
             {
                 var response = await client.GetAsync(
-                    $"https://store.steampowered.com/api/appdetails?appids={appId}", ct);
+                    $"https://store.steampowered.com/api/appdetails?appids={appId}", cancellationToken);
 
                 if (!response.IsSuccessStatusCode) return null;
 
-                var json = await response.Content.ReadAsStringAsync(ct);
+                string json = await response.Content.ReadAsStringAsync(cancellationToken);
                 using var doc = System.Text.Json.JsonDocument.Parse(json);
 
                 if (doc.RootElement.TryGetProperty(appId, out var appElement) &&
@@ -1551,7 +1552,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         AppDbContext db,
         HttpClient client,
         EpicGameMapping mapping,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(mapping.ImageUrl)) return false;
 
@@ -1569,13 +1570,13 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         {
             try
             {
-                await _httpThrottle.WaitAsync(ct);
+                await _httpThrottle.WaitAsync(cancellationToken);
                 try
                 {
-                    var response = await client.GetAsync(url, ct);
+                    HttpResponseMessage response = await client.GetAsync(url, cancellationToken);
                     if (!response.IsSuccessStatusCode) continue;
 
-                    var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                    byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
                     if (bytes.Length < MinImageBytes)
                     {
                         _logger.LogDebug("[GameImageFetch] Skipping tiny image ({Size} bytes) for Epic {AppId} from {Url}", bytes.Length, mapping.AppId, url);
@@ -1651,7 +1652,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
     private async Task<bool> RefreshImageAsync(
         HttpClient client,
         GameImage image,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(image.SourceUrl)) return false;
 
@@ -1672,10 +1673,10 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
         {
             // Tier 1: Try the stored SourceUrl (PICS hash URL or previously resolved URL)
             HttpResponseMessage response;
-            await _httpThrottle.WaitAsync(ct);
+            await _httpThrottle.WaitAsync(cancellationToken);
             try
             {
-                response = await client.GetAsync(image.SourceUrl, ct);
+                response = await client.GetAsync(image.SourceUrl, cancellationToken);
             }
             finally
             {
@@ -1692,7 +1693,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 // Tier 2: Multi-CDN fallback (shared.akamai, shared.fastly, cdn.akamai)
                 if (long.TryParse(image.AppId, out var appIdLong))
                 {
-                    var cdnBytes = await TryFetchFromSteamCdnAsync(client, appIdLong, ct);
+                    byte[]? cdnBytes = await TryFetchFromSteamCdnAsync(client, appIdLong, cancellationToken);
                     if (cdnBytes != null)
                     {
                         image.SourceUrl = GetSteamHeaderImageUrl(appIdLong);
@@ -1701,13 +1702,13 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                 }
 
                 // Tier 3: Steam Store API - newer games use hash-based paths that aren't predictable from the app ID alone
-                var storeUrl = await GetStoreHeaderImageUrlAsync(client, image.AppId, ct);
+                string? storeUrl = await GetStoreHeaderImageUrlAsync(client, image.AppId, cancellationToken);
                 if (storeUrl != null)
                 {
-                    await _httpThrottle.WaitAsync(ct);
+                    await _httpThrottle.WaitAsync(cancellationToken);
                     try
                     {
-                        response = await client.GetAsync(storeUrl, ct);
+                        response = await client.GetAsync(storeUrl, cancellationToken);
                         if (response.IsSuccessStatusCode)
                         {
                             image.SourceUrl = storeUrl;
@@ -1722,7 +1723,7 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
 
             if (!response.IsSuccessStatusCode) return false;
 
-            var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+            byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
             if (bytes.Length < MinImageBytes)
             {
                 _logger.LogDebug("[GameImageFetch] Skipping tiny image ({Size} bytes) during refresh for {AppId}", bytes.Length, image.AppId);

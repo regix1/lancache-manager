@@ -1186,21 +1186,22 @@ public class SessionService
     public async Task<(List<UserSession> Sessions, int TotalCount)> GetActiveSessionsPagedAsync(
         int page,
         int pageSize,
-        UserSession? caller = null)
+        UserSession? caller = null,
+        CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
         using var context = _dbContextFactory.CreateDbContext();
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller);
+        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
         var query = MainAdminVisibility.SessionsVisibleTo(
                 context.UserSessions.AsNoTracking().Where(s => !s.IsRevoked && s.ExpiresAtUtc > now),
                 hiddenAccountId)
             .OrderByDescending(s => s.LastSeenAtUtc);
 
-        var totalCount = await query.CountAsync();
+        var totalCount = await query.CountAsync(cancellationToken);
         var sessions = await query
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return (sessions, totalCount);
     }
@@ -1208,16 +1209,16 @@ public class SessionService
     /// <summary>
     /// Get all revoked or expired sessions (for session history display).
     /// </summary>
-    public async Task<List<UserSession>> GetSessionHistoryAsync(UserSession? caller = null)
+    public async Task<List<UserSession>> GetSessionHistoryAsync(UserSession? caller = null, CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
         using var context = _dbContextFactory.CreateDbContext();
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller);
+        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
         return await MainAdminVisibility.SessionsVisibleTo(
                 context.UserSessions.AsNoTracking().Where(s => s.IsRevoked || s.ExpiresAtUtc <= now),
                 hiddenAccountId)
             .OrderByDescending(s => s.RevokedAtUtc ?? s.ExpiresAtUtc)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
     }
 
     public async Task<bool> MaySeeMainAdminAsync(UserSession? caller, CancellationToken cancellationToken = default)
@@ -1231,10 +1232,10 @@ public class SessionService
     /// so revoke, delete and preference writes cannot reach it by id. A session that is not there
     /// answers true so the existing not-found path still runs.
     /// </summary>
-    public async Task<bool> CallerMaySeeSessionAsync(UserSession? caller, Guid sessionId)
+    public async Task<bool> CallerMaySeeSessionAsync(UserSession? caller, Guid sessionId, CancellationToken cancellationToken = default)
     {
         using var context = _dbContextFactory.CreateDbContext();
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller);
+        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
         if (hiddenAccountId is null)
         {
             return true;
@@ -1244,7 +1245,7 @@ public class SessionService
             .AsNoTracking()
             .Where(s => s.Id == sessionId)
             .Select(s => s.AccountId)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(cancellationToken);
 
         return accountId != hiddenAccountId;
     }

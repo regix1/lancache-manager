@@ -114,22 +114,22 @@ public class NginxLogRotationHostedService : ScheduledBackgroundService
     /// <summary>
     /// Runs once at startup via the base class OnStartupAsync mechanism.
     /// </summary>
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Running nginx log rotation at startup...");
-        await RotateAsync("Startup", stoppingToken);
+        await RotateAsync("Startup", cancellationToken);
     }
 
     /// <summary>
     /// Performs a single rotation cycle and returns.
     /// The base class loop handles the sleep/interval between runs.
     /// </summary>
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
-        await RotateAsync("Scheduled", stoppingToken);
+        await RotateAsync("Scheduled", cancellationToken);
     }
 
-    private async Task RotateAsync(string trigger, CancellationToken stoppingToken)
+    private async Task RotateAsync(string trigger, CancellationToken cancellationToken)
     {
         await using var reporter = new ScheduledRunReporter(
             _notifications,
@@ -139,7 +139,7 @@ public class NginxLogRotationHostedService : ScheduledBackgroundService
             _eventNames,
             $"{StageBase}.complete",
             CurrentRunNotice,
-            stoppingToken);
+            cancellationToken);
 
         await reporter.StartAsync($"{StageBase}.starting");
 
@@ -162,7 +162,7 @@ public class NginxLogRotationHostedService : ScheduledBackgroundService
                 result = await _rotationService.ReopenNginxLogsAsync(reporter.Token);
             }
         }
-        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // Canceled from its card while it waited or while it signaled: disposing the reporter ends the card as canceled.
             return;

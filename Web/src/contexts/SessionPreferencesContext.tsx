@@ -163,7 +163,11 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
           const url = isCurrentSession
             ? '/api/user-preferences'
             : `/api/user-preferences/session/${encodeURIComponent(sessionId)}`;
-          const response = await fetch(url, ApiService.getFetchOptions());
+          // A Retry and a read after a change wait for this read, so it cannot be left unanswered.
+          const response = await fetch(
+            url,
+            ApiService.getFetchOptions({ signal: AbortSignal.timeout(10000) })
+          );
 
           if (response.status === 401 && !isCurrentSession) {
             // 401 means unauthorized - mark as failed and loaded to prevent retries. The current

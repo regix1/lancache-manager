@@ -47,15 +47,16 @@ public sealed class AbortedAppCancelStatusReadTests
         using var callerCts = new CancellationTokenSource();
         var statusEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseStatus = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        proxy.StatusRead = async token =>
+        proxy.StatusRead = async cancellationToken =>
         {
             statusEntered.TrySetResult();
-            await releaseStatus.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            await releaseStatus.Task.WaitAsync(cancellationToken);
             return new DaemonStatus { Status = "logged-in" };
         };
 
         var cancelTask = daemon.CancelLoginAsync(
-            session.Id, callerCts.Token, challenge!.LoginAttempt, stopReason: "errors.prefill.loginTimedOut");
+            session.Id, challenge!.LoginAttempt, stopReason: "errors.prefill.loginTimedOut", cancellationToken: callerCts.Token);
         await statusEntered.Task.WaitAsync(Bound);
 
         await callerCts.CancelAsync();
@@ -94,14 +95,15 @@ public sealed class AbortedAppCancelStatusReadTests
 
         var statusEntered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var stalled = new TaskCompletionSource<DaemonStatus?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        proxy.StatusRead = token =>
+        proxy.StatusRead = cancellationToken =>
         {
-            statusEntered.TrySetResult(token);
-            return stalled.Task.WaitAsync(token);
+            statusEntered.TrySetResult(cancellationToken);
+            // TaskCompletionSource.Task takes no token
+            return stalled.Task.WaitAsync(cancellationToken);
         };
 
         var cancelTask = daemon.CancelLoginAsync(
-            session.Id, CancellationToken.None, challenge!.LoginAttempt, stopReason: "errors.prefill.loginTimedOut");
+            session.Id, challenge!.LoginAttempt, stopReason: "errors.prefill.loginTimedOut", cancellationToken: CancellationToken.None);
         var readToken = await statusEntered.Task.WaitAsync(Bound);
 
         clock.Advance(TimeSpan.FromSeconds(49));

@@ -245,6 +245,7 @@ const panel = (
       cachedAppIdsRef.current = badges;
     },
     setIsLoadingGames: () => undefined,
+    setIsClearingAllCache: () => undefined,
     setOwnedGames: () => undefined,
     setShowGameSelection: () => undefined,
     setIsUsingGamesCache: () => undefined,

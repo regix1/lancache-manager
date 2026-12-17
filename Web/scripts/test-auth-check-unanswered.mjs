@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { quietConsole, turns } from './component-hooks.mjs';
 import { compileToUrl } from './transpile-module.mjs';
 
 /**
@@ -33,7 +34,10 @@ const loadAuthService = async () => {
       `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(`export const isAbortError = (e) => e?.name === 'AbortError';`),
+    '@utils/error': moduleUrl(
+      `export const isAbortError = (e) => e?.name === 'AbortError';
+      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
+    ),
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     ),
@@ -155,5 +159,51 @@ test('access setup remains required across unanswered checks until the server co
     await authService.checkAuth();
     assert.equal(authService.authenticationSetupRequired, false);
   }
+  delete globalThis.fetch;
+});
+
+/**
+ * Every auth call waits for the one before it, so a sign-in the server never answers would hold
+ * every later status check and sign-in for as long as the tab lives. Its deadline ends it.
+ */
+test('a sign-in nothing answers ends by its deadline, so the status check behind it goes out', async (t) => {
+  const deadlines = [];
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  const authService = await loadAuthService();
+  const sent = [];
+  globalThis.fetch = (url, options) => {
+    sent.push(String(url));
+    if (String(url).endsWith('/api/auth/login'))
+      return new Promise((_, reject) => {
+        options.signal?.addEventListener('abort', () => reject(options.signal.reason));
+      });
+    return Promise.resolve({ ok: true, status: 200, json: async () => SIGNED_IN_ADMIN });
+  };
+  const noAnswer = () => turns(5).then(() => 'no answer');
+
+  await quietConsole(async () => {
+    const signingIn = authService.login('key', 'admin', 'password');
+    const checking = authService.checkAuth();
+    await turns(5);
+    assert.ok(sent.at(-1).endsWith('/api/auth/login'), 'the sign-in never went out');
+
+    for (const deadline of deadlines)
+      deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    const signInAnswer = await Promise.race([signingIn, noAnswer()]);
+    const checkAnswer = await Promise.race([checking, noAnswer()]);
+
+    assert.notEqual(signInAnswer, 'no answer', 'the sign-in nothing answered never ended');
+    assert.equal(signInAnswer.success, false, 'a sign-in that was never answered reads as done');
+    assert.notEqual(checkAnswer, 'no answer', 'the status check behind the sign-in never ran');
+    assert.equal(
+      sent.filter((url) => url.endsWith('/api/auth/status')).length,
+      2,
+      'the status check queued behind the sign-in never went out'
+    );
+  });
   delete globalThis.fetch;
 });

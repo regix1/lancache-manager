@@ -169,7 +169,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const login = useCallback(
     async (apiKey: string, username: string, password: string) => {
       const result = await authService.login(apiKey, username, password);
-      if (result.success) {
+      // A sign-in with no answer may still have started a session on the server, so the status
+      // read decides what this window shows.
+      if (result.success || !result.refused) {
         await fetchAuth();
       }
       return result;
@@ -179,7 +181,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   const startGuestSession = useCallback(async () => {
     const result = await authService.startGuestSession();
-    if (result.success) {
+    if (result.success || !result.refused) {
       await fetchAuth();
     }
     return result;

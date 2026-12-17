@@ -50,13 +50,13 @@ public class OperationHistoryCleanupService : ScheduledBackgroundService
         LoadStateOverrides(stateService);
     }
 
-    protected override Task OnStartupAsync(CancellationToken stoppingToken)
-        => ExecuteWorkAsync(stoppingToken);
+    protected override Task OnStartupAsync(CancellationToken cancellationToken)
+        => ExecuteWorkAsync(cancellationToken);
 
-    protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
-        => CleanupAsync(stoppingToken);
+    protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
+        => CleanupAsync(cancellationToken);
 
-    private async Task CleanupAsync(CancellationToken stoppingToken)
+    private async Task CleanupAsync(CancellationToken cancellationToken)
     {
         var cutoff = DateTime.UtcNow.AddHours(-24);
 
@@ -81,7 +81,7 @@ public class OperationHistoryCleanupService : ScheduledBackgroundService
             _eventNames,
             $"{StageBase}.complete",
             CurrentRunNotice,
-            stoppingToken);
+            cancellationToken);
 
         await reporter.StartAsync($"{StageBase}.starting", BuildContext(0, toRemove.Count));
         if (toRemove.Count == 0)

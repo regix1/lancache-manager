@@ -32,7 +32,10 @@ const loadSignOutService = (language) =>
       `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(`export const isAbortError = (e) => e?.name === 'AbortError';`),
+    '@utils/error': moduleUrl(
+      `export const isAbortError = (e) => e?.name === 'AbortError';
+      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
+    ),
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     ),

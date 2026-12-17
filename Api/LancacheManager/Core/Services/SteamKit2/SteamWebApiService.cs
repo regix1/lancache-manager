@@ -164,11 +164,11 @@ public class SteamWebApiService
     /// Shared helper that creates an HttpClient, sets the timeout, and performs a GET request.
     /// Callers are responsible for disposing the returned HttpResponseMessage.
     /// </summary>
-    private async Task<HttpResponseMessage> FetchAsync(string url, TimeSpan timeout, CancellationToken ct = default)
+    private async Task<HttpResponseMessage> FetchAsync(string url, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
         using var client = _httpClientFactory.CreateClient();
         client.Timeout = timeout;
-        return await client.GetAsync(url, ct);
+        return await client.GetAsync(url, cancellationToken);
     }
 
     /// <summary>
@@ -305,14 +305,14 @@ public class SteamWebApiService
     /// <summary>
     /// Test if a provided API key is valid without saving it
     /// </summary>
-    public async Task<bool> TestApiKeyAsync(string apiKey)
+    public async Task<bool> TestApiKeyAsync(string apiKey, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             return false;
         }
 
-        return await TestV1ApiAsync(apiKey.Trim());
+        return await TestV1ApiAsync(apiKey.Trim(), cancellationToken);
     }
 
     /// <summary>
@@ -404,6 +404,7 @@ public class SteamWebApiService
         var allApps = new List<SteamApp>();
         long lastAppId = 0;
         int pageCount = 0;
+        bool listEnded = false;
         const int maxPages = 20; // Safety limit (50k per page = 1M max apps)
 
         _logger.LogInformation("Fetching app list from Steam Web API V1 (with pagination)...");
@@ -423,22 +424,37 @@ public class SteamWebApiService
             var content = await response.Content.ReadAsStringAsync(cancellationToken);
             var (apps, hasMore, nextLastAppId) = ParseV1AppListPage(content);
 
-            if (apps == null || apps.Count == 0)
+            if (apps == null)
             {
-                // No more apps
-                break;
+                _logger.LogError("Failed to read V1 app list page {Page}", pageCount);
+                return null;
             }
 
             allApps.AddRange(apps);
             _logger.LogInformation("Fetched page {Page}: {Count} apps (total: {Total})", pageCount, apps.Count, allApps.Count);
 
-            if (!hasMore || nextLastAppId == lastAppId)
+            if (!hasMore)
             {
-                // No more pages
+                // Steam said this was the last page
+                listEnded = true;
                 break;
             }
 
+            // Steam said more apps follow, but this page gives no way to ask for them: stopping here
+            // would hand back part of the list as the whole of it.
+            if (apps.Count == 0 || nextLastAppId == lastAppId)
+            {
+                _logger.LogError("V1 app list page {Page} said more apps follow but did not move past app {LastAppId}", pageCount, lastAppId);
+                return null;
+            }
+
             lastAppId = nextLastAppId;
+        }
+
+        if (!listEnded)
+        {
+            _logger.LogError("V1 app list still had more pages after {Pages} pages", maxPages);
+            return null;
         }
 
         _logger.LogInformation("V1 pagination complete: {Total} apps fetched across {Pages} pages", allApps.Count, pageCount);

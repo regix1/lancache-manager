@@ -14,6 +14,10 @@ internal static class DockerContainerMatching
         "lancachenet/monolithic", "lancachenet/generic", "lancachenet/sniproxy"
     };
 
+    // Docker.DotNet waits 100 seconds per call by default; a container read stops sooner because its callers wait on a
+    // lock or make several reads per sweep.
+    internal static readonly TimeSpan DockerReadLimit = TimeSpan.FromSeconds(10);
+
     internal static bool IsManagerContainer(IEnumerable<string> names, string image) =>
         names.Any(n => n.Contains("manager", StringComparison.OrdinalIgnoreCase)) ||
         image.Contains("lancache-manager", StringComparison.OrdinalIgnoreCase);

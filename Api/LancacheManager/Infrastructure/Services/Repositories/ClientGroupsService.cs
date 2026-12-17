@@ -213,6 +213,6 @@ public class ClientGroupsService : IClientGroupsService
     // GetAllAsync/GetByIdAsync/CreateAsync/UpdateAsync now share signatures with the
     // entity-specific methods above (post-rename), so they satisfy ICrudRepository directly.
 
-    public async Task DeleteAsync(ClientGroup entity, CancellationToken ct = default)
-        => await DeleteAsync(entity.Id, ct);
+    public async Task DeleteAsync(ClientGroup entity, CancellationToken cancellationToken = default)
+        => await DeleteAsync(entity.Id, cancellationToken);
 }

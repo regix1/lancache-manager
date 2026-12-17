@@ -36,8 +36,9 @@ public sealed class ForceStoppedCrawlLateStageTests
         try
         {
             Task StartTheImport() => host.Service.ImportFromLocalFileAsync(
-                CancellationToken.None, new RunNotice(NotificationMode.All, RunTrigger.Manual),
-                new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously));
+                new RunNotice(NotificationMode.All, RunTrigger.Manual),
+                new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously),
+                CancellationToken.None);
 
             Task heldAt;
             if (held == HeldInTheTableCount)

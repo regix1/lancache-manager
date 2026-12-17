@@ -47,7 +47,9 @@ impl DatasourceRoots {
             if !roots.contains(&cache_path) {
                 roots.push(cache_path.clone());
             }
-            let scheme = cache_utils::CacheKeyScheme::from_config_str(&ds.key_scheme);
+            let Some(scheme) = parse_scheme(&ds.key_scheme) else {
+                continue;
+            };
             let slice_sizes: Arc<[u64]> = ds.slice_sizes.as_slice().into();
             cache_paths_by_name.insert(
                 datasource_lookup_key(&ds.name),
@@ -1931,5 +1933,70 @@ mod tests {
             &roots,
         );
         assert!(!steam_key.has_cache_file(&steam_files));
+    }
+
+    #[test]
+    fn unknown_non_target_origin_keeps_repair_row_noop() {
+        let target_root = tempfile::tempdir().unwrap();
+        let stalled_root = tempfile::tempdir().unwrap();
+        create_cache_file(target_root.path());
+        create_cache_file(stalled_root.path());
+        let operation_id = Uuid::new_v4();
+        let mut stalled = datasource("stalled", stalled_root.path(), "unknown");
+        stalled.is_default = true;
+        let datasources = [
+            datasource("target", target_root.path(), "monolithic"),
+            stalled,
+        ];
+        let sources = [repair_source("target", target_root.path(), "monolithic")];
+
+        let repair = collect_files_for_repair(&datasources, &sources, operation_id, |_| {})
+            .expect("collect repair with unknown non-target datasource");
+
+        assert!(repair.roots.resolve(Some("stalled")).is_none());
+        assert!(repair.roots.resolve(None).is_none());
+        let extra_origins = [Some("stalled".to_string())];
+        assert!(repair.intersects(Some("target"), &extra_origins));
+        assert!(!repair.origins_can_verify_absence(Some("target"), &extra_origins));
+
+        let target_key = ProbeKey::new(
+            "steam",
+            "/depot/1/chunk/absent".to_string(),
+            Some("target"),
+            0,
+            Vec::new(),
+            &repair.roots,
+        );
+        let stalled_key = ProbeKey::new(
+            "steam",
+            "/depot/1/chunk/absent".to_string(),
+            Some("stalled"),
+            0,
+            Vec::new(),
+            &repair.roots,
+        );
+        let mut probe = DownloadProbe::default();
+        probe.note_key(&target_key, &repair.files, Some(&repair));
+        probe.note_key(&stalled_key, &repair.files, Some(&repair));
+
+        let has_cache_file = target_key.has_cache_file(&repair.files)
+            || stalled_key.has_cache_file(&repair.files);
+        assert!(!has_cache_file);
+        let can_verify_absence = probe.can_verify_repair_absence();
+        assert!(!can_verify_absence);
+
+        let action = if !has_cache_file && !can_verify_absence {
+            crate::DownloadAction::NoOp
+        } else {
+            crate::classify_download(
+                has_cache_file,
+                can_verify_absence,
+                probe.has_keys,
+                probe.any_unknown_recipe,
+                false,
+                probe.was_cached(1024, 0),
+            )
+        };
+        assert_eq!(action, crate::DownloadAction::NoOp);
     }
 }

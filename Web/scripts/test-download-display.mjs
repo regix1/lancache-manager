@@ -88,6 +88,25 @@ const translate = (key, values = {}) => {
   return key;
 };
 
+const recentSource = parseSource(
+  'src/components/features/dashboard/RecentDownloadsPanel.tsx',
+  typescript.ScriptKind.TSX
+);
+
+const currentTitle = (game) =>
+  runInitializer(
+    recentSource,
+    'displayName',
+    {
+      game,
+      getLiveGameDisplayName: liveNames.getLiveGameDisplayName,
+      formatServiceLabel: serviceNames.formatServiceLabel,
+      formatDownloadTitle: serviceNames.formatDownloadTitle,
+      t: translate
+    },
+    'getLiveGameDisplayName'
+  );
+
 const makeServiceOptions = (serviceFilterOptions) => {
   const availableServices = bindLifted(availableServicesSource, { serviceFilterOptions })();
   const t = (key) => (key === 'downloads.tab.filters.allServices' ? 'All Services' : key);
@@ -393,39 +412,28 @@ test('dashboard title expressions execute the shared decision for active, recent
     'src/components/features/downloads/ActiveDownloadsView.tsx',
     typescript.ScriptKind.TSX
   );
-  const activeTitle = (game) =>
-    runInitializer(activeSource, 'displayName', {
-      game,
-      getLiveGameDisplayName: liveNames.getLiveGameDisplayName,
-      t: translate
-    });
-  assert.equal(
-    activeTitle({
-      gameName: 'Xbox Live',
-      gameNameResolved: false,
-      service: 'microsoft',
-      depotId: 0
-    }),
-    'xbox'
-  );
-
-  const recentSource = parseSource(
-    'src/components/features/dashboard/RecentDownloadsPanel.tsx',
-    typescript.ScriptKind.TSX
-  );
-  const currentTitle = (game) =>
-    runInitializer(
-      recentSource,
-      'displayName',
-      {
+  // A game whose title is its service's label keeps that title when the tracker resolved it.
+  const resolvedEpic = {
+    gameName: 'Epic Games',
+    gameNameResolved: true,
+    service: 'epic',
+    depotId: 0
+  };
+  for (const [game, expected] of [
+    [{ gameName: 'Xbox Live', gameNameResolved: false, service: 'microsoft', depotId: 0 }, 'xbox'],
+    [resolvedEpic, 'Epic Games'],
+    [{ ...resolvedEpic, gameNameResolved: false }, 'epic']
+  ]) {
+    assert.equal(
+      runInitializer(activeSource, 'displayName', {
         game,
         getLiveGameDisplayName: liveNames.getLiveGameDisplayName,
-        formatServiceLabel: serviceNames.formatServiceLabel,
-        formatDownloadTitle: serviceNames.formatDownloadTitle,
         t: translate
-      },
-      'getLiveGameDisplayName'
+      }),
+      expected
     );
+  }
+
   assert.equal(
     currentTitle({
       gameName: 'Windows Update',
@@ -435,17 +443,7 @@ test('dashboard title expressions execute the shared decision for active, recent
     }),
     'Wsus'
   );
-
-  // A game whose title is its service's label keeps that title when the tracker resolved it.
-  const resolvedEpic = {
-    gameName: 'Epic Games',
-    gameNameResolved: true,
-    service: 'epic',
-    depotId: 0
-  };
-  assert.equal(activeTitle(resolvedEpic), 'Epic Games');
   assert.equal(currentTitle(resolvedEpic), 'Epic Games');
-  assert.equal(activeTitle({ ...resolvedEpic, gameNameResolved: false }), 'epic');
 
   const singleItem = {
     service: 'wsus',
@@ -492,23 +490,6 @@ test('dashboard title expressions execute the shared decision for active, recent
 });
 
 test('dashboard live preview rows format raw service keys to match active rows and keep real titles', () => {
-  const recentSource = parseSource(
-    'src/components/features/dashboard/RecentDownloadsPanel.tsx',
-    typescript.ScriptKind.TSX
-  );
-  const activeTitle = (game) =>
-    runInitializer(
-      recentSource,
-      'displayName',
-      {
-        game,
-        getLiveGameDisplayName: liveNames.getLiveGameDisplayName,
-        formatServiceLabel: serviceNames.formatServiceLabel,
-        formatDownloadTitle: serviceNames.formatDownloadTitle,
-        t: translate
-      },
-      'getLiveGameDisplayName'
-    );
   const livePreviewTitle = (preview) =>
     runInitializer(
       recentSource,
@@ -518,21 +499,36 @@ test('dashboard live preview rows format raw service keys to match active rows a
         formatDownloadTitle: serviceNames.formatDownloadTitle,
         t: translate
       },
-      'preview.displayNameKey'
+      'preview.displayName'
     );
 
-  const wsusActiveTitle = activeTitle({
+  const wsusGame = {
+    key: 'wsus|10.0.0.9|service',
+    depotId: 0,
     gameName: 'Windows Update',
     gameNameResolved: false,
+    steamAppId: null,
     service: 'wsus',
-    depotId: 0
-  });
-  const wsusLiveTitle = livePreviewTitle({
-    displayName: 'wsus',
-    displayNameKey: null,
-    service: 'wsus',
-    depotId: 0
-  });
+    clientIp: '10.0.0.9',
+    bytesPerSecond: 1_000,
+    totalBytes: 2_000,
+    requestCount: 1,
+    cacheHitBytes: 0,
+    cacheMissBytes: 2_000,
+    cacheHitPercent: 0,
+    isEvicted: false,
+    firstSeenUtc: '2026-09-30T12:00:00.000Z',
+    lastSeenUtc: '2026-09-30T12:00:05.000Z',
+    activeUntilUtc: '2026-09-30T12:00:20.000Z',
+    sources: [{ datasources: ['primary'], depotIds: [] }]
+  };
+  const wsusPreview = liveNames.reconcileLivePreviews({
+    gameSpeeds: [wsusGame],
+    windowSeconds: 2,
+    downloads: []
+  })[0];
+  const wsusActiveTitle = currentTitle(wsusGame);
+  const wsusLiveTitle = livePreviewTitle(wsusPreview);
   assert.equal(wsusLiveTitle, 'Wsus');
   assert.equal(wsusLiveTitle, wsusActiveTitle);
 
@@ -547,7 +543,7 @@ test('dashboard live preview rows format raw service keys to match active rows a
   );
   assert.equal(
     livePreviewTitle({
-      displayName: 'Depot 731',
+      displayName: 'raw fallback',
       displayNameKey: 'downloads.active.depotLabel',
       service: 'steam',
       depotId: 731

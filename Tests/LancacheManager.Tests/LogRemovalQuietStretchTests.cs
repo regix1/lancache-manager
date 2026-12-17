@@ -106,9 +106,9 @@ public sealed class LogRemovalQuietStretchTests
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             // The progress file is the last value, after the command, the log directory and the service.
             var progressPath = start.ArgumentList[^1];
@@ -121,9 +121,10 @@ public sealed class LogRemovalQuietStretchTests
             }
 
             _entered.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await _released.Task.WaitAsync(cancellationToken);
             return await step.ExecuteTrackedProcessWithProgressEventsAsync(
-                start, operationId, cancellationToken, onProgressEvent, processLabel);
+                start, operationId, onProgressEvent, processLabel, cancellationToken);
         }
 
         internal static object Field(RustProcessHelper helper, string name) => typeof(RustProcessHelper)

@@ -151,7 +151,8 @@ public sealed class TestDatabaseDisposalTests
             WHERE wait_event_type = 'Lock' AND query LIKE 'DROP SCHEMA%' AND position(@schema in query) > 0
             """;
         command.Parameters.AddWithValue("schema", schema);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         while (!teardown.IsCompleted && (long)(await command.ExecuteScalarAsync())! < 1)
             await Task.Delay(10, timeout.Token);
     }

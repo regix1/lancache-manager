@@ -4,6 +4,7 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using SteamKit2;
 
 namespace LancacheManager.Core.Services.SteamKit2;
 
@@ -88,7 +89,7 @@ public partial class SteamKit2Service
             90,
             "signalr.depotMapping.applyingToDownloads",
             CreateDepotContext());
-        var (updated, _) = await ApplyDepotMappingsAsync(reporter, cancellationToken, progressStart: 90, progressEnd: 99, replace: replace);
+        (int updated, _) = await ApplyDepotMappingsAsync(reporter, progressStart: 90, progressEnd: 99, replace: replace, cancellationToken: cancellationToken);
         _emitDownloadsUpdated = updated;
 
         using var scopedDb = _scopeFactory.CreateScopedDbContext();
@@ -113,7 +114,7 @@ public partial class SteamKit2Service
     /// An empty list when nothing was orphaned. A failure throws so the caller can count it in the
     /// run's warning; this pass is an extra on top of the ordinary mapping and never fails the crawl.
     /// </returns>
-    private async Task<List<uint>> ResolveOrphanDepotsAsync(CancellationToken ct)
+    private async Task<List<uint>> ResolveOrphanDepotsAsync(CancellationToken cancellationToken)
     {
         // Deliberately separate from UnknownGameResolutionService: this is PICS-time depot ownership recovery, not runtime cache-detection resolution.
         if (_steamApps == null || !_isLoggedOn)
@@ -135,7 +136,7 @@ public partial class SteamKit2Service
             .Where(d => d.DepotId.HasValue)
             .Select(d => d.DepotId!.Value)
             .Distinct()
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (downloadDepotIdsLong.Count == 0)
         {
@@ -147,7 +148,7 @@ public partial class SteamKit2Service
         var dbMappedDepotsList = await scopedDb.DbContext.SteamDepotMappings
             .Where(m => downloadDepotIdsLong.Contains(m.DepotId) && m.IsOwner)
             .Select(m => m.DepotId)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
         var dbMappedDepots = new HashSet<uint>(dbMappedDepotsList.Select(id => (uint)id));
 
         var downloadDepotIds = downloadDepotIdsLong.Select(id => (uint)id).ToList();
@@ -176,7 +177,7 @@ public partial class SteamKit2Service
 
         _logger.LogInformation("Querying PICS for {Count} candidate parent app(s) for orphan depots", candidates.Count);
 
-        var (resolvedDepotIds, _) = await QueryPicsDepotsAsync(orphanDepotIds, candidates, ct);
+        (List<uint> resolvedDepotIds, _) = await QueryPicsDepotsAsync(orphanDepotIds, candidates, cancellationToken);
 
         _logger.LogInformation("Orphan depot resolution complete: {Resolved} new depot mapping(s) discovered from {Candidates} candidate(s)",
             resolvedDepotIds.Count, candidates.Count);
@@ -212,7 +213,7 @@ public partial class SteamKit2Service
     private async Task<(List<uint> resolvedDepotIds, List<SteamDepotMapping> newMappings)> QueryPicsDepotsAsync(
         IReadOnlyList<uint> targetDepotIds,
         HashSet<uint> candidateAppIds,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var resolvedDepotIds = new List<uint>();
         var newMappings = new List<SteamDepotMapping>();
@@ -221,11 +222,11 @@ public partial class SteamKit2Service
 
         foreach (var batch in candidateBatches)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
             try
             {
-                var productCallbacks = await FetchProductInfoBatchAsync(batch, ct);
+                IReadOnlyList<SteamApps.PICSProductInfoCallback> productCallbacks = await FetchProductInfoBatchAsync(batch, cancellationToken);
 
                 foreach (var cb in productCallbacks)
                 {
@@ -258,7 +259,7 @@ public partial class SteamKit2Service
                     }
                 }
 
-                await Task.Delay(100, ct);
+                await Task.Delay(100, cancellationToken);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) when (!IsSessionFatal(ex))
@@ -281,10 +282,10 @@ public partial class SteamKit2Service
     /// </returns>
     private async Task<(int updated, int notFound)> ApplyDepotMappingsAsync(
         MappingOperationReporter? reporter,
-        CancellationToken cancellationToken,
         double progressStart,
         double progressEnd,
-        bool replace = false)
+        bool replace = false,
+        CancellationToken cancellationToken = default)
     {
         try
         {

@@ -121,6 +121,7 @@ public sealed class PrefillCachedRevisionOverlapTests
                         && Interlocked.Exchange(ref _held, 1) == 0)
                     {
                         ReadDone.TrySetResult();
+                        // TaskCompletionSource.Task takes no token
                         await MayWrite.Task.WaitAsync(cancellationToken);
                     }
                 }

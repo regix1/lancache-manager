@@ -1976,7 +1976,7 @@ public sealed partial class GameCacheDetectionDataService
         if (steamAppIds.Count > 0)
         {
             var bestUrlBySteamApp =
-                await DownloadGameImageUrlQueries.GetLatestUrlsForSteamAppsAsync(db, steamAppIds);
+                await DownloadGameImageUrlQueries.GetLatestUrlsForSteamAppsAsync(db, steamAppIds, cancellationToken);
 
             foreach (var game in games.Where(g =>
                          !string.Equals(g.Service, "epicgames", StringComparison.OrdinalIgnoreCase)

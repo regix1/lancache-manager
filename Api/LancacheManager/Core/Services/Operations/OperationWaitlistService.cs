@@ -99,14 +99,14 @@ public sealed class OperationWaitlistService : IOperationWaitlist
         ConflictScope scope,
         string displayName,
         Func<Task<Guid?>> start,
-        CancellationToken ct,
         OperationRequestKey requestKey,
         bool reportRefusal = false,
         RunNotice? notice = null,
-        string? target = null)
+        string? target = null,
+        CancellationToken cancellationToken = default)
     {
         RequireKeyOfType(type, requestKey);
-        await _gate.WaitAsync(ct);
+        await _gate.WaitAsync(cancellationToken);
         try
         {
             // Dedup against the queue first: an identical request already parked is returned
@@ -150,7 +150,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
 
             // Re-check under the gate: the blocker may have finished before this enqueue
             // committed - in that case start immediately instead of parking forever.
-            var conflict = await _conflictChecker.CheckAsync(type, scope, ct);
+            OperationConflictResponse? conflict = await _conflictChecker.CheckAsync(type, scope, cancellationToken);
             var conflictFromWaiter = false;
             if (conflict == null)
             {
@@ -240,7 +240,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                     // Preserve this request as a real waiter and let the bounded promotion retry
                     // acquire that gate after the previous worker finishes unwinding.
                     retryAfterParking = true;
-                    conflict = await _conflictChecker.CheckAsync(type, scope, ct);
+                    conflict = await _conflictChecker.CheckAsync(type, scope, cancellationToken);
                     if (conflict == null)
                     {
                         conflict = FindEarlierWaiterConflict(type, scope);
@@ -368,14 +368,14 @@ public sealed class OperationWaitlistService : IOperationWaitlist
         OperationType type,
         ConflictScope scope,
         Func<Task<Guid?>> start,
-        CancellationToken ct,
-        OperationRequestKey requestKey)
+        OperationRequestKey requestKey,
+        CancellationToken cancellationToken)
     {
         RequireKeyOfType(type, requestKey);
-        await _gate.WaitAsync(ct);
+        await _gate.WaitAsync(cancellationToken);
         try
         {
-            var conflict = await _conflictChecker.CheckAsync(type, scope, ct);
+            OperationConflictResponse? conflict = await _conflictChecker.CheckAsync(type, scope, cancellationToken);
             if (conflict != null)
             {
                 return conflict;
@@ -395,9 +395,9 @@ public sealed class OperationWaitlistService : IOperationWaitlist
         }
     }
 
-    public async Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct)
+    public async Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(ct);
+        await _gate.WaitAsync(cancellationToken);
         try
         {
             return await section();

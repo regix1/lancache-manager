@@ -42,10 +42,10 @@ public partial class OperationStateService : ScheduledBackgroundService
         await base.StartAsync(cancellationToken);
     }
 
-    protected override Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override Task OnStartupAsync(CancellationToken cancellationToken)
     {
         LoadStates();
-        StartRecovery(stoppingToken);
+        StartRecovery(_applicationLifetime.ApplicationStopping);
         return Task.CompletedTask;
     }
 
@@ -253,7 +253,7 @@ public partial class OperationStateService : ScheduledBackgroundService
         {
             Id = parsedKey,
             Type = parsedType.Value,
-            Status = Enum.TryParse<OperationStatus>(state.Status, ignoreCase: true, out var parsedStatus)
+            Status = EnumNames.TryParse<OperationStatus>(state.Status, out var parsedStatus)
                 ? parsedStatus
                 : OperationStatus.Running,
             Data = state.Fields,
@@ -310,7 +310,7 @@ public partial class OperationStateService : ScheduledBackgroundService
         }
     }
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
         var expired = _states
@@ -332,7 +332,7 @@ public partial class OperationStateService : ScheduledBackgroundService
             }
         }
 
-        await MaintainRepairsAsync(stoppingToken);
+        await MaintainRepairsAsync(cancellationToken);
     }
 
 }

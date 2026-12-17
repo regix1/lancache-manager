@@ -36,7 +36,7 @@ public sealed class CacheDomainsHistoryRefreshTests : IDisposable
         {
             files = new[] { new { filename = "steam.txt", patch = "@@ -0,0 +1 @@\n+" + KnownName } }
         });
-        _gitHub.Archive = Archive(
+        _gitHub.Archive = CacheDomainsTestEnvironment.Archive(
             ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]},{"name":"blur","description":"Blur","domain_files":["blur.txt"]}]}"""),
             ("steam.txt", KnownName),
             ("blur.txt", NewName));
@@ -56,36 +56,16 @@ public sealed class CacheDomainsHistoryRefreshTests : IDisposable
     {
         var service = _environment.NewService(_rootDirectory, _gitHub, new CapturingLogger<CacheDomainsService>());
         _gitHub.ApiStatus = HttpStatusCode.Forbidden;
-        var first = await service.GetAddedDatesAsync([NewName], [KnownName], CancellationToken.None);
+        Dictionary<string, DateTime> first = await service.GetAddedDatesAsync([NewName], [KnownName], service.GetCurrentSource(), CancellationToken.None);
         Assert.Empty(first);
 
         _gitHub.ApiStatus = HttpStatusCode.OK;
         var refresh = await service.RefreshDomainsAsync(CancellationToken.None);
         Assert.True(refresh.Success, "Refresh list did not download the list");
 
-        var next = await service.GetAddedDatesAsync([NewName], [KnownName], CancellationToken.None);
+        Dictionary<string, DateTime> next = await service.GetAddedDatesAsync([NewName], [KnownName], refresh.Source, CancellationToken.None);
         Assert.True(next.TryGetValue(NewName, out var added) && added == _newNameAddedUtc,
             "After Refresh list the next check still gives no added-to-the-list date for " + NewName);
-    }
-
-    /// <summary>Builds a gzipped tarball as GitHub serves a branch, with every file under a
-    /// "{repo}-{branch}/" folder.</summary>
-    private static byte[] Archive(params (string Name, string Content)[] files)
-    {
-        using var archive = new MemoryStream();
-        using (var gzip = new System.IO.Compression.GZipStream(archive, System.IO.Compression.CompressionMode.Compress, leaveOpen: true))
-        using (var writer = new System.Formats.Tar.TarWriter(gzip))
-        {
-            foreach (var (name, content) in files)
-            {
-                writer.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, "cache-domains-master/" + name)
-                {
-                    DataStream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(content))
-                });
-            }
-        }
-
-        return archive.ToArray();
     }
 
     /// <summary>Serves the branch archive, and answers GitHub API URLs from <see cref="Answers"/> with

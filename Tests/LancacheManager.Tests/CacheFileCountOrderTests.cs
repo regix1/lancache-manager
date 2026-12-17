@@ -35,15 +35,15 @@ public sealed class CacheFileCountOrderTests
                 "named game removal",
                 harness => harness.Service.CountNamedGameCacheFilesAsync(
                     "riot", "Valorant", "valorant", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None),
-                (harness, progress) => harness.Service.RemoveNamedGameFromCacheAsync(
-                    "riot", "Valorant", "valorant", CancellationToken.None, progress)
+                (harness, progress) => RemovalRepairHarness.RemoveNamedGameTrackedAsync(
+                    harness.Service, harness.Tracker, harness.Notifications, "riot", "Valorant", "valorant", progress)
             ),
             (
                 "service removal",
                 harness => harness.Service.CountServiceCacheFilesAsync(
                     "riot", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None),
-                (harness, progress) => harness.Service.RemoveServiceFromCacheAsync(
-                    "riot", CancellationToken.None, progress)
+                (harness, progress) => RemovalRepairHarness.RemoveServiceTrackedAsync(
+                    harness.Service, harness.Tracker, harness.Notifications, "riot", progress)
             )
         };
         Assert.NotEmpty(removals);
@@ -208,16 +208,17 @@ public sealed class CacheFileCountOrderTests
             await using var harness = await CountRunHarness.CreateAsync();
             var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            harness.Rust.OnLaunch = async (launch, _, token) =>
+            harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
             {
                 countEntered.TrySetResult();
-                await releaseCount.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                await releaseCount.Task.WaitAsync(cancellationToken);
                 WriteCountOutput(launch, 4);
                 return new ProcessExecutionResult { ExitCode = 0 };
             };
 
             var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-                "riot", "Valorant", CancellationToken.None, "valorant");
+                "riot", "Valorant", "valorant");
             var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
             await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -312,16 +313,17 @@ public sealed class CacheFileCountOrderTests
             await using var harness = await CountRunHarness.CreateAsync();
             var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            harness.Rust.OnLaunch = async (launch, _, token) =>
+            harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
             {
                 countEntered.TrySetResult();
-                await releaseCount.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                await releaseCount.Task.WaitAsync(cancellationToken);
                 WriteCountOutput(launch, 6);
                 return new ProcessExecutionResult { ExitCode = 0 };
             };
 
             var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-                "riot", "Valorant", CancellationToken.None, "valorant");
+                "riot", "Valorant", "valorant");
             var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
             await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             try
@@ -411,20 +413,20 @@ public sealed class CacheFileCountOrderTests
         string? progressPath = null;
         string? outputPath = null;
 
-        harness.Rust.OnLaunch = async (launch, _, token) =>
+        harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
         {
             outputPath = launch.ArgumentList[^2];
             progressPath = launch.ArgumentList[^1];
             Directory.CreateDirectory(Path.GetDirectoryName(progressPath)!);
-            await File.WriteAllTextAsync(progressPath, "{\"percent_complete\":40}", CancellationToken.None);
-            await File.WriteAllTextAsync(outputPath, "{\"cache_files_found\":2,\"bytes_found\":2048}", CancellationToken.None);
+            await File.WriteAllTextAsync(progressPath, "{\"percent_complete\":40}", cancellationToken);
+            await File.WriteAllTextAsync(outputPath, "{\"cache_files_found\":2,\"bytes_found\":2048}", cancellationToken);
             countEntered.TrySetResult();
-            await Task.Delay(Timeout.Infinite, token);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-            "riot", "Valorant", CancellationToken.None, "valorant");
+            "riot", "Valorant", "valorant");
         var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
         await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -452,13 +454,14 @@ public sealed class CacheFileCountOrderTests
         var releaseFirstWalk = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var launches = 0;
 
-        harness.Rust.OnLaunch = async (launch, _, token) =>
+        harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
         {
             var attempt = Interlocked.Increment(ref launches);
             if (attempt == 1)
             {
                 firstWalkEntered.TrySetResult();
-                await releaseFirstWalk.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                await releaseFirstWalk.Task.WaitAsync(cancellationToken);
                 WriteCountOutput(launch, 10);
                 return new ProcessExecutionResult { ExitCode = 0 };
             }
@@ -468,7 +471,7 @@ public sealed class CacheFileCountOrderTests
         };
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-            "riot", "Valorant", CancellationToken.None, "valorant");
+            "riot", "Valorant", "valorant");
         var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
         await firstWalkEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -542,7 +545,7 @@ public sealed class CacheFileCountOrderTests
         };
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-            "riot", "Valorant", CancellationToken.None, "valorant");
+            "riot", "Valorant", "valorant");
         var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
 
         var ended = await harness.WaitForEndAsync(countId);
@@ -593,20 +596,21 @@ public sealed class CacheFileCountOrderTests
 
         var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Rust.OnLaunch = async (launch, _, token) =>
+        harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
         {
             countEntered.TrySetResult();
-            await releaseCount.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            await releaseCount.Task.WaitAsync(cancellationToken);
             var outputJsonPath = UnmappedFileRemovalTests.Run.QuotedArgument(launch, 1);
             Directory.CreateDirectory(Path.GetDirectoryName(outputJsonPath)!);
             await File.WriteAllTextAsync(
                 outputJsonPath,
                 """{"indexed_cache_files":5,"scanned_files":5,"scanned_bytes":5120,"unmapped_eligible":[{"service":"steam","file_count":3,"total_bytes":3072,"sample_urls":[]}]}""",
-                CancellationToken.None);
+                cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
-        var started = await harness.Controller.StartUnmappedCacheFileCountAsync(CancellationToken.None);
+        var started = await harness.Controller.StartUnmappedCacheFileCountAsync();
         var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
         await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 

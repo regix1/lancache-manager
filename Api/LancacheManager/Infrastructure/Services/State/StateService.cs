@@ -48,6 +48,8 @@ public class StateService : IStateService
     private bool _stateLoadFailed;
     private bool _cacheOperationsLoadFailed;
     private bool _operationHistoryLoadFailed;
+    private bool _setAsideOperationRepairsOnWrite;
+    private string? _lastSetAsideOperationRepairsPath;
 
     // Retention windows for the two persisted operation lists. Both prune on the same
     // condition - the record reached a terminal state and has aged past its window - but the
@@ -168,6 +170,14 @@ public class StateService : IStateService
                     SaveLoadedState(_cachedState);
                 }
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A read the file system refused is not a broken file and can succeed on the next call, so nothing
+                // is cached and the file is not marked unreadable: a default kept here would be written over the
+                // saved settings by the next save.
+                _logger.LogError(ex, "Failed to read state file {Path}; the next read tries it again", _stateFilePath);
+                throw;
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to load state, using default");
@@ -251,30 +261,32 @@ public class StateService : IStateService
         {
             stream.Flush(true);
         }
-        SetAsideUnreadableFile(_stateFilePath, ref _stateLoadFailed);
-        File.Move(tempFile, _stateFilePath, true);
+        MoveIntoPlace(tempFile, _stateFilePath, ref _stateLoadFailed);
     }
 
     /// <summary>
-    /// Moves an unreadable state or operation file aside with its original bytes once its replacement temp file is on
-    /// disk, logs a warning naming both paths, and clears <paramref name="loadFailed"/>. The new name does not end in
-    /// ".json", so operation-file cleanup leaves it in place.
+    /// Moves a written temp file into <paramref name="filePath"/> with one overwriting rename. When
+    /// <paramref name="loadFailed"/> is set and <paramref name="filePath"/> exists, copies the unreadable
+    /// file's original bytes to <c>&lt;filePath&gt;.unreadable-&lt;UTC&gt;</c> first so <paramref name="filePath"/>
+    /// is never absent on disk, then logs one warning naming both paths, clears <paramref name="loadFailed"/>,
+    /// and returns the backup path (or null when nothing was copied). The backup name does not end in ".json",
+    /// so operation-file cleanup leaves it in place.
     /// </summary>
-    private void SetAsideUnreadableFile(string filePath, ref bool loadFailed)
+    private string? MoveIntoPlace(string tempFile, string filePath, ref bool loadFailed)
     {
-        if (!loadFailed)
+        if (loadFailed && File.Exists(filePath))
         {
-            return;
-        }
-
-        if (File.Exists(filePath))
-        {
-            var movedTo = $"{filePath}.unreadable-{DateTime.UtcNow:yyyyMMddTHHmmssZ}";
-            File.Move(filePath, movedTo);
+            string movedTo = $"{filePath}.unreadable-{DateTime.UtcNow:yyyyMMddTHHmmssZ}";
+            File.Copy(filePath, movedTo, overwrite: true);
+            File.Move(tempFile, filePath, overwrite: true);
             _logger.LogWarning("Moved unreadable state file {FilePath} aside to {MovedTo}", filePath, movedTo);
+            loadFailed = false;
+            return movedTo;
         }
 
+        File.Move(tempFile, filePath, overwrite: true);
         loadFailed = false;
+        return null;
     }
 
     /// <summary>
@@ -836,6 +848,13 @@ public class StateService : IStateService
 
             return cache;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Same rule as the state file: a refused read leaves nothing cached and the flag clear, so the next
+            // call reads the file again instead of a later save writing an empty list over it.
+            _logger.LogError(ex, "Failed to read operation list {Path}; the next read tries it again", filePath);
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to load operation list from {Path}", filePath);
@@ -931,8 +950,7 @@ public class StateService : IStateService
             var json = JsonSerializer.Serialize(_cachedCacheClearOperations, new JsonSerializerOptions { WriteIndented = true });
             var tempFile = _cacheOperationsFilePath + ".tmp";
             File.WriteAllText(tempFile, json);
-            SetAsideUnreadableFile(_cacheOperationsFilePath, ref _cacheOperationsLoadFailed);
-            File.Move(tempFile, _cacheOperationsFilePath, true);
+            MoveIntoPlace(tempFile, _cacheOperationsFilePath, ref _cacheOperationsLoadFailed);
             _logger.LogTrace("Cache clear operations saved to {Path}", _cacheOperationsFilePath);
         }
         catch (Exception ex)
@@ -1022,8 +1040,7 @@ public class StateService : IStateService
             var json = JsonSerializer.Serialize(_cachedOperationStates, new JsonSerializerOptions { WriteIndented = true });
             var tempFile = _operationHistoryFilePath + ".tmp";
             File.WriteAllText(tempFile, json);
-            SetAsideUnreadableFile(_operationHistoryFilePath, ref _operationHistoryLoadFailed);
-            File.Move(tempFile, _operationHistoryFilePath, true);
+            MoveIntoPlace(tempFile, _operationHistoryFilePath, ref _operationHistoryLoadFailed);
             _logger.LogTrace("Operation states saved to {Path}", _operationHistoryFilePath);
         }
         catch (Exception ex)
@@ -1062,47 +1079,54 @@ public class StateService : IStateService
 
     public void SaveOperationRepairs(IReadOnlyList<OperationRepair> repairs)
     {
-        lock (_repairLock)
-        {
-            ValidateOperationRepairs(repairs);
-            var replacement = CopyOperationRepairs(repairs);
-            var json = JsonSerializer.Serialize(replacement, new JsonSerializerOptions { WriteIndented = true });
-
-            WriteOperationRepairs(json);
-            _cachedOperationRepairs = replacement;
-        }
+        SaveOperationRepairs(repairs, setAsideUnreadable: false);
     }
 
     /// <summary>
-    /// Moves an unreadable repair file aside with its original bytes and returns its new path.
-    /// The new name does not end in ".json", so the operation file cleanup never deletes it.
+    /// Writes <paramref name="repairs"/> atomically. When <paramref name="setAsideUnreadable"/> is set,
+    /// any existing unreadable repair file is moved aside with its original bytes only after the replacement
+    /// temp file has been written and flushed to disk, and its new path is returned.
     /// </summary>
-    public string SetAsideOperationRepairs()
+    internal string? SaveOperationRepairs(IReadOnlyList<OperationRepair> repairs, bool setAsideUnreadable)
     {
         lock (_repairLock)
         {
-            var movedTo = $"{_operationRepairsFilePath}.unreadable-{DateTime.UtcNow:yyyyMMddTHHmmssZ}";
-            File.Move(_operationRepairsFilePath, movedTo);
-            _cachedOperationRepairs = [];
-            return movedTo;
+            ValidateOperationRepairs(repairs);
+            List<OperationRepair> replacement = CopyOperationRepairs(repairs);
+            string json = JsonSerializer.Serialize(replacement, new JsonSerializerOptions { WriteIndented = true });
+
+            _setAsideOperationRepairsOnWrite = setAsideUnreadable;
+            _lastSetAsideOperationRepairsPath = null;
+            try
+            {
+                WriteOperationRepairs(json);
+            }
+            finally
+            {
+                _setAsideOperationRepairsOnWrite = false;
+            }
+
+            _cachedOperationRepairs = replacement;
+            return _lastSetAsideOperationRepairsPath;
         }
     }
 
     protected virtual void WriteOperationRepairs(string contents)
     {
-        var directory = Path.GetDirectoryName(_operationRepairsFilePath);
+        string? directory = Path.GetDirectoryName(_operationRepairsFilePath);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        var tempFile = _operationRepairsFilePath + ".tmp";
+        string tempFile = _operationRepairsFilePath + ".tmp";
         File.WriteAllText(tempFile, contents);
         using (var stream = new FileStream(tempFile, FileMode.Open, FileAccess.Write, FileShare.None))
         {
             stream.Flush(true);
         }
-        File.Move(tempFile, _operationRepairsFilePath, true);
+
+        _lastSetAsideOperationRepairsPath = MoveIntoPlace(tempFile, _operationRepairsFilePath, ref _setAsideOperationRepairsOnWrite);
     }
 
     private static List<OperationRepair> CopyOperationRepairs(IReadOnlyList<OperationRepair> repairs)
@@ -1552,6 +1576,7 @@ public class StateService : IStateService
         // Re-check after capturing signal to avoid TOCTOU race
         if (GetSetupCompleted()) return;
 
+        // TaskCompletionSource.Task (_setupCompletedSignal.Task) takes no token
         await signal.WaitAsync(cancellationToken);
     }
 
@@ -1589,6 +1614,7 @@ public class StateService : IStateService
         // Re-check after capturing signal to avoid TOCTOU race
         if (HasProcessedLogs()) return;
 
+        // TaskCompletionSource.Task (_logsProcessedSignal.Task) takes no token
         await signal.WaitAsync(cancellationToken);
     }
 
@@ -3377,6 +3403,7 @@ public class StateService : IStateService
 
             if (readersDone != null)
             {
+                // TaskCompletionSource.Task (_cacheGenerationReadersDone.Task) takes no token
                 await readersDone.WaitAsync(cancellationToken);
             }
 

@@ -71,7 +71,7 @@ public sealed class ExclusionsReadSnapshotTests : IDisposable
         var committed = false;
         var ingestCommit = new CleanupCommandGate
         {
-            ReaderFinished = async (command, token) =>
+            ReaderFinished = async (command, cancellationToken) =>
             {
                 if (committed || !command.CommandText.Contains("\"PrefillRuns\"", StringComparison.Ordinal))
                 {
@@ -80,8 +80,8 @@ public sealed class ExclusionsReadSnapshotTests : IDisposable
                 committed = true;
                 await using var ingest = new AppDbContext(database.Options);
                 await ingest.PrefillRuns.Where(run => run.Id == runId)
-                    .ExecuteUpdateAsync(setters => setters.SetProperty(run => run.ClientAddressesJson, "[\"172.22.0.1\"]"), token);
-                await ingest.PrefillAddressProbes.Where(probe => probe.Token == runId).ExecuteDeleteAsync(token);
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(run => run.ClientAddressesJson, "[\"172.22.0.1\"]"), cancellationToken);
+                await ingest.PrefillAddressProbes.Where(probe => probe.Token == runId).ExecuteDeleteAsync(cancellationToken);
             }
         };
         var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));

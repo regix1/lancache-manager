@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LancacheManager.Infrastructure.Utilities;
 
 namespace LancacheManager.Models;
 
@@ -60,7 +61,7 @@ public static class DataSourceChoiceExtensions
             return null;
         }
 
-        if (Enum.TryParse<DataSourceChoice>(value, ignoreCase: true, out var parsed))
+        if (EnumNames.TryParse<DataSourceChoice>(value, out var parsed))
         {
             return parsed;
         }

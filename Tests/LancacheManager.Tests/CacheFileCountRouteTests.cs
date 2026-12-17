@@ -104,7 +104,7 @@ public sealed class CacheFileCountRouteTests
         };
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-            "riot", "Valorant", CancellationToken.None, "valorant");
+            "riot", "Valorant", "valorant");
         var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
         await harness.WaitForEndAsync(countId);
 
@@ -145,16 +145,17 @@ public sealed class CacheFileCountRouteTests
             await using var harness = await CountRunHarness.CreateAsync();
             var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            harness.Rust.OnLaunch = async (launch, _, token) =>
+            harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
             {
                 countEntered.TrySetResult();
-                await releaseCount.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                await releaseCount.Task.WaitAsync(cancellationToken);
                 WriteCountOutput(launch, 5);
                 return new ProcessExecutionResult { ExitCode = 0 };
             };
 
             var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-                "riot", "Valorant", CancellationToken.None, "valorant");
+                "riot", "Valorant", "valorant");
             var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
             await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             try
@@ -210,7 +211,7 @@ public sealed class CacheFileCountRouteTests
             Assert.Equal(1, Volatile.Read(ref completingCalls));
 
             var countId = await harness.FinishBackgroundCountAsync(
-                () => harness.Controller.StartNamedGameCacheFileCountAsync("riot", "Valorant", CancellationToken.None, "valorant"),
+                () => harness.Controller.StartNamedGameCacheFileCountAsync("riot", "Valorant", "valorant"),
                 5);
             Assert.True(harness.HasBackgroundEntry("named", "riot:valorant"));
 
@@ -266,12 +267,12 @@ public sealed class CacheFileCountRouteTests
         var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseUnwind = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Rust.OnLaunch = async (_, _, token) =>
+        harness.Rust.OnLaunch = async (_, _, cancellationToken) =>
         {
             countEntered.TrySetResult();
             try
             {
-                await Task.Delay(Timeout.Infinite, token);
+                await Task.Delay(Timeout.Infinite, cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -284,7 +285,7 @@ public sealed class CacheFileCountRouteTests
         };
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-            "riot", "Valorant", CancellationToken.None, "valorant");
+            "riot", "Valorant", "valorant");
         var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
         await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -317,16 +318,17 @@ public sealed class CacheFileCountRouteTests
         await using var harness = await CountRunHarness.CreateAsync();
         var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Rust.OnLaunch = async (launch, _, token) =>
+        harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
         {
             countEntered.TrySetResult();
-            await releaseCount.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            await releaseCount.Task.WaitAsync(cancellationToken);
             WriteCountOutput(launch, 4);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-            "riot", "Valorant", CancellationToken.None, "valorant");
+            "riot", "Valorant", "valorant");
         var promotedId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
         await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -380,16 +382,17 @@ public sealed class CacheFileCountRouteTests
         await using var harness = await CountRunHarness.CreateAsync();
         var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Rust.OnLaunch = async (launch, _, token) =>
+        harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
         {
             countEntered.TrySetResult();
-            await releaseCount.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            await releaseCount.Task.WaitAsync(cancellationToken);
             WriteCountOutput(launch, 4);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-            "riot", "Valorant", CancellationToken.None, "valorant");
+            "riot", "Valorant", "valorant");
         var promotedId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
         await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var promotedOperation = harness.Tracker.GetOperation(promotedId)!;
@@ -433,10 +436,11 @@ public sealed class CacheFileCountRouteTests
         await using var harness = await CountRunHarness.CreateAsync();
         var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Rust.OnLaunch = async (launch, _, token) =>
+        harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
         {
             countEntered.TrySetResult();
-            await releaseCount.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            await releaseCount.Task.WaitAsync(cancellationToken);
             WriteCountOutput(launch, 6);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
@@ -450,7 +454,7 @@ public sealed class CacheFileCountRouteTests
         try
         {
             var queued = await harness.Controller.StartNamedGameCacheFileCountAsync(
-                "riot", "Valorant", CancellationToken.None, "valorant");
+                "riot", "Valorant", "valorant");
             var waitingId = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(queued).Value).OperationId;
 
             harness.Tracker.CompleteOperation(blockerId, success: true);
@@ -510,7 +514,7 @@ public sealed class CacheFileCountRouteTests
         File.SetUnixFileMode(scriptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
-            "riot", "Valorant", CancellationToken.None, "valorant");
+            "riot", "Valorant", "valorant");
         var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(started).Value).OperationId!.Value;
 
         int? childPid = null;
@@ -591,17 +595,17 @@ public sealed class CacheFileCountRouteTests
         harness.StateService.SetGameDetectionLastFullScan(DateTime.UtcNow);
 
         Assert.IsType<BadRequestObjectResult>(await harness.Controller.ClearServiceCacheAsync(
-            "steam", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 5, maxBytes: null));
+            "steam", CacheRemovalScope.CacheFiles, maxFiles: 5, maxBytes: null));
         Assert.IsType<BadRequestObjectResult>(await harness.Controller.ClearServiceCacheAsync(
-            "steam", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: null, maxBytes: 100));
+            "steam", CacheRemovalScope.CacheFiles, maxFiles: null, maxBytes: 100));
         Assert.IsType<BadRequestObjectResult>(await harness.Controller.ClearServiceCacheAsync(
-            "steam", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: -1, maxBytes: 0));
+            "steam", CacheRemovalScope.CacheFiles, maxFiles: -1, maxBytes: 0));
         Assert.IsType<BadRequestObjectResult>(await harness.Controller.ClearServiceCacheAsync(
-            "steam", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 0, maxBytes: -1));
+            "steam", CacheRemovalScope.CacheFiles, maxFiles: 0, maxBytes: -1));
 
         // The unscoped unmapped route keeps refusing maxFiles = 0.
         Assert.IsType<BadRequestObjectResult>(await harness.Controller.RemoveUnmappedFilesAsync(
-            0, 0, CancellationToken.None, CacheRemovalScope.CacheFiles));
+            0, 0, CacheRemovalScope.CacheFiles));
     }
 
     [Fact]
@@ -613,11 +617,11 @@ public sealed class CacheFileCountRouteTests
         var controller = harness.CreateController(queue: queue);
 
         var zeroAnswer = await controller.ClearServiceCacheAsync(
-            "Steam", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 0, maxBytes: 0);
+            "Steam", CacheRemovalScope.CacheFiles, maxFiles: 0, maxBytes: 0);
         Assert.IsType<AcceptedResult>(zeroAnswer);
 
         var countedAnswer = await controller.ClearServiceCacheAsync(
-            "Epic", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 3, maxBytes: 4096);
+            "Epic", CacheRemovalScope.CacheFiles, maxFiles: 3, maxBytes: 4096);
         Assert.IsType<AcceptedResult>(countedAnswer);
 
         Assert.Equal(2, queue.Calls.Count);
@@ -642,15 +646,15 @@ public sealed class CacheFileCountRouteTests
         var controller = harness.CreateController(queue: queue);
 
         // 1. Thorough no-log service
-        await controller.ClearServiceCacheAsync("epic", CancellationToken.None, CacheRemovalScope.CacheFiles);
+        await controller.ClearServiceCacheAsync("epic", CacheRemovalScope.CacheFiles);
         // 2. Thorough refused name
-        await controller.ClearServiceCacheAsync("wsus", CancellationToken.None, CacheRemovalScope.CacheFiles);
+        await controller.ClearServiceCacheAsync("wsus", CacheRemovalScope.CacheFiles);
         // 3. Thorough logged service
         await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Contexts, "steam");
-        await controller.ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+        await controller.ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
         // 4. Fast mode
         harness.StateService.SetCacheRemovalMode(CacheRemovalMode.Fast);
-        await controller.ClearServiceCacheAsync("epic", CancellationToken.None, CacheRemovalScope.CacheFiles);
+        await controller.ClearServiceCacheAsync("epic", CacheRemovalScope.CacheFiles);
 
         Assert.Equal(0, countingDb.Opened);
         Assert.Equal(4, queue.Calls.Count);
@@ -674,9 +678,9 @@ public sealed class CacheFileCountRouteTests
 
         // EnsureUnmappedFileRemovalAllowed refusal (no full scan) answers the same key as the unmapped route.
         var noFullScanUnmapped = await Assert.ThrowsAsync<ConflictException>(() =>
-            controller.RemoveUnmappedFilesAsync(1, 100, CancellationToken.None, CacheRemovalScope.CacheFiles));
+            controller.RemoveUnmappedFilesAsync(1, 100, CacheRemovalScope.CacheFiles));
         var noFullScanHandOff = await Assert.ThrowsAsync<ConflictException>(() =>
-            controller.ClearServiceCacheAsync("epic", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 1, maxBytes: 100));
+            controller.ClearServiceCacheAsync("epic", CacheRemovalScope.CacheFiles, maxFiles: 1, maxBytes: 100));
         Assert.Equal("errors.unmappedRemoval.noFullScan", noFullScanUnmapped.StageKey);
         Assert.Equal(noFullScanUnmapped.StageKey, noFullScanHandOff.StageKey);
 
@@ -685,9 +689,9 @@ public sealed class CacheFileCountRouteTests
         // Download in progress answers the same refusal key as the unmapped route.
         CacheScanGateHarness.MakeBusy(harness.Snapshot);
         var downloadUnmapped = await Assert.ThrowsAsync<DownloadInProgressException>(() =>
-            controller.RemoveUnmappedFilesAsync(1, 100, CancellationToken.None, CacheRemovalScope.CacheFiles));
+            controller.RemoveUnmappedFilesAsync(1, 100, CacheRemovalScope.CacheFiles));
         var downloadHandOff = await Assert.ThrowsAsync<DownloadInProgressException>(() =>
-            controller.ClearServiceCacheAsync("epic", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 1, maxBytes: 100));
+            controller.ClearServiceCacheAsync("epic", CacheRemovalScope.CacheFiles, maxFiles: 1, maxBytes: 100));
         Assert.Equal("errors.unmappedRemoval.downloadInProgress", downloadUnmapped.StageKey);
         Assert.Equal(downloadUnmapped.StageKey, downloadHandOff.StageKey);
         CacheScanGateHarness.MakeIdle(harness.Snapshot);
@@ -696,20 +700,20 @@ public sealed class CacheFileCountRouteTests
         foreach (var refusedName in new[] { "unknown", "ip-address", "localhost", "windows-update", "cdn.example.com", "wsus", "xbox", "xboxlive", "microsoft" })
         {
             var refused = await Assert.ThrowsAsync<ConflictException>(() =>
-                controller.ClearServiceCacheAsync(refusedName, CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 1, maxBytes: 100));
+                controller.ClearServiceCacheAsync(refusedName, CacheRemovalScope.CacheFiles, maxFiles: 1, maxBytes: 100));
             Assert.Equal("signalr.serviceRemove.noLogRefused", refused.StageKey);
         }
 
         // Trigger A: service now has a logged row -> 409 signalr.serviceRemove.countChanged and nothing queued.
         await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Contexts, "steam");
         var loggedNow = await Assert.ThrowsAsync<ConflictException>(() =>
-            controller.ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 2048));
+            controller.ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 2048));
         Assert.Equal("signalr.serviceRemove.countChanged", loggedNow.StageKey);
 
         // Mode switched to Fast -> 409 signalr.serviceRemove.countChanged and nothing queued.
         harness.StateService.SetCacheRemovalMode(CacheRemovalMode.Fast);
         var fastRefused = await Assert.ThrowsAsync<ConflictException>(() =>
-            controller.ClearServiceCacheAsync("epic", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 2048));
+            controller.ClearServiceCacheAsync("epic", CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 2048));
         Assert.Equal("signalr.serviceRemove.countChanged", fastRefused.StageKey);
 
         Assert.Empty(queue.Calls);
@@ -728,14 +732,14 @@ public sealed class CacheFileCountRouteTests
         {
             var epicFirst = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await harness.Controller.ClearServiceCacheAsync(
-                    "epic", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 3, maxBytes: 4096)).Value);
+                    "epic", CacheRemovalScope.CacheFiles, maxFiles: 3, maxBytes: 4096)).Value);
             parkedIds.Add(epicFirst.OperationId);
             Assert.Equal(OperationStartStatus.Queued, epicFirst.Status);
 
             // Same service and limits joins the waiting request.
             var epicSame = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await harness.Controller.ClearServiceCacheAsync(
-                    "EPIC", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 3, maxBytes: 4096)).Value);
+                    "EPIC", CacheRemovalScope.CacheFiles, maxFiles: 3, maxBytes: 4096)).Value);
             parkedIds.Add(epicSame.OperationId);
             Assert.Equal(OperationStartStatus.Queued, epicSame.Status);
             Assert.Equal(epicFirst.OperationId, epicSame.OperationId);
@@ -743,7 +747,7 @@ public sealed class CacheFileCountRouteTests
             // Different limits on the same service do not join.
             var epicOtherLimits = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await harness.Controller.ClearServiceCacheAsync(
-                    "epic", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 4, maxBytes: 4096)).Value);
+                    "epic", CacheRemovalScope.CacheFiles, maxFiles: 4, maxBytes: 4096)).Value);
             parkedIds.Add(epicOtherLimits.OperationId);
             Assert.Equal(OperationStartStatus.Queued, epicOtherLimits.Status);
             Assert.NotEqual(epicFirst.OperationId, epicOtherLimits.OperationId);
@@ -751,7 +755,7 @@ public sealed class CacheFileCountRouteTests
             // Different service with the same limits does not join.
             var steamSameLimits = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await harness.Controller.ClearServiceCacheAsync(
-                    "steam", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 3, maxBytes: 4096)).Value);
+                    "steam", CacheRemovalScope.CacheFiles, maxFiles: 3, maxBytes: 4096)).Value);
             parkedIds.Add(steamSameLimits.OperationId);
             Assert.Equal(OperationStartStatus.Queued, steamSameLimits.Status);
             Assert.NotEqual(epicFirst.OperationId, steamSameLimits.OperationId);
@@ -759,11 +763,11 @@ public sealed class CacheFileCountRouteTests
             // Service removal with no limits still joins another with no limits.
             var plainFirst = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await harness.Controller.ClearServiceCacheAsync(
-                    "steam", CancellationToken.None, CacheRemovalScope.CacheFiles)).Value);
+                    "steam", CacheRemovalScope.CacheFiles)).Value);
             parkedIds.Add(plainFirst.OperationId);
             var plainSecond = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(
                 await harness.Controller.ClearServiceCacheAsync(
-                    "steam", CancellationToken.None, CacheRemovalScope.CacheFiles)).Value);
+                    "steam", CacheRemovalScope.CacheFiles)).Value);
             parkedIds.Add(plainSecond.OperationId);
             Assert.Equal(OperationStartStatus.Queued, plainFirst.Status);
             Assert.Equal(plainFirst.OperationId, plainSecond.OperationId);
@@ -800,7 +804,7 @@ public sealed class CacheFileCountRouteTests
             var countEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseCount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var removalStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            harness.Rust.OnLaunch = async (launch, _, token) =>
+            harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
             {
                 if (launch.ArgumentList.Contains("remove"))
                 {
@@ -808,25 +812,26 @@ public sealed class CacheFileCountRouteTests
                     await File.WriteAllTextAsync(
                         UnmappedFileRemovalTests.Run.QuotedArgument(launch, 1),
                         JsonSerializer.Serialize(UnmappedFileRemovalTests.Run.RemoveReport(removedFiles: 2)),
-                        CancellationToken.None);
+                        cancellationToken);
                     return new ProcessExecutionResult { ExitCode = 0 };
                 }
 
                 countEntered.TrySetResult();
-                await releaseCount.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                await releaseCount.Task.WaitAsync(cancellationToken);
                 WriteCountOutput(launch, 3);
                 return new ProcessExecutionResult { ExitCode = 0 };
             };
 
             var countAnswer = await harness.Controller.StartNamedGameCacheFileCountAsync(
-                "riot", "Valorant", CancellationToken.None, "valorant");
+                "riot", "Valorant", "valorant");
             var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(countAnswer).Value).OperationId!.Value;
             await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
             try
             {
                 var removalAnswer = await harness.Controller.ClearServiceCacheAsync(
-                    "epic", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 4096);
+                    "epic", CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 4096);
                 var parked = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(removalAnswer).Value);
                 Assert.Equal(OperationStartStatus.Queued, parked.Status);
                 Assert.False(removalStarted.Task.IsCompleted);
@@ -854,16 +859,17 @@ public sealed class CacheFileCountRouteTests
             var removalEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseRemoval = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var countStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            harness.Rust.OnLaunch = async (launch, _, token) =>
+            harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
             {
                 if (launch.ArgumentList.Contains("remove"))
                 {
                     removalEntered.TrySetResult();
-                    await releaseRemoval.Task.WaitAsync(token);
+                    // TaskCompletionSource.Task takes no token
+                    await releaseRemoval.Task.WaitAsync(cancellationToken);
                     await File.WriteAllTextAsync(
                         UnmappedFileRemovalTests.Run.QuotedArgument(launch, 1),
                         JsonSerializer.Serialize(UnmappedFileRemovalTests.Run.RemoveReport(removedFiles: 2)),
-                        CancellationToken.None);
+                        cancellationToken);
                     return new ProcessExecutionResult { ExitCode = 0 };
                 }
 
@@ -871,18 +877,18 @@ public sealed class CacheFileCountRouteTests
                 await File.WriteAllTextAsync(
                     UnmappedFileRemovalTests.Run.QuotedArgument(launch, 1),
                     """{"indexed_cache_files":2,"scanned_files":2,"scanned_bytes":2048,"unmapped_eligible":[{"service":"steam","file_count":1,"total_bytes":1024,"sample_urls":[]}]}""",
-                    CancellationToken.None);
+                    cancellationToken);
                 return new ProcessExecutionResult { ExitCode = 0 };
             };
 
             var removalAnswer = await harness.Controller.ClearServiceCacheAsync(
-                "epic", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 4096);
+                "epic", CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 4096);
             var removalId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(removalAnswer).Value).OperationId!.Value;
             await removalEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
             try
             {
-                var countAnswer = await harness.Controller.StartUnmappedCacheFileCountAsync(CancellationToken.None);
+                var countAnswer = await harness.Controller.StartUnmappedCacheFileCountAsync();
                 var parkedCount = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(countAnswer).Value);
                 Assert.Equal(OperationStartStatus.Queued, parkedCount.Status);
                 Assert.False(countStarted.Task.IsCompleted);
@@ -916,11 +922,11 @@ public sealed class CacheFileCountRouteTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             Calls.Add(new EnqueueCall(type, scope, displayName, requestKey, target));
             return Task.FromResult(new OperationStartResponse
@@ -934,11 +940,11 @@ public sealed class CacheFileCountRouteTests
             OperationType type,
             ConflictScope scope,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
-            OperationRequestKey requestKey) =>
+            OperationRequestKey requestKey,
+            CancellationToken cancellationToken) =>
             Task.FromResult<OperationConflictResponse?>(null);
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
     }
 
     private sealed class PromoteOnFirstLookupTracker(

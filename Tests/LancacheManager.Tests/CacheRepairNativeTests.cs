@@ -239,9 +239,9 @@ public sealed class CacheRepairNativeTests
             var clearResult = await clearRust.ExecuteTrackedProcessWithProgressEventsAsync(
                 clearStart,
                 operationId: null,
-                CancellationToken.None,
                 onProgressEvent: null,
-                processLabel: "cache_clear");
+                processLabel: "cache_clear",
+                cancellationToken: CancellationToken.None);
             Assert.Equal(0, clearResult.ExitCode);
             Assert.False(File.Exists(cacheFile));
             Assert.True(File.Exists(receiptPath));
@@ -598,17 +598,17 @@ public sealed class CacheRepairNativeTests
         public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo processStart,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             processStart.Environment["DATABASE_URL"] = _databaseUrl;
             return base.ExecuteTrackedProcessWithProgressEventsAsync(
                 processStart,
                 operationId,
-                cancellationToken,
                 onProgressEvent,
-                processLabel);
+                processLabel,
+                cancellationToken);
         }
     }
 
@@ -619,23 +619,24 @@ public sealed class CacheRepairNativeTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             return Task.FromException<OperationStartResponse>(
                 new InvalidOperationException("The native repair fixture does not start work through the queue."));
         }
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type,
             ConflictScope scope,
             Func<Task<Guid?>> start,
-            CancellationToken ct, OperationRequestKey requestKey) => throw new NotSupportedException();
+            OperationRequestKey requestKey,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     private class NativePaths : PathResolverProxy

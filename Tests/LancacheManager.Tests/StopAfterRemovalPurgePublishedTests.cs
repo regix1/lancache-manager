@@ -75,17 +75,18 @@ public sealed class StopAfterRemovalPurgePublishedTests
                     {
                         var game = await harness.Manager.RemoveGameFromCacheAsync(
                             SteamAppId,
-                            cancellationToken,
                             RemovalLogStepTests.Progress(report),
-                            operationId);
+                            operationId,
+                            cancellationToken);
                         return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
                     }
 
                     var service = await harness.Manager.RemoveServiceFromCacheAsync(
                         "steam",
-                        cancellationToken,
                         RemovalLogStepTests.Progress(report),
-                        operationId);
+                        operationId,
+                        removalMode: null,
+                        cancellationToken);
                     return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
                 });
                 var operationId = await TrackedRemovalOperationRunner.StartAsync(

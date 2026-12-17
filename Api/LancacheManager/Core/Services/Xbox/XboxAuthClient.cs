@@ -51,7 +51,7 @@ public class XboxAuthClient
     #region MSA device-code flow
 
     /// <summary>Requests a device code from MSA (<c>oauth20_connect.srf</c>).</summary>
-    internal async Task<XboxDeviceCodeResponse> RequestDeviceCodeAsync(CancellationToken ct = default)
+    internal async Task<XboxDeviceCodeResponse> RequestDeviceCodeAsync(CancellationToken cancellationToken = default)
     {
         var form = new Dictionary<string, string>
         {
@@ -64,10 +64,10 @@ public class XboxAuthClient
         {
             Content = new FormUrlEncodedContent(form)
         };
-        using var response = await _httpClient.SendAsync(request, ct);
+        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var deviceCode = JsonSerializer.Deserialize<XboxDeviceCodeResponse>(json, _readOptions);
         if (deviceCode?.DeviceCode == null)
         {
@@ -84,7 +84,7 @@ public class XboxAuthClient
     internal async Task<XboxMsaTokenResponse> PollForTokenAsync(
         XboxDeviceCodeResponse deviceCode,
         DateTime expiresAtUtc,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(deviceCode.DeviceCode))
         {
@@ -96,7 +96,7 @@ public class XboxAuthClient
 
         while (DateTimeOffset.UtcNow < deadline)
         {
-            await Task.Delay(interval, ct);
+            await Task.Delay(interval, cancellationToken);
             if (DateTimeOffset.UtcNow >= deadline) break;
 
             var form = new Dictionary<string, string>
@@ -106,7 +106,7 @@ public class XboxAuthClient
                 ["device_code"] = deviceCode.DeviceCode
             };
 
-            var token = await PostTokenFormAsync(form, ct);
+            XboxMsaTokenResponse token = await PostTokenFormAsync(form, cancellationToken);
 
             if (token.AccessToken != null)
             {
@@ -140,7 +140,7 @@ public class XboxAuthClient
     /// Exchanges a saved MSA refresh token for a fresh access token (and a rotated refresh token).
     /// Throws when the refresh token is expired/invalid so the caller can clear credentials.
     /// </summary>
-    internal async Task<XboxMsaTokenResponse> RefreshAccessTokenAsync(string refreshToken, CancellationToken ct = default)
+    internal async Task<XboxMsaTokenResponse> RefreshAccessTokenAsync(string refreshToken, CancellationToken cancellationToken = default)
     {
         // The legacy login.live.com refresh grant REQUIRES the scope parameter (the same MBI_SSL scope the
         // refresh token was issued under). Omitting it makes the endpoint return invalid_scope, which the
@@ -154,7 +154,7 @@ public class XboxAuthClient
             ["refresh_token"] = refreshToken
         };
 
-        var token = await PostTokenFormAsync(form, ct);
+        XboxMsaTokenResponse token = await PostTokenFormAsync(form, cancellationToken);
         if (token.AccessToken == null)
         {
             var detail = token.Error == null
@@ -165,15 +165,15 @@ public class XboxAuthClient
         return token;
     }
 
-    private async Task<XboxMsaTokenResponse> PostTokenFormAsync(Dictionary<string, string> form, CancellationToken ct)
+    private async Task<XboxMsaTokenResponse> PostTokenFormAsync(Dictionary<string, string> form, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, XboxAuthConstants.TokenUrl)
         {
             Content = new FormUrlEncodedContent(form)
         };
-        using var response = await _httpClient.SendAsync(request, ct);
+        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var token = JsonSerializer.Deserialize<XboxMsaTokenResponse>(json, _readOptions);
         if (form["grant_type"] == "refresh_token"
             && response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Unauthorized
@@ -194,14 +194,14 @@ public class XboxAuthClient
     /// Runs the full XBL/XSTS token chain with the MSA access token + device signer and reads the account's
     /// xuid and gamertag. Every account refusal (an XErr) is thrown here, before any title is read.
     /// </summary>
-    internal async Task<XboxAccountTokens> AuthenticateAccountAsync(string msaAccessToken, XblRequestSigner signer, CancellationToken ct = default)
+    internal async Task<XboxAccountTokens> AuthenticateAccountAsync(string msaAccessToken, XblRequestSigner signer, CancellationToken cancellationToken = default)
     {
-        var userToken = await AuthenticateUserAsync(msaAccessToken, ct);
-        var deviceToken = await AuthenticateDeviceAsync(signer, ct);
+        string userToken = await AuthenticateUserAsync(msaAccessToken, cancellationToken);
+        string deviceToken = await AuthenticateDeviceAsync(signer, cancellationToken);
 
         // Titlehub audience: user token only (unsigned). Update/package audience: device-bearing + signed.
-        var titleHubXsts = await AuthorizeXstsAsync(userToken, deviceToken: null, XboxAuthConstants.TitleHubRelyingParty, signed: false, signer, ct);
-        var updateXsts = await AuthorizeXstsAsync(userToken, deviceToken, XboxAuthConstants.UpdateRelyingParty, signed: true, signer, ct);
+        XboxXstsTokenResponse titleHubXsts = await AuthorizeXstsAsync(userToken, deviceToken: null, XboxAuthConstants.TitleHubRelyingParty, signed: false, signer, cancellationToken);
+        XboxXstsTokenResponse updateXsts = await AuthorizeXstsAsync(userToken, deviceToken, XboxAuthConstants.UpdateRelyingParty, signed: true, signer, cancellationToken);
 
         var titleClaims = titleHubXsts.DisplayClaims?.Xui?.FirstOrDefault();
         var updateClaims = updateXsts.DisplayClaims?.Xui?.FirstOrDefault();
@@ -216,7 +216,7 @@ public class XboxAuthClient
         var updateHeader = BuildXblAuthorizationHeader(updateClaims?.Uhs, updateXsts.Token);
 
         // Best-effort gamertag for the UI; never blocks the harvest.
-        var displayName = await TryGetGamertagAsync(xuid, titleHubHeader, ct);
+        string? displayName = await TryGetGamertagAsync(xuid, titleHubHeader, cancellationToken);
         return new XboxAccountTokens(xuid, displayName, titleHubHeader, updateHeader);
     }
 
@@ -227,18 +227,18 @@ public class XboxAuthClient
     /// owned) after every title, skipped ones included.
     /// </summary>
     internal async Task<List<CdnInfo>> HarvestTitlesAsync(
-        XboxAccountTokens account, XblRequestSigner signer, Func<int, int, Task> onProgress, CancellationToken ct = default)
+        XboxAccountTokens account, XblRequestSigner signer, Func<int, int, Task> onProgress, CancellationToken cancellationToken = default)
     {
-        var titles = await GetOwnedTitlesAsync(account.Xuid, account.TitleHubHeader, ct);
+        List<XboxTitleHubTitle> titles = await GetOwnedTitlesAsync(account.Xuid, account.TitleHubHeader, cancellationToken);
         _logger.LogInformation("Xbox titlehub returned {Count} prefillable owned title(s)", titles.Count);
 
         var cdnInfos = new List<CdnInfo>();
         var processed = 0;
         foreach (var title in titles)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             if (!string.IsNullOrEmpty(title.ProductId)
-                && await ResolveTitleAsync(title, title.ProductId, account.UpdateHeader, signer, ct) is { } resolved)
+                && await ResolveTitleAsync(title, title.ProductId, account.UpdateHeader, signer, cancellationToken) is { } resolved)
             {
                 cdnInfos.Add(resolved);
             }
@@ -252,11 +252,11 @@ public class XboxAuthClient
     }
 
     private async Task<CdnInfo?> ResolveTitleAsync(
-        XboxTitleHubTitle title, string productId, string updateHeader, XblRequestSigner signer, CancellationToken ct)
+        XboxTitleHubTitle title, string productId, string updateHeader, XblRequestSigner signer, CancellationToken cancellationToken)
     {
         try
         {
-            var contentIds = await GetContentIdsAsync(productId, ct);
+            List<string> contentIds = await GetContentIdsAsync(productId, cancellationToken);
             if (contentIds.Count == 0)
             {
                 return null;
@@ -265,7 +265,7 @@ public class XboxAuthClient
             var allFiles = new List<XboxPackageFile>();
             foreach (var contentId in contentIds)
             {
-                var package = await GetBasePackageAsync(contentId, updateHeader, signer, ct);
+                XboxGetBasePackageResponse package = await GetBasePackageAsync(contentId, updateHeader, signer, cancellationToken);
                 if (package.PackageFound && package.PackageFiles != null)
                 {
                     allFiles.AddRange(package.PackageFiles);
@@ -287,7 +287,7 @@ public class XboxAuthClient
             };
 
             // Gentle pacing between titles, mirroring EpicApiDirectClient's catalog loop.
-            await Task.Delay(100, ct);
+            await Task.Delay(100, cancellationToken);
             return resolved;
         }
         // An HttpClient timeout is a canceled task with an inner TimeoutException: a slow request, not a cancel, so the warning below skips it.
@@ -302,7 +302,7 @@ public class XboxAuthClient
         }
     }
 
-    private async Task<string> AuthenticateUserAsync(string accessToken, CancellationToken ct)
+    private async Task<string> AuthenticateUserAsync(string accessToken, CancellationToken cancellationToken)
     {
         var body = new XboxXblUserAuthRequest
         {
@@ -315,10 +315,10 @@ public class XboxAuthClient
         request.Content = new ByteArrayContent(bodyBytes);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var response = await _httpClient.SendAsync(request, ct);
-        await EnsureXblAuthSuccessAsync(response, ct);
+        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        await EnsureXblAuthSuccessAsync(response, cancellationToken);
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var result = JsonSerializer.Deserialize<XboxXblAuthResponse>(json, _readOptions);
         if (result?.Token == null)
         {
@@ -327,7 +327,7 @@ public class XboxAuthClient
         return result.Token;
     }
 
-    private async Task<string> AuthenticateDeviceAsync(XblRequestSigner signer, CancellationToken ct)
+    private async Task<string> AuthenticateDeviceAsync(XblRequestSigner signer, CancellationToken cancellationToken)
     {
         var body = new XboxXblDeviceAuthRequest
         {
@@ -348,10 +348,10 @@ public class XboxAuthClient
         request.Content = new ByteArrayContent(bodyBytes);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var response = await _httpClient.SendAsync(request, ct);
-        await EnsureXblAuthSuccessAsync(response, ct);
+        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        await EnsureXblAuthSuccessAsync(response, cancellationToken);
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var result = JsonSerializer.Deserialize<XboxXblAuthResponse>(json, _readOptions);
         if (result?.Token == null)
         {
@@ -361,7 +361,7 @@ public class XboxAuthClient
     }
 
     private async Task<XboxXstsTokenResponse> AuthorizeXstsAsync(
-        string userToken, string? deviceToken, string relyingParty, bool signed, XblRequestSigner signer, CancellationToken ct)
+        string userToken, string? deviceToken, string relyingParty, bool signed, XblRequestSigner signer, CancellationToken cancellationToken)
     {
         var body = new XboxXstsAuthRequest
         {
@@ -384,10 +384,10 @@ public class XboxAuthClient
         request.Content = new ByteArrayContent(bodyBytes);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var response = await _httpClient.SendAsync(request, ct);
-        await EnsureXblAuthSuccessAsync(response, ct);
+        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        await EnsureXblAuthSuccessAsync(response, cancellationToken);
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var result = JsonSerializer.Deserialize<XboxXstsTokenResponse>(json, _readOptions);
         if (result?.Token == null)
         {
@@ -396,7 +396,7 @@ public class XboxAuthClient
         return result;
     }
 
-    private async Task<List<XboxTitleHubTitle>> GetOwnedTitlesAsync(string xuid, string titleHubHeader, CancellationToken ct)
+    private async Task<List<XboxTitleHubTitle>> GetOwnedTitlesAsync(string xuid, string titleHubHeader, CancellationToken cancellationToken)
     {
         var url = $"{XboxAuthConstants.TitleHubBaseUrl}/users/xuid({xuid})/titles/titlehistory/decoration/detail,image,productId,gamepass";
 
@@ -405,10 +405,10 @@ public class XboxAuthClient
         request.Headers.Add("x-xbl-contract-version", "2");
         request.Headers.Add("Accept-Language", "en-US");
 
-        using var response = await _httpClient.SendAsync(request, ct);
+        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var titleHub = JsonSerializer.Deserialize<XboxTitleHubResponse>(json, _readOptions);
 
         // Only MS-Store/Xbox titles (non-null pfn AND productId) are resolvable to a package; de-dup by ProductId.
@@ -420,16 +420,16 @@ public class XboxAuthClient
             .ToList();
     }
 
-    private async Task<List<string>> GetContentIdsAsync(string productId, CancellationToken ct)
+    private async Task<List<string>> GetContentIdsAsync(string productId, CancellationToken cancellationToken)
     {
         var url = $"{XboxAuthConstants.DisplayCatalogBaseUrl}/v7.0/products?bigIds={productId}&market=US&languages=en-US,neutral&fieldsTemplate=details";
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         // DisplayCatalog is anonymous - no auth header.
-        using var response = await _httpClient.SendAsync(request, ct);
+        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var catalog = JsonSerializer.Deserialize<XboxDisplayCatalogResponse>(json, _readOptions);
 
         var contentIds = new List<string>();
@@ -452,7 +452,7 @@ public class XboxAuthClient
     }
 
     private async Task<XboxGetBasePackageResponse> GetBasePackageAsync(
-        string contentId, string updateHeader, XblRequestSigner signer, CancellationToken ct)
+        string contentId, string updateHeader, XblRequestSigner signer, CancellationToken cancellationToken)
     {
         var uri = new Uri($"{XboxAuthConstants.PackageServiceBaseUrl}{contentId}");
         var signature = signer.Sign("GET", uri.PathAndQuery, updateHeader, Array.Empty<byte>());
@@ -462,15 +462,15 @@ public class XboxAuthClient
         request.Headers.Add("Signature", signature);
         request.Headers.Add("x-xbl-contract-version", "1");
 
-        using var response = await _httpClient.SendAsync(request, ct);
+        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var package = JsonSerializer.Deserialize<XboxGetBasePackageResponse>(json, _readOptions);
         return package ?? new XboxGetBasePackageResponse { PackageFound = false };
     }
 
-    private async Task<string?> TryGetGamertagAsync(string xuid, string titleHubHeader, CancellationToken ct)
+    private async Task<string?> TryGetGamertagAsync(string xuid, string titleHubHeader, CancellationToken cancellationToken)
     {
         try
         {
@@ -481,13 +481,13 @@ public class XboxAuthClient
             request.Headers.Add("x-xbl-contract-version", "2");
             request.Headers.Add("Accept-Language", "en-US");
 
-            using var response = await _httpClient.SendAsync(request, ct);
+            using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync(ct);
+            string json = await response.Content.ReadAsStringAsync(cancellationToken);
             var profile = JsonSerializer.Deserialize<XboxProfileResponse>(json, _readOptions);
             var gamertag = profile?.ProfileUsers?
                 .FirstOrDefault()?.Settings?
@@ -514,7 +514,7 @@ public class XboxAuthClient
     /// Microsoft accounts all hit - so throwing without reading the body reduces every one of them to
     /// "401 Unauthorized".
     /// </summary>
-    internal static async Task EnsureXblAuthSuccessAsync(HttpResponseMessage response, CancellationToken ct = default)
+    internal static async Task EnsureXblAuthSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken = default)
     {
         if (response.IsSuccessStatusCode)
         {
@@ -524,7 +524,7 @@ public class XboxAuthClient
         long? xErr = null;
         try
         {
-            var json = await response.Content.ReadAsStringAsync(ct);
+            string json = await response.Content.ReadAsStringAsync(cancellationToken);
             var error = JsonSerializer.Deserialize<XboxXblAuthErrorResponse>(json, _readOptions);
             if (error?.XErr > 0)
             {

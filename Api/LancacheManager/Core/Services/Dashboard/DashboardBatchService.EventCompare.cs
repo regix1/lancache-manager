@@ -1,3 +1,4 @@
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
@@ -10,7 +11,7 @@ public partial class DashboardBatchService
 
     public async Task<EventCompareResponse> GetEventCompareAsync(
         IReadOnlyList<long> eventIds,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var requested = eventIds
             .Where(id => id > 0)
@@ -23,11 +24,11 @@ public partial class DashboardBatchService
             return new EventCompareResponse();
         }
 
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var events = await context.Events
             .AsNoTracking()
             .Where(e => requested.Contains(e.Id))
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (events.Count == 0)
         {
@@ -70,7 +71,7 @@ public partial class DashboardBatchService
             var spans = await query
                 .ApplyClientFilters([], [], prefillRules)
                 .Select(d => new HourOfDayBuckets.Span(d.StartTimeUtc, d.EndTimeUtc, d.CacheHitBytes, d.CacheMissBytes))
-                .ToListAsync(ct);
+                .ToListAsync(cancellationToken);
             var present = SparklineBuckets.Spread(spans, bucketMinutes, start, end);
             var filled = SparklineBuckets.Fill(start, end, bucketMinutes, present);
 
@@ -80,7 +81,7 @@ public partial class DashboardBatchService
                 ? SparklineBuckets.Fill(start, end, bucketMinutes, SparklineBuckets.Spread(
                     await query
                         .Select(d => new HourOfDayBuckets.Span(d.StartTimeUtc, d.EndTimeUtc, d.CacheHitBytes, d.CacheMissBytes))
-                        .ToListAsync(ct),
+                        .ToListAsync(cancellationToken),
                     bucketMinutes, start, end))
                 : filled;
             series.Add(

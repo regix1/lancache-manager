@@ -71,7 +71,7 @@ public class SpeedsController : ControllerBase
     /// <param name="minutes">Number of minutes to look back (default: 60)</param>
     [HttpGet("history")]
     [ProducesResponseType(typeof(SpeedHistorySnapshot), StatusCodes.Status200OK)]
-    public async Task<ActionResult<SpeedHistorySnapshot>> GetSpeedHistoryAsync([FromQuery] int minutes = 60)
+    public async Task<ActionResult<SpeedHistorySnapshot>> GetSpeedHistoryAsync([FromQuery] int minutes = 60, CancellationToken cancellationToken = default)
     {
         // Clamp to reasonable values
         minutes = Math.Clamp(minutes, 5, 1440); // 5 minutes to 24 hours
@@ -79,7 +79,7 @@ public class SpeedsController : ControllerBase
         var periodEnd = DateTime.UtcNow;
         var periodStart = periodEnd.AddMinutes(-minutes);
 
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         var hiddenClientIps = _stateRepository.GetHiddenClientIps();
         var evictedMode = _stateRepository.GetEvictedDataMode();
 
@@ -96,8 +96,8 @@ public class SpeedsController : ControllerBase
         // The sum is written out because TotalBytes is computed from these two columns and no
         // column holds it.
         var withData = query.Where(d => (d.CacheHitBytes + d.CacheMissBytes) > 0);
-        var totalBytes = await withData.SumAsync(d => d.CacheHitBytes + d.CacheMissBytes);
-        var totalSessions = await withData.CountAsync();
+        long totalBytes = await withData.SumAsync(d => d.CacheHitBytes + d.CacheMissBytes, cancellationToken);
+        int totalSessions = await withData.CountAsync(cancellationToken);
         var totalDuration = (periodEnd - periodStart).TotalSeconds;
 
         return Ok(new SpeedHistorySnapshot

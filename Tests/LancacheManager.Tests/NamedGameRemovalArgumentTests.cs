@@ -70,8 +70,9 @@ public sealed class NamedGameRemovalArgumentTests
             await seed.SaveChangesAsync();
         }
 
-        using var harness = new RemovalHarness(database, gameName);
-        var report = await harness.Manager.RemoveNamedGameFromCacheAsync(Service, gameName, GameKey);
+        await using var harness = await RemovalHarness.CreateAsync(database, gameName);
+        var report = await RemovalRepairHarness.RemoveNamedGameTrackedAsync(
+            harness.Manager, harness.Tracker, harness.Notifications, Service, gameName, GameKey);
 
         var launch = Assert.Single(harness.Rust.Launches);
         Assert.Equal(string.Empty, launch.Arguments);
@@ -98,8 +99,8 @@ public sealed class NamedGameRemovalArgumentTests
         }
 
         await using var database = await TestDatabase.CreateAsync();
-        using var harness = new RemovalHarness(database, gameName);
-        var found = await harness.Manager.CountNamedGameCacheFilesAsync(
+        await using var harness = await RemovalHarness.CreateAsync(database, gameName);
+        var found =await harness.Manager.CountNamedGameCacheFilesAsync(
             Service,
             gameName,
             GameKey,
@@ -141,9 +142,9 @@ public sealed class NamedGameRemovalArgumentTests
                 Service,
                 gameName,
                 GameKey,
-                cancellationToken,
                 (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(percent, stage, context, files, bytes)),
-                operationId);
+                operationId,
+                cancellationToken);
             return (removal.CacheFilesDeleted, checked((long)removal.TotalBytesFreed));
         });
         var operationId = await TrackedRemovalOperationRunner.StartAsync(
@@ -188,15 +189,17 @@ public sealed class NamedGameRemovalArgumentTests
             newestLogEntryId = await seed.LogEntries.MaxAsync(entry => entry.Id);
         }
 
-        using var harness = new RemovalHarness(database, "Fortnite");
-        await harness.Manager.RemoveEpicGameFromCacheAsync("Fortnite", "Fortnite");
+        await using var harness = await RemovalHarness.CreateAsync(database, "Fortnite");
+        await RemovalRepairHarness.RemoveEpicGameTrackedAsync(
+            harness.Manager, harness.Tracker, harness.Notifications, "Fortnite", "Fortnite");
         var epicLaunch = Assert.Single(harness.Rust.Launches);
         Assert.Contains("--newest-log-entry-id=" + newestLogEntryId, epicLaunch.ArgumentList);
         Assert.Contains("--epic-app-id=Fortnite", epicLaunch.ArgumentList);
 
         harness.Rust.Launches.Clear();
-        using var serviceHarness = new RemovalHarness(database, "wsus");
-        await serviceHarness.Manager.RemoveServiceFromCacheAsync("wsus");
+        await using var serviceHarness = await RemovalHarness.CreateAsync(database, "wsus");
+        await RemovalRepairHarness.RemoveServiceTrackedAsync(
+            serviceHarness.Manager, serviceHarness.Tracker, serviceHarness.Notifications, "wsus");
         var serviceLaunch = Assert.Single(serviceHarness.Rust.Launches);
         Assert.Contains("--newest-log-entry-id=" + newestLogEntryId, serviceLaunch.ArgumentList);
         Assert.Equal("wsus", serviceLaunch.ArgumentList[serviceLaunch.ArgumentList.IndexOf("--") + 3]);
@@ -233,14 +236,25 @@ public sealed class NamedGameRemovalArgumentTests
     /// the database the test seeded.
     /// </summary>
     [SupportedOSPlatform("linux")]
-    private sealed class RemovalHarness : IDisposable
+    private sealed class RemovalHarness : IAsyncDisposable
     {
         private readonly string _root;
         private readonly ProcessManager _processManager = new(NullLogger<ProcessManager>.Instance);
+        private readonly OperationRepairTests.RepairHarness _repairs;
 
-        public RemovalHarness(TestDatabase database, string gameName)
+        /// <summary>A harness whose removals run with a real repair owner and tracker, as the controllers run them.</summary>
+        public static async Task<RemovalHarness> CreateAsync(TestDatabase database, string gameName)
         {
-            _root = Path.Combine(Path.GetTempPath(), "lm-named-argument-" + Guid.NewGuid().ToString("N"));
+            string root = Path.Combine(Path.GetTempPath(), "lm-named-argument-" + Guid.NewGuid().ToString("N"));
+            OperationRepairTests.RepairHarness repairs =
+                await OperationRepairTests.RepairHarness.CreateAsync(Path.Combine(root, "state"));
+            return new RemovalHarness(root, repairs, database, gameName);
+        }
+
+        private RemovalHarness(string root, OperationRepairTests.RepairHarness repairs, TestDatabase database, string gameName)
+        {
+            _root = root;
+            _repairs = repairs;
             var cachePath = Path.Combine(_root, "cache");
             var logPath = Path.Combine(_root, "logs");
             Directory.CreateDirectory(cachePath);
@@ -302,11 +316,12 @@ public sealed class NamedGameRemovalArgumentTests
                 pathResolver,
                 NullLogger<DatasourceService>.Instance);
             var capabilityService = new DatasourceCapabilityService(datasourceService);
-            var operationTracker = DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>();
+            UnifiedOperationTracker operationTracker = repairs.Tracker;
             var notifications = DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
             var stateService = DispatchProxy.Create<IStateService, NullReturningProxy>();
-            var operationState = (OperationStateService)System.Runtime.CompilerServices.RuntimeHelpers
-                .GetUninitializedObject(typeof(OperationStateService));
+            OperationStateService operationState = repairs.Owner;
+            Tracker = operationTracker;
+            Notifications = notifications;
 
             Rust = new RecordingRustProcessHelper(_processManager, pathResolver, operationTracker)
             {
@@ -358,15 +373,20 @@ public sealed class NamedGameRemovalArgumentTests
                 capabilityService,
                 CacheScanGateHarness.Idle(),
                 operationState,
-                null!);
+                new UnmappedFileRemovalTests.ScriptedImporter());
         }
 
         public RecordingRustProcessHelper Rust { get; }
 
         public CacheManagementService Manager { get; }
 
-        public void Dispose()
+        public UnifiedOperationTracker Tracker { get; }
+
+        public ISignalRNotificationService Notifications { get; }
+
+        public async ValueTask DisposeAsync()
         {
+            await _repairs.DisposeAsync();
             _processManager.Dispose();
             Directory.Delete(_root, recursive: true);
         }
@@ -388,17 +408,17 @@ public sealed class NamedGameRemovalArgumentTests
         public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo launch,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             Launches.Add(launch);
             return base.ExecuteTrackedProcessWithProgressEventsAsync(
                 launch,
                 operationId,
-                cancellationToken,
                 onProgressEvent,
-                processLabel);
+                processLabel,
+                cancellationToken);
         }
     }
 }

@@ -141,9 +141,9 @@ public class DatabaseService
     /// <summary>
     /// Gets the count of log entries
     /// </summary>
-    public Task<int> GetLogEntriesCountAsync()
+    public Task<int> GetLogEntriesCountAsync(CancellationToken cancellationToken = default)
     {
-        return _context.LogEntries.CountAsync();
+        return _context.LogEntries.CountAsync(cancellationToken);
     }
 
     /// <summary>
@@ -277,7 +277,7 @@ public class DatabaseService
                             },
                             cts.Token);
                     }
-                    catch (OperationCanceledException)
+                    catch (OperationCanceledException) when (cts.IsCancellationRequested)
                     {
                         // Canceled while a cache operation still held the lock, so DoResetAsync never
                         // ran and never released the operation. Without this the wipe stays in progress
@@ -333,6 +333,8 @@ public class DatabaseService
         IReadOnlyCollection<Guid>? deletedSessionIds = null;
         // The tables this reset clears; null until they are known, so a failure before then names none.
         List<string>? resetTables = null;
+        bool logLockHeld = false;
+        bool logLockNotified = false;
         using var scope = _scopes.CreateScope();
 
         try
@@ -383,6 +385,7 @@ public class DatabaseService
             var countStrategy = context.Database.CreateExecutionStrategy();
             await countStrategy.ExecuteAsync(async () =>
             {
+                totalRows = 0;
                 using (var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
                 {
                     try
@@ -400,7 +403,11 @@ public class DatabaseService
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogWarning(ex, "Error getting consistent counts, rolling back transaction");
+                        // A stop of the reset rolls back the same way, but it is not a failed count.
+                        if (!cancellationToken.IsCancellationRequested)
+                        {
+                            _logger.LogWarning(ex, "Error getting consistent counts, rolling back transaction");
+                        }
                         await TryRollbackAsync(transaction);
                         throw;
                     }
@@ -444,6 +451,7 @@ public class DatabaseService
                 // the wait takes the reset's token: a stop ends the reset here and the sign-out finishes on its own.
                 try
                 {
+                    // SteamKit2Service.ClearAllSteamAuthAsync takes no token
                     await _steamKit2Service.ClearAllSteamAuthAsync().WaitAsync(cancellationToken);
                 }
                 catch (Exception steamEx) when (steamEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -454,6 +462,7 @@ public class DatabaseService
 
                 try
                 {
+                    // XboxCatalogMappingService.LogoutAsync takes no token
                     await _xboxCatalogMappingService.LogoutAsync().WaitAsync(cancellationToken);
                 }
                 catch (Exception xboxEx) when (xboxEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -464,6 +473,7 @@ public class DatabaseService
 
                 try
                 {
+                    // EpicMappingService.LogoutAsync takes no token
                     await _epicMappingService.LogoutAsync().WaitAsync(cancellationToken);
                 }
                 catch (Exception epicEx) when (epicEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -487,7 +497,7 @@ public class DatabaseService
                             string.Join(", ", failedPersistentLogins));
                     }
                 }
-                catch (Exception prefillEx)
+                catch (Exception prefillEx) when (prefillEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
                     // The sweep threw before any daemon reported an outcome, so nothing is
                     // known to be logged out. An empty list here would let the completion
@@ -508,6 +518,7 @@ public class DatabaseService
                     LogFileLockKind.Rows,
                     cancellationToken)
                 : null;
+            logLockHeld = logLock is not null;
 
             // Wrap all deletion operations in a transaction for atomicity
             var deleteStrategy = context.Database.CreateExecutionStrategy();
@@ -1229,7 +1240,7 @@ public class DatabaseService
                 // push first and every window ends on the cleared list.
                 if (tablesToClear.Contains("ClientGroups"))
                 {
-                    await ClientGroupsController._stampedWriteLock.WaitAsync();
+                    await ClientGroupsController._stampedWriteLock.WaitAsync(CancellationToken.None);
                     try
                     {
                         PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ClientGroupsCleared, new
@@ -1256,6 +1267,8 @@ public class DatabaseService
                 if (logLock is not null)
                 {
                     await logLock.DisposeAsync();
+                    logLockNotified = true;
+                    await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
                 }
 
                 // Live sessions also hold their finished runs in memory. This waits for each session's run
@@ -1300,7 +1313,7 @@ public class DatabaseService
                 if (shouldBroadcastPreferencesReset)
                 {
                     _logger.LogInformation("Broadcasting UserPreferencesReset event to all clients");
-                    await UserPreferencesController.PreferencesWriteLock.WaitAsync();
+                    await UserPreferencesController.PreferencesWriteLock.WaitAsync(CancellationToken.None);
                     try
                     {
                         PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesReset, new
@@ -1371,7 +1384,7 @@ public class DatabaseService
 
             _operationTracker.CompleteOperation(operationId, success: true);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             terminalOutcome = OperationStatus.Canceled;
             _logger.LogInformation("Database reset operation {OperationId} was canceled", operationId);
@@ -1419,6 +1432,11 @@ public class DatabaseService
         }
         finally
         {
+            if (logLockHeld && !logLockNotified)
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+            }
+
             ReleaseResetOperation(operationId);
 
             _logger.LogInformation("Reset operation {OperationId} ended with {Outcome}", operationId, terminalOutcome);

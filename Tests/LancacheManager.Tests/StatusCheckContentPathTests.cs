@@ -468,9 +468,9 @@ public sealed class StatusCheckContentPathTests
             connector: null,
             requestTimeout: TimeSpan.FromSeconds(2));
         var timeoutProbe = new DirectContentProbe(
-            handlerFactory: _ => new StubHttpMessageHandler(async (_, token) =>
+            handlerFactory: _ => new StubHttpMessageHandler(async (_, cancellationToken) =>
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 throw new InvalidOperationException();
             }),
             connector: null,
@@ -498,9 +498,9 @@ public sealed class StatusCheckContentPathTests
     public async Task ProbeProtocol_OperationCancellationRemainsTerminal()
     {
         var probe = new DirectContentProbe(
-            handlerFactory: _ => new StubHttpMessageHandler(async (_, token) =>
+            handlerFactory: _ => new StubHttpMessageHandler(async (_, cancellationToken) =>
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 throw new InvalidOperationException();
             }),
             connector: null,
@@ -767,7 +767,7 @@ public sealed class StatusCheckContentPathTests
         cts.Cancel();
         var service = new ContentPathCheckService(
             () => new[] { new ResolvedDatasource { Enabled = true, LogPath = TempDir() } },
-            (_, token) => throw new OperationCanceledException(token),
+            (_, cancellationToken) => throw new OperationCanceledException(cancellationToken),
             (_, _) => Task.FromResult(new DohResolutionResult(Array.Empty<IPAddress>(), 0, false, null)),
             (_, _, _) => throw new InvalidOperationException(),
             new CacheStatusClock(Now),

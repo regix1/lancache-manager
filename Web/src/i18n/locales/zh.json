@@ -655,7 +655,8 @@
       "connectionLostTitle": "与 LANCache Manager 服务器的连接已断开",
       "connectionLostBody": "正在显示最后加载的数据。连接恢复后页面会自动刷新。",
       "signInFailed": "登录 {{platform}} 失败",
-      "invalidJsonResponse": "服务器返回的 JSON 响应无效"
+      "invalidJsonResponse": "服务器返回的 JSON 响应无效",
+      "changeNoAnswer": "服务器未及时响应，更改可能仍会生效。此页面收到服务器消息后会显示服务器保存的结果。"
     },
     "time": {
       "justNow": "刚刚",
@@ -1976,6 +1977,7 @@
       "grantSignalPrivilege": "管理器可以看到宿主机上的 nginx，但向其发送信号时被拒绝。请确认没有通过 cap_drop 移除 CAP_KILL（Docker 默认授予），并确认宿主机上的 AppArmor 或用户命名空间重映射没有阻止容器向宿主机进程发送信号。",
       "enablePidHost": "nginx 似乎在宿主机上运行，请使用 pid: host 运行管理器，以便在日志更改后向 nginx 发送信号。Docker 默认授予 CAP_KILL，请勿将其移除。",
       "dockerUnavailable": "nginx 似乎在容器中运行，请将 /var/run/docker.sock 挂载到管理器，使其能在日志更改后重新打开 nginx 日志。",
+      "logsNotAnswering": "某个日志文件夹未及时响应，在其响应前，此操作不可用。",
       "writerUnknown": "LANCache Manager 无法验证日志写入进程。更改这些日志前，请检查写入进程的访问权限。",
       "checkOnAction": "LANCache Manager 将在更改这些日志前检查日志写入进程。"
     },
@@ -2271,6 +2273,7 @@
         "testEdgeProbe": "公网边缘 HTTP/HTTPS 检查",
         "domainsUnavailable": "域名列表不可用",
         "footerSource": "域名列表来自 {{repo}}@{{branch}}",
+        "footerSourceUnknown": "域名列表来自未知来源",
         "footerLine": "{{parts}}。",
         "footerSeparator": "，",
         "footerEnvDocker": "配置读取自正在运行的容器。",
@@ -3312,6 +3315,7 @@
       "noActiveDatasources": "没有启用的数据源。请在管理器的数据源配置中启用一个，然后重启 LANCache Manager。",
       "reposition": "重新定位",
       "logsInUse": "日志处理或“从末尾开始”计数正在读取日志，暂时无法使用。请在其完成后重试。",
+      "logsNotAnswering": "{{datasource}} 的日志文件夹未及时响应，在其响应前，其磁盘操作不可用。",
       "resetRunning": "日志位置重置正在运行，暂时无法使用。请在其完成后重试。",
       "resetRunningUnknown": "在服务器报告日志位置重置是否正在运行之前，暂时无法使用。",
       "repositionLoading": "在日志位置和文件夹权限加载完成之前，暂时无法使用。",
@@ -8177,7 +8181,8 @@
       "countFailed": "统计因错误而停止，因此没有可供确认的数字。请重试；详情请查看服务器日志。",
       "countStopped": "统计在完成前被停止，因此没有可供确认的数字。请重试统计。",
       "countNotRunning": "此统计已结束，无法移至后台",
-      "sliceSizeInvalid": "切片大小必须是正整数（单位为 MB）。"
+      "sliceSizeInvalid": "切片大小必须是正整数（单位为 MB）。",
+      "mountNotAnswering": "缓存目录 {{path}} 没有响应。请检查缓存挂载，然后重试。"
     },
     "clientGroups": {
       "nicknameTaken": "另一个客户端已在使用此昵称",
@@ -8286,6 +8291,7 @@
       "writerCheckFailed": "删除无法确认没有其他程序正在写入日志文件，因此未删除任何内容。请稍后重试；如果 logrotate 正在压缩或复制日志，请在其完成后重试。详细信息：{{reason}}",
       "windowsDockerUnsupported": "此实现不支持原生 Windows Manager 修改由 Docker 写入进程占用的日志。请在挂载相同日志路径的 Linux 环境中运行 Manager，或使用静态日志源。",
       "countFailed": "无法读取“{{datasource}}”的日志计数。请检查其日志目录，然后重试。",
+      "countQueued": "另一项日志操作正在运行时，日志计数已排队。请在其完成后重试。",
       "mountNotAnswering": "日志目录 {{path}} 没有响应。请检查日志挂载，然后重试。"
     },
     "migration": {

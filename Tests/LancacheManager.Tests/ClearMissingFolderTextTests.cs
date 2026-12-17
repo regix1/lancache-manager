@@ -50,7 +50,7 @@ public sealed class ClearMissingFolderTextTests : IDisposable
     {
         var (controller, _, _) = CacheRoutes();
 
-        var answer = await controller.ClearAllCacheAsync(CancellationToken.None);
+        var answer = await controller.ClearAllCacheAsync();
 
         Assert.True(answer is BadRequestObjectResult { Value: ErrorResponse },
             $"Clear All Cache with a missing cache folder answered {FullDiskDeleteRoutesTests.Describe(answer)} instead of a BadRequest ErrorResponse.");
@@ -70,7 +70,7 @@ public sealed class ClearMissingFolderTextTests : IDisposable
     {
         var (controller, _, _) = CacheRoutes();
 
-        var answer = await controller.ClearDatasourceCacheAsync(DatasourceName, CancellationToken.None);
+        var answer = await controller.ClearDatasourceCacheAsync(DatasourceName);
 
         Assert.True(answer is BadRequestObjectResult { Value: ErrorResponse },
             $"Clearing datasource '{DatasourceName}' with a missing cache folder answered {FullDiskDeleteRoutesTests.Describe(answer)} instead of a BadRequest ErrorResponse.");
@@ -91,7 +91,7 @@ public sealed class ClearMissingFolderTextTests : IDisposable
         Directory.CreateDirectory(_cache);
         var (controller, _, _) = CacheRoutes(enabled: false);
 
-        var answer = await controller.ClearAllCacheAsync(CancellationToken.None);
+        var answer = await controller.ClearAllCacheAsync();
 
         Assert.True(answer is BadRequestObjectResult { Value: ErrorResponse },
             $"Clear All Cache with no enabled datasource answered {FullDiskDeleteRoutesTests.Describe(answer)} instead of a BadRequest ErrorResponse.");
@@ -183,9 +183,10 @@ public sealed class ClearMissingFolderTextTests : IDisposable
             conflictChecker: null!,
             _queue,
             operationStateService: null!,
-            cacheManagementService: null!);
+            cacheManagementService: null!,
+            notifications: null!);
 
-        var answer = await controller.RemoveServiceLogsFromDatasourceAsync(DatasourceName, "wsus", CancellationToken.None);
+        var answer = await controller.RemoveServiceLogsFromDatasourceAsync(DatasourceName, "wsus");
 
         Assert.True(answer is BadRequestObjectResult { Value: ErrorResponse },
             $"Removing service logs with a missing logs folder answered {FullDiskDeleteRoutesTests.Describe(answer)} instead of a BadRequest ErrorResponse.");

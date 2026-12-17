@@ -380,9 +380,9 @@ public sealed class XboxSavedLoginTests
                 Owner.AccountId,
                 () => { },
                 Owner.SessionId!.Value,
-                cancellationToken,
                 lease,
-                loginId);
+                loginId,
+                cancellationToken);
         }
 
         public async Task AssertNameMissingAsync()
@@ -506,6 +506,7 @@ public sealed class XboxSavedLoginTests
             DispatchEntered.TrySetResult();
             if (HoldDispatch)
             {
+                // TaskCompletionSource.Task takes no token
                 await ReleaseDispatch.Task.WaitAsync(cancellationToken);
             }
             if (CompleteImmediately)

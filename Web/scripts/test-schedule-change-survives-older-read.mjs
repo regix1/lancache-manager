@@ -83,6 +83,13 @@ const mountSchedules = () => {
     return answer.promise;
   };
   const save = held(page.saves);
+  const translate = (key) => key;
+  const managerLoading = {
+    isLoading: false,
+    setLoading: () => undefined,
+    markLoaded: () => undefined
+  };
+  const errorHandler = { notifyError: () => undefined };
   const Section = make(
     SCHEDULES,
     'SchedulesSection',
@@ -92,14 +99,10 @@ const mountSchedules = () => {
         React: { ...React, ...hooks },
         ...hooks,
         memo: React.memo,
-        useTranslation: () => ({ t: (key) => key }),
+        useTranslation: () => ({ t: translate }),
         useScheduleDisplayModes: () => ({ defaultMode: 'full' }),
         useMockMode: () => ({ mockMode: false }),
-        useManagerLoading: () => ({
-          isLoading: false,
-          setLoading: () => undefined,
-          markLoaded: () => undefined
-        }),
+        useManagerLoading: () => managerLoading,
         useOptimisticPending: () => ({
           isPending: () => false,
           markStarting: () => undefined,
@@ -108,7 +111,7 @@ const mountSchedules = () => {
         useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
         useNotifications: () => ({ addNotification: () => undefined, runs: [] }),
         useNotifySuccess: () => ({ notifySuccess: () => undefined }),
-        useErrorHandler: () => ({ notifyError: () => undefined }),
+        useErrorHandler: () => errorHandler,
         usePicsProgress: () => ({
           progress: null,
           isLoading: false,
@@ -178,6 +181,19 @@ test('a schedules read out before a row change never draws the old value while t
         if (JSON.stringify(shownValue) !== JSON.stringify(change.value)) {
           broken.push(
             `${change.name}, order ${order.join(' then ')}: the read asked before the change drew ${JSON.stringify(shownValue)} back over the chosen ${JSON.stringify(change.value)} while the save is out`
+          );
+        }
+
+        // Once the save answers, the page must start exactly one schedules read to replace the
+        // older read that the optimistic change retired.
+        const readsBeforeSave = schedules.page.reads.length;
+        schedules.page.saves[0].resolve({});
+        await turns(4);
+        schedules.shown();
+        const readsAfterSave = schedules.page.reads.length - readsBeforeSave;
+        if (readsAfterSave !== 1) {
+          broken.push(
+            `${change.name}, order ${order.join(' then ')}: expected 1 schedules read after the save answered, got ${readsAfterSave}`
           );
         }
       } finally {

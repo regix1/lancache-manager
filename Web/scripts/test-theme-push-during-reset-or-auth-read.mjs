@@ -16,7 +16,7 @@ const NEWER = 'custom-newer';
 
 const PREFERENCES_SERVICE = moduleUrl(
   `export default {
-     setPreference: async () => true,
+     setPreference: async () => 'saved',
      loadPreferences: () => globalThis.__preferencesRead.promise,
      readPreferences: () => globalThis.__preferencesRead.promise
    };`

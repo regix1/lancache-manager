@@ -11,6 +11,7 @@ import { detectorOn } from './removal-managers.mjs';
 
 test('ServiceRemovalComplete schedules a cached detection reload', async () => {
   const hub = eventHub();
+  const scheduled = [];
   const detectionReads = [];
   const loadCachedDetectionSnapshot = () =>
     new Promise((resolve) => {
@@ -28,7 +29,9 @@ test('ServiceRemovalComplete schedules a cached detection reload', async () => {
       updateNotification: () => undefined,
       removeNotification: () => undefined
     }),
-    useTimeoutCallback: (delayMs) => (fn) => setTimeout(fn, delayMs),
+    useTimeoutCallback: () => (fn) => {
+      scheduled.push(fn);
+    },
     useCompletedRemovalPruning: ({ dropOlderReads }) => {
       hooks.useEffect(() => {
         const onServiceRemoved = () => {
@@ -52,17 +55,24 @@ test('ServiceRemovalComplete schedules a cached detection reload', async () => {
   render();
   await turn();
 
-  // Resolve the superseded initial read.
-  while (detectionReads.length > 0 && detectionReads.length <= initialCount) {
-    detectionReads.shift().resolve({
+  // Resolve only the superseded initial read(s) with the full cached detection snapshot shape.
+  for (const read of detectionReads.splice(0, initialCount)) {
+    read.resolve({
       hasCachedResults: true,
       games: [],
-      services: [{ service_name: 'steam', cache_files_found: 1, total_size_bytes: 100 }]
+      services: [{ service_name: 'steam', cache_files_found: 1, total_size_bytes: 100 }],
+      unmappedServices: null,
+      lastDetectionTime: null,
+      totalGamesDetected: 0,
+      totalServicesDetected: 1
     });
     await turn();
   }
-  // Allow any scheduled reload (e.g., setTimeout/debounce) to fire.
-  await new Promise((resolve) => setTimeout(resolve, 600));
+
+  // Fire any scheduled reload callback deterministically instead of waiting on a real timer.
+  while (scheduled.length > 0) {
+    scheduled.shift()();
+  }
   await turn();
   render();
   await turn();

@@ -27,9 +27,9 @@ public partial class XboxCatalogMappingService
     /// Only the tick waits for the gate with a limit: its failure is recorded on the schedule and retried,
     /// while the sign-in nudge runs detached, so a limit there would drop its refresh with no message.
     /// </summary>
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
-        if (!await _refreshGate.WaitAsync(_refreshGateWaitLimit, stoppingToken))
+        if (!await _refreshGate.WaitAsync(_refreshGateWaitLimit, cancellationToken))
         {
             throw new ConflictException("Another Xbox catalog refresh or sign-in is still running.")
             {
@@ -38,7 +38,7 @@ public partial class XboxCatalogMappingService
         }
         try
         {
-            await RunCatalogPassAsync(CurrentRunTrigger, CurrentRunNotice, stoppingToken);
+            await RunCatalogPassAsync(CurrentRunTrigger, CurrentRunNotice, cancellationToken);
         }
         finally
         {
@@ -56,14 +56,14 @@ public partial class XboxCatalogMappingService
     /// fresh daemon login is a user action, while the loop's own tick is not, and the notification
     /// mode the user set gates the two differently.</param>
     public async Task<XboxCatalogRefreshResult> RefreshNowAsync(
-        CancellationToken ct = default,
         RunTrigger trigger = RunTrigger.Manual,
-        RunNotice? notice = null)
+        RunNotice? notice = null,
+        CancellationToken cancellationToken = default)
     {
-        await _refreshGate.WaitAsync(ct);
+        await _refreshGate.WaitAsync(cancellationToken);
         try
         {
-            return await RunCatalogPassAsync(trigger, notice, ct);
+            return await RunCatalogPassAsync(trigger, notice, cancellationToken);
         }
         finally
         {
@@ -75,15 +75,15 @@ public partial class XboxCatalogMappingService
     private async Task<XboxCatalogRefreshResult> RunCatalogPassAsync(
         RunTrigger trigger,
         RunNotice? notice,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         await using var reporter = new MappingOperationReporter(
             _notifications,
             _operationTracker,
             MappingOperations.Xbox,
             notice ?? new RunNotice(EffectiveNotificationMode, trigger),
-            ct,
-            _logger);
+            _logger,
+            cancellationToken: cancellationToken);
 
         try
         {

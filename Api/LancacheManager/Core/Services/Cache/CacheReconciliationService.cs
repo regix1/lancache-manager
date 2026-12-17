@@ -10,6 +10,7 @@ using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace LancacheManager.Core.Services;
 
@@ -199,8 +200,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     outcome = await ReconcileCacheFilesAsync(
                         context,
                         operationId,
-                        cts.Token,
-                        notice);
+                        notice,
+                        cts.Token);
                 }
                 catch (OperationCanceledException) when (_applicationLifetime.ApplicationStopping.IsCancellationRequested)
                 {
@@ -210,7 +211,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 }
                 catch (Exception ex)
                 {
-                    outcome = new EvictionScanRunOutcome(Success: false, Error: ex.Message);
+                    RunWarning? refusal = RefusalReason(ex);
+                    outcome = refusal is not null
+                        ? new EvictionScanRunOutcome(Success: false, Error: refusal.StageKey, FailureReason: refusal)
+                        : new EvictionScanRunOutcome(Success: false, Error: ex.Message);
                     _logger.LogError(ex, "[EvictionScan] Background scan worker failed unexpectedly");
                 }
                 finally
@@ -224,12 +228,19 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     // card ends even while the scan's repair still runs or its outcome save retries.
                     if (!stoppedByShutdown)
                     {
-                        var ended = outcome!;
-                        // An exception's text or the Rust child's error text is not a key: the run ends
-                        // on the failed key and the text rides as its detail.
-                        var failureText = ended.Error is { } text && EndingStageKey(text) == ScanFailedStageKey
+                        EvictionScanRunOutcome ended = outcome!;
+                        // A keyed refusal carries its own stage key and context; an exception's text
+                        // or the Rust child's error text is not a key, so the run ends on the failed
+                        // key and the text rides as its detail.
+                        string? failureText = ended.FailureReason is null
+                            && ended.Error is { } text && EndingStageKey(text) == ScanFailedStageKey
                             ? text
                             : null;
+                        RunWarning? completedFailure = ended.FailureReason ?? (failureText is null
+                            ? null
+                            : new RunWarning(
+                                ScanFailedStageKey,
+                                new Dictionary<string, object?> { ["errorDetail"] = failureText }));
                         _operationTracker.CompleteOperation(
                             operationId,
                             ended.Success || ended.Skipped,
@@ -238,11 +249,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                             skipped: ended.Skipped,
                             onCompleting: operation =>
                             {
-                                if (failureText is not null)
+                                if (completedFailure is not null)
                                 {
-                                    operation.FailureReason = new RunWarning(
-                                        ScanFailedStageKey,
-                                        new Dictionary<string, object?> { ["errorDetail"] = failureText });
+                                    operation.FailureReason = completedFailure;
                                 }
                                 if (_evictionScanTerminalStates.TryGetValue(operationId, out var terminalState))
                                 {
@@ -343,10 +352,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         return base.IsEnabled();
     }
 
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
         // Wait for setup to complete so datasources and database are configured
-        await _stateService.WaitForSetupCompletedAsync(stoppingToken);
+        await _stateService.WaitForSetupCompletedAsync(cancellationToken);
 
         var notice = CurrentRunNotice;
 
@@ -356,7 +365,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             using (var scope = _serviceProvider.CreateScope())
             {
                 var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                hasDownloads = await context.Downloads.AnyAsync(stoppingToken);
+                hasDownloads = await context.Downloads.AnyAsync(cancellationToken);
             }
 
             // Skip scan entirely if there are no downloads in the database
@@ -381,9 +390,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 ConflictScope.Bulk(),
                 "Eviction Scan",
                 StartStartupScanAsync,
-                stoppingToken,
                 OperationRequestKey.Plain,
-                notice: notice);
+                reportRefusal: false,
+                notice: notice,
+                target: null,
+                cancellationToken);
 
             if (outcome.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
             {
@@ -397,7 +408,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 return;
             }
 
-            await scanCompleted.Task.WaitAsync(stoppingToken);
+            // TaskCompletionSource.Task takes no token
+            await scanCompleted.Task.WaitAsync(cancellationToken);
         }
         finally
         {
@@ -409,14 +421,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
     protected override async Task ExecuteWorkAsync(
         IServiceProvider scopedServices,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var notice = CurrentRunNotice;
         var context = scopedServices.GetRequiredService<AppDbContext>();
 
         // Skip scan if there are no downloads in the database. A Run Now reports itself skipped so the
         // click is answered; an automatic run stays quiet.
-        if (!await context.Downloads.AnyAsync(stoppingToken))
+        if (!await context.Downloads.AnyAsync(cancellationToken))
         {
             _logger.LogDebug("[EvictionScan] No downloads in database, skipping scheduled scan");
             if (notice.Trigger == RunTrigger.Manual)
@@ -441,9 +453,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             ConflictScope.Bulk(),
             "Eviction Scan",
             StartScheduledScanAsync,
-            stoppingToken,
             OperationRequestKey.Plain,
-            notice: notice);
+            reportRefusal: false,
+            notice: notice,
+            target: null,
+            cancellationToken);
 
         if (outcome.Status == OperationStartStatus.Queued)
         {
@@ -468,8 +482,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     private async Task<EvictionScanRunOutcome> ReconcileCacheFilesAsync(
         AppDbContext context,
         Guid operationId,
-        CancellationToken stoppingToken,
-        RunNotice notice)
+        RunNotice notice,
+        CancellationToken cancellationToken)
     {
         var isRemoveMode = _stateService.GetEvictedDataMode() == EvictedDataMode.Remove.ToWireString();
 
@@ -531,9 +545,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     Sources = repairSources,
                     EvictionScan = new EvictionScanRepair()
                 },
-                stoppingToken);
+                cancellationToken);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested
             && !_applicationLifetime.ApplicationStopping.IsCancellationRequested)
         {
             // X while the repair waited to be prepared: nothing ran and nothing is owed.
@@ -546,6 +560,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         var operationCanceled = false;
         var scanPrepared = false;
         string? operationError = null;
+        RunWarning? operationFailureReason = null;
         var completedScan = new EvictionScanResult();
 
         try
@@ -556,8 +571,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
             await RunFullDetectionPhaseAsync(
                 operationId,
-                stoppingToken: stoppingToken);
-            stoppingToken.ThrowIfCancellationRequested();
+                cancellationToken: cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             await ReportScanProgressAsync(
                 operationId,
                 0,
@@ -582,17 +597,17 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 OperationId = operationId,
                 StartedAtUtc = DateTime.UtcNow
             });
-            await context.SaveChangesAsync(stoppingToken);
+            await context.SaveChangesAsync(cancellationToken);
             await repairOwner.SaveRepairAsync(
                 operationId,
                 repair => repair.EvictionScanId = operationId,
-                stoppingToken);
+                cancellationToken);
             scanPrepared = true;
 
             await repairOwner.StartWorkAsync(
                 operationId,
                 datasource: null,
-                cancellationToken: stoppingToken);
+                cancellationToken: cancellationToken);
 
             // Read after the repair waits above: key evidence can change while a repair runs, and the scan
             // must use the scheme the log files show at launch. Evidence that turned mixed or unknown
@@ -621,14 +636,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     removeMode = isRemoveMode
                 };
             }).ToArray();
-            await File.WriteAllTextAsync(datasourceConfigPath, JsonSerializer.Serialize(datasourceConfig, RepairDocumentJsonOptions), stoppingToken);
+            await File.WriteAllTextAsync(datasourceConfigPath, JsonSerializer.Serialize(datasourceConfig, RepairDocumentJsonOptions), cancellationToken);
 
             // Each source is marked launched only after its scheme is read above: a scan refused or canceled
             // before this point launched nothing, so its repair checks no source's scheme and only finalizes
             // the scan's empty checkpoint.
             foreach (var source in repairSources)
             {
-                await repairOwner.StartWorkAsync(operationId, source.Datasource, stoppingToken);
+                await repairOwner.StartWorkAsync(operationId, source.Datasource, cancellationToken);
             }
 
             // Hybrid transport (mirrors CacheClearingService): the stdout progress event from
@@ -697,12 +712,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             var result = await _rustProcessHelper.RunEvictionScanAsync(
                 datasourceConfigPath,
                 progressFilePath,
-                stoppingToken,
                 operationId,
                 onProgressEvent,
-                scanId: operationId);
+                scanId: operationId,
+                cancellationToken: cancellationToken);
 
-            stoppingToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Parse result
             var scanResult = ParseScanResult(result);
@@ -720,7 +735,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 await repairOwner.SaveRepairAsync(
                     operationId,
                     repair => repair.EvictionScan!.UncheckedFolders = scanResult.UncheckedFolders,
-                    stoppingToken);
+                    cancellationToken);
             }
 
             // Every cache root was missing, empty or unreadable, so nothing was checked: a failure.
@@ -741,7 +756,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     "signalr.evictionScan.postProcessing",
                     scanResult);
 
-                stoppingToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
 
                 await ReportScanProgressAsync(
                     operationId,
@@ -759,10 +774,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     scanRepair,
                     operationId,
                     saveScanMetrics: true,
-                    stoppingToken: stoppingToken);
+                    cancellationToken: cancellationToken);
                 var committedCheckpoint = await context.EvictionScanCheckpoints
                     .AsNoTracking()
-                    .SingleAsync(entry => entry.OperationId == operationId, stoppingToken);
+                    .SingleAsync(entry => entry.OperationId == operationId, cancellationToken);
                 completedScan = new EvictionScanResult
                 {
                     Success = true,
@@ -787,13 +802,13 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // removal gets a fresh notice with the scan's mode and trigger, so it is drawn the
                 // way the scan is; the scan's own notice stays attached to the scan.
                 if (isRemoveMode
-                    && await context.Downloads.AnyAsync(d => d.IsEvicted, stoppingToken))
+                    && await context.Downloads.AnyAsync(d => d.IsEvicted, cancellationToken))
                 {
-                    await RemoveEvictedRecordsAsync(context, stoppingToken, operationId: null,
+                    await RemoveEvictedRecordsAsync(context, cancellationToken, operationId: null,
                         notice: new RunNotice(notice.Mode, notice.Trigger));
                 }
 
-                stoppingToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 operationSucceeded = true;
             }
             else if (checkedNothing)
@@ -807,7 +822,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 operationError = scanResult.Error;
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("[EvictionScan] Operation {OperationId} was canceled", operationId);
             operationCanceled = true;
@@ -826,11 +841,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // its refusal ends the run on that key rather than as a failure with server text.
             _logger.LogWarning("[EvictionScan] Evicted record cleanup refused: {Reason}", refusal.Message);
             operationError = refusal.StageKey;
+            operationFailureReason = RefusalReason(refusal);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[EvictionScan] Error during eviction scan");
-            operationError = ex.Message;
+            RunWarning? refusal = RefusalReason(ex);
+            operationError = refusal is not null ? refusal.StageKey : ex.Message;
+            operationFailureReason = refusal;
         }
         finally
         {
@@ -880,7 +898,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 operationSucceeded = false;
                 operationCanceled = false;
-                operationError = ex.Message;
+                RunWarning? refusal = RefusalReason(ex);
+                operationError = refusal is not null ? refusal.StageKey : ex.Message;
+                operationFailureReason = refusal;
                 _logger.LogError(
                     ex,
                     "[EvictionScan] Failed to read or save checkpoint {OperationId}",
@@ -888,32 +908,39 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             }
         }
         // The scan's last save. After the early save above, it records how the run ended (stopped, failed or done), so a
-        // restart restores the same card. A failure with text (the scanner's error or an exception) saves the failed key
-        // with the text as its value, as the live ending words it; operationError keeps the text for the outcome.
-        var failureDetail = !operationSucceeded && !operationCanceled
+        // restart restores the same card. A keyed refusal saves its own key and context; an unkeyed failure saves the
+        // failed key with the text as its value, as the live ending words it.
+        string? failureDetail = !operationSucceeded && !operationCanceled
+            && operationFailureReason is null
             && operationError is { } errorText && EndingStageKey(errorText) == ScanFailedStageKey
                 ? errorText
                 : null;
+        RunWarning? savedFailure = !operationSucceeded && !operationCanceled
+            ? operationFailureReason ?? (failureDetail is null
+                ? null
+                : new RunWarning(
+                    ScanFailedStageKey,
+                    new Dictionary<string, object?> { ["errorDetail"] = failureDetail }))
+            : null;
         await repairOwner.FinishRepairAsync(
             operationId,
             operationSucceeded,
             operationCanceled,
             failureDetail is null ? operationError : ScanFailedStageKey,
-            update: failureDetail is null
+            update: savedFailure is null
                 ? null
-                : repair => repair.FailureReason = new RunWarning(
-                    ScanFailedStageKey,
-                    new Dictionary<string, object?> { ["errorDetail"] = failureDetail }));
+                : repair => repair.FailureReason = savedFailure);
 
         return new EvictionScanRunOutcome(operationSucceeded, operationError,
             RepairStarted: true,
             Processed: completedScan.Processed, Evicted: completedScan.Evicted, UnEvicted: completedScan.UnEvicted,
-            Canceled: operationCanceled);
+            Canceled: operationCanceled,
+            FailureReason: operationFailureReason);
     }
 
-    public Task RestoreRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+    public Task RestoreRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
     {
-        stoppingToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         return repair.Type switch
         {
             OperationType.EvictionScan => RestoreEvictionScanRepairAsync(repair),
@@ -923,12 +950,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         };
     }
 
-    public virtual Task ResumeRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+    public virtual Task ResumeRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
     {
         return repair.Type switch
         {
-            OperationType.EvictionScan => FinalizeEvictionScanAsync(repair, stoppingToken),
-            OperationType.EvictionRemoval => FinalizeEvictionRemovalAsync(repair, stoppingToken),
+            OperationType.EvictionScan => FinalizeEvictionScanAsync(repair, cancellationToken),
+            OperationType.EvictionRemoval => FinalizeEvictionRemovalAsync(repair, cancellationToken),
             _ => throw new InvalidOperationException(
                 $"Operation type {repair.Type} is not owned by cache reconciliation.")
         };
@@ -964,16 +991,30 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 context["detectionStageKey"] = state.DetectionStageKey;
             }
 
-            var stageKey = terminal.Canceled
-                ? "signalr.evictionScan.canceled"
-                : EndingStageKey(terminal.Error);
-            if (stageKey == ScanFailedStageKey)
+            RunWarning? failureReason = _operationTracker.GetOperation(repair.Id)?.FailureReason;
+            string stageKey;
+            if (terminal.Canceled)
             {
-                // A record saves the failed key with its text as the restored run's failure reason (set before this
-                // emit, which runs inside CompleteOperation); records older versions saved hold the text itself.
-                context["errorDetail"] = terminal.Error == ScanFailedStageKey
-                    ? _operationTracker.GetOperation(repair.Id)?.FailureReason?.Context.GetValueOrDefault("errorDetail")
-                    : terminal.Error;
+                stageKey = "signalr.evictionScan.canceled";
+            }
+            else if (failureReason is not null && failureReason.StageKey == terminal.Error)
+            {
+                stageKey = failureReason.StageKey;
+                foreach (KeyValuePair<string, object?> pair in failureReason.Context)
+                {
+                    context[pair.Key] = pair.Value;
+                }
+            }
+            else
+            {
+                stageKey = EndingStageKey(terminal.Error);
+                if (stageKey == ScanFailedStageKey)
+                {
+                    // Records older versions saved hold the text itself without a FailureReason.
+                    context["errorDetail"] = terminal.Error == ScanFailedStageKey
+                        ? failureReason?.Context.GetValueOrDefault("errorDetail")
+                        : terminal.Error;
+                }
             }
             return _notifications.NotifyAllAsync(
                 SignalREvents.EvictionScanComplete,
@@ -1069,7 +1110,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
     private async Task FinalizeEvictionScanAsync(
         OperationRepair repair,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         if (!repair.EvictionScanId.HasValue)
         {
@@ -1080,12 +1121,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             repair,
             repair.EvictionScanId.Value,
             saveScanMetrics: true,
-            stoppingToken: stoppingToken);
+            cancellationToken: cancellationToken);
     }
 
     public virtual async Task ReconcileRepairAsync(
         OperationRepair repair,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var sources = repair.Sources
             .Where(source => source.NativeLaunchAuthorized
@@ -1106,7 +1147,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 .AsNoTracking()
                 .SingleOrDefaultAsync(
                     entry => entry.OperationId == previousScanId,
-                    stoppingToken)
+                    cancellationToken)
                 ?? throw new InvalidDataException(
                     $"Eviction scan checkpoint {previousScanId} was not found.");
             var finalizedBeforeResume = previous.FinalizedAtUtc.HasValue;
@@ -1114,7 +1155,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 repair,
                 previousScanId,
                 saveScanMetrics: false,
-                stoppingToken: stoppingToken);
+                cancellationToken: cancellationToken);
             if (finalizedBeforeResume)
             {
                 return;
@@ -1135,31 +1176,73 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 OperationId = scanId,
                 StartedAtUtc = DateTime.UtcNow
             });
-            await checkpointContext.SaveChangesAsync(stoppingToken);
+            await checkpointContext.SaveChangesAsync(cancellationToken);
         }
 
         var repairOwner = _serviceProvider.GetRequiredService<OperationStateService>();
         await repairOwner.SaveRepairAsync(
             repair.Id,
             current => current.EvictionScanId = scanId,
-            stoppingToken);
+            cancellationToken);
 
         var datasourcePath = Path.GetTempFileName();
         var progressPath = Path.GetTempFileName();
         var repairPath = Path.GetTempFileName();
         try
         {
-            var datasourceConfig = _datasourceService.GetDatasources()
+            List<ResolvedDatasource> enabledSources = _datasourceService.GetDatasources()
                 .Where(source => source.Enabled && !string.IsNullOrWhiteSpace(source.CachePath))
-                .Select(source => new
+                .ToList();
+            ResolvedDatasource? defaultDatasource = _datasourceService.GetDefaultDatasource();
+            long? sliceSize = _stateService.GetCacheSliceSizeBytes();
+            HashSet<string> targetDatasources = sources
+                .Select(source => source.Datasource)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Task<DatasourceCapabilities>[] capabilityTasks = enabledSources
+                .Select(source => _capabilityService.GetCapabilitiesAsync(source, cancellationToken))
+                .ToArray();
+            try
+            {
+                await Task.WhenAll(capabilityTasks);
+            }
+            catch (ServiceUnavailableException)
+            {
+                // Read each task individually below so a stalled log mount on a non-target datasource
+                // does not fail the repair, while a stall on a targeted datasource still throws.
+            }
+
+            string[] keySchemes = new string[enabledSources.Count];
+            for (int index = 0; index < enabledSources.Count; index++)
+            {
+                ResolvedDatasource source = enabledSources[index];
+                string datasource = source.Name;
+                try
+                {
+                    DatasourceCapabilities capabilities = await capabilityTasks[index];
+                    keySchemes[index] = DatasourceCapabilityService.GetSchemeWireValue(capabilities);
+                }
+                catch (ServiceUnavailableException error) when (!targetDatasources.Contains(datasource))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    _logger.LogWarning(
+                        "[EvictionScan] Log directory for non-target datasource '{Datasource}' did not answer during repair {OperationId}; listing it with unknown key scheme: {Error}",
+                        datasource,
+                        repair.Id,
+                        error.Message);
+                    keySchemes[index] = "unknown";
+                }
+            }
+
+            var datasourceConfig = enabledSources
+                .Select((source, index) => new
                 {
                     name = source.Name,
                     cachePath = source.CachePath,
-                    isDefault = source == _datasourceService.GetDefaultDatasource(),
-                    // A datasource outside the repair may have no key recipe; it is listed, not scanned.
-                    keyScheme = DatasourceCapabilityService.GetSchemeWireValue(
-                        _capabilityService.GetCapabilities(source)),
-                    sliceSize = _stateService.GetCacheSliceSizeBytes()
+                    isDefault = source == defaultDatasource,
+                    // A datasource outside the repair may have no key recipe or an unanswered log mount;
+                    // it is listed, not scanned.
+                    keyScheme = keySchemes[index],
+                    sliceSize
                 })
                 .ToArray();
             var document = new CacheRepairDocument
@@ -1176,29 +1259,29 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             await File.WriteAllTextAsync(
                 datasourcePath,
                 JsonSerializer.Serialize(datasourceConfig, RepairDocumentJsonOptions),
-                stoppingToken);
+                cancellationToken);
             await File.WriteAllTextAsync(
                 repairPath,
                 JsonSerializer.Serialize(document, RepairDocumentJsonOptions),
-                stoppingToken);
+                cancellationToken);
 
             // Not tied to the card's operation: a force stop of the card must not kill a repair,
             // which always runs to completion.
             var result = await _rustProcessHelper.RunEvictionScanAsync(
                 datasourcePath,
                 progressPath,
-                stoppingToken,
                 operationId: null,
                 onProgressEvent: null,
                 scanId: scanId,
-                repairPath: repairPath);
+                repairPath: repairPath,
+                cancellationToken: cancellationToken);
             var scanResult = ParseScanResult(result);
 
             await FinalizeEvictionScanAttemptAsync(
                 repair,
                 scanId,
                 saveScanMetrics: false,
-                stoppingToken: stoppingToken,
+                cancellationToken: cancellationToken,
                 markFinalized: scanResult.Success);
 
             if (!scanResult.Success)
@@ -1229,13 +1312,13 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         OperationRepair repair,
         Guid scanId,
         bool saveScanMetrics,
-        CancellationToken stoppingToken,
+        CancellationToken cancellationToken,
         bool markFinalized = true)
     {
         using var scope = _serviceProvider.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var checkpoint = await context.EvictionScanCheckpoints
-            .SingleOrDefaultAsync(entry => entry.OperationId == scanId, stoppingToken)
+            .SingleOrDefaultAsync(entry => entry.OperationId == scanId, cancellationToken)
             ?? throw new InvalidDataException($"Eviction scan checkpoint {scanId} was not found.");
         if (checkpoint.Processed < 0
             || checkpoint.Evicted < 0
@@ -1255,26 +1338,26 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     _logger,
                     _cacheDetections,
                     _evictedDetectionPreservationService,
-                    stoppingToken);
+                    cancellationToken);
                 await UnevictCachedServiceDetectionsAsync(
                     context,
                     _logger,
                     _cacheDetections,
-                    stoppingToken);
+                    cancellationToken);
             }
 
             if (checkpoint.Evicted > 0)
             {
-                await EvictCachedGameDetectionsAsync(context, _logger, stoppingToken);
-                await EvictCachedServiceDetectionsAsync(context, _logger, stoppingToken);
+                await EvictCachedGameDetectionsAsync(context, _logger, cancellationToken);
+                await EvictCachedServiceDetectionsAsync(context, _logger, cancellationToken);
             }
 
-            await _gameCacheDetectionService.RecoverEvictedGamesAsync(stoppingToken);
-            await _gameCacheDetectionService.RecoverEvictedServicesAsync(stoppingToken);
+            await _gameCacheDetectionService.RecoverEvictedGamesAsync(cancellationToken);
+            await _gameCacheDetectionService.RecoverEvictedServicesAsync(cancellationToken);
             var prefillRowsRemoved = await RemoveProvenPrefillAsync(
                 context,
                 repair.Target,
-                stoppingToken);
+                cancellationToken);
             // The prefill picker also hides the badge of an app whose downloads are evicted, so a
             // scan that moved any eviction flag refreshes it.
             if (prefillRowsRemoved > 0 || checkpoint.Evicted > 0 || checkpoint.UnEvicted > 0)
@@ -1284,8 +1367,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
             await scope.ServiceProvider
                 .GetRequiredService<CorruptionDetectionService>()
-                .InvalidateRepairAsync(repair, stoppingToken);
-            await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(stoppingToken);
+                .InvalidateRepairAsync(repair, cancellationToken);
+            await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(cancellationToken);
             // A normal eviction scan deletes no cache file, so the Cache Files card keeps its scan.
             if (repair.Type != OperationType.EvictionScan)
             {
@@ -1305,7 +1388,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             if (markFinalized)
             {
                 checkpoint.FinalizedAtUtc = DateTime.UtcNow;
-                await context.SaveChangesAsync(stoppingToken);
+                await context.SaveChangesAsync(cancellationToken);
             }
         }
 
@@ -1336,7 +1419,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     UncheckedFolders = current.EvictionScan?.UncheckedFolders
                 };
             },
-            stoppingToken);
+            cancellationToken);
     }
 
     /// <summary>
@@ -1352,7 +1435,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     public async Task EvictClearedSourcesAsync(
         OperationRepair repair,
         bool skipsCacheScan,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var completed = repair.Outcome == OperationStatus.Completed;
         // Matched case-insensitively: Downloads.Datasource drifts in case from the configured
@@ -1379,7 +1462,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         {
             await using var transaction = await context.Database.BeginTransactionAsync(
                 System.Data.IsolationLevel.ReadCommitted,
-                stoppingToken);
+                cancellationToken);
             var evicted = await context.Downloads
                 .Where(download =>
                     !download.IsActive
@@ -1391,12 +1474,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     setters => setters
                         .SetProperty(download => download.IsEvicted, true)
                         .SetProperty(download => download.EvictedAtUtc, DateTime.UtcNow),
-                    stoppingToken);
+                    cancellationToken);
 
             // The badges record what prefill put on disk and carry no datasource, so a clear
             // falsifies all of them.
-            var prefillRemoved = await context.PrefillCachedDepots.ExecuteDeleteAsync(stoppingToken)
-                + await context.PrefillCachedApps.ExecuteDeleteAsync(stoppingToken);
+            int prefillRemoved = await context.PrefillCachedDepots.ExecuteDeleteAsync(cancellationToken)
+                + await context.PrefillCachedApps.ExecuteDeleteAsync(cancellationToken);
 
             // No token: a stop while the commit's answer is out cannot tell whether the rows were evicted.
             await transaction.CommitAsync(CancellationToken.None);
@@ -1427,7 +1510,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
     private async Task FinalizeEvictionRemovalAsync(
         OperationRepair repair,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var metrics = repair.EvictionRemoval
             ?? throw new InvalidDataException($"Eviction removal repair {repair.Id} has no metrics.");
@@ -1448,7 +1531,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 repair.Id,
                 metrics.Selection,
                 repair.Sources,
-                stoppingToken);
+                cancellationToken);
         }
 
         if (!repair.DatabaseWriteStarted)
@@ -1458,16 +1541,16 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
         await scope.ServiceProvider
             .GetRequiredService<CorruptionDetectionService>()
-            .InvalidateRepairAsync(repair, stoppingToken);
+            .InvalidateRepairAsync(repair, cancellationToken);
         // An eviction removal deletes rows and log lines of downloads whose files are already gone,
         // and no cache file, so the Cache Files card keeps its scan.
-        await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(stoppingToken);
+        await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(cancellationToken);
     }
 
     private static async Task<int> RemoveProvenPrefillAsync(
         AppDbContext context,
         CacheRepairTarget? target,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         IQueryable<Download> downloads = context.Downloads;
         if (target != null)
@@ -1488,45 +1571,45 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 _ => throw new InvalidDataException("Cache repair target has no selector.")
             };
 
-            if (!await downloads.AnyAsync(stoppingToken)
-                || await downloads.AnyAsync(download => !download.IsEvicted, stoppingToken))
+            if (!await downloads.AnyAsync(cancellationToken)
+                || await downloads.AnyAsync(download => !download.IsEvicted, cancellationToken))
             {
                 return 0;
             }
 
             var appRows = await PrefillCacheService.MatchingCachedApps(context, downloads, evictedAfterRecorded: true)
                 .Select(app => app.Id)
-                .ToListAsync(stoppingToken);
+                .ToListAsync(cancellationToken);
             var appsRemoved = appRows.Count == 0
                 ? 0
                 : await context.PrefillCachedApps
                     .Where(app => appRows.Contains(app.Id))
-                    .ExecuteDeleteAsync(stoppingToken);
+                    .ExecuteDeleteAsync(cancellationToken);
             var depotsRemoved = target.SteamAppId is { } steamAppId
                 ? await PrefillCacheService.EvictedCachedDepots(context)
                     .Where(depot => depot.AppId == steamAppId)
-                    .ExecuteDeleteAsync(stoppingToken)
+                    .ExecuteDeleteAsync(cancellationToken)
                 : 0;
             return appsRemoved + depotsRemoved;
         }
 
         var provenAppRows = await PrefillCacheService.EvictedCachedApps(context)
             .Select(app => app.Id)
-            .ToListAsync(stoppingToken);
+            .ToListAsync(cancellationToken);
         var removedApps = provenAppRows.Count == 0
             ? 0
             : await context.PrefillCachedApps
                 .Where(app => provenAppRows.Contains(app.Id))
-                .ExecuteDeleteAsync(stoppingToken);
+                .ExecuteDeleteAsync(cancellationToken);
 
         var provenDepotRows = await PrefillCacheService.EvictedCachedDepots(context)
             .Select(depot => depot.Id)
-            .ToListAsync(stoppingToken);
+            .ToListAsync(cancellationToken);
         var removedDepots = provenDepotRows.Count == 0
             ? 0
             : await context.PrefillCachedDepots
                 .Where(depot => provenDepotRows.Contains(depot.Id))
-                .ExecuteDeleteAsync(stoppingToken);
+                .ExecuteDeleteAsync(cancellationToken);
         return removedApps + removedDepots;
     }
 
@@ -1627,14 +1710,26 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         Context: context));
                 }
 
-                var stageKey = EndingStageKey(terminal.Error);
-                if (stageKey == ScanFailedStageKey)
+                RunWarning? failureReason = _operationTracker.GetOperation(operationId)?.FailureReason;
+                string stageKey;
+                if (failureReason is not null && failureReason.StageKey == terminal.Error)
                 {
-                    // A live run ends on the failed key with its text in FailureReason (set before this
-                    // emit, which runs inside CompleteOperation); any other ending here is text itself.
-                    context["errorDetail"] = terminal.Error == ScanFailedStageKey
-                        ? _operationTracker.GetOperation(operationId)!.FailureReason!.Context["errorDetail"]
-                        : terminal.Error;
+                    stageKey = failureReason.StageKey;
+                    foreach (KeyValuePair<string, object?> pair in failureReason.Context)
+                    {
+                        context[pair.Key] = pair.Value;
+                    }
+                }
+                else
+                {
+                    stageKey = EndingStageKey(terminal.Error);
+                    if (stageKey == ScanFailedStageKey)
+                    {
+                        // Any other ending here carries plain error text as its detail.
+                        context["errorDetail"] = terminal.Error == ScanFailedStageKey
+                            ? failureReason?.Context.GetValueOrDefault("errorDetail")
+                            : terminal.Error;
+                    }
                 }
                 return _notifications.NotifyOperationFailedAsync(SignalREvents.EvictionScanComplete, new EvictionScanComplete(
                     Success: false,
@@ -1695,7 +1790,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     /// </summary>
     private async Task RunFullDetectionPhaseAsync(
         Guid operationId,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var blockedBy = _operationTracker.GetOperation(operationId)?.Notice?.BlockedByOperationId;
         if (blockedBy is Guid reusableDetectionId &&
@@ -1740,7 +1835,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         _operationTracker.OperationTerminal += OnTerminal;
         // Canceling the scan cancels the detection it is waiting on. The wait still ends on the
         // detection's own terminal, which keeps the single-owner ordering the tracker expects.
-        using var cancelDetection = stoppingToken.Register(() => { _operationTracker.CancelOperation(detectionId.Value); });
+        using CancellationTokenRegistration cancelDetection = cancellationToken.Register(() => { _operationTracker.CancelOperation(detectionId.Value); });
         try
         {
             OperationInfo? terminal = null;
@@ -1814,7 +1909,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         repair.EvictionScan!.DetectionError = detectionError;
                         repair.EvictionScan.DetectionStageKey = detectionStageKey;
                     },
-                    stoppingToken);
+                    cancellationToken);
                 await ReportScanProgressAsync(operationId, terminal.PercentComplete,
                     "signalr.evictionScan.detectingGames", new EvictionScanResult());
             }
@@ -1910,6 +2005,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     {
         null => "signalr.evictionScan.complete",
         ScanStoppedStageKey or NoFolderCheckedStageKey or CapabilityRefusedStageKey
+            or RustProcessHelper.SilenceStopStageKey
             or "errors.corruption.keySchemeUnavailable"
             or OperationStateService.InterruptedByRestartError => error,
         _ => ScanFailedStageKey
@@ -1964,7 +2060,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     /// </summary>
     private sealed record EvictionScanRunOutcome(bool Success, string? Error, bool Skipped = false,
         bool RepairStarted = false,
-        int Processed = 0, int Evicted = 0, int UnEvicted = 0, bool Canceled = false);
+        int Processed = 0, int Evicted = 0, int UnEvicted = 0, bool Canceled = false,
+        RunWarning? FailureReason = null);
 
     /// <summary>
     /// Mutable terminal-metrics holder for an in-flight EvictionRemoval. Populated BY VALUE in
@@ -2038,12 +2135,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "[EvictionRemoval] Unhandled error before removal started");
-                // A refusal names its reason by key, so the card shows that reason in the reader's language.
+                // A refusal names its reason by key and context, so the card shows that reason in the reader's language.
+                RunWarning? refusal = RefusalReason(ex);
                 await CompleteRemovalAsync(
                     operationId,
                     success: false,
-                    stageKey: ex is ApiException { StageKey: { } reason } ? reason : "signalr.evictionRemove.failedToStart",
-                    error: ex is ApiException { StageKey: not null } ? null : ex.Message);
+                    stageKey: refusal is not null ? refusal.StageKey : "signalr.evictionRemove.failedToStart",
+                    error: refusal is not null ? null : ex.Message,
+                    failureReason: refusal);
             }
             finally
             {
@@ -2128,17 +2227,19 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 using var scopeLifetime = _serviceProvider.CreateScope();
                 var context = scopeLifetime.ServiceProvider.GetRequiredService<AppDbContext>();
-                await RemoveEvictedRecordsForEntityAsync(context, scope, key, cts.Token, operationId, namedGameName, namedGameKey);
+                await RemoveEvictedRecordsForEntityAsync(context, scope, key, operationId, cts.Token, namedGameName, namedGameKey);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "[EvictedRemoval] Unhandled error before entity removal started ({Scope} '{Key}')", scope, key);
-                // A refusal names its reason by key, so the card shows that reason in the reader's language.
+                // A refusal names its reason by key and context, so the card shows that reason in the reader's language.
+                RunWarning? refusal = RefusalReason(ex);
                 await CompleteRemovalAsync(
                     operationId,
                     success: false,
-                    stageKey: ex is ApiException { StageKey: { } reason } ? reason : "signalr.evictionRemove.failedToStart",
-                    error: ex is ApiException { StageKey: not null } ? null : ex.Message);
+                    stageKey: refusal is not null ? refusal.StageKey : "signalr.evictionRemove.failedToStart",
+                    error: refusal is not null ? null : ex.Message,
+                    failureReason: refusal);
             }
             finally
             {
@@ -2304,7 +2405,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         Guid operationId,
         EvictionRemovalMetadata selection,
         IReadOnlyCollection<OperationRepairSource>? redoSources,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var repairOwner = _serviceProvider.GetRequiredService<OperationStateService>();
         var reportProgress = redoSources is null;
@@ -2330,12 +2431,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // and that repair may need the lock for its own position reset.
             foreach (var datasource in datasources)
             {
-                await repairOwner.StartWorkAsync(operationId, datasource.Name, stoppingToken);
+                await repairOwner.StartWorkAsync(operationId, datasource.Name, cancellationToken);
             }
             await repairOwner.StartWorkAsync(
                 operationId,
                 datasource: null,
-                cancellationToken: stoppingToken);
+                cancellationToken: cancellationToken);
         }
 
         Task ReportAsync(double percentComplete, string status, string stageKey, int logEntriesRemoved = 0) =>
@@ -2350,12 +2451,16 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         int prefillDepotsDeleted = 0;
         int prefillAppsDeleted = 0;
         List<string> deletedFrom = [];
-        await using (await repairOwner.LockLogFilesAsync(
+        bool logLinesPurged = false;
+        LogFileLock logLock = await repairOwner.LockLogFilesAsync(
             operationId,
             OperationType.EvictionRemoval,
             LogFileLockKind.Rewrite,
-            stoppingToken))
+            cancellationToken);
+        try
         {
+            await using (logLock)
+            {
             List<string> purged;
             var retryPolicy = context.Database.CreateExecutionStrategy();
             if (selection.Scope is null)
@@ -2363,7 +2468,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // Rewrite nginx access.log files before deleting LogEntries or Downloads. A later
                 // full re-parse would otherwise restore evicted games from URLs that remain on disk.
                 // A failed rewrite blocks the database deletion so the two stores stay consistent.
-                purged = await PurgeLogEntriesAsync(context, operationId, datasources, reportProgress, stoppingToken);
+                purged = await PurgeLogEntriesAsync(
+                    context, operationId, datasources, reportProgress, () => logLinesPurged = true, cancellationToken);
 
                 // Removal-driven cleanup: the bulk path (Remove mode auto-scan and the controller-
                 // driven "Remove All Evicted" button) is an explicit user request to delete evicted
@@ -2381,28 +2487,28 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     prefillDepotsDeleted = 0;
                     prefillAppsDeleted = 0;
 
-                    await using var transaction = await context.Database.BeginTransactionAsync(stoppingToken);
+                    await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
                     // The evicted-game and evicted-service recoveries hold this lock from their read of the evicted
                     // Downloads to their save, so this transaction deletes after a row that read saved, or commits
                     // before the read.
-                    await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(stoppingToken);
+                    await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(cancellationToken);
                     try
                     {
                         if (context.Database.IsNpgsql())
                         {
                             await context.Database.ExecuteSqlRawAsync(
                                 "LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE",
-                                stoppingToken);
+                                cancellationToken);
                             await context.Database.ExecuteSqlRawAsync(
                                 "LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE",
-                                stoppingToken);
+                                cancellationToken);
                         }
 
                         deletedFrom = await context.Downloads
                             .Where(d => d.IsEvicted)
                             .Select(d => d.Datasource)
                             .Distinct()
-                            .ToListAsync(stoppingToken);
+                            .ToListAsync(cancellationToken);
 
                         // Step 1: delete evicted detection rows so the frontend list clears.
                         await ReportAsync(
@@ -2412,11 +2518,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
                         detectionGamesDeleted = await context.CachedGameDetections
                             .Where(g => g.IsEvicted)
-                            .ExecuteDeleteAsync(stoppingToken);
+                            .ExecuteDeleteAsync(cancellationToken);
 
                         detectionServicesDeleted = await context.CachedServiceDetections
                             .Where(s => s.IsEvicted)
-                            .ExecuteDeleteAsync(stoppingToken);
+                            .ExecuteDeleteAsync(cancellationToken);
 
                         // The prefill "Cached" badges are a record of what prefill put on disk, and these
                         // downloads are being deleted because their cache files are gone. Left behind, the
@@ -2424,9 +2530,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         // the next run. Only a record that an eviction after it proves gone is deleted, so a
                         // game prefilled again after its old files were evicted keeps its badge.
                         prefillDepotsDeleted = await PrefillCacheService.EvictedCachedDepots(context)
-                            .ExecuteDeleteAsync(stoppingToken);
+                            .ExecuteDeleteAsync(cancellationToken);
                         prefillAppsDeleted = await PrefillCacheService.EvictedCachedApps(context)
-                            .ExecuteDeleteAsync(stoppingToken);
+                            .ExecuteDeleteAsync(cancellationToken);
 
                         // Step 2: delete LogEntries for evicted downloads (FK constraint).
                         await ReportAsync(
@@ -2441,12 +2547,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         var evictedDownloadIds = await context.Downloads
                             .Where(d => d.IsEvicted)
                             .Select(d => d.Id)
-                            .ToListAsync(stoppingToken);
+                            .ToListAsync(cancellationToken);
                         foreach (var batch in evictedDownloadIds.Chunk(200))
                         {
                             logEntriesDeleted += await context.LogEntries
                                 .Where(le => le.DownloadId != null && batch.Contains(le.DownloadId.Value))
-                                .ExecuteDeleteAsync(stoppingToken);
+                                .ExecuteDeleteAsync(cancellationToken);
                         }
 
                         // Step 3: delete evicted Downloads.
@@ -2458,7 +2564,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
                         downloadsDeleted = await context.Downloads
                             .Where(d => d.IsEvicted)
-                            .ExecuteDeleteAsync(stoppingToken);
+                            .ExecuteDeleteAsync(cancellationToken);
 
                         // Marked before the commit is sent: a force stop after this line lets the commit and the
                         // tail finish, and one that came first canceled the token, so the check rolls back.
@@ -2466,7 +2572,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         {
                             _operationTracker.MarkWorkCommitted(operationId);
                         }
-                        stoppingToken.ThrowIfCancellationRequested();
+                        cancellationToken.ThrowIfCancellationRequested();
 
                         // No token: a cancel while the commit's answer is out cannot tell whether the rows are gone.
                         await transaction.CommitAsync(CancellationToken.None);
@@ -2499,7 +2605,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // Rewrite nginx access.log files before deleting this entity's LogEntries or Downloads.
                 // A failed rewrite blocks the database deletion so the two stores stay consistent.
                 purged = await PurgeLogEntriesForEntityAsync(
-                    context, scope, key, operationId, datasources, reportProgress, stoppingToken, namedGameKey);
+                    context, scope, key, operationId, datasources, reportProgress, namedGameKey, () => logLinesPurged = true, cancellationToken);
 
                 await ReportAsync(
                     25,
@@ -2512,17 +2618,17 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // DownloadCleanupService / DatabaseService / PicsDataService.
                 await retryPolicy.ExecuteAsync(async () =>
                 {
-                    await using var transaction = await context.Database.BeginTransactionAsync(stoppingToken);
+                    await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
                     try
                     {
                         if (context.Database.IsNpgsql())
                         {
                             await context.Database.ExecuteSqlRawAsync(
                                 "LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE",
-                                stoppingToken);
+                                cancellationToken);
                             await context.Database.ExecuteSqlRawAsync(
                                 "LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE",
-                                stoppingToken);
+                                cancellationToken);
                         }
 
                         prefillAppsDeleted = 0;
@@ -2538,17 +2644,17 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                             EvictionScope.Service => downloads.Where(d => d.SteamAppId == null && d.EpicAppId == null && d.Service == keyLower),
                             _ => throw new ArgumentOutOfRangeException(nameof(selection))
                         };
-                        deletedFrom = await downloads.Select(d => d.Datasource).Distinct().ToListAsync(stoppingToken);
+                        deletedFrom = await downloads.Select(d => d.Datasource).Distinct().ToListAsync(cancellationToken);
                         var scopeApps = PrefillCacheService.MatchingCachedApps(context, downloads)
                             .Select(match => match.Id);
                         prefillAppsDeleted = await PrefillCacheService.EvictedCachedApps(context)
                             .Where(app => scopeApps.Contains(app.Id))
-                            .ExecuteDeleteAsync(stoppingToken);
+                            .ExecuteDeleteAsync(cancellationToken);
                         var evictedDepotIds = scope == EvictionScope.Steam
                             ? await PrefillCacheService.EvictedCachedDepots(context)
                                 .Where(depot => depot.AppId == long.Parse(key))
                                 .Select(depot => depot.Id)
-                                .ToListAsync(stoppingToken)
+                                .ToListAsync(cancellationToken)
                             : [];
                         // Step 1: Delete LogEntries for this entity's evicted Downloads (FK constraint).
                         logEntriesDeleted = scope switch
@@ -2559,19 +2665,19 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                                           && le.Download.IsEvicted
                                           && le.Download.SteamAppId == long.Parse(key)
                                           && le.Download.EpicAppId == null)
-                                .ExecuteDeleteAsync(stoppingToken),
+                                .ExecuteDeleteAsync(cancellationToken),
 
                             EvictionScope.Epic => await context.LogEntries
                                 .Where(le => le.DownloadId != null
                                           && le.Download != null
                                           && le.Download.IsEvicted
                                           && le.Download.EpicAppId == key)
-                                .ExecuteDeleteAsync(stoppingToken),
+                                .ExecuteDeleteAsync(cancellationToken),
 
                             EvictionScope.Named => await context.LogEntries
                                 .Where(le => le.DownloadId != null
                                           && downloads.Select(d => d.Id).Contains(le.DownloadId.Value))
-                                .ExecuteDeleteAsync(stoppingToken),
+                                .ExecuteDeleteAsync(cancellationToken),
 
                             EvictionScope.Service => await context.LogEntries
                                 .Where(le => le.DownloadId != null
@@ -2580,7 +2686,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                                           && le.Download.SteamAppId == null
                                           && le.Download.EpicAppId == null
                                           && le.Download.Service == keyLower)
-                                .ExecuteDeleteAsync(stoppingToken),
+                                .ExecuteDeleteAsync(cancellationToken),
 
                             _ => throw new ArgumentOutOfRangeException(nameof(selection))
                         };
@@ -2598,23 +2704,23 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                                 .Where(d => d.IsEvicted
                                          && d.SteamAppId == long.Parse(key)
                                          && d.EpicAppId == null)
-                                .ExecuteDeleteAsync(stoppingToken),
+                                .ExecuteDeleteAsync(cancellationToken),
 
                             EvictionScope.Epic => await context.Downloads
                                 .Where(d => d.IsEvicted && d.EpicAppId == key)
-                                .ExecuteDeleteAsync(stoppingToken),
+                                .ExecuteDeleteAsync(cancellationToken),
 
                             EvictionScope.Named => await context.Downloads
                                 .Where(d => d.IsEvicted)
                                 .WhereNamedGame(keyLower, namedGameKey!)
-                                .ExecuteDeleteAsync(stoppingToken),
+                                .ExecuteDeleteAsync(cancellationToken),
 
                             EvictionScope.Service => await context.Downloads
                                 .Where(d => d.IsEvicted
                                          && d.SteamAppId == null
                                          && d.EpicAppId == null
                                          && d.Service == keyLower)
-                                .ExecuteDeleteAsync(stoppingToken),
+                                .ExecuteDeleteAsync(cancellationToken),
 
                             _ => throw new ArgumentOutOfRangeException(nameof(selection))
                         };
@@ -2627,14 +2733,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         // ids were read before Step 1.
                         prefillDepotsDeleted = await context.PrefillCachedDepots
                             .Where(depot => evictedDepotIds.Contains(depot.Id))
-                            .ExecuteDeleteAsync(stoppingToken);
+                            .ExecuteDeleteAsync(cancellationToken);
 
                         // Marked before the commit is sent, as in the bulk branch above.
                         if (redoSources is null)
                         {
                             _operationTracker.MarkWorkCommitted(operationId);
                         }
-                        stoppingToken.ThrowIfCancellationRequested();
+                        cancellationToken.ThrowIfCancellationRequested();
 
                         // No token: a cancel while the commit's answer is out cannot tell whether the rows are gone.
                         await transaction.CommitAsync(CancellationToken.None);
@@ -2662,6 +2768,32 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     "common.notifications.warnings.logFoldersMissing",
                     new Dictionary<string, object?> { ["datasources"] = string.Join(", ", missingWithRows) }));
             }
+            }
+        }
+        finally
+        {
+            // Broadcast after the Rewrite lock releases so count pages that saw Unknown while the lock
+            // was held refresh immediately on both success and failure. When logs were rewritten, also
+            // invalidate the cached per-service counts before broadcasting.
+            try
+            {
+                if (logLinesPurged)
+                {
+                    CacheManagementService cacheManagementService = _serviceProvider.GetRequiredService<CacheManagementService>();
+                    await cacheManagementService.InvalidateServiceCountsAsync();
+                }
+                else
+                {
+                    await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+                }
+            }
+            catch (Exception countsException)
+            {
+                _logger.LogError(
+                    countsException,
+                    "[EvictionScan] Failed to broadcast service counts change after eviction log step for operation {OperationId}",
+                    operationId);
+            }
         }
 
         return (detectionGamesDeleted, detectionServicesDeleted, logEntriesDeleted, downloadsDeleted,
@@ -2677,8 +2809,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         IReadOnlyDictionary<string, LogPurgeTargets> targets,
         IReadOnlyList<ResolvedDatasource> datasources,
         bool reportProgress,
-        CancellationToken stoppingToken,
-        EvictedLogPurgeRunOptions options)
+        EvictedLogPurgeRunOptions options,
+        Action onLogLinesRemoved,
+        CancellationToken cancellationToken)
     {
         var purged = new List<string>();
         var logLinesKept = new List<string>();
@@ -2739,7 +2872,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
             // A cancel seen here or in the purge's checks stores no started flag, so the repair neither
             // resets the positions nor redoes the step.
-            stoppingToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             var report = await runner.RunAsync(
                 operationId,
                 datasource,
@@ -2757,8 +2890,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                             ["datasource"] = datasource.Name
                         })
                     : null,
-                stoppingToken);
+                cancellationToken);
             totalLinesRemoved += report.LinesRemoved;
+            if (report.LinesRemoved > 0)
+            {
+                onLogLinesRemoved();
+            }
             purged.Add(datasource.Name);
             if (report.PermissionErrors > 0)
             {
@@ -2788,16 +2925,6 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             totalLinesRemoved,
             purged.Count);
 
-        if (totalLinesRemoved > 0)
-        {
-            // The purge rewrote the log files, so the per-service count cache is stale.
-            // InvalidateServiceCountsAsync also broadcasts ServiceCountsChanged so the
-            // Log Removal panel refetches live (covers both bulk and per-entity purges).
-            var cacheManagementService = _serviceProvider.GetRequiredService<CacheManagementService>();
-            await cacheManagementService.InvalidateServiceCountsAsync();
-
-        }
-
         return purged;
     }
 
@@ -2809,7 +2936,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     /// <paramref name="notice"/> is the scan's mode and trigger for the scan-driven cleanup, which
     /// registers its own operation with it; the pre-registered path already has its operation.
     /// </summary>
-    public async Task RemoveEvictedRecordsAsync(AppDbContext context, CancellationToken stoppingToken, Guid? operationId = null, RunNotice? notice = null)
+    public async Task RemoveEvictedRecordsAsync(AppDbContext context, CancellationToken cancellationToken, Guid? operationId = null, RunNotice? notice = null)
     {
         // Revalidate immediately before mutation (never trust an earlier check): evicted-record
         // removal purges logs and deletes rows based on recipe-derived eviction evidence.
@@ -2832,14 +2959,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 return;
             }
 
-            cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             // Run the removal work on the LINKED token: the universal cancel path
             // (/api/operations/{id}/cancel) drives the CTS registered with the tracker, so the
             // log purge and EF deletes below must observe cts.Token - not the caller's
-            // stoppingToken - for a user cancel to actually stop the work. This mirrors the
+            // cancellationToken - for a user cancel to actually stop the work. This mirrors the
             // pre-registered path, where the caller passes its tracker CTS token as
-            // stoppingToken. Host/scan shutdown still propagates through the link.
-            stoppingToken = cts.Token;
+            // cancellationToken. Host/scan shutdown still propagates through the link.
+            cancellationToken = cts.Token;
             var terminalState = new EvictionRemovalTerminalState();
             Guid selfRegisteredId = default;
             selfRegisteredId = _operationTracker.RegisterOperation(
@@ -2903,7 +3030,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         StageKey = "signalr.evictionRemove.starting.bulk"
                     }
                 },
-                stoppingToken);
+                cancellationToken);
             repairPrepared = true;
 
             var (detectionGamesDeleted, detectionServicesDeleted, logEntriesDeleted, downloadsDeleted,
@@ -2912,7 +3039,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 opId,
                 selection,
                 redoSources: null,
-                stoppingToken);
+                cancellationToken);
 
             await repairOwner.SaveRepairAsync(
                 opId,
@@ -2979,7 +3106,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 downloadsRemoved: downloadsDeleted,
                 logEntriesRemoved: logEntriesDeleted);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // A cancel is an expected outcome, not an error.
             _logger.LogInformation("[EvictionScan] Bulk eviction removal canceled (operation {OpId})", opId);
@@ -3001,9 +3128,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         catch (Exception ex)
         {
             _logger.LogError(ex, "[EvictionScan] Error removing evicted records from database");
-            // The run and its record end on the failure key with the text as its value, so a restart restores the
-            // card the live run showed.
-            var failure = new RunWarning(
+            // Keyed refusals keep their own stage key and context; other failures end on the fatal key
+            // with the exception text as detail so a restart restores the card the live run showed.
+            RunWarning? refusal = RefusalReason(ex);
+            RunWarning failure = refusal ?? new RunWarning(
                 "signalr.evictionRemove.error.fatal",
                 new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
             if (repairPrepared)
@@ -3019,7 +3147,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 opId,
                 success: false,
                 stageKey: failure.StageKey,
-                error: ex.Message,
+                error: refusal is not null ? null : ex.Message,
                 failureReason: failure);
         }
         finally
@@ -3039,16 +3167,35 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         IReadOnlyCollection<long> downloadIds,
         CancellationToken cancellationToken)
     {
-        var operationState = _serviceProvider.GetRequiredService<OperationStateService>();
+        OperationStateService operationState = _serviceProvider.GetRequiredService<OperationStateService>();
         operationState.EnsureNoUnmappedRemovalRunning();
-        await using (await operationState.LockLogFilesAsync(
+        LogFileLock logLock = await operationState.LockLogFilesAsync(
             operationId: null,
             OperationType.DatabaseReset,
             LogFileLockKind.Rows,
             cancellationToken,
-            personLogAction: true))
+            personLogAction: true);
+        try
         {
-            return await OrphanedDownloadRecords.RemoveAsync(context, downloadIds, cancellationToken);
+            await using (logLock)
+            {
+                return await OrphanedDownloadRecords.RemoveAsync(context, downloadIds, cancellationToken);
+            }
+        }
+        finally
+        {
+            // Broadcast after the Rows lock releases so count pages that saw Unknown while the lock
+            // was held refresh immediately on both success and failure.
+            try
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+            }
+            catch (Exception countsException)
+            {
+                _logger.LogError(
+                    countsException,
+                    "[EvictionScan] Failed to broadcast service counts change after removing orphaned downloads");
+            }
         }
     }
 
@@ -3092,7 +3239,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         Guid operationId,
         IReadOnlyList<ResolvedDatasource> datasources,
         bool reportProgress,
-        CancellationToken stoppingToken)
+        Action onLogLinesRemoved,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -3101,7 +3249,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             var evictedDownloadIds = await context.Downloads
                 .Where(d => d.IsEvicted)
                 .Select(d => d.Id)
-                .ToListAsync(stoppingToken);
+                .ToListAsync(cancellationToken);
 
             if (evictedDownloadIds.Count == 0)
             {
@@ -3114,7 +3262,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 .Where(d => d.IsEvicted && d.DepotId != null)
                 .Select(d => d.DepotId!.Value)
                 .Distinct()
-                .ToListAsync(stoppingToken);
+                .ToListAsync(cancellationToken);
 
             // Each purge rewrites one datasource's logs, so each datasource gets its own targets, read
             // against the downloads of that datasource only.
@@ -3136,7 +3284,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         .Where(d => !d.IsEvicted && d.DepotId != null && d.Datasource.ToLower() == datasourceName)
                         .Select(d => d.DepotId!.Value)
                         .Distinct()
-                        .ToListAsync(stoppingToken);
+                        .ToListAsync(cancellationToken);
 
                 var (depotIds, skippedCount) = NarrowDepotsToExclusivelyEvicted(evictedDepotIds, cachedDepotIds);
                 if (skippedCount > 0)
@@ -3161,7 +3309,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     .Select(le => le.Url)
                     .Where(u => u != null && u != string.Empty)
                     .Distinct()
-                    .ToListAsync(stoppingToken);
+                    .ToListAsync(cancellationToken);
                 targetsByDatasource[datasource.Name] = new LogPurgeTargets(urls, depotIds, Service: null);
             }
 
@@ -3177,14 +3325,19 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 targetsByDatasource,
                 datasources,
                 reportProgress,
-                stoppingToken,
                 new EvictedLogPurgeRunOptions(
                     0,
                     30,
                     "Log purge",
-                    "Log purge summary"));
+                    "Log purge summary"),
+                onLogLinesRemoved,
+                cancellationToken);
         }
         catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (ApiException ex) when (ex.StageKey is not null)
         {
             throw;
         }
@@ -3212,9 +3365,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         ILogger logger,
         GameCacheDetectionDataService detectionDataService,
         EvictedDetectionPreservationService evictedDetectionPreservationService,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        var gamesToUnevict = await detectionDataService.GetGamesToUnevictAsync(context, ct);
+        CachedGameUnevictTargets gamesToUnevict = await detectionDataService.GetGamesToUnevictAsync(context, cancellationToken);
         if (gamesToUnevict.SteamGameAppIds.Count == 0
             && gamesToUnevict.EpicAppIds.Count == 0
             && gamesToUnevict.NamedGameKeys.Count == 0)
@@ -3227,7 +3380,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             gamesToUnevict.SteamGameAppIds,
             gamesToUnevict.EpicAppIds,
             gamesToUnevict.NamedGameKeys,
-            ct);
+            cancellationToken);
 
         if (unpreserveResult.SteamGamesUpdated > 0)
         {
@@ -3256,7 +3409,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     public static async Task<int> EvictCachedGameDetectionsAsync(
         AppDbContext context,
         ILogger logger,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         int totalEvicted = 0;
 
@@ -3266,7 +3419,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             .Where(g => !g.IsEvicted && g.EpicAppId == null
                 && !(g.SteamAppId == 0 && g.Service != null && g.GameName != ""))
             .Select(g => g.SteamAppId)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (unevictedSteamGameIds.Count > 0)
         {
@@ -3287,13 +3440,13 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 .Where(g => g.Any(d => d.IsEvicted)
                          && g.All(d => d.IsEvicted || (d.CacheHitBytes == 0 && d.CacheMissBytes == 0)))
                 .Select(g => g.Key)
-                .ToListAsync(ct);
+                .ToListAsync(cancellationToken);
 
             if (steamGamesToEvict.Count > 0)
             {
                 var steamUpdated = await context.CachedGameDetections
                     .Where(g => g.EpicAppId == null && steamGamesToEvict.Contains(g.SteamAppId))
-                    .ExecuteUpdateAsync(s => s.SetProperty(g => g.IsEvicted, true), ct);
+                    .ExecuteUpdateAsync(s => s.SetProperty(g => g.IsEvicted, true), cancellationToken);
 
                 totalEvicted += steamUpdated;
                 logger.LogInformation(
@@ -3306,7 +3459,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         var unevictedEpicAppIds = await context.CachedGameDetections
             .Where(g => !g.IsEvicted && g.EpicAppId != null)
             .Select(g => g.EpicAppId!)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (unevictedEpicAppIds.Count > 0)
         {
@@ -3317,13 +3470,13 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 .Where(g => g.Any(d => d.IsEvicted)
                          && g.All(d => d.IsEvicted || (d.CacheHitBytes == 0 && d.CacheMissBytes == 0)))
                 .Select(g => g.Key)
-                .ToListAsync(ct);
+                .ToListAsync(cancellationToken);
 
             if (epicGamesToEvict.Count > 0)
             {
                 var epicUpdated = await context.CachedGameDetections
                     .Where(g => g.EpicAppId != null && epicGamesToEvict.Contains(g.EpicAppId!))
-                    .ExecuteUpdateAsync(s => s.SetProperty(g => g.IsEvicted, true), ct);
+                    .ExecuteUpdateAsync(s => s.SetProperty(g => g.IsEvicted, true), cancellationToken);
 
                 totalEvicted += epicUpdated;
                 logger.LogInformation(
@@ -3338,7 +3491,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         var unevictedNamedRows = await context.CachedGameDetections
             .Where(g => !g.IsEvicted && g.EpicAppId == null && g.SteamAppId == 0 && g.Service != null && g.GameName != "")
             .Select(g => new { Service = g.Service!.ToLower(), g.GameName })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (unevictedNamedRows.Count > 0)
         {
@@ -3367,7 +3520,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     EvictedCount = g.Count(d => d.IsEvicted),
                     LiveCount = g.Count(d => !d.IsEvicted && (d.CacheHitBytes != 0 || d.CacheMissBytes != 0))
                 })
-                .ToListAsync(ct);
+                .ToListAsync(cancellationToken);
 
             // A game is all evicted when none of its groups holds a live row and one holds an evicted row.
             var evictTargets = nameKeyCounts
@@ -3381,7 +3534,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 var namedRowsToEvict = await context.CachedGameDetections
                     .Where(g => !g.IsEvicted && g.EpicAppId == null && g.SteamAppId == 0 && g.Service != null && g.GameName != ""
                         && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) != null && unevictedNamedServices.Contains(g.Service!.ToLower()))
-                    .ToListAsync(ct);
+                    .ToListAsync(cancellationToken);
 
                 var namedUpdated = 0;
                 foreach (var row in namedRowsToEvict)
@@ -3395,7 +3548,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
                 if (namedUpdated > 0)
                 {
-                    await context.SaveChangesAsync(ct);
+                    await context.SaveChangesAsync(cancellationToken);
                     totalEvicted += namedUpdated;
                     logger.LogInformation(
                         "[GameDetection] Marked {Count} named (Blizzard/Riot/Xbox) games as evicted - all Downloads now evicted",
@@ -3417,13 +3570,13 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     public static async Task<int> EvictCachedServiceDetectionsAsync(
         AppDbContext context,
         ILogger logger,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var unevictedServiceNames = await context.CachedServiceDetections
             .Where(s => !s.IsEvicted)
             .Select(s => s.ServiceName.ToLower())
             .Distinct()
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (unevictedServiceNames.Count == 0)
         {
@@ -3439,7 +3592,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             .GroupBy(d => d.Service!.ToLower())
             .Where(g => g.All(d => d.IsEvicted))
             .Select(g => g.Key)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (servicesToEvict.Count == 0)
         {
@@ -3451,7 +3604,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             .ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.IsEvicted, true)
                 .SetProperty(x => x.CacheFilesFound, 0)
-                .SetProperty(x => x.TotalSizeBytes, 0UL), ct);
+                .SetProperty(x => x.TotalSizeBytes, 0UL), cancellationToken);
 
         logger.LogInformation(
             "[ServiceDetection] Marked {Count} services as evicted - all Downloads now evicted",
@@ -3479,9 +3632,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         AppDbContext context,
         ILogger logger,
         GameCacheDetectionDataService detectionDataService,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        var serviceNamesToUnevict = await detectionDataService.GetServicesToUnevictAsync(context, ct);
+        List<string> serviceNamesToUnevict = await detectionDataService.GetServicesToUnevictAsync(context, cancellationToken);
         if (serviceNamesToUnevict.Count == 0)
         {
             return 0;
@@ -3489,7 +3642,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
         var updated = await context.CachedServiceDetections
             .Where(s => s.IsEvicted && serviceNamesToUnevict.Contains(s.ServiceName.ToLower()))
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsEvicted, false), ct);
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsEvicted, false), cancellationToken);
 
         if (updated > 0)
         {
@@ -3515,8 +3668,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         AppDbContext context,
         EvictionScope scope,
         string key,
-        CancellationToken stoppingToken,
-        Guid? operationId = null,
+        Guid operationId,
+        CancellationToken cancellationToken,
         string? namedGameName = null,
         string? namedGameKey = null)
     {
@@ -3540,50 +3693,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 "namedGameName is required for EvictionScope.Named", nameof(namedGameName));
         }
 
-        CancellationTokenSource? cts = null;
-
-        // Deliberately not using TrackedRemovalOperationRunner: this service can start from the background scan path without a controller HTTP lifecycle.
-        if (operationId == null)
-        {
-            // Self-start fallback: the sole caller (StartScopedEvictionRemovalAsync) always passes a
-            // pre-registered operationId, so this registers with no notice and draws a full card. It
-            // registers an onTerminalEmit (so the terminal EvictionRemovalComplete fires exactly once
-            // from inside CompleteOperation) and a cleanup lambda that removes the terminal-state holder.
-            cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            var terminalState = new EvictionRemovalTerminalState();
-            var selfStartSelection = new EvictionRemovalMetadata
-            {
-                Scope = scope.ToString().ToLowerInvariant(),
-                Key = key,
-                GameName = namedGameName
-            };
-            if (scope == EvictionScope.Named)
-            {
-                selfStartSelection.GameKey = namedGameKey;
-            }
-            Guid selfRegisteredId = default;
-            selfRegisteredId = _operationTracker.RegisterOperation(
-                OperationType.EvictionRemoval,
-                $"Eviction Removal ({scope}: {key})",
-                cts,
-                selfStartSelection,
-                onTerminalCleanup: () => _evictionRemovalTerminalStates.TryRemove(selfRegisteredId, out _),
-                // Terminal EvictionRemovalComplete fires EXACTLY ONCE from inside CompleteOperation.
-                onTerminalEmit: BuildTerminalEmit(() => selfRegisteredId, terminalState),
-                ownerCompletes: true,
-                target: key);
-            _evictionRemovalTerminalStates[selfRegisteredId] = terminalState;
-            operationId = selfRegisteredId;
-
-            await _notifications.NotifyAllAsync(SignalREvents.EvictionRemovalStarted,
-                new EvictionRemovalStarted("signalr.evictionRemove.starting.entity", operationId.Value,
-                    new Dictionary<string, object?> { ["scope"] = scope.ToString(), ["key"] = key },
-                    GameName: scope == EvictionScope.Named ? namedGameName : null,
-                    EpicAppId: scope == EvictionScope.Epic ? key : null,
-                    GameKey: scope == EvictionScope.Named ? namedGameKey : null));
-        }
-
-        var opId = operationId.Value;
+        Guid opId = operationId;
         var trackedOperation = _operationTracker.GetOperation(opId)
             ?? throw new InvalidOperationException($"Eviction removal {opId} is not tracked.");
         var selection = trackedOperation.Metadata as EvictionRemovalMetadata
@@ -3621,7 +3731,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         StageKey = "signalr.evictionRemove.starting.entity"
                     }
                 },
-                stoppingToken);
+                cancellationToken);
             repairPrepared = true;
 
             var (_, _, logEntriesDeleted, downloadsDeleted, prefillDepotsDeleted, prefillAppsDeleted) =
@@ -3630,7 +3740,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     opId,
                     selection,
                     redoSources: null,
-                    stoppingToken);
+                    cancellationToken);
 
             await repairOwner.SaveRepairAsync(
                 opId,
@@ -3690,17 +3800,18 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             bool anyRemaining = scope switch
             {
                 EvictionScope.Steam => await context.Downloads
-                    .AnyAsync(d => d.SteamAppId == long.Parse(key) && d.EpicAppId == null),
+                    .AnyAsync(d => d.SteamAppId == long.Parse(key) && d.EpicAppId == null, CancellationToken.None),
                 EvictionScope.Epic => await context.Downloads
-                    .AnyAsync(d => d.EpicAppId == key),
+                    .AnyAsync(d => d.EpicAppId == key, CancellationToken.None),
                 // The log step above refused a named selection without its key.
                 EvictionScope.Named => await context.Downloads
                     .WhereNamedGame(keyLower, selection.GameKey!)
-                    .AnyAsync(),
+                    .AnyAsync(CancellationToken.None),
                 EvictionScope.Service => await context.Downloads
                     .AnyAsync(d => d.SteamAppId == null
                                 && d.EpicAppId == null
-                                && d.Service == keyLower),
+                                && d.Service == keyLower,
+                        CancellationToken.None),
                 _ => false
             };
 
@@ -3727,41 +3838,42 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     EvictionScope.Steam => await context.CachedGameDetections
                         .AnyAsync(g => !g.IsEvicted
                                     && g.SteamAppId == long.Parse(key)
-                                    && g.EpicAppId == null),
+                                    && g.EpicAppId == null,
+                            CancellationToken.None),
 
                     EvictionScope.Epic => await context.CachedGameDetections
-                        .AnyAsync(g => !g.IsEvicted && g.EpicAppId == key),
+                        .AnyAsync(g => !g.IsEvicted && g.EpicAppId == key, CancellationToken.None),
 
                     EvictionScope.Named => await namedDetectionRows
-                        .AnyAsync(g => !g.IsEvicted),
+                        .AnyAsync(g => !g.IsEvicted, CancellationToken.None),
 
                     EvictionScope.Service => await context.CachedServiceDetections
-                        .AnyAsync(s => !s.IsEvicted && s.ServiceName == keyLower),
+                        .AnyAsync(s => !s.IsEvicted && s.ServiceName == keyLower, CancellationToken.None),
 
                     _ => false
                 };
 
                 // The evicted-game and evicted-service recoveries hold this lock from their read of the history
                 // the log step deleted to their save, so the delete waits for a row that read is still to save.
-                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync();
+                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(CancellationToken.None);
                 try
                 {
                     detectionRowsChanged = scope switch
                     {
                         EvictionScope.Steam => await context.CachedGameDetections
                             .Where(g => g.SteamAppId == long.Parse(key) && g.EpicAppId == null)
-                            .ExecuteDeleteAsync(),
+                            .ExecuteDeleteAsync(CancellationToken.None),
 
                         EvictionScope.Epic => await context.CachedGameDetections
                             .Where(g => g.EpicAppId == key)
-                            .ExecuteDeleteAsync(),
+                            .ExecuteDeleteAsync(CancellationToken.None),
 
                         EvictionScope.Named => await namedDetectionRows
-                            .ExecuteDeleteAsync(),
+                            .ExecuteDeleteAsync(CancellationToken.None),
 
                         EvictionScope.Service => await context.CachedServiceDetections
                             .Where(s => s.ServiceName == keyLower)
-                            .ExecuteDeleteAsync(),
+                            .ExecuteDeleteAsync(CancellationToken.None),
 
                         _ => 0
                     };
@@ -3775,7 +3887,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 // Taken for the same reason as the delete above: a recovery save that read the history before the log
                 // step deleted it would otherwise land after this update and mark the entry evicted again.
-                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync();
+                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(CancellationToken.None);
                 try
                 {
                     detectionRowsChanged = scope switch
@@ -3784,19 +3896,19 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                             .Where(g => g.IsEvicted
                                      && g.SteamAppId == long.Parse(key)
                                      && g.EpicAppId == null)
-                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false)),
+                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), CancellationToken.None),
 
                         EvictionScope.Epic => await context.CachedGameDetections
                             .Where(g => g.IsEvicted && g.EpicAppId == key)
-                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false)),
+                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), CancellationToken.None),
 
                         EvictionScope.Named => await namedDetectionRows
                             .Where(g => g.IsEvicted)
-                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false)),
+                            .ExecuteUpdateAsync(g => g.SetProperty(x => x.IsEvicted, false), CancellationToken.None),
 
                         EvictionScope.Service => await context.CachedServiceDetections
                             .Where(s => s.IsEvicted && s.ServiceName == keyLower)
-                            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsEvicted, false)),
+                            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsEvicted, false), CancellationToken.None),
 
                         _ => 0
                     };
@@ -3891,7 +4003,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 downloadsRemoved: downloadsDeleted,
                 logEntriesRemoved: logEntriesDeleted);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // A cancel is an expected outcome, not an error.
             _logger.LogInformation("[EvictionScan] Eviction removal for {Scope} '{Key}' canceled (operation {OpId})",
@@ -3914,9 +4026,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         catch (Exception ex)
         {
             _logger.LogError(ex, "[EvictionScan] Error removing evicted records for {Scope} '{Key}'", scope, key);
-            // The run and its record end on the failure key with the text as its value, so a restart restores the
-            // card the live run showed.
-            var failure = new RunWarning(
+            // Keyed refusals keep their own stage key and context; other failures end on the fatal key
+            // with the exception text as detail so a restart restores the card the live run showed.
+            RunWarning? refusal = RefusalReason(ex);
+            RunWarning failure = refusal ?? new RunWarning(
                 "signalr.evictionRemove.error.fatal",
                 new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
             if (repairPrepared)
@@ -3932,12 +4045,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 opId,
                 success: false,
                 stageKey: failure.StageKey,
-                error: ex.Message,
+                error: refusal is not null ? null : ex.Message,
                 failureReason: failure);
         }
         finally
         {
-            cts?.Dispose();
             hold.Dispose();
         }
     }
@@ -3955,8 +4067,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         Guid operationId,
         IReadOnlyList<ResolvedDatasource> datasources,
         bool reportProgress,
-        CancellationToken stoppingToken,
-        string? namedGameKey = null)
+        string? namedGameKey,
+        Action onLogLinesRemoved,
+        CancellationToken cancellationToken)
     {
         // Npgsql cannot translate string.Equals(..., StringComparison.OrdinalIgnoreCase);
         // service names are stored lowercase, so lowercasing `key` here lets the
@@ -3974,18 +4087,18 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                              && d.SteamAppId == long.Parse(key)
                              && d.EpicAppId == null)
                     .Select(d => d.Id)
-                    .ToListAsync(stoppingToken),
+                    .ToListAsync(cancellationToken),
 
                 EvictionScope.Epic => await context.Downloads
                     .Where(d => d.IsEvicted && d.EpicAppId == key)
                     .Select(d => d.Id)
-                    .ToListAsync(stoppingToken),
+                    .ToListAsync(cancellationToken),
 
                 EvictionScope.Named => await context.Downloads
                     .Where(d => d.IsEvicted)
                     .WhereNamedGame(keyLower, namedGameKey!)
                     .Select(d => d.Id)
-                    .ToListAsync(stoppingToken),
+                    .ToListAsync(cancellationToken),
 
                 EvictionScope.Service => await context.Downloads
                     .Where(d => d.IsEvicted
@@ -3993,7 +4106,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                              && d.EpicAppId == null
                              && d.Service == keyLower)
                     .Select(d => d.Id)
-                    .ToListAsync(stoppingToken),
+                    .ToListAsync(cancellationToken),
 
                 _ => throw new ArgumentOutOfRangeException(nameof(scope))
             };
@@ -4014,20 +4127,20 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                              && d.DepotId != null)
                     .Select(d => d.DepotId!.Value)
                     .Distinct()
-                    .ToListAsync(stoppingToken),
+                    .ToListAsync(cancellationToken),
 
                 EvictionScope.Epic => await context.Downloads
                     .Where(d => d.IsEvicted && d.EpicAppId == key && d.DepotId != null)
                     .Select(d => d.DepotId!.Value)
                     .Distinct()
-                    .ToListAsync(stoppingToken),
+                    .ToListAsync(cancellationToken),
 
                 EvictionScope.Named => await context.Downloads
                     .Where(d => d.IsEvicted && d.DepotId != null)
                     .WhereNamedGame(keyLower, namedGameKey!)
                     .Select(d => d.DepotId!.Value)
                     .Distinct()
-                    .ToListAsync(stoppingToken),
+                    .ToListAsync(cancellationToken),
 
                 EvictionScope.Service => await context.Downloads
                     .Where(d => d.IsEvicted
@@ -4037,7 +4150,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                              && d.DepotId != null)
                     .Select(d => d.DepotId!.Value)
                     .Distinct()
-                    .ToListAsync(stoppingToken),
+                    .ToListAsync(cancellationToken),
 
                 _ => throw new ArgumentOutOfRangeException(nameof(scope))
             };
@@ -4072,20 +4185,20 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                                      && d.DepotId != null)
                             .Select(d => d.DepotId!.Value)
                             .Distinct()
-                            .ToListAsync(stoppingToken),
+                            .ToListAsync(cancellationToken),
 
                         EvictionScope.Epic => await downloadsHere
                             .Where(d => !d.IsEvicted && d.EpicAppId == key && d.DepotId != null)
                             .Select(d => d.DepotId!.Value)
                             .Distinct()
-                            .ToListAsync(stoppingToken),
+                            .ToListAsync(cancellationToken),
 
                         EvictionScope.Named => await downloadsHere
                             .Where(d => !d.IsEvicted && d.DepotId != null)
                             .WhereNamedGame(keyLower, namedGameKey!)
                             .Select(d => d.DepotId!.Value)
                             .Distinct()
-                            .ToListAsync(stoppingToken),
+                            .ToListAsync(cancellationToken),
 
                         EvictionScope.Service => await downloadsHere
                             .Where(d => !d.IsEvicted
@@ -4095,7 +4208,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                                      && d.DepotId != null)
                             .Select(d => d.DepotId!.Value)
                             .Distinct()
-                            .ToListAsync(stoppingToken),
+                            .ToListAsync(cancellationToken),
 
                         _ => throw new ArgumentOutOfRangeException(nameof(scope))
                     };
@@ -4118,7 +4231,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     .Select(le => le.Url)
                     .Where(u => u != null && u != string.Empty)
                     .Distinct()
-                    .ToListAsync(stoppingToken);
+                    .ToListAsync(cancellationToken);
                 targetsByDatasource[datasource.Name] = new LogPurgeTargets(urls, depotIds, Service: null);
             }
 
@@ -4134,14 +4247,19 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 targetsByDatasource,
                 datasources,
                 reportProgress,
-                stoppingToken,
                 new EvictedLogPurgeRunOptions(
                     10,
                     15,
                     "Entity log purge",
-                    $"Entity log purge summary ({scope} '{key}')"));
+                    $"Entity log purge summary ({scope} '{key}')"),
+                onLogLinesRemoved,
+                cancellationToken);
         }
         catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (ApiException ex) when (ex.StageKey is not null)
         {
             throw;
         }

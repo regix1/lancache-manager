@@ -46,9 +46,9 @@ public sealed class SharedUrlLogStepTests
                 Service,
                 GameName,
                 GameKey,
-                cancellationToken,
                 (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(percent, stage, context, files, bytes)),
-                operationId);
+                operationId,
+                cancellationToken);
             return (removal.CacheFilesDeleted, checked((long)removal.TotalBytesFreed));
         });
         var operationId = await TrackedRemovalOperationRunner.StartAsync(

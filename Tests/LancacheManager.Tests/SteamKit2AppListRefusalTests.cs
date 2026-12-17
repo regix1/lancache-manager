@@ -316,7 +316,7 @@ public sealed class SteamKit2AppListRefusalTests
         PrefillCacheService prefillCache)
         : SteamKit2Service(log, scopes, steam, pics, state, clients, notifications, webApi, storage, tracker, prefillCache)
     {
-        public Task RunScheduledTickAsync(CancellationToken stoppingToken) => ExecuteWorkAsync(stoppingToken);
+        public Task RunScheduledTickAsync(CancellationToken cancellationToken) => ExecuteWorkAsync(cancellationToken);
     }
 
     /// <summary>Records every HTTP request and answers it with an error, so none leaves the machine.</summary>

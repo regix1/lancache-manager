@@ -82,15 +82,15 @@ public class XboxMappingService
     /// <see cref="SignalREvents.XboxGameMappingsUpdated"/> + <see cref="SignalREvents.DownloadsRefresh"/>.
     /// Returns the number of downloads that were re-tagged.
     /// </summary>
-    public async Task<int> ResolveDownloadsAsync(CancellationToken ct = default)
+    public async Task<int> ResolveDownloadsAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         // Load the contributed CDN patterns and keep only well-formed filestreaming fragments,
         // longest-first so the most specific pattern wins.
         var patterns = await db.XboxCdnPatterns
             .AsNoTracking()
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         // A pattern with no title names nothing. Matching one would set GameName = "" on the
         // download, and an empty name is worse than no name: the candidate query above selects on
@@ -103,7 +103,7 @@ public class XboxMappingService
 
         var titledMappings = await db.XboxGameMappings
             .AsNoTracking()
-            .CountAsync(m => m.Title != null && m.Title.Trim() != "", ct);
+            .CountAsync(m => m.Title != null && m.Title.Trim() != "", cancellationToken);
         if (validPatterns.Count == 0 && titledMappings == 0)
         {
             // Nothing in either catalog can name a row. Keep product-id recovery available when a
@@ -137,7 +137,7 @@ public class XboxMappingService
                 IdSum = g.Sum(d => d.Id),
                 MaxInactiveEnd = g.Max(d => d.IsActive ? (DateTime?)null : d.EndTimeUtc)
             })
-            .SingleOrDefaultAsync(ct);
+            .SingleOrDefaultAsync(cancellationToken);
 
         if (candidates == null)
         {
@@ -147,7 +147,7 @@ public class XboxMappingService
         var titledMappingsSeenUtc = await db.XboxGameMappings
             .AsNoTracking()
             .Where(m => m.Title != null && m.Title.Trim() != "")
-            .MaxAsync(m => (DateTime?)m.LastSeenAtUtc, ct);
+            .MaxAsync(m => (DateTime?)m.LastSeenAtUtc, cancellationToken);
         var patternSeenUtc = validPatterns.Count == 0
             ? null
             : validPatterns.Max(p => (DateTime?)p.LastSeenAtUtc);
@@ -177,7 +177,7 @@ public class XboxMappingService
                         && d.LastUrl != null
                         && !d.IsActive)
             .Select(d => new { d.Id, d.LastUrl, d.XboxAppId })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (candidateRows.Count == 0)
         {
@@ -198,7 +198,7 @@ public class XboxMappingService
             : (await db.XboxGameMappings
                 .AsNoTracking()
                 .Where(m => productIds.Contains(m.ProductId))
-                .ToListAsync(ct))
+                .ToListAsync(cancellationToken))
                 .Where(m => !string.IsNullOrWhiteSpace(m.Title))
                 .ToDictionary(m => m.ProductId, m => m.Title);
 
@@ -260,7 +260,7 @@ public class XboxMappingService
                 var renamed = await rows.ExecuteUpdateAsync(setters => setters
                     .SetProperty(d => d.Service, "xbox")
                     .SetProperty(d => d.GameName, title)
-                    .SetProperty(d => d.XboxAppId, d => productId ?? d.XboxAppId), ct);
+                    .SetProperty(d => d.XboxAppId, d => productId ?? d.XboxAppId), cancellationToken);
                 resolvedCount += renamed;
                 if (renamed > 0)
                 {
@@ -288,7 +288,7 @@ public class XboxMappingService
             // Best-effort: fetch banner art for the newly-resolved products via DisplayCatalog and
             // store it on the XboxGameMapping (keyed by ProductId). A failure here never blocks the
             // re-tag - the row already has its GameName.
-            await EnsureBannerArtAsync(db, resolvedProductIds, ct);
+            await EnsureBannerArtAsync(db, resolvedProductIds, cancellationToken);
         }
         finally
         {
@@ -323,16 +323,16 @@ public class XboxMappingService
     /// the resolver uses, so a bad fragment can never relabel generic Windows Update traffic.
     /// Returns the number of CDN patterns newly persisted.
     /// </summary>
-    public async Task<int> MergeDaemonCatalogAsync(List<CdnInfo> cdnInfos, CancellationToken ct = default)
+    public async Task<int> MergeDaemonCatalogAsync(List<CdnInfo> cdnInfos, CancellationToken cancellationToken = default)
     {
         if (cdnInfos.Count == 0) return 0;
 
         // Serialize against any concurrent merge so the read-then-insert dedup below cannot race a
         // second caller into a UNIQUE-index violation that discards a whole catalog (see _mergeGate).
-        await _mergeGate.WaitAsync(ct);
+        await _mergeGate.WaitAsync(cancellationToken);
         try
         {
-            return await MergeDaemonCatalogCoreAsync(cdnInfos, ct);
+            return await MergeDaemonCatalogCoreAsync(cdnInfos, cancellationToken);
         }
         finally
         {
@@ -340,15 +340,15 @@ public class XboxMappingService
         }
     }
 
-    private async Task<int> MergeDaemonCatalogCoreAsync(List<CdnInfo> cdnInfos, CancellationToken ct)
+    private async Task<int> MergeDaemonCatalogCoreAsync(List<CdnInfo> cdnInfos, CancellationToken cancellationToken)
     {
-        await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var now = DateTime.UtcNow;
 
         var existingMappings = await db.XboxGameMappings
-            .ToDictionaryAsync(m => m.ProductId, StringComparer.OrdinalIgnoreCase, ct);
+            .ToDictionaryAsync(m => m.ProductId, StringComparer.OrdinalIgnoreCase, cancellationToken);
         var existingPatterns = await db.XboxCdnPatterns
-            .ToDictionaryAsync(p => p.UrlFragment, StringComparer.OrdinalIgnoreCase, ct);
+            .ToDictionaryAsync(p => p.UrlFragment, StringComparer.OrdinalIgnoreCase, cancellationToken);
 
         var newMappings = 0;
         var newPatterns = 0;
@@ -440,7 +440,7 @@ public class XboxMappingService
             }
         }
 
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Xbox daemon catalog merge: {NewMappings} new games, {NewPatterns} new CDN patterns ({Apps} apps reported)",
@@ -471,15 +471,15 @@ public class XboxMappingService
     /// <c>ImageUrl</c>, fetches the DisplayCatalog banner and stores it. Empty/failed lookups are
     /// skipped (the UI falls back to the service-icon placeholder, never a wrong image).
     /// </summary>
-    private async Task EnsureBannerArtAsync(AppDbContext db, HashSet<string> productIds, CancellationToken ct)
+    private async Task EnsureBannerArtAsync(AppDbContext db, HashSet<string> productIds, CancellationToken cancellationToken)
     {
         if (productIds.Count == 0) return;
 
         var mappings = await db.XboxGameMappings
             .Where(m => productIds.Contains(m.ProductId) && (m.ImageUrl == null || m.ImageUrl == ""))
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
-        await FetchAndStoreBannerArtAsync(db, mappings, ct);
+        await FetchAndStoreBannerArtAsync(db, mappings, cancellationToken);
     }
 
     /// <summary>
@@ -496,30 +496,30 @@ public class XboxMappingService
     /// (<see cref="WorkCount.Failed"/>). A caller that reports what its run did needs both: the backfill writes
     /// to the database, so a pass that stored art did not do nothing, and a pass with failures did not
     /// finish.</returns>
-    public async Task<WorkCount> BackfillMissingBannerArtAsync(CancellationToken ct = default)
+    public async Task<WorkCount> BackfillMissingBannerArtAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         var mappings = await db.XboxGameMappings
             .Where(m => m.ImageUrl == null || m.ImageUrl == "")
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (mappings.Count == 0) return new WorkCount(0, 0);
 
         _logger.LogInformation("Backfilling Xbox banner art for {Count} mapping(s) missing art", mappings.Count);
-        return await FetchAndStoreBannerArtAsync(db, mappings, ct);
+        return await FetchAndStoreBannerArtAsync(db, mappings, cancellationToken);
     }
 
     /// <summary>
     /// Shared per-mapping banner fetch/store loop used by both <see cref="EnsureBannerArtAsync"/> (the
     /// newly-resolved set) and <see cref="BackfillMissingBannerArtAsync"/> (every art-less mapping).
     /// Each mapping is fetched best-effort: an empty lookup is skipped, and a lookup that throws is logged
-    /// and counted, so one bad product cannot abort the batch. A cancel of <paramref name="ct"/> still ends
+    /// and counted, so one bad product cannot abort the batch. A cancel of <paramref name="cancellationToken"/> still ends
     /// the batch. Persists once, only if at least one banner was stored; a failed save throws.
     /// </summary>
     /// <returns>How many mappings had art stored and how many lookups threw, so a caller can tell whether the
     /// pass changed anything and whether it finished.</returns>
-    private async Task<WorkCount> FetchAndStoreBannerArtAsync(AppDbContext db, List<XboxGameMapping> mappings, CancellationToken ct)
+    private async Task<WorkCount> FetchAndStoreBannerArtAsync(AppDbContext db, List<XboxGameMapping> mappings, CancellationToken cancellationToken)
     {
         if (mappings.Count == 0) return new WorkCount(0, 0);
 
@@ -529,7 +529,7 @@ public class XboxMappingService
         {
             try
             {
-                var imageUrl = await _apiClient.GetBannerImageUrlAsync(mapping.ProductId, ct);
+                string? imageUrl = await _apiClient.GetBannerImageUrlAsync(mapping.ProductId, cancellationToken);
                 if (!string.IsNullOrEmpty(imageUrl))
                 {
                     mapping.ImageUrl = imageUrl;
@@ -537,7 +537,7 @@ public class XboxMappingService
                     stored++;
                 }
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 failed++;
                 _logger.LogWarning(ex, "Failed to fetch Xbox banner art for ProductId {ProductId}", mapping.ProductId);
@@ -546,7 +546,7 @@ public class XboxMappingService
 
         if (stored > 0)
         {
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(cancellationToken);
         }
 
         return new WorkCount(stored, failed);

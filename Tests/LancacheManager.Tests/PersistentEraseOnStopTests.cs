@@ -1245,7 +1245,7 @@ public class PersistentEraseOnStopTests
         public override async Task DrainEventsAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
         {
             DrainCalled = true;
-            await Task.Delay(30);
+            await Task.Delay(30, cancellationToken);
             InFlightWriteCompleted = true;
         }
 

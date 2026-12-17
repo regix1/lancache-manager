@@ -521,7 +521,7 @@ public sealed class KeptEndingPerScheduleTests
         Assert.Equal(later.Id, Assert.Single(Kept(tracker)).OperationId);
     }
 
-    private static IEnumerable<int[]> Orders(int count)
+    internal static IEnumerable<int[]> Orders(int count)
     {
         if (count == 0)
         {
@@ -598,7 +598,7 @@ public sealed class KeptEndingPerScheduleTests
         public override string ServiceKey => "cacheReconciliation";
         protected override string ServiceName => "cacheReconciliation";
         protected override TimeSpan Interval => TimeSpan.FromHours(1);
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     // A scan skipped for a download, marked the way the scan's own outcome and the queue's declines mark it

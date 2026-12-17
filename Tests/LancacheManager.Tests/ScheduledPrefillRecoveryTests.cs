@@ -33,7 +33,7 @@ public sealed class ScheduledPrefillRecoveryTests
         var task = (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [run, tracker, services, notifications, ScheduledPrefillConfigFactory.CreateDefault(),
-                CancellationToken.None, false, null])!;
+                false, null, CancellationToken.None])!;
         Assert.Equal(ScheduledPrefillServiceRunResult.Skipped, await task);
         var events = capture.Events.ToArray();
         Assert.Equal([SignalREvents.ScheduledPrefillStarted, SignalREvents.ScheduledPrefillProgress,
@@ -662,7 +662,7 @@ public sealed class ScheduledPrefillRecoveryTests
         var task = (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [serviceRun, DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
-                services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(), CancellationToken.None, true, null])!;
+                services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(), true, null, CancellationToken.None])!;
         await fixture.RefreshAsync();
         var run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
         fixture.Client.Set(run, "completed", succeeded ? 100 : 0, succeeded ? "completed" : "skipped");
@@ -712,7 +712,7 @@ public sealed class ScheduledPrefillRecoveryTests
         var task = (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [serviceRun, DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
-                services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(), CancellationToken.None, true, null])!;
+                services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(), true, null, CancellationToken.None])!;
         await daemon.RefreshRunsAsync(fixture.Session.Id);
         var run = daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
 
@@ -748,7 +748,7 @@ public sealed class ScheduledPrefillRecoveryTests
         var task = (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [serviceRun, tracker, services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(),
-                CancellationToken.None, true, null])!;
+                true, null, CancellationToken.None])!;
         await daemon.RefreshRunsAsync(fixture.Session.Id);
         var run = daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
 
@@ -803,7 +803,7 @@ public sealed class ScheduledPrefillRecoveryTests
         await (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [run, tracker, services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(),
-                CancellationToken.None, true, null])!;
+                true, null, CancellationToken.None])!;
 
         Assert.Equal(status, tracker.GetOperation(run.OperationId)!.Status);
         Assert.Equal(stageKey, run.State.Snapshot.StageKey);
@@ -838,7 +838,7 @@ public sealed class ScheduledPrefillRecoveryTests
         var result = await (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [run, tracker, services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(),
-                CancellationToken.None, true, tickAdopt])!;
+                true, tickAdopt, CancellationToken.None])!;
 
         AssertNoContainerEnding(platform, result, run);
         Assert.Equal(OperationStatus.Failed, tracker.GetOperation(run.OperationId)!.Status);
@@ -1408,7 +1408,7 @@ public sealed class ScheduledPrefillRecoveryTests
         Assert.Equal(0, relayType.GetProperty("FailedApps", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(relay));
     }
 
-    private static ScheduledPrefillService CreateScheduler(ServiceProvider services, IStateService? state = null)
+    internal static ScheduledPrefillService CreateScheduler(ServiceProvider services, IStateService? state = null)
         => new(NullLogger<ScheduledPrefillService>.Instance, services.GetRequiredService<IServiceScopeFactory>(),
             state ?? DispatchProxy.Create<IStateService, ScheduleState>());
 
@@ -1424,7 +1424,7 @@ public sealed class ScheduledPrefillRecoveryTests
     private static ISignalRNotificationService Notifications()
         => DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
 
-    private static ScheduledPrefillServiceRun MakeRun(string app, Guid? scheduleId = null,
+    internal static ScheduledPrefillServiceRun MakeRun(string app, Guid? scheduleId = null,
         PrefillPlatform platform = PrefillPlatform.Steam)
     {
         var id = scheduleId ?? Guid.NewGuid();
@@ -1445,8 +1445,8 @@ public sealed class ScheduledPrefillRecoveryTests
             MaxConcurrency = new ScheduledPrefillMaxConcurrencyDto { Mode = ScheduledPrefillMaxConcurrencyMode.Auto }
         };
         return new ScheduledPrefillServiceRun(config, operation, operation.ToString(), operation.ToString(),
-            new ScheduledPrefillServiceRunState(platform, id, "Nightly", new RunNotice(NotificationMode.All, RunTrigger.Manual)),
-            CancellationToken.None);
+            new ScheduledPrefillServiceRunState(platform, id, "Nightly", new RunNotice(NotificationMode.All, RunTrigger.Manual)))
+            { Token = CancellationToken.None };
     }
 
     private static PrefillDaemonServiceBase CreateDaemon(RunFixture fixture, PrefillPlatform platform)
@@ -1595,7 +1595,7 @@ public sealed class ScheduledPrefillRecoveryTests
         return (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [run, tracker, services, Notifications(), ScheduledPrefillConfigFactory.CreateDefault(),
-                CancellationToken.None, true, null])!;
+                true, null, CancellationToken.None])!;
     }
 
     private static void Restore(ScheduledPrefillService scheduler, ScheduledPrefillConfigDto config)
@@ -1604,7 +1604,8 @@ public sealed class ScheduledPrefillRecoveryTests
 
     private static async Task WaitUntilAsync(Func<bool> predicate)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
         while (!predicate()) await Task.Delay(10, timeout.Token);
     }
 }

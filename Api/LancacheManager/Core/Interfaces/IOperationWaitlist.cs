@@ -46,11 +46,11 @@ public interface IOperationWaitlist
         ConflictScope scope,
         string displayName,
         Func<Task<Guid?>> start,
-        CancellationToken ct,
         OperationRequestKey requestKey,
         bool reportRefusal = false,
         RunNotice? notice = null,
-        string? target = null);
+        string? target = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Checks conflicts and runs <paramref name="start"/> under the same lock as <see cref="EnqueueAsync"/>,
@@ -65,13 +65,13 @@ public interface IOperationWaitlist
         OperationType type,
         ConflictScope scope,
         Func<Task<Guid?>> start,
-        CancellationToken ct,
-        OperationRequestKey requestKey);
+        OperationRequestKey requestKey,
+        CancellationToken cancellationToken);
 
     /// <summary>
     /// Runs <paramref name="section"/> under the same lock as <see cref="EnqueueAsync"/>, where a removal checks for
     /// prefill runs and registers, so a prefill Start's check and add, or a Retry's, never interleave with a removal's.
     /// The lock is held until <paramref name="section"/> returns.
     /// </summary>
-    Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct);
+    Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken);
 }

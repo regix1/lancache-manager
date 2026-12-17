@@ -62,7 +62,10 @@ test('an older guest status answer cannot overwrite a newer account status', asy
       `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(`export const isAbortError = () => false;`),
+    '@utils/error': moduleUrl(
+      `export const isAbortError = () => false;
+      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
+    ),
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     ),

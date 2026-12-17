@@ -173,7 +173,7 @@ public class XboxPrefillDaemonService : PrefillDaemonServiceBase
     /// patterns newly persisted across all authenticated sessions as <see cref="WorkCount.Done"/>, and
     /// how many sessions failed to give their catalog as <see cref="WorkCount.Failed"/>.
     /// </summary>
-    public async Task<WorkCount> RefreshCatalogFromActiveSessionsAsync(CancellationToken ct = default)
+    public async Task<WorkCount> RefreshCatalogFromActiveSessionsAsync(CancellationToken cancellationToken = default)
     {
         var totalNewPatterns = 0;
         var failedSessions = 0;
@@ -188,20 +188,21 @@ public class XboxPrefillDaemonService : PrefillDaemonServiceBase
                     "Collecting Xbox CDN patterns from session {SessionId}",
                     session.Id);
 
-                var cdnInfos = await session.Client.GetCdnInfoAsync(ct);
+                List<CdnInfo> cdnInfos = await session.Client.GetCdnInfoAsync(cancellationToken);
                 if (cdnInfos.Count == 0)
                 {
                     _logger.LogInformation("No Xbox CDN info returned from session {SessionId}", session.Id);
                     continue;
                 }
 
-                var newPatterns = await _mappingService.MergeDaemonCatalogAsync(cdnInfos, ct);
+                int newPatterns = await _mappingService.MergeDaemonCatalogAsync(cdnInfos, cancellationToken);
                 totalNewPatterns += newPatterns;
                 _logger.LogInformation(
                     "Xbox catalog collected from session {SessionId}: {Apps} apps, {NewPatterns} new CDN patterns",
                     session.Id, cdnInfos.Count, newPatterns);
             }
-            catch (Exception ex)
+            // A cancel of the catalog run ends the run; it is no session's failure.
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 failedSessions++;
                 _logger.LogWarning(ex,

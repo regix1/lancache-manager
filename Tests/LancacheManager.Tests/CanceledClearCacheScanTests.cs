@@ -294,14 +294,14 @@ public sealed class CanceledClearCacheScanTests
             {
                 await RemovalBesideSteamPrefillRunTests.SeedLoggedServiceUrlAsync(harness.Rust.Contexts);
                 answer = await harness.CreateCacheController()
-                    .ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles)
+                    .ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles)
                     .WaitAsync(TimeSpan.FromSeconds(30));
             }
             else
             {
                 var queue = RemovalBesideSteamPrefillRunTests.ShippedQueue(harness);
                 answer = await harness.CreateGamesController(queue.Queue, queue.Checker, prefill!.Daemon)
-                    .RemoveGameFromCacheAsync(570, CancellationToken.None, CacheRemovalScope.CacheFiles)
+                    .RemoveGameFromCacheAsync(570, CacheRemovalScope.CacheFiles)
                     .WaitAsync(TimeSpan.FromSeconds(30));
             }
             started = answer switch
@@ -364,8 +364,8 @@ public sealed class CanceledClearCacheScanTests
             tracker.CompleteOperation(id, success: false, canceled: true);
         };
         _ = everyService
-            ? await controller.RemoveAllCorruptedChunksAsync(CancellationToken.None, scanId)
-            : await controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, scanId);
+            ? await controller.RemoveAllCorruptedChunksAsync(scanId)
+            : await controller.RemoveCorruptedChunksAsync("steam", scanId);
         var complete = await messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         if (!complete.Canceled)
         {
@@ -507,8 +507,8 @@ public sealed class CanceledClearCacheScanTests
         public async Task<Guid?> StartAsync(string? datasource)
         {
             var answer = datasource is null
-                ? await _controller.ClearAllCacheAsync(CancellationToken.None)
-                : await _controller.ClearDatasourceCacheAsync(datasource, CancellationToken.None);
+                ? await _controller.ClearAllCacheAsync()
+                : await _controller.ClearDatasourceCacheAsync(datasource);
             return answer is AcceptedResult { Value: CacheOperationResponse { OperationId: { } operationId } }
                 ? operationId
                 : null;

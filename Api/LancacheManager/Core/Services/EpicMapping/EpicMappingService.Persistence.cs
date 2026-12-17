@@ -25,7 +25,7 @@ public partial class EpicMappingService
     /// never publishes these (the launcher isn't a game), so we seed them locally.
     /// Idempotent - safe to call on every resolve.
     /// </summary>
-    public async Task EnsureWellKnownPatternsAsync(CancellationToken ct = default)
+    public async Task EnsureWellKnownPatternsAsync(CancellationToken cancellationToken = default)
     {
         using var db = _dbContextFactory.CreateDbContext();
         var now = DateTime.UtcNow;
@@ -34,7 +34,7 @@ public partial class EpicMappingService
 
         foreach (var (appId, name, chunkBaseUrl) in _wellKnownNonGamePatterns)
         {
-            var hasPattern = await db.EpicCdnPatterns.AnyAsync(p => p.ChunkBaseUrl == chunkBaseUrl, ct);
+            bool hasPattern = await db.EpicCdnPatterns.AnyAsync(p => p.ChunkBaseUrl == chunkBaseUrl, cancellationToken);
             if (!hasPattern)
             {
                 db.EpicCdnPatterns.Add(new EpicCdnPattern
@@ -49,7 +49,7 @@ public partial class EpicMappingService
                 addedPatterns++;
             }
 
-            var hasMapping = await db.EpicGameMappings.AnyAsync(m => m.AppId == appId, ct);
+            bool hasMapping = await db.EpicGameMappings.AnyAsync(m => m.AppId == appId, cancellationToken);
             if (!hasMapping)
             {
                 db.EpicGameMappings.Add(new EpicGameMapping
@@ -67,7 +67,7 @@ public partial class EpicMappingService
 
         if (addedPatterns + addedMappings > 0)
         {
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(cancellationToken);
             _logger.LogInformation(
                 "Seeded Epic non-game catalog: {Patterns} pattern(s), {Mappings} mapping(s)",
                 addedPatterns, addedMappings);
@@ -82,7 +82,7 @@ public partial class EpicMappingService
         List<OwnedGame> games,
         string sessionIdHash,
         string source = "prefill-login",
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         using var db = _dbContextFactory.CreateDbContext();
 
@@ -90,7 +90,7 @@ public partial class EpicMappingService
         var now = DateTime.UtcNow;
 
         var existingMappings = await db.EpicGameMappings
-            .ToDictionaryAsync(m => m.AppId, ct);
+            .ToDictionaryAsync(m => m.AppId, cancellationToken);
 
         _logger.LogDebug("Loaded {Count} existing Epic game mappings for merge comparison", existingMappings.Count);
 
@@ -147,7 +147,7 @@ public partial class EpicMappingService
             }
         }
 
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(cancellationToken);
 
         result.TotalGames = existingMappings.Count;
 
@@ -157,38 +157,38 @@ public partial class EpicMappingService
     /// <summary>
     /// Get all known Epic game mappings from the database.
     /// </summary>
-    public async Task<List<EpicGameMapping>> GetAllMappingsAsync(CancellationToken ct = default)
+    public async Task<List<EpicGameMapping>> GetAllMappingsAsync(CancellationToken cancellationToken = default)
     {
         using var db = _dbContextFactory.CreateDbContext();
         return await db.EpicGameMappings
             .AsNoTracking()
             .OrderBy(m => m.Name)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
     }
 
     /// <summary>
     /// Get mapping statistics (total games, last updated, etc.)
     /// </summary>
-    public async Task<EpicMappingStats> GetStatsAsync(CancellationToken ct = default)
+    public async Task<EpicMappingStats> GetStatsAsync(CancellationToken cancellationToken = default)
     {
         using var db = _dbContextFactory.CreateDbContext();
         var mappings = db.EpicGameMappings;
 
-        if (!await mappings.AnyAsync(ct))
+        if (!await mappings.AnyAsync(cancellationToken))
         {
             return new EpicMappingStats
             {
-                CdnPatterns = await db.EpicCdnPatterns.CountAsync(ct)
+                CdnPatterns = await db.EpicCdnPatterns.CountAsync(cancellationToken)
             };
         }
 
         return new EpicMappingStats
         {
-            TotalGames = await mappings.CountAsync(ct),
-            LastUpdatedUtc = await mappings.MaxAsync(m => m.LastSeenAtUtc, ct),
-            OldestGameUtc = await mappings.MinAsync(m => m.DiscoveredAtUtc, ct),
-            DistinctSources = await mappings.Select(m => m.Source).Distinct().CountAsync(ct),
-            CdnPatterns = await db.EpicCdnPatterns.CountAsync(ct)
+            TotalGames = await mappings.CountAsync(cancellationToken),
+            LastUpdatedUtc = await mappings.MaxAsync(m => m.LastSeenAtUtc, cancellationToken),
+            OldestGameUtc = await mappings.MinAsync(m => m.DiscoveredAtUtc, cancellationToken),
+            DistinctSources = await mappings.Select(m => m.Source).Distinct().CountAsync(cancellationToken),
+            CdnPatterns = await db.EpicCdnPatterns.CountAsync(cancellationToken)
         };
     }
 
@@ -196,12 +196,12 @@ public partial class EpicMappingService
     /// Re-fetches catalog metadata for all known Epic games and updates ImageUrl if changed.
     /// Called during periodic catalog refresh to keep images current.
     /// </summary>
-    public async Task<int> PropagateGameImagesAsync(string accessToken, CancellationToken ct = default)
+    public async Task<int> PropagateGameImagesAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         using var db = _dbContextFactory.CreateDbContext();
 
         // Get all games that could benefit from an image refresh
-        var games = await db.EpicGameMappings.AsNoTracking().ToListAsync(ct);
+        List<EpicGameMapping> games = await db.EpicGameMappings.AsNoTracking().ToListAsync(cancellationToken);
         if (games.Count == 0) return 0;
 
         _logger.LogDebug("Refreshing images for {Count} Epic games", games.Count);
@@ -214,7 +214,7 @@ public partial class EpicMappingService
         var allAppIds = epicGamesNeedingImages.Select(g => g.AppId).ToList();
         var allDownloads = await db.Downloads
             .Where(d => d.EpicAppId != null && allAppIds.Contains(d.EpicAppId))
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         // Build per-game lookup for O(1) access inside the loop
         var downloadsByApp = allDownloads
@@ -224,7 +224,7 @@ public partial class EpicMappingService
         var updated = 0;
         foreach (var game in epicGamesNeedingImages)
         {
-            if (ct.IsCancellationRequested) break;
+            if (cancellationToken.IsCancellationRequested) break;
 
             try
             {
@@ -263,7 +263,7 @@ public partial class EpicMappingService
 
         if (updated > 0)
         {
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(cancellationToken);
             _logger.LogInformation("Updated {Count} download image URLs from Epic game mappings", updated);
         }
 
@@ -281,7 +281,7 @@ public partial class EpicMappingService
     /// not start (not authenticated, the saved refresh token was rejected) and when another login
     /// replaced this one during the token refresh. A failed read throws, so the caller can warn.
     /// </returns>
-    public async Task<int> RefreshImagesAsync(CancellationToken ct = default)
+    public async Task<int> RefreshImagesAsync(CancellationToken cancellationToken = default)
     {
         if (!_isAuthenticated || _currentTokens == null)
         {
@@ -298,7 +298,7 @@ public partial class EpicMappingService
             var refreshedAccountId = _currentTokens.AccountId;
             try
             {
-                var tokens = await _epicApiClient.RefreshTokenAsync(_currentTokens.RefreshToken, ct);
+                EpicOAuthTokens tokens = await _epicApiClient.RefreshTokenAsync(_currentTokens.RefreshToken, cancellationToken);
                 _authStorage.UpdateAuthData(stored =>
                 {
                     // a sign-in saved a different login during the token call; its tokens stay
@@ -330,7 +330,7 @@ public partial class EpicMappingService
 
         // Re-fetch owned games (this calls GetBestImageUrl which selects correct landscape images)
         _logger.LogInformation("Fetching owned games from Epic catalog...");
-        var games = await _epicApiClient.GetOwnedGamesAsync(_currentTokens.AccessToken, static (_, _) => Task.CompletedTask, ct);
+        List<OwnedGame> games = await _epicApiClient.GetOwnedGamesAsync(_currentTokens.AccessToken, static (_, _) => Task.CompletedTask, cancellationToken);
         _logger.LogInformation("Got {Count} games from Epic catalog", games.Count);
 
         if (games.Count == 0)
@@ -348,12 +348,12 @@ public partial class EpicMappingService
 
         // Merge into DB (updates ImageUrl where changed)
         var sessionHash = CryptoUtils.ComputeAnonymousHash("image-refresh");
-        var result = await MergeOwnedGamesAsync(games, sessionHash, "image-refresh", ct);
+        MergeResult result = await MergeOwnedGamesAsync(games, sessionHash, "image-refresh", cancellationToken);
         _logger.LogInformation("Merge result: {New} new, {Updated} updated, {Unchanged} unchanged",
             result.NewGames, result.UpdatedGames, result.UnchangedGames);
 
         // Also propagate to Downloads table
-        var imageUpdates = await PropagateGameImagesAsync(_currentTokens.AccessToken, ct);
+        int imageUpdates = await PropagateGameImagesAsync(_currentTokens.AccessToken, cancellationToken);
         _logger.LogInformation("Propagated {Count} image URLs to Downloads table", imageUpdates);
 
         var totalUpdated = result.NewGames + result.UpdatedGames;
@@ -376,7 +376,7 @@ public partial class EpicMappingService
     /// <summary>
     /// Search games by name (case-insensitive partial match).
     /// </summary>
-    public async Task<List<EpicGameMapping>> SearchAsync(string query, CancellationToken ct = default)
+    public async Task<List<EpicGameMapping>> SearchAsync(string query, CancellationToken cancellationToken = default)
     {
         using var db = _dbContextFactory.CreateDbContext();
         var lowerQuery = query.ToLowerInvariant();
@@ -384,14 +384,14 @@ public partial class EpicMappingService
             .AsNoTracking()
             .Where(m => m.Name.ToLower().Contains(lowerQuery) || m.AppId.ToLower().Contains(lowerQuery))
             .OrderBy(m => m.Name)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
     }
 
     /// <summary>
     /// Merge CDN patterns into the persistent mapping.
     /// Called after get-cdn-info returns from the daemon.
     /// </summary>
-    public async Task MergeCdnPatternsAsync(List<CdnInfo> cdnInfos, CancellationToken ct = default)
+    public async Task MergeCdnPatternsAsync(List<CdnInfo> cdnInfos, CancellationToken cancellationToken = default)
     {
         if (cdnInfos.Count == 0) return;
 
@@ -399,7 +399,7 @@ public partial class EpicMappingService
         var now = DateTime.UtcNow;
 
         var existingPatterns = await db.EpicCdnPatterns
-            .ToDictionaryAsync(p => p.ChunkBaseUrl, ct);
+            .ToDictionaryAsync(p => p.ChunkBaseUrl, cancellationToken);
 
         var newCount = 0;
         var updatedCount = 0;
@@ -446,7 +446,7 @@ public partial class EpicMappingService
             }
         }
 
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(cancellationToken);
 
         if (skippedCount > 0)
         {

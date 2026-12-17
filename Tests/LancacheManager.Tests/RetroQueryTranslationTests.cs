@@ -52,10 +52,10 @@ public class RetroQueryTranslationTests
 }
 
 /// <summary>
-/// The two state reads every retro query makes before it is built, answered so the query reaches the
-/// provider: no hidden addresses (a null list would throw on Count) and the mode that keeps evicted
-/// rows, so no filter drops out of the query being compiled. Everything else falls through to
-/// <see cref="NullReturningProxy"/>.
+/// The state reads a retro or stats query makes before it is built, answered so the query reaches the
+/// provider: no hidden or stats-excluded addresses and no prefill rules (a null list would throw on
+/// Count), and the mode that keeps evicted rows, so no filter drops out of the query being compiled.
+/// Everything else falls through to <see cref="NullReturningProxy"/>.
 /// </summary>
 internal class RetroStateProxy : NullReturningProxy
 {
@@ -63,8 +63,10 @@ internal class RetroStateProxy : NullReturningProxy
         => targetMethod?.Name switch
         {
             nameof(IStateService.GetHiddenClientIps) => new List<string>(),
+            nameof(IStateService.GetStatsExcludedOnlyClientIps) => new List<string>(),
             nameof(IStateService.GetEvictedDataMode) => "show",
             nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
+            nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
             _ => base.Invoke(targetMethod, args)
         };
 }

@@ -29,7 +29,8 @@ public sealed class DaemonRunStateWordTests
             "prefill" => new DaemonClientConnectionLifecycleTests.Reply(true, Result: startJson),
             _ => new DaemonClientConnectionLifecycleTests.Reply(false, ErrorCode: "unexpected")
         });
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
 
         Assert.True((await daemon.Client.GetStatusAsync(timeout.Token))?.SupportsConcurrentPrefill);
         var start = await daemon.Client.PrefillAsync(runId, instanceId,

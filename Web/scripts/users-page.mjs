@@ -3,6 +3,7 @@ import React from 'react';
 import { eventHub, heldPage, hookStore, turn } from './component-hooks.mjs';
 import { featureTree, inert, withStubs } from './component-tree.mjs';
 import { answerAll, send } from './grafana-card.mjs';
+import { shippedUtils } from './lifted-handlers.mjs';
 import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -13,6 +14,7 @@ import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.m
  */
 
 export const USERS = 'src/components/features/user/UserTab.tsx';
+const SIGN_IN_PANE = 'src/components/features/user/SignInPane.tsx';
 
 const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
 const { PREFILL_SERVICES, prefillServiceRecord } = await import(
@@ -129,6 +131,7 @@ export const mountUsersPage = async ({ viewer, sessionsState, answers = {}, stan
     themeService: { loadThemes: never },
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
+    isTimeoutError: (await shippedUtils(SIGN_IN_PANE))('isTimeoutError'),
     useReaderClock: () => ({}),
     formatTimestamp: (value) => String(value ?? ''),
     authService: { authMode: 'authenticated' },

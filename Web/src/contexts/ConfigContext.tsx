@@ -202,12 +202,14 @@ const PostgresPasswordRecovery: React.FC<PostgresPasswordRecoveryProps> = ({ onS
 
 export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
   const { t } = useTranslation();
-  const { isConnected } = useSignalR();
+  const { isConnected, on, off } = useSignalR();
   const [config, setConfig] = useState<Config | null>(null);
   const [error, setError] = useState<ConfigLoadError | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const configRef = useRef<Config | null>(null);
   const configRequestRef = useRef(0);
+  const initialLoadRef = useRef<Promise<void> | null>(null);
+  const refreshInFlightRef = useRef(0);
   configRef.current = config;
 
   const loadConfig = useCallback(
@@ -236,6 +238,7 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
         // reads the server zone during its first render would otherwise seed itself from the
         // browser's zone and correct it a render later.
         setServerTimezone(data.timeZone);
+        configRef.current = data;
         setConfig(data);
         setError(null);
       } catch (err: unknown) {
@@ -267,27 +270,71 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
     [t]
   );
 
+  const startLoad = useCallback(async (): Promise<void> => {
+    const run = loadConfig();
+    initialLoadRef.current = run;
+    try {
+      await run;
+    } finally {
+      if (initialLoadRef.current === run) {
+        initialLoadRef.current = null;
+      }
+    }
+  }, [loadConfig]);
+
   const refreshConfig = useCallback(async (): Promise<void> => {
-    await loadConfig({ isRefresh: true });
+    // Wait for an in-flight initial load before starting a background refresh so the refresh
+    // cannot supersede the first good answer and surface a startup error if the refresh fails.
+    if (configRef.current === null && initialLoadRef.current !== null) {
+      await initialLoadRef.current;
+      if (configRef.current === null) {
+        return;
+      }
+    }
+    refreshInFlightRef.current += 1;
+    try {
+      await loadConfig({ isRefresh: true });
+    } finally {
+      refreshInFlightRef.current -= 1;
+    }
   }, [loadConfig]);
 
   const updateConfig = useCallback(
     (patch: Partial<Config> | ((current: Config) => Partial<Config> | null)) => {
+      if (configRef.current === null) return;
+      configRequestRef.current += 1;
       setConfig((prev) => {
         if (!prev) return prev;
         const resolved = typeof patch === 'function' ? patch(prev) : patch;
         return resolved === null ? prev : { ...prev, ...resolved };
       });
+      // A broadcast or reconnect refresh retired above may carry server-side changes (permissions,
+      // nginx reopen state) that this patch does not include; re-fetch post-save so they still land.
+      if (refreshInFlightRef.current > 0) {
+        void refreshConfig();
+      }
     },
-    []
+    [refreshConfig]
   );
 
   useEffect(() => {
-    void loadConfig();
-  }, [loadConfig]);
+    void startLoad();
+  }, [startLoad]);
 
-  // Nothing broadcasts a config change, so the only correction for one made while this tab was
-  // disconnected is to ask again. The refresh path keeps the cached config if the request fails.
+  useEffect(() => {
+    const handleNginxReopenAvailabilityChanged = () => {
+      void refreshConfig();
+    };
+    on('NginxReopenAvailabilityChanged', handleNginxReopenAvailabilityChanged);
+    on('DirectoryPermissionsChanged', handleNginxReopenAvailabilityChanged);
+    return () => {
+      off('NginxReopenAvailabilityChanged', handleNginxReopenAvailabilityChanged);
+      off('DirectoryPermissionsChanged', handleNginxReopenAvailabilityChanged);
+    };
+  }, [on, off, refreshConfig]);
+
+  // Other config fields have no broadcast event, and an event sent while this tab was
+  // disconnected is missed; asking again on reconnect keeps the cached config if the request fails.
   useReconnectRefetch(isConnected, () => {
     void refreshConfig();
   });
@@ -297,11 +344,11 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
       <StartupErrorCard
         title={t('app.configError.failedTitle')}
         message={error.message}
-        onRetry={() => void loadConfig()}
+        onRetry={() => void startLoad()}
         retrying={isLoading}
       >
         {shouldOfferPasswordRecovery(error) && (
-          <PostgresPasswordRecovery onSaved={() => void loadConfig()} />
+          <PostgresPasswordRecovery onSaved={() => void startLoad()} />
         )}
       </StartupErrorCard>
     );

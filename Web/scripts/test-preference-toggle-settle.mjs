@@ -111,7 +111,7 @@ test('a refused save puts the switch back and says so', async () => {
       key: 'disableTooltips',
       previous: false,
       setLocal: (value) => local.push(value),
-      save: async () => false
+      save: async () => 'failed'
     },
     true
   );
@@ -135,7 +135,7 @@ test('a save the server took leaves the picked value alone and says nothing', as
       key: 'disableTooltips',
       previous: false,
       setLocal: (value) => local.push(value),
-      save: async () => true
+      save: async () => 'saved'
     },
     true
   );
@@ -158,7 +158,7 @@ test('the picked value is held for the length of the save', async () => {
       setLocal: (value) => local.push(value),
       save: async () => {
         heldDuringSave = preferPendingValue('disableTooltips', false);
-        return true;
+        return 'saved';
       }
     },
     true

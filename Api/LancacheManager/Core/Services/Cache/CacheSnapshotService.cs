@@ -75,13 +75,13 @@ public class CacheSnapshotService : ScopedScheduledBackgroundService
         LoadStateOverrides(stateService);
     }
 
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
         // Wait for setup to complete so datasources and database are configured
-        await _stateService.WaitForSetupCompletedAsync(stoppingToken);
+        await _stateService.WaitForSetupCompletedAsync(cancellationToken);
 
         // Take an initial snapshot at startup
-        await RecordSnapshotAsync(stoppingToken);
+        await RecordSnapshotAsync(cancellationToken);
 
         // GetCacheInfoAsync above loads any persisted cache-size scan into memory. It deliberately
         // does not start a fresh full-disk walk; automatic scans belong to the dedicated schedule.
@@ -89,9 +89,9 @@ public class CacheSnapshotService : ScopedScheduledBackgroundService
 
     protected override async Task ExecuteWorkAsync(
         IServiceProvider scopedServices,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
-        await RecordSnapshotAsync(stoppingToken);
+        await RecordSnapshotAsync(cancellationToken);
         _snapshotCount++;
 
         // Cleanup old snapshots periodically (every 24 intervals)
@@ -101,7 +101,7 @@ public class CacheSnapshotService : ScopedScheduledBackgroundService
         }
     }
 
-    private async Task RecordSnapshotAsync(CancellationToken stoppingToken)
+    private async Task RecordSnapshotAsync(CancellationToken cancellationToken)
     {
         var cacheInfo = await _cacheService.GetCacheInfoAsync();
 
@@ -123,7 +123,7 @@ public class CacheSnapshotService : ScopedScheduledBackgroundService
             _eventNames,
             $"{StageBase}.complete",
             CurrentRunNotice,
-            stoppingToken);
+            cancellationToken);
 
         await reporter.StartAsync($"{StageBase}.starting");
         if (nothingToRecord)

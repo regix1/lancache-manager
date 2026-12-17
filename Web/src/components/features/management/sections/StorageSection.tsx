@@ -213,6 +213,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   );
 
   const isAnyEvictedRemovalRunning = useCacheRemovalActive();
+  const isAnyEvictedRemovalRunningRef = useRef(isAnyEvictedRemovalRunning);
+  isAnyEvictedRemovalRunningRef.current = isAnyEvictedRemovalRunning;
   // Eviction removal can span cache roots, so every enabled datasource needs one resolved
   // cache-key scheme before these actions are safe.
   const { available: diskObjectsAvailable, denialMessage: diskObjectDenialMessage } =
@@ -330,13 +332,18 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   const removalTargetRef = useRef<CacheRemovalTarget | null>(null);
 
   // A read out when a removal ends holds the removed entry; the prune drops it and ends the
-  // loading, Retry and failure that read would have ended.
+  // loading, Retry and failure that read would have ended. Re-schedule a reload when no removal
+  // is running so a read started right before the terminal event is not dropped with nothing
+  // behind it.
   const dropOlderEvictedReads = useCallback(() => {
     evictedItemsRequestRef.current += 1;
     setEvictedItemsLoading(false);
     setEvictedItemsRetrying(false);
     setEvictedItemsError(null);
-  }, []);
+    if (!isAnyEvictedRemovalRunningRef.current) {
+      scheduleEvictedItemsRefresh(() => void fetchEvictedItems());
+    }
+  }, [fetchEvictedItems, scheduleEvictedItemsRefresh]);
 
   // Remove evicted items from local state when the server reports the removal done
   useCompletedRemovalPruning({

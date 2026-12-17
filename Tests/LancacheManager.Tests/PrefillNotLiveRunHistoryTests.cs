@@ -86,6 +86,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                     && Interlocked.Increment(ref runReads) == 1)
                 {
                     readPaused.SetResult();
+                    // TaskCompletionSource.Task takes no token
                     await resumeRead.Task.WaitAsync(cancellationToken);
                 }
             }
@@ -172,6 +173,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                     && Interlocked.Increment(ref sessionReads) == 1)
                 {
                     readPaused.SetResult();
+                    // TaskCompletionSource.Task takes no token
                     await resumeRead.Task.WaitAsync(cancellationToken);
                 }
             }

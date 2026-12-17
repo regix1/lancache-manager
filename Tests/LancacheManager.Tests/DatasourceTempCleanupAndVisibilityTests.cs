@@ -184,7 +184,6 @@ public sealed class DatasourceTempCleanupAndVisibilityTests
                 ConflictScope.Service("steam"),
                 "Remove steam",
                 () => Task.FromResult<Guid?>(Guid.NewGuid()),
-                CancellationToken.None,
                 OperationRequestKey.Plain);
             Assert.Equal(OperationStartStatus.Queued, parkedRemoval.Status);
 
@@ -194,7 +193,6 @@ public sealed class DatasourceTempCleanupAndVisibilityTests
                 ConflictScope.Bulk(),
                 "Process Logs",
                 () => Task.FromResult<Guid?>(logId),
-                CancellationToken.None,
                 OperationRequestKey.Plain);
             Assert.Equal(OperationStartStatus.Started, logWhileRemovalParked.Status);
             Assert.Equal(logId, logWhileRemovalParked.OperationId);
@@ -204,7 +202,6 @@ public sealed class DatasourceTempCleanupAndVisibilityTests
                 ConflictScope.Bulk(),
                 "Database Reset",
                 () => Task.FromResult<Guid?>(Guid.NewGuid()),
-                CancellationToken.None,
                 DatabaseResetRequestKey.EveryTable);
             Assert.Equal(OperationStartStatus.Queued, parkedReset.Status);
 
@@ -213,7 +210,6 @@ public sealed class DatasourceTempCleanupAndVisibilityTests
                 ConflictScope.Bulk(),
                 "Process Logs",
                 () => Task.FromResult<Guid?>(Guid.NewGuid()),
-                CancellationToken.None,
                 OperationRequestKey.Plain);
             Assert.Equal(OperationStartStatus.Queued, logWhileResetParked.Status);
         }

@@ -39,7 +39,7 @@ public sealed class IntegrationCancellationTests
             checkedPin = true;
         };
         await using var reporter = new MappingOperationReporter(notifications, tracker, MappingOperations.Steam,
-            new RunNotice(NotificationMode.All, RunTrigger.Manual), CancellationToken.None, NullLogger.Instance);
+            new RunNotice(NotificationMode.All, RunTrigger.Manual), NullLogger.Instance, cancellationToken: CancellationToken.None);
         await reporter.StartAsync(login: login);
         ((Notifications)(object)notifications).OnSend = null;
         var cancellation = new OperationCancellationService(tracker,
@@ -63,7 +63,7 @@ public sealed class IntegrationCancellationTests
         var tracker = NewTracker();
         var notifications = DispatchProxy.Create<ISignalRNotificationService, Notifications>();
         await using var reporter = new MappingOperationReporter(notifications, tracker, MappingOperations.Epic,
-            new RunNotice(NotificationMode.All, RunTrigger.Manual), CancellationToken.None, NullLogger.Instance);
+            new RunNotice(NotificationMode.All, RunTrigger.Manual), NullLogger.Instance, cancellationToken: CancellationToken.None);
 
         await reporter.StartAsync();
 
@@ -76,7 +76,7 @@ public sealed class IntegrationCancellationTests
         var tracker = NewTracker();
         var notifications = DispatchProxy.Create<ISignalRNotificationService, Notifications>();
         await using var reporter = new MappingOperationReporter(notifications, tracker, MappingOperations.Epic,
-            new RunNotice(NotificationMode.All, RunTrigger.Manual), CancellationToken.None, NullLogger.Instance);
+            new RunNotice(NotificationMode.All, RunTrigger.Manual), NullLogger.Instance, cancellationToken: CancellationToken.None);
         await reporter.StartAsync();
         var cancellation = new OperationCancellationService(tracker,
             new ProcessManager(NullLogger<ProcessManager>.Instance), OperationConflictTestServices.Owner,
@@ -276,7 +276,7 @@ public sealed class IntegrationCancellationTests
         await service.OnAuthCodeReceivedAsync("code", caller: fixture.Owner, attemptId: start.AttemptId);
         await SignInMappingEndsAsync(service);
         // The state the sign-in's cleanup leaves between disposing its source and clearing the field.
-        var disposed = new CancellationTokenSource();
+        using var disposed = new CancellationTokenSource();
         disposed.Dispose();
         typeof(EpicMappingService).GetField("_currentRefreshCts", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(service, disposed);
@@ -322,6 +322,7 @@ public sealed class IntegrationCancellationTests
             {
                 pressed = tracker.CancelOperation(Assert.Single(tracker.GetRuns().Runs).OperationId)
                     == OperationCancelResult.Requested;
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             }
         });
@@ -580,7 +581,7 @@ public sealed class IntegrationCancellationTests
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         using var refresh = new CancellationTokenSource();
         await using var reporter = new MappingOperationReporter(notifications, tracker, MappingOperations.Epic,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), refresh.Token, NullLogger.Instance);
+            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), NullLogger.Instance, cancellationToken: refresh.Token);
         await reporter.StartAsync();
         typeof(EpicMappingService).GetField("_isProcessingInt", flags)!.SetValue(service, 1);
         typeof(EpicMappingService).GetField("_currentRefreshCts", flags)!.SetValue(service, refresh);
@@ -604,7 +605,7 @@ public sealed class IntegrationCancellationTests
         using var refresh = new CancellationTokenSource();
         // The state a cancel sees between the refresh publishing its reporter and the reporter registering its card.
         await using var reporter = new MappingOperationReporter(notifications, tracker, MappingOperations.Epic,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), refresh.Token, NullLogger.Instance);
+            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), NullLogger.Instance, cancellationToken: refresh.Token);
         typeof(EpicMappingService).GetField("_isProcessingInt", flags)!.SetValue(service, 1);
         typeof(EpicMappingService).GetField("_currentRefreshCts", flags)!.SetValue(service, refresh);
         typeof(EpicMappingService).GetField("_currentMappingReporter", flags)!.SetValue(service, reporter);
@@ -626,7 +627,7 @@ public sealed class IntegrationCancellationTests
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         using var refresh = new CancellationTokenSource();
         await using var reporter = new MappingOperationReporter(notifications, tracker, MappingOperations.Epic,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), refresh.Token, NullLogger.Instance);
+            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), NullLogger.Instance, cancellationToken: refresh.Token);
         await reporter.StartAsync();
         await reporter.CompleteAsync(success: true);
         // The state a cancel sees between the refresh's completion and its cleanup of these fields.
@@ -659,10 +660,10 @@ public sealed class IntegrationCancellationTests
         using var refresh = new CancellationTokenSource();
         using var nextRefresh = new CancellationTokenSource();
         await using var current = new MappingOperationReporter(notifications, tracker, MappingOperations.Epic,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), refresh.Token, NullLogger.Instance);
+            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), NullLogger.Instance, cancellationToken: refresh.Token);
         await current.StartAsync();
         await using var next = new MappingOperationReporter(notifications, tracker, MappingOperations.Epic,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), nextRefresh.Token, NullLogger.Instance);
+            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), NullLogger.Instance, cancellationToken: nextRefresh.Token);
         await next.StartAsync();
         typeof(EpicMappingService).GetField("_isProcessingInt", flags)!.SetValue(service, 1);
         cts.SetValue(service, refresh);
@@ -718,7 +719,7 @@ public sealed class IntegrationCancellationTests
         await SignInMappingEndsAsync(service);
         var scheduled = new RunNotice(NotificationMode.Manual, RunTrigger.Scheduled);
         var refreshed = await RefreshAsync(service, tracker,
-            () => service.TryStartRefresh(CancellationToken.None, RunTrigger.Scheduled, scheduled));
+            () => service.TryStartRefresh(RunTrigger.Scheduled, scheduled));
         // With no notice the refresh builds a manual one in the service mode.
         var direct = await RefreshAsync(service, tracker, () => service.TryStartRefresh());
 

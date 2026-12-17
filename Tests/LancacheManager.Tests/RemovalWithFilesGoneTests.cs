@@ -201,7 +201,7 @@ public sealed class RemovalWithFilesGoneTests
                 await File.WriteAllTextAsync(Path.Combine(root, "cache", EpicAppId + "-a"), EpicAppId);
                 // DELETE /api/games/epic/Fortnite?scope=cacheFiles&epicAppId=A1
                 var answer = await controller.RemoveEpicGameFromCacheAsync(
-                    "Fortnite", CancellationToken.None, CacheRemovalScope.CacheFiles, EpicAppId);
+                    "Fortnite", CacheRemovalScope.CacheFiles, EpicAppId);
                 Assert.Equal(StatusCodes.Status202Accepted, Assert.IsAssignableFrom<ObjectResult>(answer).StatusCode);
                 var ended = await notifications.Ended.Task.WaitAsync(TimeSpan.FromSeconds(30));
                 await using var check = database.Factory.CreateDbContext();
@@ -238,7 +238,7 @@ public sealed class RemovalWithFilesGoneTests
             if (type == OperationType.ServiceRemoval)
             {
                 answer = await harness.CreateCacheController()
-                    .ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+                    .ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
             }
             else
             {
@@ -247,9 +247,9 @@ public sealed class RemovalWithFilesGoneTests
                 var queue = RemovalBesideSteamPrefillRunTests.ShippedQueue(harness);
                 var games = harness.CreateGamesController(queue.Queue, queue.Checker, prefill.Daemon);
                 answer = harness.Rust.NamedGame is null
-                    ? await games.RemoveGameFromCacheAsync(SteamAppId, CancellationToken.None, CacheRemovalScope.CacheFiles)
+                    ? await games.RemoveGameFromCacheAsync(SteamAppId, CacheRemovalScope.CacheFiles)
                     : await games.RemoveNamedGameFromCacheAsync(
-                        NamedService, NamedGame, CancellationToken.None, CacheRemovalScope.CacheFiles, NamedGameKey);
+                        NamedService, NamedGame, CacheRemovalScope.CacheFiles, NamedGameKey);
             }
 
             Guid? started = answer switch

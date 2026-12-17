@@ -78,7 +78,7 @@ public sealed class RemovalCacheScanOutdatedTests
         if (removal is ClickedRemoval.ServiceRemoval or ClickedRemoval.ServiceRemovalCountingNoFile)
         {
             answer = await harness.CreateCacheController()
-                .ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+                .ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
         }
         else
         {
@@ -91,8 +91,8 @@ public sealed class RemovalCacheScanOutdatedTests
             var controller = harness.CreateCacheController(clearing: clearing);
             controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
             answer = removal == ClickedRemoval.ClearAll
-                ? await controller.ClearAllCacheAsync(CancellationToken.None)
-                : await controller.ClearDatasourceCacheAsync("alpha", CancellationToken.None);
+                ? await controller.ClearAllCacheAsync()
+                : await controller.ClearDatasourceCacheAsync("alpha");
         }
 
         if (answer is not AcceptedResult { Value: CacheOperationResponse { OperationId: { } operationId } })

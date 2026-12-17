@@ -46,7 +46,8 @@ public class ScheduleController : ControllerBase
         [FromQuery] int pageSize = 20,
         [FromQuery] string? serviceKey = null,
         [FromQuery] OperationStatus? status = null,
-        [FromQuery] string? search = null)
+        [FromQuery] string? search = null,
+        CancellationToken cancellationToken = default)
     {
         if (page < 1)
         {
@@ -71,7 +72,7 @@ public class ScheduleController : ControllerBase
             serviceKey,
             status,
             search,
-            HttpContext.RequestAborted));
+            cancellationToken));
     }
 
     /// <summary>
@@ -316,7 +317,7 @@ public class ScheduleController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpPost("{serviceKey}/run")]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<ActionResult<OperationStartResponse>> TriggerRunAsync(string serviceKey)
+    public async Task<ActionResult<OperationStartResponse>> TriggerRunAsync(string serviceKey, CancellationToken cancellationToken = default)
     {
         var info = _registry.Get(serviceKey);
         if (info == null)
@@ -326,7 +327,7 @@ public class ScheduleController : ControllerBase
 
         var actor = await _scheduleExecutions.ResolveActorAsync(
             HttpContext.GetUserSession()?.AccountId,
-            HttpContext.RequestAborted);
+            cancellationToken);
         // The route accepts any casing, but the registry's per-key rules compare the exact key.
         var (status, skippedReason, followUpWaiting) = await _registry.TriggerRunAsync(info.Key, actor);
         if (skippedReason is not null)
@@ -384,11 +385,11 @@ public class ScheduleController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpPost("run-all")]
     [ProducesResponseType(typeof(TriggerAllResponse), StatusCodes.Status202Accepted)]
-    public async Task<ActionResult<TriggerAllResponse>> TriggerAllAsync()
+    public async Task<ActionResult<TriggerAllResponse>> TriggerAllAsync(CancellationToken cancellationToken = default)
     {
         var actor = await _scheduleExecutions.ResolveActorAsync(
             HttpContext.GetUserSession()?.AccountId,
-            HttpContext.RequestAborted);
+            cancellationToken);
         var (triggeredCount, alreadyRunningCount, skippedCount, skippedReason) =
             await _registry.TriggerAllAsync(actor);
         // As with the single-service run above, each woken service loop broadcasts its own run

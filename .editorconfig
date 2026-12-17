@@ -191,11 +191,12 @@ dotnet_diagnostic.RCS1194.severity = suggestion # Implement exception constructo
 dotnet_diagnostic.CA1870.severity = warning     # Use cached SearchValues<T> for IndexOfAny / ContainsAny
 dotnet_diagnostic.CA1859.severity = warning     # Use the concrete type where the abstraction is never needed
 dotnet_diagnostic.CA2215.severity = warning     # Dispose override must call base.Dispose()
+dotnet_diagnostic.CA1068.severity = warning     # CancellationToken should be last parameter
+dotnet_diagnostic.CA2016.severity = warning     # Forward CancellationToken
 
 # Demote high-volume CA rules to suggestion
 dotnet_diagnostic.CA1001.severity = suggestion  # Types owning disposable fields
 dotnet_diagnostic.CA1051.severity = suggestion  # Don't expose public fields
-dotnet_diagnostic.CA1068.severity = suggestion  # CancellationToken should be last parameter
 dotnet_diagnostic.CA1304.severity = suggestion  # Specify CultureInfo
 dotnet_diagnostic.CA1305.severity = suggestion  # Specify IFormatProvider
 dotnet_diagnostic.CA1307.severity = suggestion  # Specify StringComparison
@@ -220,7 +221,6 @@ dotnet_diagnostic.CA1862.severity = suggestion  # Use char overload for string c
 dotnet_diagnostic.CA1866.severity = suggestion  # Use char overload for StartsWith/EndsWith
 dotnet_diagnostic.CA1869.severity = suggestion  # Cache LoggerMessage.Define
 dotnet_diagnostic.CA1873.severity = suggestion  # Avoid expensive log arg evaluation
-dotnet_diagnostic.CA2016.severity = suggestion  # Forward CancellationToken
 dotnet_diagnostic.CA2201.severity = suggestion  # Don't throw base Exception type
 dotnet_diagnostic.CA2254.severity = suggestion  # Log template should not vary
 

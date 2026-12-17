@@ -159,7 +159,7 @@ export const modalTitled = (tree, titlePart) =>
   );
 
 /** The app file an import names, relative to `Web/`, or null for a package. */
-const appFile = (from, importer) => {
+export const appFile = (from, importer) => {
   let base = null;
   if (from.startsWith('.')) base = posix.join(posix.dirname(importer), from);
   else if (from.startsWith('@/')) base = `src/${from.slice('@/'.length)}`;

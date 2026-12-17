@@ -59,7 +59,7 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
     /// </remarks>
     [HttpGet("sessions/{sessionId}/games")]
     [ProducesResponseType(typeof(List<OwnedGame>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<OwnedGame>>> GetOwnedGamesAsync(string sessionId)
+    public async Task<ActionResult<List<OwnedGame>>> GetOwnedGamesAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         var ownershipResult = ValidateSessionOwnership(sessionId);
         if (ownershipResult != null)
@@ -67,7 +67,7 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
             return ownershipResult;
         }
 
-        var games = await _daemonService.GetOwnedGamesAsync(sessionId);
+        List<OwnedGame> games = await _daemonService.GetOwnedGamesAsync(sessionId, cancellationToken);
         return Ok(games);
     }
 
@@ -80,7 +80,7 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
     /// </remarks>
     [HttpPost("sessions/{sessionId}/cache-status")]
     [ProducesResponseType(typeof(PrefillCacheStatusResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<PrefillCacheStatusResponse>> GetCacheStatusAsync(string sessionId, [FromBody] PrefillCacheStatusRequest request)
+    public async Task<ActionResult<PrefillCacheStatusResponse>> GetCacheStatusAsync(string sessionId, [FromBody] PrefillCacheStatusRequest request, CancellationToken cancellationToken = default)
     {
         var ownershipResult = ValidateSessionOwnership(sessionId);
         if (ownershipResult != null)
@@ -99,7 +99,7 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
             request.AppIds,
             expiresAtUtc,
             request.OperatingSystems,
-            HttpContext.RequestAborted);
+            cancellationToken);
         var normalized = status.Normalize(request.AppIds);
         var (upToDate, outdated, unknown) = normalized.ResolveAppIds(request.AppIds);
 
@@ -149,7 +149,7 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
     /// </remarks>
     [HttpPost("sessions/{sessionId}/prefill")]
     [ProducesResponseType(typeof(PrefillResult), StatusCodes.Status200OK)]
-    public async Task<ActionResult<PrefillResult>> StartPrefillAsync(string sessionId, [FromBody] StartPrefillRequest? request)
+    public async Task<ActionResult<PrefillResult>> StartPrefillAsync(string sessionId, [FromBody] StartPrefillRequest? request, CancellationToken cancellationToken = default)
     {
         var ownershipResult = ValidateSessionOwnership(sessionId);
         if (ownershipResult != null)
@@ -186,7 +186,7 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
                 force: request?.Force ?? false,
                 operatingSystems: request?.OperatingSystems,
                 maxConcurrency: request?.MaxConcurrency, appIds: request?.AppIds,
-                cancellationToken: HttpContext.RequestAborted,
+                cancellationToken: cancellationToken,
                 autoConcurrencyCap: threadLimit, mode: mode);
 
             if (result.RequiresLogin)
@@ -252,15 +252,15 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
     }
 
     [HttpPost("sessions/{sessionId}/runs/{runId:guid}/cancel")]
-    public async Task<ActionResult> CancelPrefillRunAsync(string sessionId, Guid runId, CancellationToken cancellationToken)
+    public async Task<ActionResult> CancelPrefillRunAsync(string sessionId, Guid runId)
     {
         var ownershipResult = ValidateSessionOwnership(sessionId);
         if (ownershipResult is not null) return ownershipResult;
         await PrefillDaemonServiceBase.RunCancelPrefillAsync(
-            () => _daemonService.CancelPrefillRunAsync(sessionId, runId, false, cancellationToken),
+            () => _daemonService.CancelPrefillRunAsync(sessionId, runId, false),
             sessionId,
             _logger,
-            cancellationToken);
+            CancellationToken.None);
         return Ok();
     }
 

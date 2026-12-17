@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 using LancacheManager.Configuration;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Platform;
+using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 
 namespace LancacheManager.Core.Services;
 
@@ -27,6 +29,9 @@ public class DatasourceService
     private readonly IPathResolver _pathResolver;
     private readonly ILogger<DatasourceService> _logger;
     private readonly List<ResolvedDatasource> _datasources;
+    private readonly object _writeAccessLock = new();
+    private readonly Dictionary<ResolvedDatasource, (long CacheSequence, long LogsSequence)> _committedWriteAccessSequences = new();
+    private long _permissionProbeSequence;
 
     internal DatasourceOrigin Origin { get; private set; }
 
@@ -547,8 +552,8 @@ public class DatasourceService
 
     /// <summary>
     /// Resolve paths and validate a datasource configuration.
-    /// Returns null when resolution fails; the failure is always logged as an error before
-    /// returning, so callers that skip a null result are not silently swallowing it.
+    /// Throws <see cref="ArgumentException"/> when <see cref="DatasourceConfig.SchemeOverride"/> is invalid.
+    /// Path and access resolution failures are logged as errors and return null.
     /// </summary>
     private ResolvedDatasource? ResolveDatasource(DatasourceConfig config, DatasourceOrigin origin)
     {
@@ -654,19 +659,203 @@ public class DatasourceService
     }
 
     /// <summary>
-    /// Re-check directory permissions for all datasources and update cached writable flags.
+    /// Re-checks directory permissions for all datasources and updates cached writable flags.
+    /// Every datasource's cache folder (<see cref="MountKind.Cache"/>) and log folder
+    /// (<see cref="MountKind.Logs"/>) are probed side by side so several stalls cost one limit.
     /// Call this when permissions may have changed (e.g., Docker volume remount, PUID/PGID change).
     /// </summary>
-    public void RefreshPermissions()
+    public async Task RefreshPermissionsAsync(CancellationToken cancellationToken = default)
     {
-        foreach (var ds in _datasources)
+        await RefreshPermissionsAsync(_datasources, cancellationToken);
+    }
+
+    /// <summary>
+    /// Re-checks cache and log write access for the specified datasources side by side, committing every mount
+    /// that answered before throwing the first mount stall error, if any.
+    /// </summary>
+    public async Task RefreshPermissionsAsync(
+        IEnumerable<ResolvedDatasource> datasources,
+        CancellationToken cancellationToken = default)
+    {
+        (ResolvedDatasource Datasource, DirectoryWriteAccess? CacheAccess, long CacheSequence, DirectoryWriteAccess? LogsAccess, long LogsSequence, ServiceUnavailableException? StallError)[] results =
+            await Task.WhenAll(datasources.Select(ds => ProbeDatasourceAccessAsync(ds, cancellationToken)));
+        ServiceUnavailableException? stallError = null;
+        foreach ((ResolvedDatasource datasource, DirectoryWriteAccess? cacheAccess, long cacheSequence, DirectoryWriteAccess? logsAccess, long logsSequence, ServiceUnavailableException? dsStallError) in results)
         {
-            // Re-run the <logs> -> <logs>/http descent before probing writability so
-            // LogsWritable is measured against the resolved LogPath rather than a parent
-            // mount whose permissions differ from the http/ child that holds the sources.
-            ds.RefreshLogSources();
-            RefreshWriteAccess(ds);
+            CommitWriteAccess(datasource, cacheAccess, cacheSequence, logsAccess, logsSequence);
+            stallError ??= dsStallError;
         }
+
+        if (stallError is not null)
+        {
+            throw stallError;
+        }
+    }
+
+    /// <summary>
+    /// Stores probed cache and log write access on <paramref name="datasource"/> only when each folder's probe
+    /// sequence is newer than the last committed probe for that folder, returning the authoritative stored access
+    /// for each folder that answered.
+    /// </summary>
+    internal (DirectoryWriteAccess? CacheAccess, DirectoryWriteAccess? LogsAccess) CommitWriteAccess(
+        ResolvedDatasource datasource,
+        DirectoryWriteAccess? cacheAccess,
+        long cacheSequence,
+        DirectoryWriteAccess? logsAccess,
+        long logsSequence)
+    {
+        if (!cacheAccess.HasValue && !logsAccess.HasValue)
+        {
+            return (null, null);
+        }
+
+        lock (_writeAccessLock)
+        {
+            DirectoryWriteAccess? currentCache = cacheAccess.HasValue
+                ? CommitFolderWriteAccessLocked(datasource, isCache: true, cacheAccess.Value, cacheSequence, out _)
+                : null;
+            DirectoryWriteAccess? currentLogs = logsAccess.HasValue
+                ? CommitFolderWriteAccessLocked(datasource, isCache: false, logsAccess.Value, logsSequence, out _)
+                : null;
+            return (currentCache, currentLogs);
+        }
+    }
+
+    private DirectoryWriteAccess CommitFolderWriteAccessLocked(
+        ResolvedDatasource datasource,
+        bool isCache,
+        DirectoryWriteAccess access,
+        long sequence,
+        out bool stored)
+    {
+        _committedWriteAccessSequences.TryGetValue(datasource, out (long CacheSequence, long LogsSequence) committed);
+        if (isCache)
+        {
+            if (sequence > committed.CacheSequence)
+            {
+                datasource.CacheWriteAccess = access;
+                committed.CacheSequence = sequence;
+                _committedWriteAccessSequences[datasource] = committed;
+                stored = true;
+                return access;
+            }
+
+            stored = false;
+            return datasource.CacheWriteAccess;
+        }
+
+        if (sequence > committed.LogsSequence)
+        {
+            datasource.LogsWriteAccess = access;
+            committed.LogsSequence = sequence;
+            _committedWriteAccessSequences[datasource] = committed;
+            stored = true;
+            return access;
+        }
+
+        stored = false;
+        return datasource.LogsWriteAccess;
+    }
+
+    private async Task<(DirectoryWriteAccess Access, long Sequence)> ProbeFolderWriteAccessAsync(
+        ResolvedDatasource datasource,
+        bool isCache,
+        Func<DirectoryWriteAccess> probe,
+        string path,
+        MountKind kind,
+        CancellationToken cancellationToken)
+    {
+        Task<(DirectoryWriteAccess Access, long Sequence)> ProbeOnceAsync() =>
+            LogMount.AskAsync(
+                () =>
+                {
+                    long probeSequence = Interlocked.Increment(ref _permissionProbeSequence);
+                    return (probe(), probeSequence);
+                },
+                path,
+                kind,
+                cancellationToken);
+
+        // Keep re-probing with a fresh start sequence whenever an overlapping probe with a higher
+        // start sequence commits first, so an earlier read never overwrites a newer commit and any
+        // number of overlapping refreshes converge to the current folder state.
+        while (true)
+        {
+            (DirectoryWriteAccess access, long sequence) = await ProbeOnceAsync();
+            bool stored;
+            lock (_writeAccessLock)
+            {
+                CommitFolderWriteAccessLocked(datasource, isCache, access, sequence, out stored);
+            }
+
+            if (stored)
+            {
+                return (access, sequence);
+            }
+        }
+    }
+
+    internal async Task<(ResolvedDatasource Datasource, DirectoryWriteAccess? CacheAccess, long CacheSequence, DirectoryWriteAccess? LogsAccess, long LogsSequence, ServiceUnavailableException? StallError)>
+        ProbeDatasourceAccessAsync(ResolvedDatasource ds, CancellationToken cancellationToken = default)
+    {
+        Task<(DirectoryWriteAccess Access, long Sequence)> cacheTask = ProbeFolderWriteAccessAsync(
+            ds,
+            isCache: true,
+            () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.CachePath),
+            ds.CachePath,
+            MountKind.Cache,
+            cancellationToken);
+        // Re-run the <logs> -> <logs>/http descent before probing writability so
+        // LogsWritable is measured against the resolved LogPath rather than a parent
+        // mount whose permissions differ from the http/ child that holds the sources.
+        Task<(DirectoryWriteAccess Access, long Sequence)> logsTask = ProbeFolderWriteAccessAsync(
+            ds,
+            isCache: false,
+            () =>
+            {
+                ds.RefreshLogSources();
+                return PathResolverBase.ProbeWriteAccess(_pathResolver, ds.LogPath);
+            },
+            ds.LogPath,
+            MountKind.Logs,
+            cancellationToken);
+        try
+        {
+            await Task.WhenAll(cacheTask, logsTask);
+        }
+        catch (ServiceUnavailableException)
+        {
+            // Read each task individually below so one stalled mount does not discard the other mount's answer.
+        }
+
+        ServiceUnavailableException? stallError = null;
+        DirectoryWriteAccess? cacheAccess = null;
+        long cacheSequence = 0;
+        try
+        {
+            (DirectoryWriteAccess access, long sequence) = await cacheTask;
+            cacheAccess = access;
+            cacheSequence = sequence;
+        }
+        catch (ServiceUnavailableException ex)
+        {
+            stallError = ex;
+        }
+
+        DirectoryWriteAccess? logsAccess = null;
+        long logsSequence = 0;
+        try
+        {
+            (DirectoryWriteAccess access, long sequence) = await logsTask;
+            logsAccess = access;
+            logsSequence = sequence;
+        }
+        catch (ServiceUnavailableException ex)
+        {
+            stallError ??= ex;
+        }
+
+        return (ds, cacheAccess, cacheSequence, logsAccess, logsSequence, stallError);
     }
 
     /// <summary>

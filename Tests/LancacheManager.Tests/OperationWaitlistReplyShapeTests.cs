@@ -68,7 +68,7 @@ public sealed class OperationWaitlistReplyShapeTests
             "scope" => ConflictScope.Bulk(),
             "displayName" => "Eviction Scan",
             "start" => start,
-            "ct" => CancellationToken.None,
+            "cancellationToken" => CancellationToken.None,
             "requestKey" => parameter.ParameterType.GetProperty("Plain")!.GetValue(null),
             _ => parameter.HasDefaultValue ? parameter.DefaultValue : throw new InvalidOperationException(parameter.Name)
         }).ToArray();

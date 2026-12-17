@@ -165,6 +165,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         private async Task<CredentialChallenge?> TypedLoginAsync(CancellationToken cancellationToken)
         {
             TypedLoginSent.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await ReleaseTypedLogin.Task.WaitAsync(cancellationToken);
             return UsernameChallenge("typed-login");
         }

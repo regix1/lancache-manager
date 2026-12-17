@@ -3,11 +3,9 @@ using System.Reflection;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -117,11 +115,12 @@ public sealed class ClientGroupCreateBesideMemberSaveTests
     private static DbContextOptions<AppDbContext> Gated(DbContextOptions<AppDbContext> options, OwnerCheckGate gate)
         => new DbContextOptionsBuilder<AppDbContext>(options).AddInterceptors(new CleanupCommandGate
         {
-            ReaderFinished = async (command, token) =>
+            ReaderFinished = async (command, cancellationToken) =>
             {
                 if (IsOwnerCheck(command) && gate.Checked.TrySetResult())
                 {
-                    await gate.MaySave.Task.WaitAsync(token);
+                    // TaskCompletionSource.Task takes no token
+                    await gate.MaySave.Task.WaitAsync(cancellationToken);
                 }
             }
         }).Options;
@@ -131,12 +130,10 @@ public sealed class ClientGroupCreateBesideMemberSaveTests
         => command.CommandText.Contains("FROM \"ClientGroupMembers\"", StringComparison.Ordinal)
             && command.CommandText.Contains("\"ClientGroupId\" <>", StringComparison.Ordinal);
 
-    private static ClientGroupsController Controller(AppDbContext context)
-        => new(
-            new ClientGroupsService(context, NullLogger<ClientGroupsService>.Instance),
-            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
-            NullLogger<ClientGroupsController>.Instance,
-            DispatchProxy.Create<IDashboardBatchService, NullReturningProxy>());
+    internal static ClientGroupsController Controller(AppDbContext context)
+        => ClientGroupWriteBesideAStalledPushTests.Controller(
+            context,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>());
 
     private sealed class OwnerCheckGate
     {

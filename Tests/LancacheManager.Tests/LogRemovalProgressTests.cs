@@ -1123,9 +1123,9 @@ public class LogRemovalProgressTests
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             Launches.Enqueue([.. start.ArgumentList]);
             LockHeldAtLaunch = await RemovalRepairHarness.StepHeldAsync(owner);

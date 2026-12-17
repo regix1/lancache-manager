@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LancacheManager.Infrastructure.Utilities;
 
 namespace LancacheManager.Models;
 
@@ -108,7 +109,7 @@ public static class DepotScanPhaseExtensions
             "canceled" or "Canceled" => DepotScanPhase.Canceled,
             "Error occurred" or "Error" or "error" => DepotScanPhase.Failed,
             "Unknown" => DepotScanPhase.Unknown,
-            _ => Enum.TryParse<DepotScanPhase>(status, ignoreCase: true, out var parsed)
+            _ => EnumNames.TryParse<DepotScanPhase>(status, out var parsed)
                 ? parsed
                 : DepotScanPhase.Unknown
         };

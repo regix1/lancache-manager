@@ -76,14 +76,15 @@ public class AccountsController : ControllerBase
     /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(List<AccountResponse>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<AccountResponse>>> GetAccountsAsync()
+    public async Task<ActionResult<List<AccountResponse>>> GetAccountsAsync(
+        CancellationToken cancellationToken = default)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync();
-        var caller = await LoadCallerAccountAsync(context, HttpContext.GetUserSession());
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        UserAccount? caller = await LoadCallerAccountAsync(context, HttpContext.GetUserSession(), cancellationToken);
 
-        var accounts = await MainAdminVisibility.AccountsVisibleTo(context, caller)
+        List<UserAccount> accounts = await MainAdminVisibility.AccountsVisibleTo(context, caller)
             .OrderBy(a => a.Username)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return Ok(accounts.Select(ToResponse).ToList());
     }
@@ -94,12 +95,15 @@ public class AccountsController : ControllerBase
     /// </summary>
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(AccountResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<AccountResponse>> GetAccountAsync(Guid id)
+    public async Task<ActionResult<AccountResponse>> GetAccountAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync();
-        var caller = await LoadCallerAccountAsync(context, HttpContext.GetUserSession());
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        UserAccount? caller = await LoadCallerAccountAsync(context, HttpContext.GetUserSession(), cancellationToken);
 
-        var account = await MainAdminVisibility.AccountsVisibleTo(context, caller).FirstOrDefaultAsync(a => a.Id == id);
+        UserAccount? account = await MainAdminVisibility.AccountsVisibleTo(context, caller)
+            .FirstOrDefaultAsync(a => a.Id == id, cancellationToken);
         if (account == null)
         {
             return NotFoundAccount();
@@ -507,10 +511,13 @@ public class AccountsController : ControllerBase
         return Ok(new AccountWipeResponse { Message = "Accounts deleted" });
     }
 
-    private static async Task<UserAccount?> LoadCallerAccountAsync(AppDbContext context, UserSession? session)
+    private static async Task<UserAccount?> LoadCallerAccountAsync(
+        AppDbContext context,
+        UserSession? session,
+        CancellationToken cancellationToken = default)
     {
         return session?.AccountId is { } accountId
-            ? await context.UserAccounts.FirstOrDefaultAsync(a => a.Id == accountId)
+            ? await context.UserAccounts.FirstOrDefaultAsync(a => a.Id == accountId, cancellationToken)
             : null;
     }
 

@@ -108,9 +108,12 @@ public class ImageCacheService : IImageCacheService
         var oldTokenSource = _evictionTokenSource;
         _evictionTokenSource = new CancellationTokenSource();
 
-        // Canceling the old token evicts every cache entry that was linked to it
+        // Canceling the old token evicts every cache entry that was linked to it. The old source is
+        // canceled but never disposed: CancellationTokenSource.Token throws ObjectDisposedException once
+        // the source is disposed, and a request that read the field before the swap still reads its
+        // token to link its cache entry, so disposing here would fail that request's read. A canceled
+        // source holds no timer and is collectable as-is.
         oldTokenSource.Cancel();
-        oldTokenSource.Dispose();
 
         _logger.LogInformation("[ImageCache] In-memory image cache evicted");
     }

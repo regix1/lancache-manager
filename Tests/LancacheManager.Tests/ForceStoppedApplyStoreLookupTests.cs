@@ -136,7 +136,7 @@ public sealed class ForceStoppedApplyStoreLookupTests
                     tracker.CompleteOperation(id, success: true);
                     return id;
                 },
-                CancellationToken.None, OperationRequestKey.Plain);
+                OperationRequestKey.Plain);
             await holding.Task.WaitAsync(ForceStoppedCrawlHost.Timeout);
 
             host.ReadGate.Open();

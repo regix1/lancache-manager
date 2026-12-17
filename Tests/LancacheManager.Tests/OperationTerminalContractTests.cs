@@ -653,9 +653,9 @@ public sealed partial class OperationTerminalContractTests
 
         public override Task ReconcileRepairAsync(
             OperationRepair repair,
-            CancellationToken stoppingToken)
+            CancellationToken cancellationToken)
         {
-            stoppingToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             Assert.Equal(OperationType.CacheClearing, repair.Type);
             return Task.CompletedTask;
         }

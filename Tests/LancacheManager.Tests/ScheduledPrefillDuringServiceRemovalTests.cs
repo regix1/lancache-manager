@@ -54,8 +54,8 @@ public sealed class ScheduledPrefillDuringServiceRemovalTests
             },
             operationId, operationId.ToString(), operationId.ToString(),
             new ScheduledPrefillServiceRunState(PrefillPlatform.Steam, scheduleId, "Nightly",
-                new RunNotice(NotificationMode.All, RunTrigger.Manual)),
-            CancellationToken.None);
+                new RunNotice(NotificationMode.All, RunTrigger.Manual)))
+            { Token = CancellationToken.None };
         var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
         Assert.True(tracker.TryRestoreOperation(run.OperationId, OperationType.ScheduledPrefill, run.State.Name,
             new CancellationTokenSource(), run.State));
@@ -63,7 +63,7 @@ public sealed class ScheduledPrefillDuringServiceRemovalTests
         var result = await (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [run, tracker, services, notifications, ScheduledPrefillConfigFactory.CreateDefault(),
-                CancellationToken.None, true, null])!;
+                true, null, CancellationToken.None])!;
 
         Assert.True(fixture.Client.StartCount == 0,
             $"the prefill start was sent to the daemon ({fixture.Client.StartCount}), so the removal gate never refused it and this case proves nothing");

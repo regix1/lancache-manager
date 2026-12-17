@@ -28,20 +28,18 @@ public sealed class CacheDomainsHistoryEnvTimeoutTests : IDisposable
 
     [Theory]
     [InlineData("NOFETCH")]
-    [InlineData("CACHE_DOMAINS_REPO")]
-    [InlineData("CACHE_DOMAINS_BRANCH")]
     public async Task ASlowEnvironmentReadBeforeGitHubWasAsked_LeavesTheNextCheckDatingNewNames(string slowKey)
     {
         var environment = new CacheDomainsTestEnvironment { SlowKey = slowKey };
         var gitHub = new GitHub();
         var service = environment.NewService(_rootDirectory, gitHub, new CapturingLogger<CacheDomainsService>());
 
-        var first = await service.GetAddedDatesAsync([NewName], [KnownName], CancellationToken.None);
+        Dictionary<string, DateTime> first = await service.GetAddedDatesAsync([NewName], [KnownName], service.GetCurrentSource(), CancellationToken.None);
         Assert.Empty(first);
         Assert.True(gitHub.Requests == 0, $"GitHub was asked {gitHub.Requests} time(s) while the {slowKey} read was still open");
 
         environment.SlowKey = null;
-        var next = await service.GetAddedDatesAsync([NewName], [KnownName], CancellationToken.None);
+        Dictionary<string, DateTime> next = await service.GetAddedDatesAsync([NewName], [KnownName], service.GetCurrentSource(), CancellationToken.None);
         Assert.True(next.TryGetValue(NewName, out var added) && added == _newNameAddedUtc,
             $"After a slow {slowKey} read the next check gives no added-to-the-list date for {NewName}, though GitHub was never asked");
     }

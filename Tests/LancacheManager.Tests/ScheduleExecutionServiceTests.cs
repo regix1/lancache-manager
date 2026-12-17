@@ -156,8 +156,8 @@ public sealed class ScheduleExecutionServiceTests
             tracker,
             MappingOperations.Steam,
             new RunNotice(NotificationMode.All, RunTrigger.Scheduled),
-            CancellationToken.None,
-            NullLogger.Instance);
+            NullLogger.Instance,
+            cancellationToken: CancellationToken.None);
         await reporter.StartAsync();
         await reporter.CompleteAsync(
             success: false,
@@ -694,6 +694,7 @@ public sealed class ScheduleExecutionServiceTests
             CancellationToken cancellationToken = default)
         {
             Captured.TrySetResult(execution);
+            // TaskCompletionSource.Task takes no token
             return await Release.Task.WaitAsync(cancellationToken);
         }
     }

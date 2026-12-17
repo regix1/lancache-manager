@@ -176,13 +176,15 @@ public sealed class PasswordChangeHubHandshakeTests
     {
         var webSocketClient = host.Application.Server.CreateWebSocketClient();
         webSocketClient.ConfigureRequest = request => request.Headers.Cookie = cookie;
-        using var timeout = new CancellationTokenSource(IoTimeout);
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(IoTimeout);
         return await webSocketClient.ConnectAsync(new Uri($"ws://localhost{hubPath}"), timeout.Token);
     }
 
     private static async Task SendFrameAsync(WebSocket socket, string frame)
     {
-        using var timeout = new CancellationTokenSource(IoTimeout);
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(IoTimeout);
         await socket.SendAsync(
             Encoding.UTF8.GetBytes(frame),
             WebSocketMessageType.Text,
@@ -194,7 +196,8 @@ public sealed class PasswordChangeHubHandshakeTests
     {
         var buffer = new byte[4096];
         var received = new StringBuilder();
-        using var deadline = new CancellationTokenSource(timeout);
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(timeout);
 
         while (!received.ToString().Contains(marker, StringComparison.Ordinal))
         {
@@ -203,7 +206,7 @@ public sealed class PasswordChangeHubHandshakeTests
             {
                 result = await socket.ReceiveAsync(buffer, deadline.Token);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
             {
                 return false;
             }
@@ -227,7 +230,8 @@ public sealed class PasswordChangeHubHandshakeTests
     {
         var buffer = new byte[4096];
         var received = new StringBuilder();
-        using var deadline = new CancellationTokenSource(timeout);
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(timeout);
 
         while (!deadline.IsCancellationRequested)
         {
@@ -253,7 +257,7 @@ public sealed class PasswordChangeHubHandshakeTests
             {
                 return true;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
             {
                 return false;
             }

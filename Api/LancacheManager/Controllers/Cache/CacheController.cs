@@ -1,6 +1,7 @@
 using LancacheManager.Models;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Core.Interfaces;
@@ -139,7 +140,7 @@ public class CacheController : ControllerBase
     [HttpGet]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(CacheInfo), StatusCodes.Status200OK)]
-    public async Task<ActionResult<CacheInfo>> GetCacheInfoAsync()
+    public async Task<ActionResult<CacheInfo>> GetCacheInfoAsync(CancellationToken cancellationToken = default)
     {
         var info = await _cacheService.GetCacheInfoAsync();
         return Ok(info);
@@ -151,10 +152,9 @@ public class CacheController : ControllerBase
     /// <remarks>
     /// An ordinary read never triggers the scan itself: it returns the last persisted result, a
     /// stale one if a scan is not currently running, or an explicit unavailable state if neither
-    /// exists yet. Per-datasource reads are always computed live and are never cached.
+    /// exists yet.
     /// </remarks>
-    /// <param name="datasource">When set, scopes the read to one datasource instead of the combined total; per-datasource reads are always computed live.</param>
-    /// <param name="force">Asks the operation queue for a full rescan instead of reading the cached result. Ignored when <paramref name="datasource"/> is set.</param>
+    /// <param name="force">Asks the operation queue for a full rescan instead of reading the cached result.</param>
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("size")]
     [Authorize]
@@ -163,11 +163,10 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(CacheSizeScanningResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> GetCacheSizeAsync(
-        [FromQuery] string? datasource = null,
         [FromQuery] bool force = false,
         CancellationToken cancellationToken = default)
     {
-        if (force && string.IsNullOrEmpty(datasource))
+        if (force)
         {
             // Only the explicit rescan is refused while a client download is writing. The
             // ordinary read below must keep answering, because the Cache card calls it on
@@ -193,43 +192,33 @@ public class CacheController : ControllerBase
                 ConflictScope.Bulk(),
                 "Cache File Scan",
                 StartCacheSizeScanAsync,
-                cancellationToken,
                 OperationRequestKey.Plain,
-                notice: notice));
+                reportRefusal: false,
+                notice: notice,
+                target: null,
+                cancellationToken));
         }
 
-        var result = await _cacheService.GetCacheSizeAsync(force, datasource, cancellationToken);
+        CacheSizeResponse? result = await _cacheService.GetCacheSizeAsync(force, onScanStarted: null, notice: null, cancellationToken);
         if (result == null)
         {
-            // Graceful outcomes only apply to the cached "all datasources" scan - a
-            // per-datasource scan has no cache/scan-tracker seam to fall back to (comment
-            // on GetCacheSizeAsync: per-datasource scans are always live, never cached).
-            if (string.IsNullOrEmpty(datasource))
+            OperationInfo? activeScan = _operationTracker.GetActiveOperations(OperationType.CacheSizeScan).FirstOrDefault();
+            CacheSizeResponse? staleResult = activeScan == null ? await _cacheService.GetStaleCachedSizeResultAsync(cancellationToken) : null;
+            CacheSizeNullOutcome outcome = CacheSizeNullOutcome.Resolve(activeScan?.Id, staleResult);
+
+            if (outcome.Kind == CacheSizeNullOutcomeKind.Scanning)
             {
-                var activeScan = _operationTracker.GetActiveOperations(OperationType.CacheSizeScan).FirstOrDefault();
-                var staleResult = activeScan == null ? await _cacheService.GetStaleCachedSizeResultAsync() : null;
-                var outcome = CacheSizeNullOutcome.Resolve(activeScan?.Id, staleResult);
-
-                if (outcome.Kind == CacheSizeNullOutcomeKind.Scanning)
-                {
-                    return Accepted(new CacheSizeScanningResponse { Scanning = true, OperationId = outcome.ScanOperationId });
-                }
-
-                if (outcome.Kind == CacheSizeNullOutcomeKind.Stale)
-                {
-                    return Ok(outcome.StaleResult);
-                }
-
-                // No persisted result is a normal initial/invalidated state. Ordinary reads
-                // never launch the heavy scan; the schedule or explicit Refresh will populate it.
-                return Ok(new CacheSizeUnavailableResponse());
+                return Accepted(new CacheSizeScanningResponse { Scanning = true, OperationId = outcome.ScanOperationId });
             }
 
-            return StatusCode(500, new ErrorResponse
+            if (outcome.Kind == CacheSizeNullOutcomeKind.Stale)
             {
-                Error = "Failed to calculate cache size",
-                StageKey = "management.cache.errors.calculateSizeFailed"
-            });
+                return Ok(outcome.StaleResult);
+            }
+
+            // No persisted result is a normal initial/invalidated state. Ordinary reads
+            // never launch the heavy scan; the schedule or explicit Refresh will populate it.
+            return Ok(new CacheSizeUnavailableResponse());
         }
 
         return Ok(result);
@@ -298,15 +287,11 @@ public class CacheController : ControllerBase
     [HttpDelete]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> ClearAllCacheAsync(CancellationToken cancellationToken)
+    public async Task<IActionResult> ClearAllCacheAsync()
     {
-        // Re-reading every datasource's folders waits no longer than the log mount answers; a mount that does
+        // Re-reading every datasource's folders waits no longer than each mount answers; a mount that does
         // not answer ends the request with a 503 before anything is queued.
-        await LogMount.AskAsync(() =>
-        {
-            _datasourceService.RefreshPermissions();
-            return true;
-        }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
+        await _datasourceService.RefreshPermissionsAsync();
         var datasources = _datasourceService.GetDatasources().Where(source => source.Enabled).ToList();
         if (datasources.Count == 0)
         {
@@ -320,7 +305,20 @@ public class CacheController : ControllerBase
 
         // A missing folder needs its mount or path fixed, which no ownership change does, so it is told apart from a
         // read-only one.
-        var missingDatasource = datasources.FirstOrDefault(source => !Directory.Exists(source.CachePath));
+        ResolvedDatasource? missingDatasource = null;
+        foreach (ResolvedDatasource source in datasources)
+        {
+            bool cacheExists = await LogMount.AskAsync(
+                () => Directory.Exists(source.CachePath),
+                source.CachePath,
+                MountKind.Cache,
+                CancellationToken.None);
+            if (!cacheExists)
+            {
+                missingDatasource = source;
+                break;
+            }
+        }
         if (missingDatasource is not null)
         {
             _logger.LogWarning("[ClearAllCache] Cache folder of {Datasource} does not exist: {Path}",
@@ -357,7 +355,7 @@ public class CacheController : ControllerBase
         // moment cannot both start; a conflicting clear is parked (visible waiting card), never 409'd.
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.CacheClearing, ConflictScope.Bulk(), "Cache Clear (All)",
-            StartClearAllAsync, cancellationToken, OperationRequestKey.Plain);
+            StartClearAllAsync, OperationRequestKey.Plain, reportRefusal: false, notice: null, target: null);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -385,15 +383,9 @@ public class CacheController : ControllerBase
     [HttpDelete("datasources/{name}")]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> ClearDatasourceCacheAsync(string name, CancellationToken cancellationToken)
+    public async Task<IActionResult> ClearDatasourceCacheAsync(string name)
     {
-        // Bounded the same way as the clear of every datasource.
-        await LogMount.AskAsync(() =>
-        {
-            _datasourceService.RefreshPermissions();
-            return true;
-        }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
-        var datasource = _datasourceService.GetDatasources()
+        ResolvedDatasource? datasource = _datasourceService.GetDatasources()
             .FirstOrDefault(d => d.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
         if (datasource == null)
@@ -401,9 +393,17 @@ public class CacheController : ControllerBase
             return NotFound(ApiResponse.NotFound($"Datasource '{name}'"));
         }
 
+        // Refresh only the target datasource so another datasource's stalled mount does not refuse this clear.
+        await _datasourceService.RefreshPermissionsAsync([datasource]);
+
         name = datasource.Name;
 
-        if (!Directory.Exists(datasource.CachePath))
+        bool datasourceCacheExists = await LogMount.AskAsync(
+            () => Directory.Exists(datasource.CachePath),
+            datasource.CachePath,
+            MountKind.Cache,
+            CancellationToken.None);
+        if (!datasourceCacheExists)
         {
             _logger.LogWarning("[ClearDatasourceCache] Cache folder of {Datasource} does not exist: {Path}",
                 name, datasource.CachePath);
@@ -435,7 +435,7 @@ public class CacheController : ControllerBase
         // moment cannot both start; a conflicting clear is parked (visible waiting card), never 409'd.
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.CacheClearing, ConflictScope.Bulk(), $"Cache Clear ({name})",
-            StartClearDatasourceAsync, cancellationToken, OperationRequestKey.Plain, target: name);
+            StartClearDatasourceAsync, OperationRequestKey.Plain, reportRefusal: false, notice: null, target: name);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -624,8 +624,7 @@ public class CacheController : ControllerBase
     [HttpDelete("corruption/history/{scanId:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteCorruptionHistoryAsync(
-        Guid scanId,
-        CancellationToken cancellationToken = default)
+        Guid scanId)
     {
         if (scanId == Guid.Empty)
         {
@@ -637,13 +636,13 @@ public class CacheController : ControllerBase
 
         // The waiting-request gate is first: a Remove all records its waiter while holding that gate, and
         // this check has to see that waiter before the row can disappear.
-        await _waitingRemoveAllGate.WaitAsync(cancellationToken);
+        await _waitingRemoveAllGate.WaitAsync();
         try
         {
-            await _corruptionSnapshotMutationGate.WaitAsync(cancellationToken);
+            await _corruptionSnapshotMutationGate.WaitAsync();
             try
             {
-                await _removeAllRunPublication.WaitAsync(cancellationToken);
+                await _removeAllRunPublication.WaitAsync();
                 try
                 {
                     var activeRemovals = _operationTracker.GetActiveOperations(OperationType.CorruptionRemoval);
@@ -658,7 +657,7 @@ public class CacheController : ControllerBase
                         };
                     }
 
-                    await _corruptionDetectionService.DeleteSnapshotAsync(scanId, cancellationToken);
+                    await _corruptionDetectionService.DeleteSnapshotAsync(scanId);
                 }
                 finally
                 {
@@ -716,10 +715,9 @@ public class CacheController : ControllerBase
         [FromQuery] int threshold = 3,
         [FromQuery] int lookbackDays = CorruptionDetectionService.DefaultLookbackDays,
         [FromQuery] string? detectionMethod = null,
-        [FromQuery] string? scanMode = null,
-        CancellationToken cancellationToken = default)
+        [FromQuery] string? scanMode = null)
     {
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -751,7 +749,8 @@ public class CacheController : ControllerBase
                 threshold,
                 lookbackDays,
                 method,
-                structuralScanMode);
+                structuralScanMode,
+                cancellationToken: CancellationToken.None);
 
         // Asked before the conflict check below, because that check parks a conflicting request
         // and answers 202. A person waiting on this response needs the refusal now, not a waiting
@@ -770,8 +769,11 @@ public class CacheController : ControllerBase
             OperationType.CorruptionDetection,
             ConflictScope.Bulk(),
             CorruptionDetectionService.DetectionOperationName(method, structuralScanMode),
-            StartDetectionAsync, cancellationToken,
-            new CorruptionDetectionRequestKey(structuralScanMode, threshold, lookbackDays));
+            StartDetectionAsync,
+            new CorruptionDetectionRequestKey(structuralScanMode, threshold, lookbackDays),
+            reportRefusal: false,
+            notice: null,
+            target: null);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -845,8 +847,8 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(List<CorruptionCandidateResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetCorruptionDetailsAsync(
         string service,
-        CancellationToken cancellationToken,
-        [FromQuery] Guid scanId)
+        [FromQuery] Guid scanId,
+        CancellationToken cancellationToken)
     {
         if (!_serviceNameRegex.IsMatch(service))
         {
@@ -883,10 +885,9 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> RemoveCorruptedChunksAsync(
         string service,
-        CancellationToken cancellationToken,
         [FromQuery] Guid scanId)
     {
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -921,8 +922,7 @@ public class CacheController : ControllerBase
 
         var previewSelection = await _corruptionDetectionService.GetRemovalSelectionAsync(
             scanId,
-            service,
-            cancellationToken: cancellationToken);
+            service);
         var datasources = ResolveDatasourcesForSelection(
             previewSelection,
             _datasourceService.GetDatasources());
@@ -947,7 +947,10 @@ public class CacheController : ControllerBase
             CorruptionRemovalSelection selection;
             try
             {
-                selection = await _corruptionDetectionService.GetRemovalSelectionAsync(startScanId, service);
+                selection = await _corruptionDetectionService.GetRemovalSelectionAsync(
+                    startScanId,
+                    service,
+                    cancellationToken: CancellationToken.None);
             }
             catch (NotFoundException ex) when (ex.StageKey == "errors.corruption.candidatesNotFound")
             {
@@ -976,15 +979,17 @@ public class CacheController : ControllerBase
                         currentDatasources,
                         onRegistered: id => operationIdReady.TrySetResult(id));
                 }
-                catch (OperationCanceledException)
+                catch (Exception error)
                 {
-                    // The core already completed the operation; a stop has nothing more to end here.
+                    // Propagate any pre-registration refusal or error to the caller; after registration
+                    // operationIdReady already holds the id, so this call is a no-op and the core owns completion.
+                    operationIdReady.TrySetException(error);
                 }
                 finally
                 {
                     operationIdReady.TrySetResult(Guid.Empty);
                 }
-            });
+            }, CancellationToken.None);
 
             var startedId = await operationIdReady.Task;
             return startedId == Guid.Empty ? null : startedId;
@@ -993,7 +998,7 @@ public class CacheController : ControllerBase
         // Wait-queue model: the queue checks and starts under one lock, so two requests sent
         // together cannot both start; a conflicting one is parked (visible waiting card), never 409'd.
         OperationStartResponse queueResponse;
-        await _parkedCorruptionRemovalGate.WaitAsync(cancellationToken);
+        await _parkedCorruptionRemovalGate.WaitAsync();
         try
         {
             // Merged before the enqueue: the queue joins a card only before its start runs, and that start
@@ -1012,8 +1017,9 @@ public class CacheController : ControllerBase
 
             queueResponse = await _operationQueue.EnqueueAsync(
                 OperationType.CorruptionRemoval, ConflictScope.Service(service),
-                $"Corruption Removal ({service})", StartCorruptionRemovalAsync, cancellationToken,
-                new CorruptionRemovalRequestKey(previewSelection.DetectionMethod), target: service);
+                $"Corruption Removal ({service})", StartCorruptionRemovalAsync,
+                new CorruptionRemovalRequestKey(previewSelection.DetectionMethod),
+                reportRefusal: false, notice: null, target: service);
             // A request that joined the parked card leaves that card's request in place; only a newly parked one
             // records its own.
             if (queueResponse.Status == OperationStartStatus.Queued && queueResponse.OperationId != joinedId)
@@ -1065,11 +1071,10 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> RemoveAllCorruptedChunksAsync(
-        CancellationToken cancellationToken,
         [FromQuery] Guid scanId,
         [FromQuery] string? services = null)
     {
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -1084,8 +1089,7 @@ public class CacheController : ControllerBase
         }
 
         var cachedDetection = await _corruptionDetectionService.GetCurrentDetectionByScanIdAsync(
-            scanId,
-            cancellationToken);
+            scanId);
 
         if (cachedDetection.CorruptionCounts.Count == 0)
         {
@@ -1131,8 +1135,7 @@ public class CacheController : ControllerBase
         {
             previewSelections.Add(await _corruptionDetectionService.GetRemovalSelectionAsync(
                 scanId,
-                service,
-                cancellationToken: cancellationToken));
+                service));
         }
 
         var datasources = ResolveDatasourcesForSelections(
@@ -1165,7 +1168,10 @@ public class CacheController : ControllerBase
             {
                 try
                 {
-                    selections.Add(await _corruptionDetectionService.GetRemovalSelectionAsync(scanId, service));
+                    selections.Add(await _corruptionDetectionService.GetRemovalSelectionAsync(
+                        scanId,
+                        service,
+                        cancellationToken: CancellationToken.None));
                 }
                 catch (NotFoundException ex) when (ex.StageKey == "errors.corruption.candidatesNotFound")
                 {
@@ -1194,7 +1200,7 @@ public class CacheController : ControllerBase
             var scopes = selections.Select(selection => ConflictScope.Service(selection.Service)).ToList();
             // CheckAsync awaits before it reads held runs. The publication lock stays taken through
             // HoldRun so a second Remove all observes this one instead of deleting the same scan.
-            await _removeAllRunPublication.WaitAsync();
+            await _removeAllRunPublication.WaitAsync(CancellationToken.None);
             var admissionReleased = false;
             try
             {
@@ -1311,14 +1317,17 @@ public class CacheController : ControllerBase
                     }
 
                     // No service registered a step, so nothing ran: the start reports why and no summary is sent.
-                    // Without an error every service refused at its capability check.
+                    // Every non-cancel refusal before registration throws, so a null error means the loop stopped on cancel.
                     if (bulkState.LastOperationId == Guid.Empty)
                     {
-                        firstStep.TrySetException(serviceError ?? new ValidationException(
-                            "Disk-level removal needs a clear cache-key scheme for every enabled datasource")
+                        if (serviceError is null)
                         {
-                            StageKey = "errors.corruption.keySchemeUnavailable"
-                        });
+                            firstStep.TrySetCanceled();
+                        }
+                        else
+                        {
+                            firstStep.TrySetException(serviceError);
+                        }
                         return;
                     }
 
@@ -1446,7 +1455,7 @@ public class CacheController : ControllerBase
                     }
                     hold.Dispose();
                 }
-            });
+            }, CancellationToken.None);
 
             _removeAllRunPublication.Release();
             admissionReleased = true;
@@ -1485,11 +1494,11 @@ public class CacheController : ControllerBase
         // that service. Once started, the run holds every service's scope in the check until its last
         // service ends.
         var requestKey = $"{scanId}:{string.Join(',', servicesToRemove.Order(StringComparer.Ordinal))}";
-        // The wait sits in this try so a cancel before the waiter is stored still drops the claim.
+        // The wait sits in this try so a failure before the waiter is stored still drops the claim.
         var gateHeld = false;
         try
         {
-            await _waitingRemoveAllGate.WaitAsync(cancellationToken);
+            await _waitingRemoveAllGate.WaitAsync();
             gateHeld = true;
             if (_waitingRemoveAllRequests.TryGetValue(requestKey, out var waiting)
                 && _operationTracker.GetOperation(waiting.WaitingId)?.Status == OperationStatus.Queued)
@@ -1505,8 +1514,9 @@ public class CacheController : ControllerBase
             // whichever is busy.
             var queueResponse = await _operationQueue.EnqueueAsync(
                 OperationType.CorruptionRemoval, ConflictScope.Service(servicesToRemove[0]),
-                "Corruption Removal (all services)", StartAllCorruptionRemovalAsync, cancellationToken,
-                new CorruptionRemovalRequestKey(cachedDetection.DetectionMethod));
+                "Corruption Removal (all services)", StartAllCorruptionRemovalAsync,
+                new CorruptionRemovalRequestKey(cachedDetection.DetectionMethod),
+                reportRefusal: false, notice: null, target: null);
             if (queueResponse.Status != OperationStartStatus.Queued)
             {
                 return Accepted(new CacheOperationResponse
@@ -2122,10 +2132,13 @@ public class CacheController : ControllerBase
     /// start notification, runs the corruption-remove Rust binary across every datasource with
     /// progress monitoring, and completes the operation. A repeated-miss removal rewrites the logs
     /// only in each datasource's own locked log step. Caller responsibilities (NOT done here):
-    /// conflict/permission checks and the HTTP response. On cancellation the operation is
-    /// completed as canceled and an <see cref="OperationCanceledException"/> is rethrown so the all-services loop can break;
-    /// non-cancellation failures complete the operation as failed and are swallowed so the
-    /// all-services loop continues with the next service. <paramref name="onRegistered"/> fires
+    /// conflict/permission checks and the HTTP response. Refusals before registration (a
+    /// capability denial, a stalled log mount, or a stale or missing scan from
+    /// <see cref="RevalidateAndRegisterCorruptionRemovalAsync"/>) throw to the caller without
+    /// registering an operation. After registration, cancellation completes the operation as
+    /// canceled and rethrows <see cref="OperationCanceledException"/> so the all-services loop can
+    /// break, while non-cancellation failures complete the operation as failed and return false so
+    /// the all-services loop continues with the next service. <paramref name="onRegistered"/> fires
     /// synchronously with the operationId the moment the operation is registered.
     /// When <paramref name="bulk"/> is provided (all-services run) the terminal SignalR emit is
     /// suppressed - the bulk loop emits ONE aggregated completion after the last service - and
@@ -2141,11 +2154,14 @@ public class CacheController : ControllerBase
     {
         // Execution-time revalidation: this core can run from queue promotion long after
         // the endpoint's check, and it deletes cache files located via the key recipe.
-        var capabilityDenial = _capabilityService.CheckAllCanMapLogicalObjects();
+        string? capabilityDenial = await _capabilityService.CheckAllCanMapLogicalObjectsAsync();
         if (capabilityDenial != null)
         {
             _logger.LogWarning("[CorruptionRemoval] Aborting removal: {Reason}", capabilityDenial);
-            return false;
+            throw new ValidationException(capabilityDenial)
+            {
+                StageKey = "errors.corruption.keySchemeUnavailable"
+            };
         }
 
         var service = selection.Service;
@@ -2281,22 +2297,16 @@ public class CacheController : ControllerBase
         // tracker takes every checkpoint; a checkpoint held by the interval goes out when it ends.
         var progressEmitGate = new ProgressEmitGate();
 
-        async Task FinishAndCompleteAsync(bool success, bool canceled, string? error)
+        async Task FinishAndCompleteAsync(bool success, bool canceled, RunWarning? failureReason)
         {
             // The held checkpoint goes out before the run's ending.
             await progressEmitGate.FlushAsync();
-            var operation = _operationTracker.GetOperation(operationId);
-            var terminalWon = operation?.Status.IsTerminal() == true;
-            var finalSuccess = terminalWon ? operation!.Success : success;
-            var finalCanceled = terminalWon ? operation!.Canceled : canceled;
-            // An ending that already landed keeps its own message, so only this path's failure text needs a key: it
-            // travels as the value of the removal's failure sentence, on the run and on its repair record alike.
-            var failureReason = error is null
-                ? null
-                : new RunWarning(
-                    "signalr.corruptionRemove.error.fatal",
-                    new Dictionary<string, object?> { ["errorDetail"] = error });
-            var finalError = terminalWon
+            OperationInfo? operation = _operationTracker.GetOperation(operationId);
+            bool terminalWon = operation?.Status.IsTerminal() == true;
+            bool finalSuccess = terminalWon ? operation!.Success : success;
+            bool finalCanceled = terminalWon ? operation!.Canceled : canceled;
+            // An ending that already landed keeps its own message and failure reason.
+            string? finalError = terminalWon
                 ? finalSuccess || finalCanceled ? null : operation!.Message
                 : failureReason?.StageKey;
 
@@ -2685,7 +2695,7 @@ public class CacheController : ControllerBase
             if (allSucceeded)
             {
                 _logger.LogInformation("Corruption removal completed for service: {Service} across all datasources", service);
-                await FinishAndCompleteAsync(success: true, canceled: false, error: null);
+                await FinishAndCompleteAsync(success: true, canceled: false, failureReason: null);
             }
             else if (finishedDatasources > 0)
             {
@@ -2696,23 +2706,35 @@ public class CacheController : ControllerBase
                 await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
                     "common.notifications.warnings.datasourcesFailed",
                     new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
-                await FinishAndCompleteAsync(success: true, canceled: false, error: null);
+                await FinishAndCompleteAsync(success: true, canceled: false, failureReason: null);
             }
             else
             {
                 _logger.LogError("Corruption removal failed for service {Service}: {Error}", service, lastError);
-                await FinishAndCompleteAsync(success: false, canceled: false, error: lastError);
+                RunWarning? failureReason = lastError == RustProcessHelper.SilenceStopStageKey
+                    ? new RunWarning(RustProcessHelper.SilenceStopStageKey, new Dictionary<string, object?>())
+                    : lastError is null
+                        ? null
+                        : new RunWarning(
+                            "signalr.corruptionRemove.error.fatal",
+                            new Dictionary<string, object?> { ["errorDetail"] = lastError });
+                await FinishAndCompleteAsync(success: false, canceled: false, failureReason);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("Corruption removal canceled for service: {Service}", service);
-            await FinishAndCompleteAsync(success: false, canceled: true, error: null);
+            await FinishAndCompleteAsync(success: false, canceled: true, failureReason: null);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error during corruption removal for service: {Service}", service);
-            await FinishAndCompleteAsync(success: false, canceled: false, error: ex.Message);
+            RunWarning failureReason = ScheduledServiceBase.RefusalReason(ex) is { } refusalReason
+                ? refusalReason
+                : new RunWarning(
+                    "signalr.corruptionRemove.error.fatal",
+                    new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
+            await FinishAndCompleteAsync(success: false, canceled: false, failureReason);
         }
         var terminal = await terminalCompletion.Task;
         // X or a force stop on this service stops Remove all whatever the service's ending: a successful ending reports no
@@ -2732,7 +2754,7 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(NoLogServicesResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetNoLogServicesAsync(
         [FromQuery] string[]? names,
-        CancellationToken requestCt)
+        CancellationToken cancellationToken)
     {
         var mode = _stateService.GetCacheRemovalMode();
         if (names is null || names.Length == 0 || mode == CacheRemovalMode.Fast)
@@ -2758,7 +2780,7 @@ public class CacheController : ControllerBase
 
             try
             {
-                var path = await _cacheService.RemovalPaths.DecideAsync(serviceName, mode, requestCt);
+                ServiceRemovalPath path = await _cacheService.RemovalPaths.DecideAsync(serviceName, mode, cancellationToken);
                 if (path == ServiceRemovalPath.NoLog)
                 {
                     noLogServices.Add(serviceName);
@@ -2789,7 +2811,6 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ClearServiceCacheAsync(
         string name,
-        CancellationToken requestCt,
         [FromQuery] string? scope = null,
         [FromQuery] long? maxFiles = null,
         [FromQuery] long? maxBytes = null)
@@ -2800,7 +2821,7 @@ public class CacheController : ControllerBase
             return scopeError;
         }
 
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, requestCt);
+        BadRequestObjectResult? capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -2809,7 +2830,7 @@ public class CacheController : ControllerBase
         // CRITICAL: Check write permissions BEFORE starting the operation
         // This prevents operations from failing partway through due to permission issues
         var permissionError = await EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove service from cache", $"[ClearServiceCache] service '{name}':", requestCt);
+            _pathResolver, _logger, "remove service from cache", $"[ClearServiceCache] service '{name}':", CancellationToken.None);
         if (permissionError != null)
         {
             return permissionError;
@@ -2829,18 +2850,38 @@ public class CacheController : ControllerBase
 
         if (maxFiles.HasValue)
         {
-            await _cacheService.RemovalPaths.RequirePathAsync(name, ServiceRemovalPath.NoLog, requestCt);
+            await _cacheService.RemovalPaths.RequirePathAsync(name, ServiceRemovalPath.NoLog);
             return await EnqueueUnmappedFileRemovalAsync(
                 new UnmappedFilesLimits(maxFiles.Value, maxBytes!.Value),
                 ConflictScope.Service(name).Key,
-                prefillDaemon,
-                requestCt);
+                prefillDaemon);
         }
 
-        // The whole start path lives in this local function so the wait-queue can run it
-        // verbatim at promotion time.
-        async Task<Guid?> StartServiceRemovalAsync()
+        // Wait-queue model: the queue checks and starts under one lock, so two requests sent
+        // together cannot both start; one that conflicts with another operation, or that arrives while a
+        // prefill run of its platform runs, is parked (visible waiting card), never 409'd.
+        OperationStartResponse queueResponse = await _operationQueue.EnqueueAsync(
+            OperationType.ServiceRemoval, ConflictScope.Service(name),
+            $"Service Removal ({name})", () => StartServiceRemovalAsync(name, prefillDaemon), OperationRequestKey.Plain,
+            reportRefusal: false, notice: null, target: name);
+        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
+            return Accepted(queueResponse);
+        }
+
+        return Accepted(new CacheOperationResponse
+        {
+            Message = $"Started removal of {name} service from cache",
+            OperationId = queueResponse.OperationId,
+            ServiceName = name,
+            Status = OperationStatus.Running
+        });
+    }
+
+    // Dedicated start method so the wait-queue can run it verbatim at promotion time without
+    // capturing the HTTP request's cancellation token in the removal lambdas.
+    private async Task<Guid?> StartServiceRemovalAsync(string name, PrefillDaemonServiceBase? prefillDaemon)
+    {
         // The removal deletes every prefill cached record of its platform when it ends, so it waits for a prefill run
         // of that platform to end first.
         prefillDaemon?.BlockWhileRunning(ConflictScope.Service(name));
@@ -2848,7 +2889,7 @@ public class CacheController : ControllerBase
         _logger.LogInformation("Starting background service removal for: {Service}", name);
 
         CacheRemovalMode mode = default;
-        var metadata = CreateServiceRemovalMetrics(name);
+        RemovalMetrics metrics = CreateServiceRemovalMetrics(name);
         return await TrackedRemovalOperationRunner.StartAsync(
             _operationTracker,
             _notifications,
@@ -2856,7 +2897,7 @@ public class CacheController : ControllerBase
                 OperationType: OperationType.ServiceRemoval,
                 OperationLabel: $"Service removal: {name}",
                 Target: name,
-                Metrics: metadata,
+                Metrics: metrics,
                 StartedEventName: SignalREvents.ServiceRemovalStarted,
                 BuildStarted: id => new ServiceRemovalStarted(
                     name,
@@ -2909,24 +2950,35 @@ public class CacheController : ControllerBase
                     // genuine error, so a stopped run would show red and announce as an alert.
                     Canceled: true),
                 // A refusal names its reason by key, so the card shows that reason in the reader's language.
-                BuildErrorProgress: (id, ex) => new ServiceRemovalProgress(
+                BuildErrorProgress: (id, ex) =>
+                {
+                    RunWarning? refusal = ScheduledServiceBase.RefusalReason(ex);
+                    return new ServiceRemovalProgress(
+                        name,
+                        id,
+                        refusal is not null ? refusal.StageKey : "signalr.serviceRemove.error.default",
+                        0,
+                        Context: CacheManagementService.WithFailureValues(
+                            new Dictionary<string, object?> { ["name"] = name, ["errorDetail"] = ex.Message },
+                            refusal?.Context));
+                },
+                BuildErrorComplete: (id, ex) =>
+                {
+                    RunWarning? refusal = ScheduledServiceBase.RefusalReason(ex);
+                    return new ServiceRemovalComplete(
+                        false,
+                        name,
+                        id,
+                        refusal is not null ? refusal.StageKey : "signalr.serviceRemove.error.default",
+                        Context: CacheManagementService.WithFailureValues(
+                            new Dictionary<string, object?> { ["name"] = name, ["errorDetail"] = ex.Message },
+                            refusal?.Context),
+                        // The browser shows an error ahead of the stage key, so none is sent: the error key
+                        // names the text as its errorDetail value.
+                        Error: null);
+                },
+                ExecuteAsync: (opId, cancellationToken, onProgress) => _cacheService.RemoveServiceFromCacheAsync(
                     name,
-                    id,
-                    ex is ApiException { StageKey: { } refusalKey } ? refusalKey : "signalr.serviceRemove.error.default",
-                    0,
-                    Context: new Dictionary<string, object?> { ["name"] = name, ["errorDetail"] = ex.Message }),
-                BuildErrorComplete: (id, ex) => new ServiceRemovalComplete(
-                    false,
-                    name,
-                    id,
-                    ex is ApiException { StageKey: { } refusalKey } ? refusalKey : "signalr.serviceRemove.error.default",
-                    Context: new Dictionary<string, object?> { ["name"] = name, ["errorDetail"] = ex.Message },
-                    // The browser shows an error ahead of the stage key, so none is sent: the error key
-                    // names the text as its errorDetail value.
-                    Error: null),
-                ExecuteAsync: (opId, ct, onProgress) => _cacheService.RemoveServiceFromCacheAsync(
-                    name,
-                    ct,
                     (percentComplete, stageKey, context, filesDeleted, bytesFreed) =>
                         onProgress(new RemovalProgressUpdate(
                             percentComplete,
@@ -2935,18 +2987,19 @@ public class CacheController : ControllerBase
                             filesDeleted,
                             bytesFreed)),
                     opId,
-                    mode),
+                    mode,
+                    cancellationToken),
                 BuildRepair: id => _cacheService.BuildRemovalRepair(
                     id,
                     OperationType.ServiceRemoval,
                     $"Service removal: {name}",
-                    metadata,
+                    metrics,
                     new CacheRepairTarget { Service = name }),
-                PrepareRepairAsync: async (repair, ct) =>
+                PrepareRepairAsync: async (repair, cancellationToken) =>
                 {
-                    mode = await _cacheService.EnsureServiceRemovalAllowedAsync(name, ct);
-                    await _cacheService.PreflightServiceRemovalAsync(name, ct);
-                    await _cacheService.PrepareRepairAsync(repair, ct);
+                    mode = await _cacheService.EnsureServiceRemovalAllowedAsync(name, cancellationToken);
+                    await _cacheService.PreflightServiceRemovalAsync(name, cancellationToken);
+                    await _cacheService.PrepareRepairAsync(repair, cancellationToken);
                 },
                 FinishRepairAsync: _cacheService.FinishRemovalRepairAsync,
                 ApplyProgressMetrics: (removalMetrics, update) =>
@@ -2982,26 +3035,6 @@ public class CacheController : ControllerBase
                 {
                     _logger.LogError(ex, "Error during service removal for: {Service}", name);
                 }));
-        }
-
-        // Wait-queue model: the queue checks and starts under one lock, so two requests sent
-        // together cannot both start; one that conflicts with another operation, or that arrives while a
-        // prefill run of its platform runs, is parked (visible waiting card), never 409'd.
-        var queueResponse = await _operationQueue.EnqueueAsync(
-            OperationType.ServiceRemoval, ConflictScope.Service(name),
-            $"Service Removal ({name})", StartServiceRemovalAsync, requestCt, OperationRequestKey.Plain, target: name);
-        if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
-        {
-            return Accepted(queueResponse);
-        }
-
-        return Accepted(new CacheOperationResponse
-        {
-            Message = $"Started removal of {name} service from cache",
-            OperationId = queueResponse.OperationId,
-            ServiceName = name,
-            Status = OperationStatus.Running
-        });
     }
 
     /// <summary>
@@ -3018,13 +3051,13 @@ public class CacheController : ControllerBase
     [HttpPost("count/service/{name}")]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> StartServiceCacheFileCountAsync(string name, CancellationToken requestCt)
+    public async Task<IActionResult> StartServiceCacheFileCountAsync(string name)
     {
         ServiceRemovalPath? path = null;
         try
         {
-            var mode = _stateService.GetCacheRemovalMode();
-            path = await _cacheService.RemovalPaths.DecideAsync(name, mode, requestCt);
+            CacheRemovalMode mode = _stateService.GetCacheRemovalMode();
+            path = await _cacheService.RemovalPaths.DecideAsync(name, mode);
         }
         catch (ConflictException)
         {
@@ -3032,31 +3065,17 @@ public class CacheController : ControllerBase
             // from the count worker on the count status endpoint, preserving the 202 Accepted contract.
         }
 
-        var scope = ConflictScope.Service(name, fullScan: path == ServiceRemovalPath.NoLog);
+        ConflictScope scope = ConflictScope.Service(name, fullScan: path == ServiceRemovalPath.NoLog);
+        (Func<Guid, Func<double, string, Task>, CancellationToken, Task<int>> countAsync, Func<CancellationToken, Task<ConflictScope>>? resolveLiveScopeAsync) =
+            CreateCacheFileCount("service", targetName: name, admittedPath: path);
         return await StartCacheFileCountAsync(
             scope,
             "service",
             name.ToLowerInvariant(),
             name,
             "signalr.serviceRemove.counting.starting",
-            (operationId, onProgress, ct) =>
-                _cacheService.CountServiceCacheFilesAsync(name, operationId, onProgress, ct, admittedPath: path),
-            requestCt,
-            resolveLiveScopeAsync: async ct =>
-            {
-                try
-                {
-                    var currentMode = _stateService.GetCacheRemovalMode();
-                    var livePath = await _cacheService.RemovalPaths.DecideAsync(name, currentMode, ct);
-                    path = livePath;
-                    return ConflictScope.Service(name, fullScan: livePath == ServiceRemovalPath.NoLog);
-                }
-                catch (ConflictException)
-                {
-                    path = null;
-                    return ConflictScope.Service(name);
-                }
-            });
+            countAsync,
+            resolveLiveScopeAsync: resolveLiveScopeAsync);
     }
 
     /// <summary>
@@ -3067,16 +3086,14 @@ public class CacheController : ControllerBase
     [HttpPost("count/game/{appId:long}")]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public Task<IActionResult> StartGameCacheFileCountAsync(long appId, CancellationToken requestCt) =>
+    public Task<IActionResult> StartGameCacheFileCountAsync(long appId) =>
         StartCacheFileCountAsync(
             ConflictScope.SteamGame(appId),
             "steam",
             appId.ToString(CultureInfo.InvariantCulture),
             appId.ToString(CultureInfo.InvariantCulture),
             "signalr.gameRemove.counting.starting",
-            (operationId, onProgress, ct) =>
-                _cacheService.CountGameCacheFilesAsync(appId, operationId, onProgress, ct),
-            requestCt);
+            CreateCacheFileCount("steam", appId: appId).CountAsync);
 
     /// <summary>
     /// Starts a background count of the cache files a removal of this Epic game would delete.
@@ -3089,7 +3106,6 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public Task<IActionResult> StartEpicGameCacheFileCountAsync(
         string gameName,
-        CancellationToken requestCt,
         [FromQuery] string? epicAppId = null)
     {
         if (string.IsNullOrWhiteSpace(epicAppId))
@@ -3099,16 +3115,14 @@ public class CacheController : ControllerBase
         }
 
         // One scope for the run and its queue entry, the same value a removal of this game uses.
-        var scope = ConflictScope.EpicGame(epicAppId);
+        ConflictScope scope = ConflictScope.EpicGame(epicAppId);
         return StartCacheFileCountAsync(
             scope,
             "epic",
             scope.Key,
             gameName,
             "signalr.epicRemove.counting.starting",
-            (operationId, onProgress, ct) =>
-                _cacheService.CountEpicGameCacheFilesAsync(gameName, epicAppId, operationId, onProgress, ct),
-            requestCt);
+            CreateCacheFileCount("epic", targetName: gameName, epicAppId: epicAppId).CountAsync);
     }
 
     /// <summary>
@@ -3123,7 +3137,6 @@ public class CacheController : ControllerBase
     public Task<IActionResult> StartNamedGameCacheFileCountAsync(
         string service,
         string gameName,
-        CancellationToken requestCt,
         [FromQuery] string? gameKey = null)
     {
         if (string.IsNullOrWhiteSpace(gameKey))
@@ -3133,16 +3146,14 @@ public class CacheController : ControllerBase
         }
 
         // One scope for the run and its queue entry, the same value a removal of this game uses.
-        var scope = ConflictScope.NamedGame(service, gameKey);
+        ConflictScope scope = ConflictScope.NamedGame(service, gameKey);
         return StartCacheFileCountAsync(
             scope,
             "named",
             scope.Key,
             gameName,
             "signalr.gameRemove.counting.starting",
-            (operationId, onProgress, ct) =>
-                _cacheService.CountNamedGameCacheFilesAsync(service, gameName, gameKey, operationId, onProgress, ct),
-            requestCt);
+            CreateCacheFileCount("named", targetName: gameName, service: service, gameKey: gameKey).CountAsync);
     }
 
     /// <summary>
@@ -3156,16 +3167,75 @@ public class CacheController : ControllerBase
     [HttpPost("count/unmapped")]
     [ProducesResponseType(typeof(CacheOperationResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public Task<IActionResult> StartUnmappedCacheFileCountAsync(CancellationToken requestCt) =>
+    public Task<IActionResult> StartUnmappedCacheFileCountAsync() =>
         StartCacheFileCountAsync(
             ConflictScope.Bulk(),
             "bulk",
             string.Empty,
             "unmapped files",
             "signalr.unmappedRemove.counting.starting",
-            (operationId, onProgress, ct) =>
-                _cacheService.CountUnmappedCacheFilesAsync(operationId, onProgress, ct),
-            requestCt);
+            CreateCacheFileCount("bulk").CountAsync);
+
+    // Builds the background count delegates outside the HTTP action scope, so each delegate's
+    // token parameter is the count's own token.
+    private (
+        Func<Guid, Func<double, string, Task>, CancellationToken, Task<int>> CountAsync,
+        Func<CancellationToken, Task<ConflictScope>>? ResolveLiveScopeAsync)
+        CreateCacheFileCount(
+            string targetKind,
+            string? targetName = null,
+            long? appId = null,
+            string? epicAppId = null,
+            string? service = null,
+            string? gameKey = null,
+            ServiceRemovalPath? admittedPath = null)
+    {
+        switch (targetKind)
+        {
+            case "service":
+                ServiceRemovalPath? path = admittedPath;
+                return (
+                    (operationId, onProgress, cancellationToken) =>
+                        _cacheService.CountServiceCacheFilesAsync(targetName!, operationId, onProgress, cancellationToken, admittedPath: path),
+                    async cancellationToken =>
+                    {
+                        try
+                        {
+                            CacheRemovalMode currentMode = _stateService.GetCacheRemovalMode();
+                            ServiceRemovalPath livePath = await _cacheService.RemovalPaths.DecideAsync(targetName!, currentMode, cancellationToken);
+                            path = livePath;
+                            return ConflictScope.Service(targetName!, fullScan: livePath == ServiceRemovalPath.NoLog);
+                        }
+                        catch (ConflictException)
+                        {
+                            path = null;
+                            return ConflictScope.Service(targetName!);
+                        }
+                    });
+            case "steam":
+                return (
+                    (operationId, onProgress, cancellationToken) =>
+                        _cacheService.CountGameCacheFilesAsync(appId!.Value, operationId, onProgress, cancellationToken),
+                    null);
+            case "epic":
+                return (
+                    (operationId, onProgress, cancellationToken) =>
+                        _cacheService.CountEpicGameCacheFilesAsync(targetName!, epicAppId!, operationId, onProgress, cancellationToken),
+                    null);
+            case "named":
+                return (
+                    (operationId, onProgress, cancellationToken) =>
+                        _cacheService.CountNamedGameCacheFilesAsync(service!, targetName!, gameKey!, operationId, onProgress, cancellationToken),
+                    null);
+            case "bulk":
+                return (
+                    (operationId, onProgress, cancellationToken) =>
+                        _cacheService.CountUnmappedCacheFilesAsync(operationId, onProgress, cancellationToken),
+                    null);
+            default:
+                throw new InvalidOperationException($"Unsupported cache file count kind '{targetKind}'");
+        }
+    }
 
     /// <summary>
     /// Registers one cache-file count, runs it on a worker, and returns its operation id.
@@ -3183,10 +3253,9 @@ public class CacheController : ControllerBase
         string entityName,
         string startingStageKey,
         Func<Guid, Func<double, string, Task>, CancellationToken, Task<int>> countAsync,
-        CancellationToken requestCt,
         Func<CancellationToken, Task<ConflictScope>>? resolveLiveScopeAsync = null)
     {
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, requestCt);
+        BadRequestObjectResult? capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -3194,7 +3263,7 @@ public class CacheController : ControllerBase
 
         var cacheService = _cacheService;
         if (cacheService is not null
-            && await cacheService.FindBackgroundCountAsync(entityKind, entityKey, requestCt) is { } existingId)
+            && await cacheService.FindBackgroundCountAsync(entityKind, entityKey) is { } existingId)
         {
             return Accepted(new CacheOperationResponse
             {
@@ -3267,7 +3336,7 @@ public class CacheController : ControllerBase
                     _operationTracker.UpdateProgress(countOperationId, 100, "signalr.cacheFileCount.ready");
                     _operationTracker.CompleteOperation(countOperationId, true);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (countToken.IsCancellationRequested)
                 {
                     _logger.LogInformation("Cache file count canceled for: {Entity}", entityName);
                     // Each ending is also kept with the count's answers: the tracker drops the
@@ -3314,8 +3383,8 @@ public class CacheController : ControllerBase
             scope,
             $"Cache File Count ({entityName})",
             StartCountAsync,
-            requestCt,
             OperationRequestKey.Plain,
+            reportRefusal: false,
             notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual),
             target: entityName);
         if (queueResponse.Status == OperationStartStatus.Queued)
@@ -3550,7 +3619,6 @@ public class CacheController : ControllerBase
     public async Task<IActionResult> RemoveUnmappedFilesAsync(
         [FromQuery] long maxFiles,
         [FromQuery] long maxBytes,
-        CancellationToken requestCt,
         [FromQuery] string? scope = null)
     {
         var scopeError = EnsureCacheFileScopeDeclared(_logger, scope, "[RemoveUnmappedFiles]");
@@ -3559,14 +3627,14 @@ public class CacheController : ControllerBase
             return scopeError;
         }
 
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, requestCt);
+        BadRequestObjectResult? capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
         }
 
         var permissionError = await EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove unmapped files", "[RemoveUnmappedFiles]", requestCt);
+            _pathResolver, _logger, "remove unmapped files", "[RemoveUnmappedFiles]", CancellationToken.None);
         if (permissionError != null)
         {
             return permissionError;
@@ -3580,15 +3648,13 @@ public class CacheController : ControllerBase
         return await EnqueueUnmappedFileRemovalAsync(
             new UnmappedFilesLimits(maxFiles, maxBytes),
             service: null,
-            prefillDaemon: null,
-            requestCt);
+            prefillDaemon: null);
     }
 
     private async Task<IActionResult> EnqueueUnmappedFileRemovalAsync(
         UnmappedFilesLimits limits,
         string? service,
-        PrefillDaemonServiceBase? prefillDaemon,
-        CancellationToken requestCt)
+        PrefillDaemonServiceBase? prefillDaemon)
     {
         // Memory reads only, so the dialog shows the refusal at once; the logs-behind count runs
         // inside the run.
@@ -3607,9 +3673,10 @@ public class CacheController : ControllerBase
             ConflictScope.Bulk(),
             "Unmapped File Removal",
             StartRemovalAsync,
-            requestCt,
             // Other limits or another service are other work: that request waits on its own card instead of joining this one.
             new UnmappedFileRemovalRequestKey(limits, service),
+            reportRefusal: false,
+            notice: null,
             target: service);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
@@ -3753,16 +3820,16 @@ public class CacheController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpDelete("evicted")]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> RemoveAllEvictedAsync(CancellationToken cancellationToken = default)
+    public async Task<IActionResult> RemoveAllEvictedAsync()
     {
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
         }
 
         var permissionError = await EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove evicted data", "[EvictedRemoval] bulk:", cancellationToken);
+            _pathResolver, _logger, "remove evicted data", "[EvictedRemoval] bulk:", CancellationToken.None);
         if (permissionError != null)
         {
             return permissionError;
@@ -3777,7 +3844,8 @@ public class CacheController : ControllerBase
 
         return Accepted(await _operationQueue.EnqueueAsync(
             OperationType.EvictionRemoval, ConflictScope.Bulk(),
-            "Evicted Data Removal (all)", StartBulkEvictedRemovalAsync, cancellationToken, OperationRequestKey.Plain));
+            "Evicted Data Removal (all)", StartBulkEvictedRemovalAsync, OperationRequestKey.Plain,
+            reportRefusal: false, notice: null, target: null));
     }
 
     /// <summary>
@@ -3794,9 +3862,9 @@ public class CacheController : ControllerBase
     [HttpDelete("evicted/{scope}")]
     [ProducesResponseType(typeof(EvictionRemovalStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> RemoveEvictedForEntityAsync(string scope, [FromQuery] string? key, CancellationToken cancellationToken = default)
+    public async Task<IActionResult> RemoveEvictedForEntityAsync(string scope, [FromQuery] string? key)
     {
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -3836,7 +3904,7 @@ public class CacheController : ControllerBase
         }
 
         var permissionError = await EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove evicted data", $"[EvictedRemoval] {scope} '{key}':", cancellationToken);
+            _pathResolver, _logger, "remove evicted data", $"[EvictedRemoval] {scope} '{key}':", CancellationToken.None);
         if (permissionError != null)
         {
             return permissionError;
@@ -3866,7 +3934,7 @@ public class CacheController : ControllerBase
         string? resolvedGameAppId = null;
         if (evictionScope == EvictionScope.Epic)
         {
-            await using var lookupDb = await _dbContextFactory.CreateDbContextAsync();
+            await using AppDbContext lookupDb = await _dbContextFactory.CreateDbContextAsync();
             var detection = await lookupDb.CachedGameDetections
                 .Where(g => g.EpicAppId == key)
                 .Select(g => new { g.GameName, g.SteamAppId })
@@ -3879,7 +3947,7 @@ public class CacheController : ControllerBase
         }
         else if (evictionScope == EvictionScope.Steam)
         {
-            await using var lookupDb = await _dbContextFactory.CreateDbContextAsync();
+            await using AppDbContext lookupDb = await _dbContextFactory.CreateDbContextAsync();
             var detection = await lookupDb.CachedGameDetections
                 .Where(g => g.SteamAppId == steamAppId)
                 .Select(g => new { g.GameName, g.SteamAppId })
@@ -3906,8 +3974,8 @@ public class CacheController : ControllerBase
 
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.EvictionRemoval, conflictScope,
-            $"Evicted Data Removal ({scopeLower}: {key})", StartScopedEvictedRemovalAsync, cancellationToken,
-            OperationRequestKey.Plain, target: key);
+            $"Evicted Data Removal ({scopeLower}: {key})", StartScopedEvictedRemovalAsync,
+            OperationRequestKey.Plain, reportRefusal: false, notice: null, target: key);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -3933,9 +4001,9 @@ public class CacheController : ControllerBase
     [HttpDelete("evicted/named/{service}/{gameName}")]
     [ProducesResponseType(typeof(EvictionRemovalNamedGameStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> RemoveEvictedForNamedGameAsync(string service, string gameName, CancellationToken cancellationToken = default, [FromQuery] string? gameKey = null)
+    public async Task<IActionResult> RemoveEvictedForNamedGameAsync(string service, string gameName, [FromQuery] string? gameKey = null)
     {
-        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
+        var capabilityError = await DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityError != null)
         {
             return capabilityError;
@@ -3959,7 +4027,7 @@ public class CacheController : ControllerBase
         var serviceLower = service.ToLowerInvariant();
 
         var permissionError = await EnsureDirectoriesWritable(
-            _pathResolver, _logger, "remove evicted data", $"[EvictedRemoval] named '{serviceLower}:{gameName}':", cancellationToken);
+            _pathResolver, _logger, "remove evicted data", $"[EvictedRemoval] named '{serviceLower}:{gameName}':", CancellationToken.None);
         if (permissionError != null)
         {
             return permissionError;
@@ -3985,8 +4053,8 @@ public class CacheController : ControllerBase
 
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.EvictionRemoval, conflictScope,
-            $"Evicted Data Removal (named: {serviceLower}:{gameName})", StartScopedEvictedRemovalAsync, cancellationToken,
-            OperationRequestKey.Plain, target: gameName);
+            $"Evicted Data Removal (named: {serviceLower}:{gameName})", StartScopedEvictedRemovalAsync,
+            OperationRequestKey.Plain, reportRefusal: false, notice: null, target: gameName);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);

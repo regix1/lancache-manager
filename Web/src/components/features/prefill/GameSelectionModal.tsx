@@ -142,7 +142,6 @@ export function GameSelectionModal({
       setImportResult(null);
       setClearCacheConfirmOpen(false);
       setDiscardConfirmOpen(false);
-      setIsSaving(false);
     } else if (!opened && openedRef.current) {
       openingSelectionRef.current = new Set();
       setDiscardConfirmOpen(false);
@@ -382,6 +381,7 @@ export function GameSelectionModal({
   }, []);
 
   const handleSave = useCallback(async () => {
+    if (isSaving) return;
     const epoch = openEpochRef.current;
     setIsSaving(true);
     try {
@@ -392,14 +392,13 @@ export function GameSelectionModal({
       setDiscardConfirmOpen(false);
       onClose();
     } catch (err) {
-      if (!openedRef.current || openEpochRef.current !== epoch) return;
       notifyError(t('prefill.errors.saveSelectionFailed'), err, {
         logLabel: 'Failed to save selection'
       });
     } finally {
-      if (openedRef.current && openEpochRef.current === epoch) setIsSaving(false);
+      setIsSaving(false);
     }
-  }, [games.length, selectedInLibrary, localSelected, onSave, onClose, notifyError, t]);
+  }, [isSaving, games.length, selectedInLibrary, localSelected, onSave, onClose, notifyError, t]);
 
   const handleDismiss = useCallback(() => {
     if (confirmDiscard && (isSaving || discardConfirmOpen)) return;
@@ -902,7 +901,7 @@ export function GameSelectionModal({
           onClose={() => setClearCacheConfirmOpen(false)}
           onConfirm={() => {
             setClearCacheConfirmOpen(false);
-            void onClearAllCache();
+            if (!isClearingAllCache) void onClearAllCache();
           }}
           title={t('prefill.confirm.clearDbTitle')}
           confirmLabel={t('prefill.gameSelection.clearAllCached')}

@@ -153,10 +153,10 @@ public sealed class SteamKit2HybridFullScanFallbackTests
             NullLogger<SteamKit2Service>.Instance, scopes, steam, pics, state, clients, notifications, webApi,
             storage, tracker, null!)
     {
-        public Task RunScheduledTickAsync(CancellationToken stoppingToken) => ExecuteWorkAsync(stoppingToken);
+        public Task RunScheduledTickAsync(CancellationToken cancellationToken) => ExecuteWorkAsync(cancellationToken);
 
         internal override Task<(uint CurrentChangeNumber, bool RequiresFullScan)> CheckChangesAsync(
-            uint changeNumberToCheck, CancellationToken ct)
+            uint changeNumberToCheck, CancellationToken cancellationToken)
             => Task.FromResult((changeNumberToCheck + 9053, requiresFullScan));
     }
 
@@ -170,21 +170,21 @@ public sealed class SteamKit2HybridFullScanFallbackTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             if (type == OperationType.DepotMapping) DepotMappingRequests.Add(requestKey);
             return Task.FromResult(new OperationStartResponse { Status = OperationStartStatus.Queued });
         }
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
-            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct,
-            OperationRequestKey requestKey)
+            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, OperationRequestKey requestKey,
+            CancellationToken cancellationToken)
             => Task.FromResult<OperationConflictResponse?>(new OperationConflictResponse { StageKey = "errors.conflict.duplicate" });
     }
 }

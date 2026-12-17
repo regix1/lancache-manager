@@ -23,15 +23,15 @@ public sealed class PersistentContainerImageService : ScheduledBackgroundService
 
     public override string ServiceKey => "persistentContainerImage";
 
-    protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
-        => RunOnceAsync(stoppingToken);
+    protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
+        => RunOnceAsync(cancellationToken);
 
-    internal async Task RunOnceAsync(CancellationToken stoppingToken)
+    internal async Task RunOnceAsync(CancellationToken cancellationToken)
     {
         using var scope = _scopes.CreateScope();
         var services = scope.ServiceProvider;
         var tasks = Enum.GetValues<PrefillPlatform>()
-            .Select(platform => ProcessPlatformAsync(services, platform, stoppingToken))
+            .Select(platform => ProcessPlatformAsync(services, platform, cancellationToken))
             .ToArray();
         await Task.WhenAll(tasks);
     }
@@ -39,18 +39,18 @@ public sealed class PersistentContainerImageService : ScheduledBackgroundService
     private async Task ProcessPlatformAsync(
         IServiceProvider services,
         PrefillPlatform platform,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
-        stoppingToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var daemon = PrefillDaemonServiceBase.ResolveDaemon(services, platform);
             if (daemon is not null)
             {
-                await daemon.ReconcilePersistentImageAsync(stoppingToken);
+                await daemon.ReconcilePersistentImageAsync(cancellationToken);
             }
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }

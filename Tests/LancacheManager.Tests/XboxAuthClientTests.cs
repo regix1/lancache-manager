@@ -107,9 +107,9 @@ public sealed class XboxAuthClientTests
     public async Task RequestDeviceCodeAsync_RequestsLegacyMbiSslScopeOnly()
     {
         string? requestBody = null;
-        using var httpClient = new HttpClient(new StubHttpMessageHandler(async (request, ct) =>
+        using var httpClient = new HttpClient(new StubHttpMessageHandler(async (request, cancellationToken) =>
         {
-            requestBody = await request.Content!.ReadAsStringAsync(ct);
+            requestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
             return JsonResponse("""
                 { "user_code": "ABCD-EFGH", "device_code": "DEV", "verification_uri": "https://microsoft.com/link", "interval": 5, "expires_in": 900 }
                 """);
@@ -151,9 +151,9 @@ public sealed class XboxAuthClientTests
     public async Task RefreshAccessTokenAsync_SendsScopeSoLegacyEndpointDoesNotRejectWithInvalidScope()
     {
         string? requestBody = null;
-        using var httpClient = new HttpClient(new StubHttpMessageHandler(async (request, ct) =>
+        using var httpClient = new HttpClient(new StubHttpMessageHandler(async (request, cancellationToken) =>
         {
-            requestBody = await request.Content!.ReadAsStringAsync(ct);
+            requestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
             return JsonResponse("""
                 { "token_type": "bearer", "expires_in": 3600, "access_token": "ACCESS", "refresh_token": "ROTATED" }
                 """);

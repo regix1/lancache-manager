@@ -858,7 +858,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
 
     protected override async Task ExecuteWorkAsync(
         IServiceProvider scopedServices,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         // A refresh runs several whole-table aggregates, and only a scrape reads their values. The
         // existing interval still drives this check; the first refresh runs so the first scrape is
@@ -872,7 +872,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         Interlocked.Exchange(ref _lastRefreshTicks, _timestamp());
 
         _updateCount++;
-        await UpdateMetricsAsync(scopedServices, stoppingToken);
+        await UpdateMetricsAsync(scopedServices, cancellationToken);
 
         // Update timestamp
         Interlocked.Exchange(ref _lastUpdateTimestamp, DateTimeOffset.UtcNow.ToUnixTimeSeconds());

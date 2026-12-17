@@ -54,7 +54,7 @@ public sealed partial class CacheFileRemovalScopeTests
     [Fact]
     public async Task RemoveUnmappedFiles_WithNoDeclaredScope_IsRefusedAsync()
     {
-        var result = await NewCacheController().RemoveUnmappedFilesAsync(1, 1, CancellationToken.None);
+        var result = await NewCacheController().RemoveUnmappedFilesAsync(1, 1);
 
         AssertRefused(result);
     }
@@ -64,7 +64,6 @@ public sealed partial class CacheFileRemovalScopeTests
     {
         var result = await NewCacheController().ClearServiceCacheAsync(
             "steam",
-            CancellationToken.None,
             CacheRemovalScope.EvictedRecords);
 
         AssertRefused(result);
@@ -73,7 +72,7 @@ public sealed partial class CacheFileRemovalScopeTests
     [Fact]
     public async Task ClearServiceCache_WithNoDeclaredScope_IsRefusedAsync()
     {
-        var result = await NewCacheController().ClearServiceCacheAsync("steam", CancellationToken.None);
+        var result = await NewCacheController().ClearServiceCacheAsync("steam");
 
         AssertRefused(result);
     }
@@ -83,7 +82,6 @@ public sealed partial class CacheFileRemovalScopeTests
     {
         var result = await NewGamesController().RemoveGameFromCacheAsync(
             570,
-            CancellationToken.None,
             CacheRemovalScope.EvictedRecords);
 
         AssertRefused(result);
@@ -93,8 +91,7 @@ public sealed partial class CacheFileRemovalScopeTests
     public async Task RemoveEpicGameFromCache_WithNoDeclaredScope_IsRefusedAsync()
     {
         var result = await NewGamesController().RemoveEpicGameFromCacheAsync(
-            "Fortnite",
-            CancellationToken.None);
+            "Fortnite");
 
         AssertRefused(result);
     }
@@ -107,7 +104,6 @@ public sealed partial class CacheFileRemovalScopeTests
     {
         var result = await NewGamesController().RemoveEpicGameFromCacheAsync(
             "Fortnite",
-            CancellationToken.None,
             CacheRemovalScope.CacheFiles,
             epicAppId);
 
@@ -121,7 +117,6 @@ public sealed partial class CacheFileRemovalScopeTests
     {
         var result = await NewCacheController().StartEpicGameCacheFileCountAsync(
             "Fortnite",
-            CancellationToken.None,
             epicAppId);
 
         AssertAppIdRefused(result);
@@ -132,8 +127,7 @@ public sealed partial class CacheFileRemovalScopeTests
     {
         var result = await NewGamesController().RemoveNamedGameFromCacheAsync(
             "blizzard",
-            "Diablo IV",
-            CancellationToken.None);
+            "Diablo IV");
 
         AssertRefused(result);
     }

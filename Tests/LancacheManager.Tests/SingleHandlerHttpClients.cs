@@ -25,6 +25,7 @@ internal sealed class HeldHandler : HttpMessageHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Entered.TrySetResult();
+        // TaskCompletionSource.Task takes no token
         return await Answer.Task.WaitAsync(cancellationToken);
     }
 }

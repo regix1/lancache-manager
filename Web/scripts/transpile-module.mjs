@@ -198,7 +198,7 @@ export const loadThemeService = (aliases = {}) =>
     ),
     './auth.service': moduleUrl(`export default { authMode: 'authenticated' };`),
     './preferences.service': moduleUrl(
-      `export default { setPreference: async () => true, loadPreferences: async () => ({}) };`
+      `export default { setPreference: async () => 'saved', loadPreferences: async () => ({}) };`
     ),
     toml: moduleUrl(`export const parse = () => ({});`),
     './themeSchema': moduleUrl(
@@ -458,6 +458,18 @@ await appTranslator.init({
 });
 
 /**
+ * The English text of `key`, through the shared `appTranslator`: the `t` a lifted handler is given,
+ * so its sentences read like the ones the app's own modules compose under `shippedUtils`.
+ */
+export const english = (key, values) => appTranslator.t(key, values);
+
+/** The `@/i18n` module the app's own modules read, answering through `english`. */
+export const englishI18n = moduleUrl(
+  `import { appTranslator } from '${new URL('./transpile-module.mjs', import.meta.url).href}';
+  export default { t: (key, values) => appTranslator.t(key, values) };`
+);
+
+/**
  * Parses a TypeScript file into a syntax tree the lifting helpers can walk.
  *
  * @param {string} relativePath Path to the file, relative to the repo's `Web/` directory.
@@ -512,6 +524,21 @@ export const findSoleNode = (sourceFile, label, matches) => {
   return found[0];
 };
 
+/**
+ * The function a declaration's initializer holds: the initializer itself when it is one, or the
+ * function passed first to a `useCallback`-style call; null for any other value.
+ */
+export const heldFunction = (initializer) => {
+  if (typescript.isArrowFunction(initializer) || typescript.isFunctionExpression(initializer))
+    return initializer;
+  // useCallback(async () => {...}, deps)
+  if (typescript.isCallExpression(initializer) && initializer.arguments.length > 0) {
+    const [first] = initializer.arguments;
+    if (typescript.isArrowFunction(first) || typescript.isFunctionExpression(first)) return first;
+  }
+  return null;
+};
+
 /** The function a file declares under `name` (`const name = ...`, `function name`), or null. */
 export const localFunction = (sourceFile, name) => {
   const [found] = collectNodes(
@@ -524,15 +551,7 @@ export const localFunction = (sourceFile, name) => {
   );
   if (!found) return null;
   if (typescript.isFunctionDeclaration(found)) return found;
-  const initializer = found.initializer;
-  if (typescript.isArrowFunction(initializer) || typescript.isFunctionExpression(initializer))
-    return initializer;
-  // useCallback(async () => {...}, deps)
-  if (typescript.isCallExpression(initializer) && initializer.arguments.length > 0) {
-    const [first] = initializer.arguments;
-    if (typescript.isArrowFunction(first) || typescript.isFunctionExpression(first)) return first;
-  }
-  return null;
+  return heldFunction(found.initializer);
 };
 
 /**

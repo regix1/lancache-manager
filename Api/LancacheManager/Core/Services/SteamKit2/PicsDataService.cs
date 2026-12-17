@@ -404,27 +404,19 @@ public class PicsDataService
     }
 
     /// <summary>
-    /// Import PICS data from JSON file to database
-    /// </summary>
-    public async Task ImportToDatabaseAsync()
-    {
-        await ImportToDatabaseAsync(CancellationToken.None, null);
-    }
-
-    /// <summary>
     /// Import PICS data from JSON file to database with cancellation support
     /// </summary>
-    public async Task ImportToDatabaseAsync(CancellationToken cancellationToken)
+    public async Task ImportToDatabaseAsync(CancellationToken cancellationToken = default)
     {
-        await ImportToDatabaseAsync(cancellationToken, null);
+        await ImportToDatabaseAsync(null, cancellationToken);
     }
 
     /// <summary>
     /// Import PICS data from JSON file to database with cancellation support and progress reporting
     /// </summary>
-    /// <param name="cancellationToken">Cancellation token</param>
     /// <param name="progressCallback">Optional callback for progress updates (percent complete)</param>
-    public async Task ImportToDatabaseAsync(CancellationToken cancellationToken, Func<int, Task>? progressCallback)
+    /// <param name="cancellationToken">Cancellation token</param>
+    public async Task ImportToDatabaseAsync(Func<int, Task>? progressCallback, CancellationToken cancellationToken)
     {
         var picsData = await LoadFromJsonAsync()
             ?? throw new InvalidOperationException("No PICS JSON available to import");
@@ -513,12 +505,12 @@ public class PicsDataService
             try
             {
                 const int batchSize = 5000;
-                var totalBatches = (allMappings.Count + batchSize - 1) / batchSize;
-                var batchIndex = 0;
+                int totalBatches = (allMappings.Count + batchSize - 1) / batchSize;
 
                 var strategy = db.Database.CreateExecutionStrategy();
                 await strategy.ExecuteAsync(async () =>
                 {
+                    int batchIndex = 0;
                     await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
                     // Take the owner-row key before touching any mapping row, the order prefill's
                     // mapping writer uses too, so neither side can wait on the other's row locks.

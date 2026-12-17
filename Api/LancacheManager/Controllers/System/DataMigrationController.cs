@@ -71,14 +71,14 @@ public class DataMigrationController : ControllerBase
     /// </param>
     [HttpPost("import-lancache-manager")]
     [ProducesResponseType(typeof(MigrationImportResponse), StatusCodes.Status200OK)]
-    public async Task<IActionResult> ImportLancacheManagerAsync([FromBody] DataMigrationImportRequest request, CancellationToken cancellationToken = default)
+    public async Task<IActionResult> ImportLancacheManagerAsync([FromBody] DataMigrationImportRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.ConnectionString))
         {
             return BadRequest(ApiResponse.Error("Connection string is required"));
         }
 
-        var start = await StartImportAsync("LancacheManager Import", cancellationToken);
+        var start = await StartImportAsync("LancacheManager Import");
         if (start.Conflict != null)
         {
             return Conflict(start.Conflict);
@@ -163,24 +163,24 @@ public class DataMigrationController : ControllerBase
 
             // Open source database (read-only)
             using var sourceConn = new NpgsqlConnection(request.ConnectionString);
-            await sourceConn.OpenAsync();
+            await sourceConn.OpenAsync(CancellationToken.None);
 
             // Open target database
             using var targetConn = new NpgsqlConnection(targetConnectionString);
-            await targetConn.OpenAsync();
+            await targetConn.OpenAsync(CancellationToken.None);
 
             long existingMaxId;
             using (var maxIdCmd = targetConn.CreateCommand())
             {
                 maxIdCmd.CommandText = "SELECT COALESCE(MAX(\"Id\"), 0) FROM \"Downloads\"";
-                existingMaxId = Convert.ToInt64(await maxIdCmd.ExecuteScalarAsync());
+                existingMaxId = Convert.ToInt64(await maxIdCmd.ExecuteScalarAsync(CancellationToken.None));
             }
 
             // Get total count from source
             using (var countCmd = sourceConn.CreateCommand())
             {
                 countCmd.CommandText = "SELECT COUNT(*) FROM \"Downloads\"";
-                totalRecords = Convert.ToUInt64(await countCmd.ExecuteScalarAsync());
+                totalRecords = Convert.ToUInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
             }
 
             _logger.LogInformation("Found {TotalRecords} records in source LancacheManager database", totalRecords);
@@ -201,7 +201,7 @@ public class DataMigrationController : ControllerBase
             using (var columnCmd = sourceConn.CreateCommand())
             {
                 columnCmd.CommandText = "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name='Downloads' AND column_name='SteamAppId'";
-                sourceSteamAppIdColumn = await columnCmd.ExecuteScalarAsync() == null ? "GameAppId" : "SteamAppId";
+                sourceSteamAppIdColumn = await columnCmd.ExecuteScalarAsync(CancellationToken.None) == null ? "GameAppId" : "SteamAppId";
             }
 
             // Read and insert in batches
@@ -222,7 +222,7 @@ public class DataMigrationController : ControllerBase
                 readCmd.Parameters.AddWithValue("@limit", batchSize);
                 readCmd.Parameters.AddWithValue("@offset", offset);
 
-                using var reader = await readCmd.ExecuteReaderAsync();
+                using NpgsqlDataReader reader = await readCmd.ExecuteReaderAsync(CancellationToken.None);
                 var hasRecords = false;
                 // Counted into the totals only once the batch commits, so a batch that never lands
                 // is never reported as imported.
@@ -232,7 +232,7 @@ public class DataMigrationController : ControllerBase
 
                 using var transaction = targetConn.BeginTransaction();
 
-                while (await reader.ReadAsync())
+                while (await reader.ReadAsync(CancellationToken.None))
                 {
                     hasRecords = true;
 
@@ -254,7 +254,7 @@ public class DataMigrationController : ControllerBase
                     {
                         // A statement Postgres refuses aborts the whole transaction, so each row runs
                         // under its own savepoint and a refused row is undone alone.
-                        await transaction.SaveAsync("import_row");
+                        await transaction.SaveAsync("import_row", CancellationToken.None);
                         bool imported;
 
                         // Check if record exists
@@ -263,7 +263,7 @@ public class DataMigrationController : ControllerBase
                         checkCmd.CommandText = "SELECT COUNT(*) FROM \"Downloads\" WHERE \"ClientIp\" = @clientIp AND \"StartTimeUtc\" = @startTimeUtc";
                         checkCmd.Parameters.AddWithValue("@clientIp", clientIp);
                         checkCmd.Parameters.AddWithValue("@startTimeUtc", startTimeUtc);
-                        var exists = Convert.ToInt32(await checkCmd.ExecuteScalarAsync()) > 0;
+                        bool exists = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(CancellationToken.None)) > 0;
 
                         if (exists)
                         {
@@ -291,7 +291,7 @@ public class DataMigrationController : ControllerBase
                                 updateCmd.Parameters.AddWithValue("@datasource", datasource);
                                 updateCmd.Parameters.AddWithValue("@clientIp", clientIp);
                                 updateCmd.Parameters.AddWithValue("@startTimeUtc", startTimeUtc);
-                                var updated = await updateCmd.ExecuteNonQueryAsync();
+                                int updated = await updateCmd.ExecuteNonQueryAsync(CancellationToken.None);
                                 imported = updated > 0;
                             }
                             else
@@ -320,7 +320,7 @@ public class DataMigrationController : ControllerBase
                                 {
                                     Value = (object?)steamAppId ?? DBNull.Value
                                 });
-                            var covered = Convert.ToInt32(await coveredCmd.ExecuteScalarAsync()) > 0;
+                            bool covered = Convert.ToInt32(await coveredCmd.ExecuteScalarAsync(CancellationToken.None)) > 0;
 
                             if (covered)
                             {
@@ -345,12 +345,12 @@ public class DataMigrationController : ControllerBase
                                 insertCmd.Parameters.AddWithValue("@depotId", (object?)depotId ?? DBNull.Value);
                                 insertCmd.Parameters.AddWithValue("@steamAppId", (object?)steamAppId ?? DBNull.Value);
                                 insertCmd.Parameters.AddWithValue("@datasource", datasource);
-                                await insertCmd.ExecuteNonQueryAsync();
+                                await insertCmd.ExecuteNonQueryAsync(CancellationToken.None);
                                 imported = true;
                             }
                         }
 
-                        await transaction.ReleaseAsync("import_row");
+                        await transaction.ReleaseAsync("import_row", CancellationToken.None);
                         if (imported)
                         {
                             batchImported++;
@@ -362,7 +362,7 @@ public class DataMigrationController : ControllerBase
                     }
                     catch (Exception ex)
                     {
-                        await transaction.RollbackAsync("import_row");
+                        await transaction.RollbackAsync("import_row", CancellationToken.None);
                         _logger.LogWarning(ex, "Error processing record");
                         batchErrors++;
                     }
@@ -375,7 +375,7 @@ public class DataMigrationController : ControllerBase
                     using var dropPlanCmd = targetConn.CreateCommand();
                     dropPlanCmd.Transaction = transaction;
                     dropPlanCmd.CommandText = DownloadHistoryUpgradeSql.DropPlan;
-                    await dropPlanCmd.ExecuteNonQueryAsync();
+                    await dropPlanCmd.ExecuteNonQueryAsync(CancellationToken.None);
                 }
 
                 transaction.Commit();
@@ -461,7 +461,7 @@ public class DataMigrationController : ControllerBase
                 Errors = recordsErrors
             });
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             _logger.LogInformation("LancacheManager import was canceled");
             _operationTracker.CompleteOperation(operationId, false, canceled: true, onCompleting: _ =>
@@ -560,7 +560,9 @@ public class DataMigrationController : ControllerBase
     /// password stays out of the address and out of proxy access logs.</param>
     [HttpPost("validate-connection")]
     [ProducesResponseType(typeof(ConnectionValidationResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ConnectionValidationResponse>> ValidateConnectionAsync([FromBody] MigrationConnectionRequest request)
+    public async Task<ActionResult<ConnectionValidationResponse>> ValidateConnectionAsync(
+        [FromBody] MigrationConnectionRequest request,
+        CancellationToken cancellationToken = default)
     {
         var connectionString = request.ConnectionString;
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -571,13 +573,13 @@ public class DataMigrationController : ControllerBase
         try
         {
             using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync();
+            await connection.OpenAsync(cancellationToken);
 
             // Check for the Downloads table
             var cmd = connection.CreateCommand();
             cmd.CommandText = "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND LOWER(table_name)=LOWER(@tableName)";
             cmd.Parameters.AddWithValue("@tableName", "Downloads");
-            var tableExists = await cmd.ExecuteScalarAsync();
+            object? tableExists = await cmd.ExecuteScalarAsync(cancellationToken);
 
             if (tableExists == null)
             {
@@ -591,7 +593,7 @@ public class DataMigrationController : ControllerBase
 
             var countCmd = connection.CreateCommand();
             countCmd.CommandText = "SELECT COUNT(*) FROM \"Downloads\"";
-            var recordCount = Convert.ToInt32(await countCmd.ExecuteScalarAsync());
+            int recordCount = Convert.ToInt32(await countCmd.ExecuteScalarAsync(cancellationToken));
 
             return Ok(new ConnectionValidationResponse
             {
@@ -600,6 +602,10 @@ public class DataMigrationController : ControllerBase
                 StageKey = "management.database.import.connected",
                 RecordCount = recordCount
             });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -614,8 +620,7 @@ public class DataMigrationController : ControllerBase
     }
 
     private async Task<(Guid? OperationId, CancellationToken Token, DataImportMetrics? Result, OperationConflictResponse? Conflict)> StartImportAsync(
-        string operationName,
-        CancellationToken cancellationToken)
+        string operationName)
     {
         // The queue checks and registers under one lock, so a clear and an import sent at the same moment
         // cannot both start; a conflicting import is still answered 409, never parked.
@@ -624,8 +629,8 @@ public class DataMigrationController : ControllerBase
             OperationType.DataImport,
             ConflictScope.Bulk(),
             StartAsync,
-            cancellationToken,
-            OperationRequestKey.Plain);
+            OperationRequestKey.Plain,
+            CancellationToken.None);
         return conflict != null ? (null, default, null, conflict) : started;
 
         Task<Guid?> StartAsync()

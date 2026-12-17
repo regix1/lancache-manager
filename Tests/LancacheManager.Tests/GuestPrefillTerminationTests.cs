@@ -1235,8 +1235,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             MaxConcurrency = new ScheduledPrefillMaxConcurrencyDto { Mode = ScheduledPrefillMaxConcurrencyMode.Auto }
         };
         var run = new ScheduledPrefillServiceRun(serviceConfig, operationId, operationId.ToString(), operationId.ToString(),
-            new ScheduledPrefillServiceRunState(PrefillPlatform.Steam, scheduleId, "Nightly", new RunNotice(NotificationMode.All, RunTrigger.Manual)),
-            CancellationToken.None);
+            new ScheduledPrefillServiceRunState(PrefillPlatform.Steam, scheduleId, "Nightly", new RunNotice(NotificationMode.All, RunTrigger.Manual)))
+            { Token = CancellationToken.None };
         var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
         Assert.True(tracker.TryRestoreOperation(run.OperationId, OperationType.ScheduledPrefill, run.State.Name,
             new CancellationTokenSource(), run.State));
@@ -1244,7 +1244,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(scheduler, [run, tracker, services, FakeInterface<ISignalRNotificationService>(),
-                ScheduledPrefillConfigFactory.CreateDefault(), CancellationToken.None, true, null])!;
+                ScheduledPrefillConfigFactory.CreateDefault(), true, null, CancellationToken.None])!;
 
         Assert.Equal("errors.prefill.lancacheIpUnresolved", run.State.Snapshot.StageKey);
         Assert.Null(run.State.Snapshot.StageContext);

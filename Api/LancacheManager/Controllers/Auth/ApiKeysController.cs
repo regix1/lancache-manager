@@ -266,20 +266,39 @@ public class ApiKeysController : ControllerBase
             // they can be deleted on the Users page or removed by the next rotation.
             try
             {
-                await using var accounts = await _dbContextFactory.CreateDbContextAsync();
-                // Accounts an environment variable allows stay: deleting them would only let their next
-                // sign-in create them again.
-                var otherAccounts = (await accounts.UserAccounts.Where(a => !a.IsMainAdmin).ToListAsync())
-                    .Where(account => _accessService?.IsAllowedByEnvironment(account.Id) != true)
-                    .ToList();
-                // The release above cleared only the active logins. Each removed account's saved game logins
-                // go before its row, as the account reset does, so a clear that fails deletes no account.
-                var removedIds = otherAccounts.Select(account => account.Id).ToHashSet();
-                await _steamAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
-                await _epicAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
-                await _xboxAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
-                accounts.UserAccounts.RemoveRange(otherAccounts);
-                await accounts.SaveChangesAsync();
+                await using AppDbContext accounts = await _dbContextFactory.CreateDbContextAsync();
+                List<UserAccount> otherAccounts;
+                // A conflict means another request changed or deleted an account between this attempt's load and
+                // its save. Three attempts clear the case seen, one other request deleting an account, with room
+                // for a second.
+                const int maxAttempts = 3;
+                for (int attempt = 1; ; attempt++)
+                {
+                    // A failed attempt leaves its deletes tracked. Sent again, they would delete an account that
+                    // is already gone and fail the same way.
+                    accounts.ChangeTracker.Clear();
+                    // Accounts an environment variable allows stay: deleting them would only let their next
+                    // sign-in create them again.
+                    otherAccounts = (await accounts.UserAccounts.Where(a => !a.IsMainAdmin).ToListAsync())
+                        .Where(account => _accessService?.IsAllowedByEnvironment(account.Id) != true)
+                        .ToList();
+                    // The release above cleared only the active logins. Each removed account's saved game logins
+                    // go before its row, as the account reset does, so a clear that fails deletes no account.
+                    HashSet<Guid> removedIds = otherAccounts.Select(account => account.Id).ToHashSet();
+                    await _steamAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
+                    await _epicAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
+                    await _xboxAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
+                    accounts.UserAccounts.RemoveRange(otherAccounts);
+                    try
+                    {
+                        await accounts.SaveChangesAsync();
+                        break;
+                    }
+                    catch (DbUpdateConcurrencyException) when (attempt < maxAttempts)
+                    {
+                        // The save rolled back whole, so the next attempt loads the accounts that remain.
+                    }
+                }
                 removedAccounts = otherAccounts.Count;
                 // After the delete is saved, so a failed save leaves every account its sign-in links.
                 _accessService?.ForgetAccounts(otherAccounts.Select(account => account.Id));

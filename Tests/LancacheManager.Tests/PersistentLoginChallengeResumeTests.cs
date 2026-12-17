@@ -45,7 +45,7 @@ public class PersistentLoginChallengeResumeTests
         try
         {
             await logger.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.True(await daemon.CancelLoginAsync(session.Id, CancellationToken.None, session.LoginAttempt));
+            Assert.True(await daemon.CancelLoginAsync(session.Id, session.LoginAttempt, cancellationToken: CancellationToken.None));
         }
         finally
         {
@@ -64,7 +64,7 @@ public class PersistentLoginChallengeResumeTests
         var notifications = DispatchProxy.Create<ISignalRNotificationService, HeldNotificationProxy>();
         var (daemon, session) = CreateSessionWithClient(client, notifications: notifications);
         await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        Assert.True(await daemon.CancelLoginAsync(session.Id, CancellationToken.None, session.LoginAttempt));
+        Assert.True(await daemon.CancelLoginAsync(session.Id, session.LoginAttempt, cancellationToken: CancellationToken.None));
         var authState = session.AuthState;
         var settled = session.LoginSettled;
         var expires = session.LoginExpiresAtUtc;
@@ -94,7 +94,7 @@ public class PersistentLoginChallengeResumeTests
         };
         var (daemon, session) = CreateSessionWithClient(client);
         await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var cancel = daemon.CancelLoginAsync(session.Id, CancellationToken.None, session.LoginAttempt);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id, session.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var authState = session.AuthState;
         var settled = session.LoginSettled;
@@ -121,7 +121,7 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(new MultiCallChallengeDaemonClient());
         await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
         var oldAttempt = session.LoginAttempt;
-        Assert.True(await daemon.CancelLoginAsync(session.Id, CancellationToken.None, oldAttempt));
+        Assert.True(await daemon.CancelLoginAsync(session.Id, oldAttempt, cancellationToken: CancellationToken.None));
         await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
 
         var current = new CredentialChallenge { ChallengeId = "current", CredentialType = "password" };
@@ -147,7 +147,7 @@ public class PersistentLoginChallengeResumeTests
         var challenge = new CredentialChallenge { ChallengeId = "fanout", CredentialType = "password" };
         var delivery = ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session, challenge);
         await proxy.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(await daemon.CancelLoginAsync(session.Id, CancellationToken.None, session.LoginAttempt));
+        Assert.True(await daemon.CancelLoginAsync(session.Id, session.LoginAttempt, cancellationToken: CancellationToken.None));
         proxy.ReleaseSend.TrySetResult();
         await delivery.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -201,7 +201,7 @@ public class PersistentLoginChallengeResumeTests
         Assert.Equal("chal-1", first!.ChallengeId);
         Assert.NotNull(session.PendingLoginChallenge);
 
-        await daemon.CancelLoginAsync(session.Id, CancellationToken.None);
+        await daemon.CancelLoginAsync(session.Id, cancellationToken: CancellationToken.None);
 
         Assert.Null(session.PendingLoginChallenge);
 
@@ -233,7 +233,7 @@ public class PersistentLoginChallengeResumeTests
         var authStateBeforeCancel = session.AuthState;
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => daemon.CancelLoginAsync(session.Id, CancellationToken.None));
+            () => daemon.CancelLoginAsync(session.Id, cancellationToken: CancellationToken.None));
 
         // Failure must not be swallowed into a successful cancel: the cached challenge stays in place
         // and auth state is left untouched (not reset as if the cancel had actually gone through).
@@ -261,7 +261,7 @@ public class PersistentLoginChallengeResumeTests
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
 
         var error = await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
-            () => daemon.CancelLoginAsync(session.Id, CancellationToken.None, first!.LoginAttempt));
+            () => daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None));
 
         // The daemon may still hold that sign-in, so nothing resumes it: the next start replaces the daemon.
         Assert.Equal("errors.prefill.loginCancelUnconfirmed", error.StageKey);
@@ -307,7 +307,7 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(client);
 
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var cancel = daemon.CancelLoginAsync(session.Id, CancellationToken.None, first!.LoginAttempt);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         client.StatusOverride = new DaemonStatus
@@ -348,7 +348,7 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(client);
 
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var cancel = daemon.CancelLoginAsync(session.Id, CancellationToken.None, first!.LoginAttempt);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         client.StatusOverride = new DaemonStatus
@@ -381,7 +381,7 @@ public class PersistentLoginChallengeResumeTests
 
         Assert.True(session.LoginSettled);
         await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
-            () => daemon.CancelLoginAsync(session.Id, CancellationToken.None));
+            () => daemon.CancelLoginAsync(session.Id, cancellationToken: CancellationToken.None));
 
         Assert.True(session.LoginSettled);
         Assert.False(session.LoginCanceling);
@@ -397,7 +397,7 @@ public class PersistentLoginChallengeResumeTests
         Assert.Equal(1, first!.LoginAttempt);
         var authStateBeforeCancel = session.AuthState;
 
-        Assert.False(await daemon.CancelLoginAsync(session.Id, CancellationToken.None, first.LoginAttempt - 1));
+        Assert.False(await daemon.CancelLoginAsync(session.Id, first.LoginAttempt - 1, cancellationToken: CancellationToken.None));
 
         Assert.Equal(0, client.CancelLoginCallCount);
         Assert.Equal("chal-1", session.PendingLoginChallenge?.ChallengeId);
@@ -411,7 +411,7 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(client);
 
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var cancel = daemon.CancelLoginAsync(session.Id, CancellationToken.None, first!.LoginAttempt);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var error = await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
@@ -440,9 +440,9 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(client);
         var challenge = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
 
-        var first = daemon.CancelLoginAsync(session.Id, CancellationToken.None, challenge!.LoginAttempt);
+        Task<bool> first = daemon.CancelLoginAsync(session.Id, challenge!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var second = daemon.CancelLoginAsync(session.Id, CancellationToken.None, challenge.LoginAttempt);
+        Task<bool> second = daemon.CancelLoginAsync(session.Id, challenge.LoginAttempt, cancellationToken: CancellationToken.None);
         Assert.False(second.IsCompleted);
 
         client.ReleaseCancelLogin.SetResult();
@@ -463,16 +463,16 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(client);
         var challenge = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
 
-        var first = daemon.CancelLoginAsync(session.Id, CancellationToken.None, challenge!.LoginAttempt);
+        Task<bool> first = daemon.CancelLoginAsync(session.Id, challenge!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var second = daemon.CancelLoginAsync(session.Id, CancellationToken.None, challenge.LoginAttempt);
+        Task<bool> second = daemon.CancelLoginAsync(session.Id, challenge.LoginAttempt, cancellationToken: CancellationToken.None);
         Assert.False(second.IsCompleted);
         client.ReleaseCancelLogin.SetResult();
 
         Assert.True(await first.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.True(await second.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(1, client.CancelLoginCallCount);
-        Assert.True(await daemon.CancelLoginAsync(session.Id, CancellationToken.None, challenge.LoginAttempt));
+        Assert.True(await daemon.CancelLoginAsync(session.Id, challenge.LoginAttempt, cancellationToken: CancellationToken.None));
         Assert.Equal(1, client.CancelLoginCallCount);
     }
 
@@ -485,10 +485,10 @@ public class PersistentLoginChallengeResumeTests
         };
         var (daemon, session) = CreateSessionWithClient(client);
         var challenge = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var first = daemon.CancelLoginAsync(session.Id, CancellationToken.None, challenge!.LoginAttempt);
+        Task<bool> first = daemon.CancelLoginAsync(session.Id, challenge!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         using var waiting = new CancellationTokenSource();
-        var second = daemon.CancelLoginAsync(session.Id, waiting.Token, challenge.LoginAttempt);
+        Task<bool> second = daemon.CancelLoginAsync(session.Id, challenge.LoginAttempt, cancellationToken: waiting.Token);
         await waiting.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
         Assert.False(first.IsCompleted);
@@ -503,9 +503,9 @@ public class PersistentLoginChallengeResumeTests
         var client = new ThrowingCancelDaemonClient { HoldCancelLogin = true };
         var (daemon, session) = CreateSessionWithClient(client);
         var challenge = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var first = daemon.CancelLoginAsync(session.Id, CancellationToken.None, challenge!.LoginAttempt);
+        Task<bool> first = daemon.CancelLoginAsync(session.Id, challenge!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var second = daemon.CancelLoginAsync(session.Id, CancellationToken.None, challenge.LoginAttempt);
+        Task<bool> second = daemon.CancelLoginAsync(session.Id, challenge.LoginAttempt, cancellationToken: CancellationToken.None);
         client.ReleaseCancel.SetResult();
         var firstError = await Assert.ThrowsAsync<InvalidOperationException>(() => first);
         var secondError = await Assert.ThrowsAsync<InvalidOperationException>(() => second);
@@ -524,7 +524,7 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(client);
 
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var cancel = daemon.CancelLoginAsync(session.Id, CancellationToken.None, first!.LoginAttempt);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
@@ -555,7 +555,7 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(client);
 
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var cancel = daemon.CancelLoginAsync(session.Id, CancellationToken.None, first!.LoginAttempt);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var followOn = LoginChallenge();
@@ -1023,6 +1023,7 @@ public class PersistentLoginChallengeResumeTests
         {
             CancelLoginCallCount++;
             CancelEntered.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             if (HoldCancelLogin) await ReleaseCancel.Task.WaitAsync(cancellationToken);
             throw new InvalidOperationException("Simulated daemon cancel-login round-trip failure.");
         }

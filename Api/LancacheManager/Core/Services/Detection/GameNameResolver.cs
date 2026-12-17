@@ -19,7 +19,7 @@ public static class GameNameResolver
     public static async Task ResolveAsync(
         AppDbContext context,
         IReadOnlyList<IGameNameRow> rows,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (rows.Count == 0) return;
 
@@ -33,7 +33,7 @@ public static class GameNameResolver
             ? await context.SteamDepotMappings
                 .AsNoTracking()
                 .Where(m => m.IsOwner && depotIds.Contains(m.DepotId))
-                .ToListAsync(ct)
+                .ToListAsync(cancellationToken)
             : [];
         // A depot can carry more than one owner row (prefill used to claim shared and DLC
         // depots), so the winner is picked per depot instead of keyed directly.
@@ -53,7 +53,7 @@ public static class GameNameResolver
             ? await context.EpicGameMappings
                 .AsNoTracking()
                 .Where(m => epicAppIds.Contains(m.AppId))
-                .ToDictionaryAsync(m => m.AppId, m => m.Name, ct)
+                .ToDictionaryAsync(m => m.AppId, m => m.Name, cancellationToken)
             : new Dictionary<string, string>();
 
         var xboxProductIds = rows
@@ -66,7 +66,7 @@ public static class GameNameResolver
             ? await context.XboxGameMappings
                 .AsNoTracking()
                 .Where(m => xboxProductIds.Contains(m.ProductId))
-                .ToDictionaryAsync(m => m.ProductId, m => m.Title, ct)
+                .ToDictionaryAsync(m => m.ProductId, m => m.Title, cancellationToken)
             : new Dictionary<string, string>();
 
         foreach (var r in rows)

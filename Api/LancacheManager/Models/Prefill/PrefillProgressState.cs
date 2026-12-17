@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LancacheManager.Infrastructure.Utilities;
 
 namespace LancacheManager.Models;
 
@@ -34,13 +35,19 @@ internal sealed class PrefillProgressStateJsonConverter : JsonConverter<PrefillP
 {
     public override PrefillProgressState Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        // Null tokens map to Unknown rather than throwing; callers treat Unknown as "fall-back".
-        if (reader.TokenType == JsonTokenType.Null)
+        // Non-string tokens map to Unknown rather than throwing; skip compound tokens so
+        // surrounding properties remain readable.
+        if (reader.TokenType != JsonTokenType.String)
         {
+            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+            {
+                reader.Skip();
+            }
+
             return PrefillProgressState.Unknown;
         }
 
-        var raw = reader.GetString();
+        string? raw = reader.GetString();
         return PrefillProgressStateExtensions.ParseOrUnknown(raw);
     }
 
@@ -78,7 +85,7 @@ public static class PrefillProgressStateExtensions
             return PrefillProgressState.Unknown;
         }
 
-        if (Enum.TryParse<PrefillProgressState>(value, ignoreCase: true, out var parsed))
+        if (EnumNames.TryParse<PrefillProgressState>(value, out var parsed))
         {
             return parsed;
         }

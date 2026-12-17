@@ -332,9 +332,9 @@ public class ProcessManager : IHostedService, IDisposable
     /// </summary>
     public async Task<ProcessCommandResult> RunAsync(
         ProcessStartInfo startInfo,
-        CancellationToken cancellationToken = default,
         string? label = null,
-        bool killOnCancel = true)
+        bool killOnCancel = true,
+        CancellationToken cancellationToken = default)
     {
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Failed to start process: {startInfo.FileName}");

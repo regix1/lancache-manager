@@ -52,7 +52,7 @@ public sealed class ParkedOperationUnblocksAfterFailedSessionRunSaveTests
             if (kind == ParkedOperationKind.GameRemoval)
             {
                 var gamesController = harness.CreateGamesController(queue.Queue, queue.Checker, prefill.Daemon);
-                answer = await gamesController.RemoveGameFromCacheAsync(570, CancellationToken.None, CacheRemovalScope.CacheFiles);
+                answer = await gamesController.RemoveGameFromCacheAsync(570, CacheRemovalScope.CacheFiles);
             }
             else if (kind == ParkedOperationKind.ServiceRemoval)
             {
@@ -63,7 +63,7 @@ public sealed class ParkedOperationUnblocksAfterFailedSessionRunSaveTests
                 {
                     HttpContext = new DefaultHttpContext { RequestServices = requestServices }
                 };
-                answer = await cacheController.ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+                answer = await cacheController.ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
             }
             else
             {
@@ -82,7 +82,7 @@ public sealed class ParkedOperationUnblocksAfterFailedSessionRunSaveTests
                 {
                     HttpContext = new DefaultHttpContext { RequestServices = requestServices }
                 };
-                answer = await cacheController.ClearAllCacheAsync(CancellationToken.None);
+                answer = await cacheController.ClearAllCacheAsync();
             }
 
             var accepted = Assert.IsType<AcceptedResult>(answer);

@@ -56,7 +56,7 @@ public sealed class EventDateRuleReaderTests
         CacheScanGateHarness.SetField(controller, "_stateRepository", State());
         CacheScanGateHarness.SetField(controller, "_eventsService", new EventsService(context, NullLogger<EventsService>.Instance, State()));
 
-        var result = await controller.GetServicesAsync(eventId: EventId, ct: CancellationToken.None);
+        ActionResult<List<ServiceStats>> result = await controller.GetServicesAsync(eventId: EventId, cancellationToken: CancellationToken.None);
 
         var steam = Assert.Single(Assert.IsType<List<ServiceStats>>(Assert.IsType<OkObjectResult>(result.Result).Value));
         Assert.Equal(3, steam.TotalDownloads);

@@ -14,13 +14,17 @@ public sealed class RemovalCleanupTests
     private static readonly Dictionary<string, Func<CacheFileCountBackgroundTests.CountRunHarness, Task>> Removals = new()
     {
         [nameof(CacheManagementService.RemoveServiceFromCacheAsync)] =
-            harness => harness.Service.RemoveServiceFromCacheAsync("riot"),
+            harness => RemovalRepairHarness.RemoveServiceTrackedAsync(
+                harness.Service, harness.Tracker, harness.Notifications, "riot"),
         [nameof(CacheManagementService.RemoveNamedGameFromCacheAsync)] =
-            harness => harness.Service.RemoveNamedGameFromCacheAsync("riot", "Valorant", "valorant"),
+            harness => RemovalRepairHarness.RemoveNamedGameTrackedAsync(
+                harness.Service, harness.Tracker, harness.Notifications, "riot", "Valorant", "valorant"),
         [nameof(CacheManagementService.RemoveGameFromCacheAsync)] =
-            harness => harness.Service.RemoveGameFromCacheAsync(570),
+            harness => RemovalRepairHarness.RemoveSteamGameTrackedAsync(
+                harness.Service, harness.Tracker, harness.Notifications, 570),
         [nameof(CacheManagementService.RemoveEpicGameFromCacheAsync)] =
-            harness => harness.Service.RemoveEpicGameFromCacheAsync("Fortnite", "fn-app")
+            harness => RemovalRepairHarness.RemoveEpicGameTrackedAsync(
+                harness.Service, harness.Tracker, harness.Notifications, "Fortnite", "fn-app")
     };
 
     [Fact]

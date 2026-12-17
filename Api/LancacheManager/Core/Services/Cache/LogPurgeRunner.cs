@@ -137,7 +137,6 @@ internal sealed class LogPurgeRunner
                 purgeResult = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
                     start,
                     operationId,
-                    childStop.Token,
                     onProgress == null
                         ? null
                         : async _ =>
@@ -153,7 +152,8 @@ internal sealed class LogPurgeRunner
 
                             await onProgress(progress);
                         },
-                    "cache_purge_log_entries");
+                    "cache_purge_log_entries",
+                    childStop.Token);
             }
             catch (Exception error)
             {

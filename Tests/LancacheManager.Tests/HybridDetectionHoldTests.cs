@@ -54,10 +54,10 @@ public sealed class HybridDetectionHoldTests
             cacheReconciliationService: null!,
             operationQueue: CacheScanGateHarness.CreateProxy<IOperationWaitlist>((_, args) =>
             {
-                var notice = (RunNotice)args![7]!;
+                var notice = (RunNotice)args![6]!;
                 // What the waiting card says at the moment its run asks for the scan.
                 var card = tracker.GetRuns().Runs.FirstOrDefault(run => run.OperationId == notice.PendingId);
-                requested.TrySetResult((((GameDetectionRequestKey)args[5]!).ScanType, card?.ScanMode ?? cardAtHold));
+                requested.TrySetResult((((GameDetectionRequestKey)args[4]!).ScanType, card?.ScanMode ?? cardAtHold));
                 return Task.FromResult(new OperationStartResponse
                 {
                     OperationId = Guid.NewGuid(),

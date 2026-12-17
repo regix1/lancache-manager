@@ -7,7 +7,7 @@ import { type AuthMode } from '@services/auth.service';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { useFormattedDateTime } from '@/hooks/useFormattedDateTime';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { formatCount } from '@utils/formatters';
 import { AccordionSection } from '@components/ui/AccordionSection';
 import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
@@ -175,6 +175,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const listRequestSeqRef = useRef(0);
+  const listInFlightRef = useRef(0);
 
   const [viewEntry, setViewEntry] = useState<CorruptionScanHistoryEntry | null>(null);
   const [expandedDetailService, setExpandedDetailService] = useState<string | null>(null);
@@ -223,9 +224,18 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
     }
   }, [mockMode, notifyError, t]);
 
+  const startHistoryLoad = useCallback(async () => {
+    listInFlightRef.current += 1;
+    try {
+      await loadHistory();
+    } finally {
+      listInFlightRef.current -= 1;
+    }
+  }, [loadHistory]);
+
   useEffect(() => {
-    void loadHistory();
-  }, [loadHistory, mockMode, refreshKey]);
+    void startHistoryLoad();
+  }, [startHistoryLoad, mockMode, refreshKey]);
 
   const grouped = useMemo(() => {
     const byMethod = (method: CorruptionDetectionMethod) =>
@@ -321,14 +331,29 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
     setDeletingScanId(entry.scanId);
     try {
       await ApiService.deleteCorruptionScanHistory(entry.scanId);
+      const hadInFlightRead = listInFlightRef.current > 0;
+      // Retire any list read started before this delete so its answer cannot put the row back.
+      // When one was in flight, start a replacement read so concurrent updates it carried are
+      // not dropped; when none was in flight, listLoading is already false.
+      listRequestSeqRef.current += 1;
       setPendingDelete(null);
       setEntries((current) =>
         current ? current.filter((candidate) => candidate.scanId !== entry.scanId) : current
       );
+      if (hadInFlightRead) {
+        void startHistoryLoad();
+      }
       if (viewEntry?.scanId === entry.scanId) closeView();
       notifySuccess(t('management.corruption.history.deleteSuccess'));
       if (entry.isCurrent) onCurrentSnapshotDeleted(entry.scanId, entry.detectionMethod);
     } catch (error: unknown) {
+      // A delete that ran out of time is not a refusal: the server takes no request token, so it
+      // may still remove the row. The list is read again to show what the server kept.
+      if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+        void startHistoryLoad();
+        return;
+      }
       // Keep the confirmation open with the row intact so the user can retry.
       notifyError(t('management.corruption.history.deleteError'), error, {
         logLabel: '[CorruptionScanHistory] Failed to delete saved scan'
@@ -387,7 +412,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
               title={t('management.corruption.history.loadError')}
               message={listError}
               retryLabel={t('common.retry')}
-              onRetry={() => loadHistory()}
+              onRetry={() => startHistoryLoad()}
               className={entries !== null && entries.length > 0 ? 'mb-3' : undefined}
             />
           )}

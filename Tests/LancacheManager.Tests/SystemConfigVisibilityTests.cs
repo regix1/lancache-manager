@@ -193,6 +193,39 @@ public sealed class SystemConfigVisibilityTests : IDisposable
         Assert.False(string.IsNullOrEmpty(datasource.LogsPath));
     }
 
+    // Before it lists the datasources, the config read waits its turn to refresh the configured cache sizes.
+    // Another refresh holds that turn here. A browser that goes away during the wait must end the read there;
+    // a wait that ignores the token stays queued until the other refresh finishes. The reads after the wait
+    // take the token as well, so only a cancel during the wait tells this one apart.
+    [Fact]
+    public async Task ACanceledConfigReadStopsWaitingForTheCacheSizeRefreshAsync()
+    {
+        var cacheManagementService = (CacheManagementService)CacheScanGateHarness.GetField(_controller, "_cacheManagementService")!;
+        var refreshLock = (SemaphoreSlim)CacheScanGateHarness.GetField(cacheManagementService, "_configuredCacheSizeRefreshLock")!;
+        FieldInfo asyncWaiters = typeof(SemaphoreSlim).GetField("m_asyncHead", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("SemaphoreSlim no longer keeps its async waiters in m_asyncHead.");
+
+        await refreshLock.WaitAsync();
+        try
+        {
+            using CancellationTokenSource request = new();
+            Task<ActionResult<SystemConfigResponse>> read = _controller.GetConfigAsync(request.Token);
+            Assert.True(
+                SpinWait.SpinUntil(() => asyncWaiters.GetValue(refreshLock) is not null || read.IsCompleted, TimeSpan.FromSeconds(10)),
+                "the config read never reached the cache-size refresh");
+            Assert.False(read.IsCompleted, "the config read ended before it reached the cache-size refresh");
+
+            await request.CancelAsync();
+
+            Assert.Same(read, await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(10))));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+        }
+        finally
+        {
+            refreshLock.Release();
+        }
+    }
+
     private void SignInAsAdmin()
     {
         _controller.HttpContext.User = new ClaimsPrincipal(

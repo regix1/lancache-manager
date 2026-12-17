@@ -497,7 +497,8 @@ public sealed class DownloadHubCookieConnectionTests
         /// </summary>
         public async Task<bool> ReceivedAsync(string marker)
         {
-            using var deadline = new CancellationTokenSource(ReceiveTimeout);
+            using CancellationTokenSource deadline = new();
+            deadline.CancelAfter(ReceiveTimeout);
 
             while (!HasReceived(marker))
             {
@@ -526,7 +527,8 @@ public sealed class DownloadHubCookieConnectionTests
 
         public async Task<bool> ClosedAsync()
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using CancellationTokenSource deadline = new();
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
             while (!deadline.IsCancellationRequested)
             {
                 try

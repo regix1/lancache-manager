@@ -23,9 +23,9 @@ public sealed class OperationWaitlistRequestKeyTests
 
         var downloads = await ResetTablesAsync(controller, "Downloads");
         var logEntries = await ResetTablesAsync(controller, "LogEntries");
-        var everything = Waiting(await controller.ResetDatabaseAsync(CancellationToken.None));
+        var everything = Waiting(await controller.ResetDatabaseAsync());
         var downloadsAgain = await ResetTablesAsync(controller, "Downloads");
-        var everythingAgain = Waiting(await controller.ResetDatabaseAsync(CancellationToken.None));
+        var everythingAgain = Waiting(await controller.ResetDatabaseAsync());
 
         Assert.Equal(3, new[] { downloads.OperationId, logEntries.OperationId, everything.OperationId }.Distinct().Count());
         // The same tables, or the whole database again, is the same work: one card.
@@ -86,7 +86,7 @@ public sealed class OperationWaitlistRequestKeyTests
         var error = await Assert.ThrowsAsync<ArgumentException>(() => queue.EnqueueAsync(
             OperationType.DepotMapping, ConflictScope.Bulk(), "Depot Mapping",
             () => { started = true; return Task.FromResult<Guid?>(Guid.NewGuid()); },
-            CancellationToken.None, OperationRequestKey.Plain));
+            OperationRequestKey.Plain));
 
         Assert.Equal("requestKey", error.ParamName);
         Assert.False(started);
@@ -101,7 +101,7 @@ public sealed class OperationWaitlistRequestKeyTests
         var error = await Assert.ThrowsAsync<ArgumentException>(() => queue.StartUnlessBusyAsync(
             OperationType.EvictionScan, ConflictScope.Bulk(),
             () => { started = true; return Task.FromResult<Guid?>(Guid.NewGuid()); },
-            CancellationToken.None, DepotMappingRequestKey.Crawl(incrementalOnly: false)));
+            DepotMappingRequestKey.Crawl(incrementalOnly: false), CancellationToken.None));
 
         Assert.Equal("requestKey", error.ParamName);
         Assert.False(started);
@@ -116,7 +116,7 @@ public sealed class OperationWaitlistRequestKeyTests
     }
 
     private static async Task<OperationStartResponse> ResetTablesAsync(DatabaseController controller, params string[] tables) =>
-        Waiting(await controller.ResetSelectedTablesAsync(new ResetTablesRequest { Tables = [.. tables] }, CancellationToken.None));
+        Waiting(await controller.ResetSelectedTablesAsync(new ResetTablesRequest { Tables = [.. tables] }));
 
     private static OperationStartResponse Waiting(IActionResult result)
     {

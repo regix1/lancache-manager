@@ -448,7 +448,7 @@ public sealed class AccountResetTests
         Preferences = new UserPreferences { SelectedTheme = "dark" }
     };
 
-    internal static async Task RunAsync(TestDatabase database, IntegrationFixture files, DbContextOptions<AppDbContext>? options = null, CancellationToken cancellationToken = default, ILogger<AccountResetService>? logger = null)
+    internal static async Task RunAsync(TestDatabase database, IntegrationFixture files, DbContextOptions<AppDbContext>? options = null, ILogger<AccountResetService>? logger = null, CancellationToken cancellationToken = default)
     {
         await using var context = new AppDbContext(options ?? database.Options);
         using var services = new ServiceCollection()

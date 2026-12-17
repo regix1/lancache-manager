@@ -57,7 +57,7 @@ public class XboxApiDirectClient
     /// (caller should then use the service-icon placeholder, never a wrong image). A lookup that
     /// fails (refused status, transport error, unreadable body) throws, so the caller can count it.
     /// </summary>
-    public async Task<string?> GetBannerImageUrlAsync(string productId, CancellationToken ct = default)
+    public async Task<string?> GetBannerImageUrlAsync(string productId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(productId))
         {
@@ -65,10 +65,10 @@ public class XboxApiDirectClient
         }
 
         var url = string.Format(CultureInfo.InvariantCulture, _displayCatalogUrlFormat, Uri.EscapeDataString(productId));
-        var response = await _httpClient.GetAsync(url, ct);
+        HttpResponseMessage response = await _httpClient.GetAsync(url, cancellationToken);
         response.EnsureSuccessStatusCode();
 
-        var json = await response.Content.ReadAsStringAsync(ct);
+        string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var catalog = JsonSerializer.Deserialize<DisplayCatalogResponse>(json);
 
         var product = catalog?.Products?.FirstOrDefault();

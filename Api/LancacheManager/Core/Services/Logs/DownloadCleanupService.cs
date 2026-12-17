@@ -3,6 +3,7 @@ using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services.Base;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace LancacheManager.Core.Services;
 
@@ -41,15 +42,15 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         _stateService = stateService;
     }
 
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
         try
         {
             // Wait for setup to complete so the database is configured
-            await _stateService.WaitForSetupCompletedAsync(stoppingToken);
+            await _stateService.WaitForSetupCompletedAsync(cancellationToken);
 
             using var scopedDb = _serviceProvider.CreateScopedDbContext();
-            await InitialCleanupAsync(scopedDb.DbContext, stoppingToken);
+            await InitialCleanupAsync(scopedDb.DbContext, cancellationToken);
         }
         finally
         {
@@ -59,14 +60,14 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
 
     protected override async Task ExecuteWorkAsync(
         IServiceProvider scopedServices,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         _startupCleanupFinished.TrySetResult();
         var context = scopedServices.GetRequiredService<AppDbContext>();
-        await CleanupStaleDownloadsAsync(context, stoppingToken);
+        await CleanupStaleDownloadsAsync(context, cancellationToken);
     }
 
-    private async Task CleanupStaleDownloadsAsync(AppDbContext context, CancellationToken stoppingToken)
+    private async Task CleanupStaleDownloadsAsync(AppDbContext context, CancellationToken cancellationToken)
     {
         // Use 15-second timeout - if no new data in 15 seconds, download is complete
         // Reduced from 30 seconds for faster completion detection
@@ -86,7 +87,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                 cutoff,
                 staleCutoff,
                 batchSize,
-                stoppingToken);
+                cancellationToken);
 
             if (staleDownloads == 0)
                 break;
@@ -95,7 +96,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
 
             // Small delay between batches to allow other operations
             if (staleDownloads == batchSize)
-                await Task.Delay(50, stoppingToken);
+                await Task.Delay(50, cancellationToken);
         }
 
         if (totalUpdated > 0)
@@ -109,16 +110,16 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         DateTime cutoff,
         DateTime staleCutoff,
         int batchSize,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var execution = context.Database.CreateExecutionStrategy();
         return await execution.ExecuteAsync(async () =>
         {
-            await using var transaction = await context.Database.BeginTransactionAsync(stoppingToken);
+            await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
 
             await context.Database.ExecuteSqlRawAsync(
                 "LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE",
-                stoppingToken);
+                cancellationToken);
 
             var staleDownloads = await context.Downloads
                 .Where(d => d.IsActive &&
@@ -126,7 +127,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                      (d.EndTimeUtc == default(DateTime) && d.StartTimeUtc < staleCutoff)))
                 .Select(d => d.Id)
                 .Take(batchSize)
-                .ToListAsync(stoppingToken);
+                .ToListAsync(cancellationToken);
 
             var updated = staleDownloads.Count == 0
                 ? 0
@@ -134,14 +135,14 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                     .Where(d => staleDownloads.Contains(d.Id))
                     .ExecuteUpdateAsync(
                         setters => setters.SetProperty(d => d.IsActive, false),
-                        stoppingToken);
+                        cancellationToken);
 
-            await transaction.CommitAsync(stoppingToken);
+            await transaction.CommitAsync(cancellationToken);
             return updated;
         });
     }
 
-    private async Task InitialCleanupAsync(AppDbContext context, CancellationToken stoppingToken)
+    private async Task InitialCleanupAsync(AppDbContext context, CancellationToken cancellationToken)
     {
         _logger.LogInformation("Running initial database cleanup...");
 
@@ -151,7 +152,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
             _logger.LogInformation("Checking for App 0 downloads...");
             var app0Downloads = await context.Downloads
                 .Where(d => d.SteamAppId == 0)
-                .ToListAsync(stoppingToken);
+                .ToListAsync(cancellationToken);
 
             _logger.LogInformation("Found {Count} App 0 downloads", app0Downloads.Count);
 
@@ -161,7 +162,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                 {
                     download.IsActive = false;
                 }
-                await context.SaveChangesAsync(stoppingToken);
+                await context.SaveChangesAsync(cancellationToken);
                 _logger.LogInformation("Marked {Count} 'App 0' downloads as inactive", app0Downloads.Count);
             }
             else
@@ -184,7 +185,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                     cutoff,
                     staleCutoff,
                     batchSize,
-                    stoppingToken);
+                    cancellationToken);
                 if (updated == 0)
                 {
                     break;
@@ -208,13 +209,13 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
             await NormalizeServicesAsync(context);
 
             // Normalize datasource mappings - fix inconsistent case and missing datasources
-            await NormalizeDatasourceMappingsAsync(context, stoppingToken);
+            await NormalizeDatasourceMappingsAsync(context, cancellationToken);
 
             // Repair rows whose game identity columns hold "" instead of an absent value
-            await NormalizeEmptyGameIdentitiesAsync(context, stoppingToken);
+            await NormalizeEmptyGameIdentitiesAsync(context, cancellationToken);
 
             // Clean up orphaned services (services in DB but not in log files)
-            await CleanupOrphanedServicesAsync(context, stoppingToken);
+            await CleanupOrphanedServicesAsync(context, cancellationToken);
 
             _logger.LogInformation("Initial database cleanup complete");
         }
@@ -278,14 +279,14 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
     /// downloads or log observations. Returns 0 when no candidate exists or the diagnostic pass
     /// fails, because this remains one best-effort step in the periodic cleanup cycle.
     /// </summary>
-    private async Task<int> CleanupOrphanedServicesAsync(AppDbContext context, CancellationToken stoppingToken)
+    private async Task<int> CleanupOrphanedServicesAsync(AppDbContext context, CancellationToken cancellationToken)
     {
         try
         {
             _logger.LogInformation("Checking for orphaned services in database...");
 
             // Get services that exist in log files (from Rust log_manager)
-            var logServices = await _cacheManagementService.GetServiceLogCountsAsync(forceRefresh: false, stoppingToken);
+            Dictionary<string, long> logServices = await _cacheManagementService.GetServiceLogCountsAsync(forceRefresh: false, cancellationToken);
             var logServiceNames = logServices.Keys.Select(s => s.ToLowerInvariant()).ToHashSet();
 
             _logger.LogInformation("Found {Count} services in log files: {Services}",
@@ -299,7 +300,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                 return 0;
             }
 
-            return await CleanupOrphanedServicesCoreAsync(context, logServiceNames, _logger, stoppingToken);
+            return await CleanupOrphanedServicesCoreAsync(context, logServiceNames, _logger, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -316,14 +317,14 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         AppDbContext context,
         IReadOnlySet<string> logServiceNames,
         ILogger logger,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         // Downloads retain retry URLs and attribution after log files rotate or partial physical
         // work completes, so a missing current log name is diagnostic evidence only.
         var dbServices = await context.Downloads
             .Select(d => d.Service.ToLower())
             .Distinct()
-            .ToListAsync(stoppingToken);
+            .ToListAsync(cancellationToken);
 
         logger.LogInformation("Found {Count} services in database: {Services}",
             dbServices.Count, string.Join(", ", dbServices.Take(10)));
@@ -383,7 +384,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
     /// Null/empty download values use the default. Configured names in both tables use the
     /// configured casing so ingestion and cleanup share one exact datasource identity.
     /// </summary>
-    private async Task<int> NormalizeDatasourceMappingsAsync(AppDbContext context, CancellationToken stoppingToken)
+    private async Task<int> NormalizeDatasourceMappingsAsync(AppDbContext context, CancellationToken cancellationToken)
     {
         try
         {
@@ -409,7 +410,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                 validNames,
                 defaultName,
                 _logger,
-                stoppingToken);
+                cancellationToken);
 
             if (totalUpdated > 0)
             {
@@ -434,28 +435,28 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         IReadOnlyCollection<string> validNames,
         string defaultName,
         ILogger logger,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var execution = context.Database.CreateExecutionStrategy();
         return await execution.ExecuteAsync(async () =>
         {
-            await using var transaction = await context.Database.BeginTransactionAsync(stoppingToken);
+            await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
 
             await context.Database.ExecuteSqlRawAsync(
                 "LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE",
-                stoppingToken);
+                cancellationToken);
             await context.Database.ExecuteSqlRawAsync(
                 "LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE",
-                stoppingToken);
+                cancellationToken);
 
             var downloadNames = await context.Downloads
                 .Select(download => download.Datasource)
                 .Distinct()
-                .ToListAsync(stoppingToken);
+                .ToListAsync(cancellationToken);
             var logNames = await context.LogEntries
                 .Select(entry => entry.Datasource)
                 .Distinct()
-                .ToListAsync(stoppingToken);
+                .ToListAsync(cancellationToken);
             var updated = 0;
 
             foreach (var currentName in downloadNames)
@@ -471,12 +472,12 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                         .Where(download => download.Datasource == null || download.Datasource == "")
                         .ExecuteUpdateAsync(
                             setters => setters.SetProperty(download => download.Datasource, normalizedName),
-                            stoppingToken)
+                            cancellationToken)
                     : await context.Downloads
                         .Where(download => download.Datasource == currentName)
                         .ExecuteUpdateAsync(
                             setters => setters.SetProperty(download => download.Datasource, normalizedName),
-                            stoppingToken);
+                            cancellationToken);
 
                 updated += downloadCount;
                 logger.LogInformation(
@@ -503,7 +504,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                     .Where(entry => entry.Datasource == currentName)
                     .ExecuteUpdateAsync(
                         setters => setters.SetProperty(entry => entry.Datasource, normalizedName),
-                        stoppingToken);
+                        cancellationToken);
 
                 updated += logCount;
                 logger.LogInformation(
@@ -512,7 +513,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                     normalizedName);
             }
 
-            await transaction.CommitAsync(stoppingToken);
+            await transaction.CommitAsync(cancellationToken);
             return updated;
         });
     }
@@ -544,11 +545,11 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
     /// error) - this is one best-effort pass among the initial cleanup's several independent
     /// steps, so a failure here does not abort the others.
     /// </summary>
-    private async Task<int> NormalizeEmptyGameIdentitiesAsync(AppDbContext context, CancellationToken stoppingToken)
+    private async Task<int> NormalizeEmptyGameIdentitiesAsync(AppDbContext context, CancellationToken cancellationToken)
     {
         try
         {
-            return await NormalizeEmptyGameIdentitiesCoreAsync(context, _logger, stoppingToken);
+            return await NormalizeEmptyGameIdentitiesCoreAsync(context, _logger, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -568,7 +569,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
     internal static async Task<int> NormalizeEmptyGameIdentitiesCoreAsync(
         AppDbContext context,
         ILogger logger,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         // A download with an empty Epic id is already offered for re-resolution (EpicMappingService
         // tests IsNullOrEmpty), but every layer that means "not an Epic download" tests the column
@@ -576,7 +577,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         // value both halves read the same way.
         var downloadEpicIdsCleared = await context.Downloads
             .Where(d => d.EpicAppId == "")
-            .ExecuteUpdateAsync(s => s.SetProperty(d => d.EpicAppId, (string?)null), stoppingToken);
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.EpicAppId, (string?)null), cancellationToken);
 
         // An empty GameName does not recover on its own: the Xbox re-resolution query selects
         // candidates on GameName == null, so a row holding "" is never offered again and keeps no
@@ -584,14 +585,14 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         // collapse GetDownloadGameKey's "" test exists to avoid.
         var downloadNamesCleared = await context.Downloads
             .Where(d => d.GameName == "")
-            .ExecuteUpdateAsync(s => s.SetProperty(d => d.GameName, (string?)null), stoppingToken);
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.GameName, (string?)null), cancellationToken);
 
         // Same reasoning on the detection side. Moving a row from (SteamAppId, "") to
         // (SteamAppId, null) cannot violate IX_CachedGameDetection_SteamAppId_EpicAppId: the index
         // is nulls-distinct, so every repaired row lands on a key no other row can equal.
         var detectionEpicIdsCleared = await context.CachedGameDetections
             .Where(g => g.EpicAppId == "")
-            .ExecuteUpdateAsync(s => s.SetProperty(g => g.EpicAppId, (string?)null), stoppingToken);
+            .ExecuteUpdateAsync(s => s.SetProperty(g => g.EpicAppId, (string?)null), cancellationToken);
 
         // CachedGameDetections.GameName is NOT NULL, so there is no absent value to normalize to.
         // A row with no name, no Steam app id and no Epic id names nothing that can be displayed or
@@ -602,7 +603,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         // real identity are left alone - they key correctly and the scan refills the name.
         var namelessDetectionsRemoved = await context.CachedGameDetections
             .Where(g => g.GameName == "" && g.EpicAppId == null && g.SteamAppId == 0)
-            .ExecuteDeleteAsync(stoppingToken);
+            .ExecuteDeleteAsync(cancellationToken);
 
         // An Epic CDN pattern with no app id is excluded from resolution, but it is not inert:
         // IX_EpicCdnPatterns_ChunkBaseUrl is unique and MergeCdnPatternsAsync keys the patterns it
@@ -611,7 +612,7 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
         // with a real app id. Removing it lets the next merge insert the correct pattern.
         var emptyCdnPatternsRemoved = await context.EpicCdnPatterns
             .Where(p => p.AppId == "")
-            .ExecuteDeleteAsync(stoppingToken);
+            .ExecuteDeleteAsync(cancellationToken);
 
         var total = downloadEpicIdsCleared
             + downloadNamesCleared

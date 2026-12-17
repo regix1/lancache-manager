@@ -162,7 +162,7 @@ public sealed class CanceledDetectionUnmappedBucketTests
     {
         await using var pass = await RemovePass.CreateAsync();
         var childStopped = false;
-        pass.Rust.OnRun = async (process, token, onProgressEvent) =>
+        pass.Rust.OnRun = async (process, cancellationToken, onProgressEvent) =>
         {
             await RemovePass.WriteDeleteStageAsync(process);
             try
@@ -181,7 +181,7 @@ public sealed class CanceledDetectionUnmappedBucketTests
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(5), token);
+                await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -378,9 +378,9 @@ public sealed class CanceledDetectionUnmappedBucketTests
         public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo process,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust") =>
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default) =>
             OnRun!(process, cancellationToken, onProgressEvent);
     }
 }

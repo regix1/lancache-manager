@@ -46,6 +46,8 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     // map is rebuilt at most once a minute; a log file that appears or vanishes shows up late.
     private Dictionary<string, string>? _currentSources;
     private DateTime _currentSourcesBuiltUtc;
+    private long _currentSourcesRevision;
+    private object? _currentSourcesRebuildLock;
     private Guid _currentRunId;
     private long _nativeRevision;
     private long _revision;
@@ -187,6 +189,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     /// </summary>
     public DownloadSpeedSnapshot GetCurrentSnapshot()
     {
+        Dictionary<string, string> currentSources = CurrentSources();
         var hiddenClientIps = _stateService.GetHiddenClientIps();
         var evictedMode = _stateService.GetEvictedDataMode();
         // Read before the addresses: a rule change between the two reads then leaves the mark older
@@ -197,7 +200,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         bool changed;
         lock (_snapshotLock)
         {
-            changed = AgeLocked(UtcNow(), CurrentSources());
+            changed = AgeLocked(UtcNow(), currentSources);
             var visibilityMark = string.Join('\u001f', hiddenClientIps.OrderBy(ip => ip, StringComparer.Ordinal)) +
                 "\u001e" + evictedMode + "\u001e" + string.Join(';', hiddenPrefillRules.Select(rule => rule.RuleKey));
             if (_visibilityMark.Length == 0)
@@ -299,11 +302,11 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     /// happening stays silent. Announcing is a no-op unless the answer moved, so an arming that
     /// the tracker publishes through before the wait ends costs one comparison.
     /// </remarks>
-    internal async Task AnnounceScanBlockedWhenWindowExpiresAsync(CancellationToken stoppingToken)
+    internal async Task AnnounceScanBlockedWhenWindowExpiresAsync(CancellationToken cancellationToken)
     {
-        await SafeDelayAsync(ScanBlockedRecheckDelay, stoppingToken);
+        await SafeDelayAsync(ScanBlockedRecheckDelay, cancellationToken);
 
-        if (!stoppingToken.IsCancellationRequested)
+        if (!cancellationToken.IsCancellationRequested)
         {
             await AnnounceScanBlockedIfChangedAsync();
         }
@@ -339,12 +342,13 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     /// </remarks>
     public (DateTime? UnreportedSinceUtc, DownloadSpeedSnapshot Snapshot) ReadUnfilteredState()
     {
+        Dictionary<string, string> currentSources = CurrentSources();
         bool changed;
         DownloadSpeedSnapshot snapshot;
         DateTime? unreportedSinceUtc;
         lock (_snapshotLock)
         {
-            changed = AgeLocked(UtcNow(), CurrentSources());
+            changed = AgeLocked(UtcNow(), currentSources);
             snapshot = CloneSnapshot(_currentSnapshot);
             unreportedSinceUtc = _unreportedSinceUtc;
         }
@@ -676,30 +680,140 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
 
     private Dictionary<string, string> CurrentSources()
     {
-        // Callers on several threads may each rebuild once; a built map is never changed, so a
-        // reader always holds a whole one. A clock stepped back counts as stale too.
-        var nowUtc = UtcNow();
-        var sources = _currentSources;
-        if (sources is not null && (nowUtc - _currentSourcesBuiltUtc).Duration() <= TimeSpan.FromMinutes(1))
+        // Every read and publish of the cached source map runs under _snapshotLock, while the
+        // per-datasource capability probes run outside _snapshotLock under _currentSourcesRebuildLock.
+        // On a time-expired map, a second caller returns the previous map while another thread is
+        // already rebuilding so GET speeds and scan-gate reads do not wait behind a stalled mount;
+        // when BeginRunAsync invalidated the cached map (_currentSourcesBuiltUtc == DateTime.MinValue),
+        // contending readers, stalled-mount fallbacks, and superseded rebuilds overlay the active run's
+        // sources so the new run's downloads are not stripped. On a cold
+        // start (_currentSources is null), callers wait on the rebuild lock so the mount is probed once.
+        // A rebuild publishes only if _currentSourcesRevision did not move while it probed, so an
+        // older rebuild cannot overwrite a child-start invalidation or a newer map. A clock
+        // stepped back counts as stale too.
+        DateTime nowUtc = UtcNow();
+        Dictionary<string, string>? previous;
+        object rebuildLock;
+        lock (_snapshotLock)
         {
-            return sources;
+            previous = _currentSources;
+            if (previous is not null && (nowUtc - _currentSourcesBuiltUtc).Duration() <= TimeSpan.FromMinutes(1))
+            {
+                return previous;
+            }
+
+            rebuildLock = _currentSourcesRebuildLock ??= new object();
         }
 
+        bool rebuildLockTaken = false;
         try
         {
-            sources = _datasourceService.GetDatasources()
-                .Where(source => source.Enabled && _capabilityService.GetCapabilities(source).CanTrackLiveSpeed)
-                .ToDictionary(source => source.Name, source => source.LogPath, StringComparer.OrdinalIgnoreCase);
+            if (previous is not null)
+            {
+                Monitor.TryEnter(rebuildLock, ref rebuildLockTaken);
+                if (!rebuildLockTaken)
+                {
+                    lock (_snapshotLock)
+                    {
+                        return _currentSourcesBuiltUtc == DateTime.MinValue
+                            ? OverlayActiveRunSourcesLocked(previous)
+                            : previous;
+                    }
+                }
+            }
+            else
+            {
+                Monitor.Enter(rebuildLock, ref rebuildLockTaken);
+            }
+
+            nowUtc = UtcNow();
+            long revision;
+            lock (_snapshotLock)
+            {
+                previous = _currentSources;
+                if (previous is not null && (nowUtc - _currentSourcesBuiltUtc).Duration() <= TimeSpan.FromMinutes(1))
+                {
+                    return previous;
+                }
+
+                if (previous is not null && _currentSourcesBuiltUtc == DateTime.MinValue)
+                {
+                    previous = OverlayActiveRunSourcesLocked(previous);
+                }
+
+                revision = _currentSourcesRevision;
+            }
+
+            Dictionary<string, string> sources = new(StringComparer.OrdinalIgnoreCase);
+            foreach (ResolvedDatasource source in _datasourceService.GetDatasources())
+            {
+                if (!source.Enabled)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (_capabilityService.GetCapabilities(source).CanTrackLiveSpeed)
+                    {
+                        sources.Add(source.Name, source.LogPath);
+                    }
+                }
+                catch (ServiceUnavailableException)
+                {
+                    // A log mount that does not answer keeps its previous entry until the next rebuild is
+                    // due, so other datasources that answered keep their live speeds.
+                    if (previous is not null && previous.TryGetValue(source.Name, out string? previousRoot))
+                    {
+                        sources.Add(source.Name, previousRoot);
+                    }
+                }
+            }
+
+            DateTime publishedUtc = UtcNow();
+            lock (_snapshotLock)
+            {
+                if (_currentSourcesRevision == revision)
+                {
+                    _currentSourcesBuiltUtc = publishedUtc;
+                    _currentSources = sources;
+                    _currentSourcesRevision++;
+                    return sources;
+                }
+
+                return _currentSources is not null &&
+                    (publishedUtc - _currentSourcesBuiltUtc).Duration() <= TimeSpan.FromMinutes(1)
+                    ? _currentSources
+                    : _currentSourcesBuiltUtc == DateTime.MinValue
+                        ? OverlayActiveRunSourcesLocked(sources)
+                        : sources;
+            }
         }
-        catch (ServiceUnavailableException)
+        finally
         {
-            // A log mount that does not answer keeps the sources last built until the next rebuild is due, so
-            // every snapshot read does not wait on the mount again.
-            sources = _currentSources ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (rebuildLockTaken)
+            {
+                Monitor.Exit(rebuildLock);
+            }
         }
-        _currentSourcesBuiltUtc = nowUtc;
-        _currentSources = sources;
-        return sources;
+    }
+
+    private Dictionary<string, string> OverlayActiveRunSourcesLocked(Dictionary<string, string> baseSources)
+    {
+        if (_currentRunId == Guid.Empty ||
+            !_runSources.TryGetValue(_currentRunId, out Dictionary<string, string>? activeSources) ||
+            activeSources.Count == 0)
+        {
+            return baseSources;
+        }
+
+        Dictionary<string, string> merged = new(baseSources, StringComparer.OrdinalIgnoreCase);
+        foreach (KeyValuePair<string, string> entry in activeSources)
+        {
+            merged[entry.Key] = entry.Value;
+        }
+
+        return merged;
     }
 
     private static string SourceKey(string gameKey, DownloadSource source) =>
@@ -1041,7 +1155,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     internal async Task AcceptNativeSnapshotAsync(
         DownloadSpeedSnapshot snapshot,
         Guid runId,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var currentSources = CurrentSources();
         DownloadSpeedSnapshot? raw = null;
@@ -1156,7 +1270,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
 
         var visible = BuildClientVisibleSnapshot(
             raw, _stateService.GetHiddenClientIps(), _stateService.GetEvictedDataMode(), LivePrefillAddresses());
-        await PublishChangeAsync(raw, visible, reportingHealthy: true, stoppingToken);
+        await PublishChangeAsync(raw, visible, reportingHealthy: true, cancellationToken);
     }
 
     private bool ApplyChange(
@@ -1229,21 +1343,21 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         DownloadSpeedSnapshot raw,
         DownloadSpeedSnapshot visible,
         bool reportingHealthy,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         if (ApplyChange(raw, visible, reportingHealthy, out var visibleEnded))
         {
             await NotifyChangeAsync(visibleEnded);
         }
 
-        stoppingToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private Task BeginRunAsync(
         Guid runId,
-        IReadOnlyDictionary<string, string> sources,
+        Dictionary<string, string> sources,
         DateTime startedAtUtc,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         lock (_snapshotLock)
         {
@@ -1251,6 +1365,26 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
             _nativeRevision = 0;
             _reportDueUtc = DateTime.MinValue;
             _runSources[runId] = new Dictionary<string, string>(sources, StringComparer.OrdinalIgnoreCase);
+            _currentSourcesRevision++;
+            Dictionary<string, string>? cachedSources = _currentSources;
+            bool sourcesChanged = cachedSources is null || cachedSources.Count != sources.Count;
+            if (!sourcesChanged && cachedSources is not null)
+            {
+                foreach (KeyValuePair<string, string> entry in sources)
+                {
+                    if (!cachedSources.TryGetValue(entry.Key, out string? existingRoot) ||
+                        !string.Equals(existingRoot, entry.Value, StringComparison.Ordinal))
+                    {
+                        sourcesChanged = true;
+                        break;
+                    }
+                }
+            }
+
+            if (sourcesChanged)
+            {
+                _currentSourcesBuiltUtc = DateTime.MinValue;
+            }
             if (_childStoppedForStep)
             {
                 // The step's time does not count against a row's window: a download the stopped
@@ -1285,7 +1419,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         return Task.CompletedTask;
     }
 
-    private async Task EndRunAsync(Guid runId, CancellationToken stoppingToken)
+    private async Task EndRunAsync(Guid runId, CancellationToken cancellationToken)
     {
         DownloadSpeedSnapshot? changed = null;
         lock (_snapshotLock)
@@ -1309,16 +1443,16 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         {
             var visible = BuildClientVisibleSnapshot(
                 changed, _stateService.GetHiddenClientIps(), _stateService.GetEvictedDataMode(), LivePrefillAddresses());
-            await PublishChangeAsync(changed, visible, reportingHealthy: false, stoppingToken);
+            await PublishChangeAsync(changed, visible, reportingHealthy: false, cancellationToken);
         }
 
         await AnnounceScanBlockedIfChangedAsync();
-        _ = AnnounceScanBlockedWhenWindowExpiresAsync(stoppingToken);
+        _ = AnnounceScanBlockedWhenWindowExpiresAsync(cancellationToken);
     }
 
-    private async Task AgeSnapshotsAsync(CancellationToken stoppingToken)
+    private async Task AgeSnapshotsAsync(CancellationToken cancellationToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        while (!cancellationToken.IsCancellationRequested)
         {
             DateTime? boundary;
             lock (_snapshotLock)
@@ -1346,14 +1480,14 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
 
             if (boundary is null)
             {
-                await _ageWake.WaitAsync(stoppingToken);
+                await _ageWake.WaitAsync(cancellationToken);
             }
             else
             {
                 var delay = boundary.Value - UtcNow();
                 if (delay > TimeSpan.Zero)
                 {
-                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                    using CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     var delayTask = Task.Delay(delay, _clock, wait.Token);
                     var wakeTask = _ageWake.WaitAsync(wait.Token);
                     await Task.WhenAny(delayTask, wakeTask);
@@ -1361,16 +1495,17 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                 }
             }
 
-            await AgeCurrentSnapshotAsync(stoppingToken);
+            await AgeCurrentSnapshotAsync(cancellationToken);
         }
     }
 
-    internal async Task AgeCurrentSnapshotAsync(CancellationToken stoppingToken = default)
+    internal async Task AgeCurrentSnapshotAsync(CancellationToken cancellationToken = default)
     {
+        Dictionary<string, string> currentSources = CurrentSources();
         DownloadSpeedSnapshot? changed = null;
         lock (_snapshotLock)
         {
-            if (AgeLocked(UtcNow(), CurrentSources()))
+            if (AgeLocked(UtcNow(), currentSources))
             {
                 changed = CloneSnapshot(_currentSnapshot);
             }
@@ -1380,14 +1515,14 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         {
             var visible = BuildClientVisibleSnapshot(
                 changed, _stateService.GetHiddenClientIps(), _stateService.GetEvictedDataMode(), LivePrefillAddresses());
-            await PublishChangeAsync(changed, visible, changed.IsAvailable, stoppingToken);
+            await PublishChangeAsync(changed, visible, changed.IsAvailable, cancellationToken);
         }
     }
 
-    private async Task PublishSnapshotsAsync(CancellationToken stoppingToken)
+    private async Task PublishSnapshotsAsync(CancellationToken cancellationToken)
     {
         long sentRevision = -1;
-        await foreach (var snapshot in _publication.Reader.ReadAllAsync(stoppingToken))
+        await foreach (var snapshot in _publication.Reader.ReadAllAsync(cancellationToken))
         {
             if (snapshot.Revision <= sentRevision)
             {
@@ -1458,38 +1593,133 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         return TimeSpan.FromSeconds(Math.Min(seconds, _maxRestartDelay.TotalSeconds));
     }
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    private async Task<(
+        List<(ResolvedDatasource Datasource, DatasourceCapabilities Capabilities)> Answered,
+        List<(ResolvedDatasource Datasource, ServiceUnavailableException Error)> Stalled)> ReadCapabilitiesAsync(
+        List<ResolvedDatasource> datasources,
+        CancellationToken cancellationToken)
+    {
+        Task<DatasourceCapabilities>[] tasks = datasources
+            .Select(source => _capabilityService.GetCapabilitiesAsync(source, cancellationToken))
+            .ToArray();
+        try
+        {
+            await Task.WhenAll(tasks);
+        }
+        catch (ServiceUnavailableException)
+        {
+            // Read each task individually below so one stalled log mount does not discard answered datasources.
+        }
+
+        List<(ResolvedDatasource Datasource, DatasourceCapabilities Capabilities)> answered = [];
+        List<(ResolvedDatasource Datasource, ServiceUnavailableException Error)> stalled = [];
+        for (int index = 0; index < datasources.Count; index++)
+        {
+            ResolvedDatasource datasource = datasources[index];
+            try
+            {
+                DatasourceCapabilities capabilities = await tasks[index];
+                answered.Add((datasource, capabilities));
+            }
+            catch (ServiceUnavailableException ex)
+            {
+                stalled.Add((datasource, ex));
+            }
+        }
+
+        return (answered, stalled);
+    }
+
+    private async Task WaitForStalledRejoinAsync(
+        List<ResolvedDatasource> stalled,
+        HashSet<string> loggedStalledDatasources,
+        CancellationToken cancellationToken)
+    {
+        List<ResolvedDatasource> remaining = [.. stalled];
+        while (remaining.Count > 0)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(60), _clock, cancellationToken);
+            (List<(ResolvedDatasource Datasource, DatasourceCapabilities Capabilities)> answered,
+             List<(ResolvedDatasource Datasource, ServiceUnavailableException Error)> stillStalled) =
+                await ReadCapabilitiesAsync(remaining, cancellationToken);
+            bool rejoined = false;
+            foreach ((ResolvedDatasource datasource, DatasourceCapabilities capabilities) in answered)
+            {
+                loggedStalledDatasources.Remove(datasource.Name);
+                if (capabilities.CanTrackLiveSpeed)
+                {
+                    rejoined = true;
+                }
+            }
+
+            if (rejoined)
+            {
+                return;
+            }
+
+            remaining = stillStalled.Select(entry => entry.Datasource).ToList();
+        }
+
+        // Every stalled datasource answered untrackable; wait until the running child ends.
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+    }
+
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         var rustExecutablePath = _rustExecutablePath ?? _pathResolver.GetRustSpeedTrackerPath();
         var consecutiveFailures = 0;
-        // Set only when a log step stopped the last child. The tracker did not lose its answer,
-        // so the next child starts without marking the snapshot unavailable, which would raise
-        // the "unavailable" alert and refuse cache scans after every step.
+        // Set when a log step or a stalled datasource rejoin stopped the last child. The tracker
+        // did not lose its answer, so the next child starts without marking the snapshot
+        // unavailable, which would raise the "unavailable" alert and refuse cache scans.
         var restartedAfterStep = false;
-        var agingTask = AgeSnapshotsAsync(stoppingToken);
-        var publicationTask = PublishSnapshotsAsync(stoppingToken);
+        HashSet<string> loggedStalledDatasources = new(StringComparer.OrdinalIgnoreCase);
+        Task agingTask = AgeSnapshotsAsync(cancellationToken);
+        Task publicationTask = PublishSnapshotsAsync(cancellationToken);
 
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            while (!cancellationToken.IsCancellationRequested)
             {
                 try
                 {
-                    var sources = _datasourceService.GetDatasources()
-                        .Where(source => source.Enabled && _capabilityService.GetCapabilities(source).CanTrackLiveSpeed)
-                        .Select(source => (source.Name, Root: source.LogPath))
+                    List<ResolvedDatasource> enabled = _datasourceService.GetDatasources()
+                        .Where(source => source.Enabled)
                         .ToList();
+                    (List<(ResolvedDatasource Datasource, DatasourceCapabilities Capabilities)> answered,
+                     List<(ResolvedDatasource Datasource, ServiceUnavailableException Error)> stalled) =
+                        await ReadCapabilitiesAsync(enabled, cancellationToken);
+
+                    List<(string Name, string Root)> sources = [];
+                    foreach ((ResolvedDatasource datasource, DatasourceCapabilities capabilities) in answered)
+                    {
+                        loggedStalledDatasources.Remove(datasource.Name);
+                        if (capabilities.CanTrackLiveSpeed)
+                        {
+                            sources.Add((datasource.Name, datasource.LogPath));
+                        }
+                    }
+
+                    foreach ((ResolvedDatasource datasource, ServiceUnavailableException error) in stalled)
+                    {
+                        if (loggedStalledDatasources.Add(datasource.Name))
+                        {
+                            _logger.LogWarning(
+                                "Skipping datasource '{Name}' for live speed tracking because its log directory did not answer: {Error}",
+                                datasource.Name,
+                                error.Message);
+                        }
+                    }
 
                     if (sources.Count == 0)
                     {
-                        if (!_loggedNoTrackableDatasources)
+                        if (stalled.Count == 0 && !_loggedNoTrackableDatasources)
                         {
                             _loggedNoTrackableDatasources = true;
                             _logger.LogInformation(
                                 "No datasource with trackable log sources; live speed tracking is idle");
                         }
                         consecutiveFailures = 0;
-                        await SafeDelayAsync(TimeSpan.FromSeconds(60), stoppingToken);
+                        await SafeDelayAsync(TimeSpan.FromSeconds(60), cancellationToken);
                         continue;
                     }
 
@@ -1498,7 +1728,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                     // The child starts after it, anchored at the end of each file as it is then.
                     do
                     {
-                        await _operationStateService.WaitForLogStepAsync(active: false, stoppingToken);
+                        await _operationStateService.WaitForLogStepAsync(active: false, cancellationToken);
                     }
                     while (!_operationStateService.TryBeginSpeedTrackerRun());
 
@@ -1509,11 +1739,12 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                         source => source.Root,
                         StringComparer.OrdinalIgnoreCase);
                     var stoppedForStep = false;
+                    bool stoppedForRejoin = false;
                     // The step that takes the logs waits for this acknowledgment, so it is given on
                     // every way out, before any restart delay.
                     try
                     {
-                        await BeginRunAsync(runId, captured, startedAt, stoppingToken);
+                        await BeginRunAsync(runId, captured, startedAt, cancellationToken);
                         if (!restartedAfterStep)
                         {
                             DownloadSpeedSnapshot? changed = null;
@@ -1532,23 +1763,33 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                             {
                                 var visible = BuildClientVisibleSnapshot(
                                     changed, _stateService.GetHiddenClientIps(), _stateService.GetEvictedDataMode(), LivePrefillAddresses());
-                                await PublishChangeAsync(changed, visible, reportingHealthy: false, stoppingToken);
+                                await PublishChangeAsync(changed, visible, reportingHealthy: false, cancellationToken);
                             }
 
                             await AnnounceScanBlockedIfChangedAsync();
-                            _ = AnnounceScanBlockedWhenWindowExpiresAsync(stoppingToken);
+                            _ = AnnounceScanBlockedWhenWindowExpiresAsync(cancellationToken);
                         }
 
                         restartedAfterStep = false;
 
-                        // Canceled once the child ends, so its step wait never outlives it. When a
-                        // step takes the logs first, the cancel ends the child: RunTrackerAsync stops
+                        // Canceled once the child ends, so its step wait and stalled-rejoin poller
+                        // never outlive it. When a step takes the logs or a stalled datasource
+                        // answers trackable, the cancel ends the child: RunTrackerAsync stops
                         // reading, kills it and waits for it to exit.
-                        using var childStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                        using CancellationTokenSource childStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         var stepStarted = _operationStateService.WaitForLogStepAsync(active: true, childStop.Token);
                         var run = RunTrackerAsync(rustExecutablePath, sources, runId, childStop.Token);
-                        stoppedForStep = await Task.WhenAny(run, stepStarted) == stepStarted &&
-                            stepStarted.IsCompletedSuccessfully;
+                        Task? rejoinReady = stalled.Count > 0
+                            ? WaitForStalledRejoinAsync(
+                                stalled.Select(entry => entry.Datasource).ToList(),
+                                loggedStalledDatasources,
+                                childStop.Token)
+                            : null;
+                        Task winner = rejoinReady is null
+                            ? await Task.WhenAny(run, stepStarted)
+                            : await Task.WhenAny(run, stepStarted, rejoinReady);
+                        stoppedForStep = winner == stepStarted && stepStarted.IsCompletedSuccessfully;
+                        stoppedForRejoin = !stoppedForStep && winner == rejoinReady && rejoinReady.IsCompletedSuccessfully;
                         if (stoppedForStep)
                         {
                             lock (_snapshotLock)
@@ -1557,21 +1798,39 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                                 _childStops++;
                             }
                         }
+                        else if (stoppedForRejoin)
+                        {
+                            lock (_snapshotLock)
+                            {
+                                _childStops++;
+                            }
+                        }
                         await childStop.CancelAsync();
                         try
                         {
                             await run;
                         }
-                        catch (OperationCanceledException) when (stoppedForStep)
+                        catch (OperationCanceledException) when (stoppedForRejoin || stoppedForStep)
                         {
                         }
                         finally
                         {
                             // Also when the reader faulted: its last speeds must not stay shown as
                             // live through the restart delay.
-                            if (!stoppedForStep && !stoppingToken.IsCancellationRequested)
+                            if (!stoppedForStep && !stoppedForRejoin && !cancellationToken.IsCancellationRequested)
                             {
-                                await EndRunAsync(runId, stoppingToken);
+                                await EndRunAsync(runId, cancellationToken);
+                            }
+
+                            if (rejoinReady is not null)
+                            {
+                                try
+                                {
+                                    await rejoinReady;
+                                }
+                                catch (OperationCanceledException) when (childStop.IsCancellationRequested)
+                                {
+                                }
                             }
                         }
                     }
@@ -1580,13 +1839,13 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                         _operationStateService.EndSpeedTrackerRun();
                     }
 
-                    if (stoppingToken.IsCancellationRequested)
+                    if (cancellationToken.IsCancellationRequested)
                     {
                         break;
                     }
 
-                    // Stopped on purpose: restart as soon as the step ends, with no failure counted.
-                    if (stoppedForStep)
+                    // Stopped on purpose: restart right away for the step or rejoined datasource, with no failure counted.
+                    if (stoppedForStep || stoppedForRejoin)
                     {
                         restartedAfterStep = true;
                         continue;
@@ -1600,9 +1859,9 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                         "Rust speed tracker exited on its own ({Count} in a row), restarting in {Delay}",
                         consecutiveFailures,
                         exitRestartDelay);
-                    await SafeDelayAsync(exitRestartDelay, stoppingToken);
+                    await SafeDelayAsync(exitRestartDelay, cancellationToken);
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     break;
                 }
@@ -1611,7 +1870,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                     consecutiveFailures++;
                     var errorRestartDelay = RestartDelay(consecutiveFailures);
                     _logger.LogError(ex, "Error in RustSpeedTrackerService, restarting in {Delay}", errorRestartDelay);
-                    await SafeDelayAsync(errorRestartDelay, stoppingToken);
+                    await SafeDelayAsync(errorRestartDelay, cancellationToken);
                 }
             }
         }
@@ -1630,7 +1889,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
             {
                 await Task.WhenAll(agingTask, publicationTask);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
             }
         }
@@ -1640,7 +1899,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         string rustExecutablePath,
         List<(string Name, string Root)> sources,
         Guid runId,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -1683,21 +1942,21 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         _ = Task.Run(async () =>
         {
             string? line;
-            while ((line = await process.StandardError.ReadLineAsync(stoppingToken)) != null)
+            while ((line = await process.StandardError.ReadLineAsync(cancellationToken)) != null)
             {
                 if (!string.IsNullOrEmpty(line))
                 {
                     _logger.LogInformation("[speed_tracker stderr] {Line}", line);
                 }
             }
-        }, stoppingToken);
+        }, cancellationToken);
 
         // Read stdout for JSON speed snapshots
         try
         {
-            while (!stoppingToken.IsCancellationRequested && !process.HasExited)
+            while (!cancellationToken.IsCancellationRequested && !process.HasExited)
             {
-                var line = await process.StandardOutput.ReadLineAsync(stoppingToken);
+                string? line = await process.StandardOutput.ReadLineAsync(cancellationToken);
 
                 if (string.IsNullOrEmpty(line))
                 {
@@ -1713,7 +1972,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
 
                     if (snapshot != null)
                     {
-                        await AcceptNativeSnapshotAsync(snapshot, runId, stoppingToken);
+                        await AcceptNativeSnapshotAsync(snapshot, runId, cancellationToken);
                     }
                 }
                 catch (JsonException ex)

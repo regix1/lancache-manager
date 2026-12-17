@@ -115,7 +115,7 @@ public class SystemController : ControllerBase
 
         var datasources = _datasourceService.GetDatasources();
         var defaultDatasource = _datasourceService.GetDefaultDatasource();
-        var cacheSizeResolutions = (await _cacheManagementService.GetDatasourceCacheSizeResolutionsAsync())
+        var cacheSizeResolutions = (await _cacheManagementService.GetDatasourceCacheSizeResolutionsAsync(cancellationToken))
             .ToDictionary(resolution => resolution.DatasourceName, StringComparer.OrdinalIgnoreCase);
         // Enabled-only resolutions exclude disabled datasources; surface their persisted manual
         // override directly so a stored size is not hidden as "full disk" while a datasource is off.
@@ -126,10 +126,23 @@ public class SystemController : ControllerBase
             // The capabilities come from the sources on the log mount, which a stalled mount never lists. The
             // reopen advice lists the same folder, so the two listings run side by side and a slow mount is
             // waited on once, not once per listing.
-            var capabilitiesRead = LogMount.AskAsync(() => _capabilityService.GetCapabilities(ds), ds.LogPath, cancellationToken);
-            var nginxReopenRead = _nginxLogRotationService.GetNginxReopenAvailabilityAsync(ds);
-            var capabilities = await capabilitiesRead;
-            var nginxReopen = await nginxReopenRead;
+            Task<DatasourceCapabilities> capabilitiesRead = _capabilityService.GetCapabilitiesAsync(ds, cancellationToken);
+            Task<NginxReopenAvailability> nginxReopenRead = _nginxLogRotationService.GetNginxReopenAvailabilityAsync(ds, cancellationToken);
+            DatasourceCapabilities? capabilities = null;
+            NginxReopenAvailability? nginxReopen = null;
+            bool logsNotAnswering = false;
+            try
+            {
+                await Task.WhenAll(capabilitiesRead, nginxReopenRead);
+                capabilities = await capabilitiesRead;
+                nginxReopen = await nginxReopenRead;
+            }
+            catch (ServiceUnavailableException error)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                logsNotAnswering = true;
+                _logger.LogWarning("Log directory for datasource '{Name}' did not answer: {Error}", ds.Name, error.Message);
+            }
             var cacheSize = cacheSizeResolutions.GetValueOrDefault(ds.Name)
                 ?? (cacheSizeOverrides.TryGetValue(ds.Name, out var storedOverride) && storedOverride > 0
                     ? new DatasourceCacheSizeResolution(ds.Name, storedOverride, storedOverride, CacheSizeSource.Manual)
@@ -151,25 +164,49 @@ public class SystemController : ControllerBase
                 ResolvedCacheSizeBytes = cacheSize.ResolvedBytes,
                 CacheSizeSource = cacheSize.Source.ToWireValue(),
                 SchemeOverride = ds.SchemeOverride.ToWireValue(),
-                CacheKeyScheme = DatasourceCapabilityService.GetSchemeWireValue(capabilities),
-                CapabilityDenialReason = capabilities.DenialReason,
+                CacheKeyScheme = logsNotAnswering ? "unknown" : DatasourceCapabilityService.GetSchemeWireValue(capabilities!),
+                CapabilityDenialReason = logsNotAnswering ? null : capabilities!.DenialReason,
                 Layout = ds.Layout,
                 SourceCount = ds.LogSourceStems.Count,
-                CanMapLogicalObjects = capabilities.CanMapLogicalObjects,
-                CanClearWholeCacheRoot = capabilities.CanClearWholeCacheRoot,
-                NginxReopenAvailable = nginxReopen.Available,
-                NginxReopenRequirement = nginxReopen.Requirement,
-                NginxReopenCheckOnAction = nginxReopen.CheckOnAction,
-                NginxReopenHint = nginxReopen.Hint == NginxReopenHint.None
+                CanMapLogicalObjects = !logsNotAnswering && capabilities!.CanMapLogicalObjects,
+                CanClearWholeCacheRoot = logsNotAnswering || capabilities!.CanClearWholeCacheRoot,
+                NginxReopenAvailable = !logsNotAnswering && nginxReopen!.Available,
+                NginxReopenRequirement = logsNotAnswering ? NginxReopenRequirement.Unknown : nginxReopen!.Requirement,
+                NginxReopenCheckOnAction = !logsNotAnswering && nginxReopen!.CheckOnAction,
+                NginxReopenHint = logsNotAnswering || nginxReopen!.Hint == NginxReopenHint.None
                     ? null
-                    : nginxReopen.Hint
+                    : nginxReopen.Hint,
+                LogsNotAnswering = logsNotAnswering
             };
         }));
 
-        // With no datasource resolved, the logs flag is read from the log mount itself.
-        var logsWritable = isAccountHolder
-            && (defaultDatasource?.LogsWritable
-                ?? await LogMount.AskAsync(_pathResolver.IsLogsWritable, _pathResolver.GetLogsDirectory(), cancellationToken));
+        // With no datasource resolved, both folder flags are read from the mounts side by side so
+        // two slow or stalled mounts cost one limit instead of stacking past the client timeout.
+        bool cacheWritable = false;
+        bool logsWritable = false;
+        if (isAccountHolder)
+        {
+            if (defaultDatasource is not null)
+            {
+                cacheWritable = defaultDatasource.CacheWritable;
+                logsWritable = defaultDatasource.LogsWritable;
+            }
+            else
+            {
+                Task<bool> cacheWritableRead = LogMount.AskAsync(
+                    _pathResolver.IsCacheWritable,
+                    _pathResolver.GetCacheDirectory(),
+                    MountKind.Cache,
+                    cancellationToken);
+                Task<bool> logsWritableRead = LogMount.AskAsync(
+                    _pathResolver.IsLogsWritable,
+                    _pathResolver.GetLogsDirectory(),
+                    cancellationToken);
+                bool[] writable = await Task.WhenAll(cacheWritableRead, logsWritableRead);
+                cacheWritable = writable[0];
+                logsWritable = writable[1];
+            }
+        }
 
         return Ok(new SystemConfigResponse
         {
@@ -181,7 +218,7 @@ public class SystemController : ControllerBase
             SteamAuthMode = _stateService.GetSteamAuthMode() ?? SteamAuthMode.Anonymous,
             TimeZone = ServerTimeZone.IanaId(_configuration),
             // Use cached permission flags maintained by DirectoryPermissionMonitor.
-            CacheWritable = isAccountHolder && (defaultDatasource?.CacheWritable ?? _pathResolver.IsCacheWritable()),
+            CacheWritable = cacheWritable,
             LogsWritable = logsWritable,
             // Include all datasources with their layout + capability evidence.
             DataSources = datasourceDtos.ToList()
@@ -204,18 +241,49 @@ public class SystemController : ControllerBase
         var cacheAccess = defaultDatasource?.CacheWriteAccess;
         var logsAccess = defaultDatasource?.LogsWriteAccess;
 
-        var cacheExists = Directory.Exists(cachePath);
-        var cacheWritable = cacheExists && (cacheAccess is { } cacheStored ? cacheStored == DirectoryWriteAccess.Writable : _pathResolver.IsCacheWritable());
+        // Start both mount asks side by side so two stalled mounts cost one limit instead of
+        // stacking past the page's 15 s abort.
+        Task<(bool Exists, bool Writable)> cacheRead = LogMount.AskAsync(() =>
+        {
+            bool exists = Directory.Exists(cachePath);
+            return (exists, exists && (cacheAccess is { } cacheStored ? cacheStored == DirectoryWriteAccess.Writable : _pathResolver.IsCacheWritable()));
+        }, cachePath, MountKind.Cache, cancellationToken);
+        Task<(bool Exists, bool Writable)> logsRead = LogMount.AskAsync(() =>
+        {
+            bool exists = Directory.Exists(logPath);
+            return (exists, exists && (logsAccess is { } logsStored ? logsStored == DirectoryWriteAccess.Writable : _pathResolver.IsLogsWritable()));
+        }, logPath, cancellationToken);
+
+        // Wait for both asks together so neither task's exception goes unobserved when one cancels
+        // or fails while the other faults with ServiceUnavailableException.
+        try
+        {
+            await Task.WhenAll(cacheRead, logsRead);
+        }
+        catch (ServiceUnavailableException)
+        {
+            // Each mount's result is read individually below so one stalled mount still degrades
+            // to missing while the other folder and the Docker flag answer.
+        }
+
+        bool cacheExists;
+        bool cacheWritable;
+        try
+        {
+            (cacheExists, cacheWritable) = await cacheRead;
+        }
+        catch (ServiceUnavailableException)
+        {
+            // A cache mount that does not answer reads as a missing cache folder so every guest
+            // page reading this route for the Docker flag still answers.
+            cacheExists = false;
+            cacheWritable = false;
+        }
         bool logsExists;
         bool logsWritable;
         try
         {
-            // One read for both flags, so a slow mount is waited on once.
-            (logsExists, logsWritable) = await LogMount.AskAsync(() =>
-            {
-                var exists = Directory.Exists(logPath);
-                return (exists, exists && (logsAccess is { } logsStored ? logsStored == DirectoryWriteAccess.Writable : _pathResolver.IsLogsWritable()));
-            }, logPath, cancellationToken);
+            (logsExists, logsWritable) = await logsRead;
         }
         catch (ServiceUnavailableException)
         {
@@ -540,9 +608,9 @@ public class SystemController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("rsync/available")]
     [ProducesResponseType(typeof(RsyncAvailableResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<RsyncAvailableResponse>> IsRsyncAvailableAsync()
+    public async Task<ActionResult<RsyncAvailableResponse>> IsRsyncAvailableAsync(CancellationToken cancellationToken = default)
     {
-        var isAvailable = await _cacheClearingService.IsRsyncAvailableAsync();
+        bool isAvailable = await _cacheClearingService.IsRsyncAvailableAsync(cancellationToken);
         return Ok(new RsyncAvailableResponse { Available = isAvailable });
     }
 

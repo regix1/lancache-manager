@@ -39,13 +39,13 @@ public sealed class RefusedRemovalCacheSizeMarkTests
         var routes = new List<(string Route, Func<Task<IActionResult>> Start)>
         {
             ("service removal", () => harness.Controller.ClearServiceCacheAsync(
-                "riot", CancellationToken.None, CacheRemovalScope.CacheFiles)),
+                "riot", CacheRemovalScope.CacheFiles)),
             ("Steam game removal", () => games.RemoveGameFromCacheAsync(
-                570, CancellationToken.None, CacheRemovalScope.CacheFiles)),
+                570, CacheRemovalScope.CacheFiles)),
             ("Epic game removal", () => games.RemoveEpicGameFromCacheAsync(
-                "Fortnite", CancellationToken.None, CacheRemovalScope.CacheFiles, epicAppId: "fn")),
+                "Fortnite", CacheRemovalScope.CacheFiles, epicAppId: "fn")),
             ("named game removal", () => games.RemoveNamedGameFromCacheAsync(
-                "riot", "Valorant", CancellationToken.None, CacheRemovalScope.CacheFiles, gameKey: "valorant"))
+                "riot", "Valorant", CacheRemovalScope.CacheFiles, gameKey: "valorant"))
         };
         Assert.NotEmpty(routes);
 

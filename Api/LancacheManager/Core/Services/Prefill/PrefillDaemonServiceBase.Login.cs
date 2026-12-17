@@ -40,12 +40,12 @@ public abstract partial class PrefillDaemonServiceBase
     /// in flight - see <see cref="CancelHeadlessLoginAsync"/>). Never pushes a modal, notification, or challenge
     /// broadcast. Runs fire-and-forget in the background (never blocks or fails startup); any
     /// exception is observed and logged by the <see cref="InvokeSafeAsync"/> wrapper. Returns the
-    /// outcome, or null when it did not try. <paramref name="takeOver"/> stops the attempt, and ends a
+    /// outcome, or null when it did not try. <paramref name="cancellationToken"/> stops the attempt, and ends a
     /// login it already sent (except on Xbox, where that login runs to its outcome), when a person's sign-in
     /// takes over from the retry that runs it.
     /// </summary>
     internal async Task<LoginAttemptOutcome?> AttemptHeadlessPersistentSelfAuthAsync(
-        DaemonSession session, CancellationToken takeOver = default)
+        DaemonSession session, CancellationToken cancellationToken = default)
     {
         // The session was torn down (shutdown/terminate) between the trigger and this task running.
         if (!IsSessionLive(session))
@@ -53,15 +53,15 @@ public abstract partial class PrefillDaemonServiceBase
             return null;
         }
 
-        var cancellationToken = session.CancellationTokenSource.Token;
+        CancellationToken sessionEnded = session.CancellationTokenSource.Token;
         // The retry's own token also stops this attempt, so a person's sign-in is not kept waiting behind it.
-        using var attemptStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, takeOver);
-        var loginStop = attemptStop.Token;
+        using CancellationTokenSource attemptStop = CancellationTokenSource.CreateLinkedTokenSource(sessionEnded, cancellationToken);
+        CancellationToken loginStop = attemptStop.Token;
 
         // Try-acquire like the interactive entry point, but bail silently instead of throwing: a
         // held lock means an interactive login is already in flight - the user got there first and
         // this attempt is unnecessary.
-        if (!await session.LoginLock.WaitAsync(0, cancellationToken))
+        if (!await session.LoginLock.WaitAsync(0, sessionEnded))
         {
             return null;
         }
@@ -89,7 +89,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 preflight = await session.Client.GetStatusAsync(loginStop);
             }
-            catch (OperationCanceledException) when (takeOver.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !sessionEnded.IsCancellationRequested)
             {
                 // A person's sign-in took over before this try sent a login, so there is nothing to end.
                 return null;
@@ -155,8 +155,8 @@ public abstract partial class PrefillDaemonServiceBase
                         timeout: null,
                         abandonedLoginCleanup,
                         onCommandDispatched: null,
-                        Platform == PrefillPlatform.Xbox ? cancellationToken : loginStop,
-                        loginId: null);
+                        loginId: null,
+                        Platform == PrefillPlatform.Xbox ? sessionEnded : loginStop);
                 }
                 catch (Exception ex) when (ex is not (OperationCanceledException or ConflictException))
                 {
@@ -194,12 +194,12 @@ public abstract partial class PrefillDaemonServiceBase
                     }
                     session.Client.OnStatusUpdate += OnSignInEnded;
                     using var boundStop = new CancellationTokenSource(Timeout.InfiniteTimeSpan, CacheStatusClock);
-                    using var boundedReads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, boundStop.Token);
+                    using CancellationTokenSource boundedReads = CancellationTokenSource.CreateLinkedTokenSource(sessionEnded, boundStop.Token);
                     try
                     {
                         signOutCount = session.SignOutCount;
                         // Read after subscribing: an outcome pushed before the subscription would otherwise be missed.
-                        var ended = await session.Client.GetStatusAsync(cancellationToken);
+                        DaemonStatus? ended = await session.Client.GetStatusAsync(sessionEnded);
                         // A preflight that failed leaves this read, made after the login was sent, to name its daemon.
                         var sentTo = preflight?.DaemonInstanceId ?? ended?.DaemonInstanceId;
                         if (ended is { Status: not "logged-in", IsLoggingIn: false }
@@ -208,8 +208,8 @@ public abstract partial class PrefillDaemonServiceBase
                             // The daemon says no sign-in runs. An older Xbox daemon clears its sign-in flag just before it
                             // pushes the failure, so a read in that gap is followed by the push; the 5 s is the same pause
                             // the after-drop reads use. With no push the read stands and no branch below matches.
-                            await Task.WhenAny(signInEnded.Task, Task.Delay(TimeSpan.FromSeconds(5), CacheStatusClock, cancellationToken));
-                            cancellationToken.ThrowIfCancellationRequested();
+                            await Task.WhenAny(signInEnded.Task, Task.Delay(TimeSpan.FromSeconds(5), CacheStatusClock, sessionEnded));
+                            sessionEnded.ThrowIfCancellationRequested();
                             if (signInEnded.Task.IsCompleted)
                             {
                                 ended = signInEnded.Task.Result;
@@ -220,7 +220,8 @@ public abstract partial class PrefillDaemonServiceBase
                             var bound = TimeSpan.FromMinutes(2);
                             var started = CacheStatusClock.GetUtcNow();
                             boundStop.CancelAfter(bound);
-                            await Task.WhenAny(signInEnded.Task, socketDropped.Task).WaitAsync(bound, CacheStatusClock, cancellationToken);
+                            // Task.WhenAny over TaskCompletionSource.Task values takes no cancellation token or timeout.
+                            await Task.WhenAny(signInEnded.Task, socketDropped.Task).WaitAsync(bound, CacheStatusClock, sessionEnded);
                             if (!signInEnded.Task.IsCompleted)
                             {
                                 // The socket dropped. Only the daemon the login went to can push its outcome, so a
@@ -232,7 +233,7 @@ public abstract partial class PrefillDaemonServiceBase
                                 {
                                     await Task.WhenAny(signInEnded.Task, Task.Delay(TimeSpan.FromSeconds(5), CacheStatusClock, boundedReads.Token));
                                     // A session that ends during the pause stops here, as the waits above do.
-                                    cancellationToken.ThrowIfCancellationRequested();
+                                    sessionEnded.ThrowIfCancellationRequested();
                                     if (signInEnded.Task.IsCompleted)
                                     {
                                         break;
@@ -250,14 +251,15 @@ public abstract partial class PrefillDaemonServiceBase
                                     && (sentTo is null || afterDrop.DaemonInstanceId == sentTo))
                                 {
                                     var remaining = bound - (CacheStatusClock.GetUtcNow() - started);
+                                    // TaskCompletionSource.Task (signInEnded.Task) takes no cancellation token or timeout.
                                     await signInEnded.Task.WaitAsync(
-                                        remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, CacheStatusClock, cancellationToken);
+                                        remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, CacheStatusClock, sessionEnded);
                                 }
                                 else if (afterDrop is { IsLoggingIn: false } && (sentTo is null || afterDrop.DaemonInstanceId == sentTo))
                                 {
                                     // An older Xbox daemon clears its sign-in flag just before it pushes the failure, so a
                                     // read in that gap is followed by the push; the 5 s is the same pause as between reads.
-                                    await Task.WhenAny(signInEnded.Task, Task.Delay(TimeSpan.FromSeconds(5), CacheStatusClock, cancellationToken));
+                                    await Task.WhenAny(signInEnded.Task, Task.Delay(TimeSpan.FromSeconds(5), CacheStatusClock, sessionEnded));
                                 }
                             }
                             ended = signInEnded.Task.IsCompleted ? signInEnded.Task.Result : null;
@@ -282,7 +284,7 @@ public abstract partial class PrefillDaemonServiceBase
                         }
                     }
                     catch (Exception ex) when (ex is TimeoutException
-                        || (ex is OperationCanceledException && boundStop.IsCancellationRequested && !cancellationToken.IsCancellationRequested))
+                        || (ex is OperationCanceledException && boundStop.IsCancellationRequested && !sessionEnded.IsCancellationRequested))
                     {
                         // A logged-in push that landed as the bound ended a wait or a read still signed the daemon in.
                         if (signInEnded.Task.IsCompleted && signInEnded.Task.Result.Status == "logged-in")
@@ -332,8 +334,8 @@ public abstract partial class PrefillDaemonServiceBase
                         }
                         if (personCanceledDuringAttempt)
                         {
-                            await SaveLoginStateAsync(session);
-                            await CancelHeadlessLoginAsync(session, result, cancellationToken);
+                            await SaveLoginStateAsync(session, CancellationToken.None);
+                            await CancelHeadlessLoginAsync(session, result, sessionEnded);
                         }
                         return LoginAttemptOutcome.Authenticated;
 
@@ -349,16 +351,16 @@ public abstract partial class PrefillDaemonServiceBase
                         // authenticated nor challenged within the bounded waits, and may still be
                         // processing the login command; it must not be left visibly LoggingIn.
                         // Both need a confirmed daemon-side cancellation.
-                        await CancelHeadlessLoginAsync(session, result, cancellationToken);
+                        await CancelHeadlessLoginAsync(session, result, sessionEnded);
                         return result.Outcome;
                 }
             }
-            catch (OperationCanceledException) when (takeOver.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !sessionEnded.IsCancellationRequested)
             {
                 // A person's sign-in takes over from the retry: end the login this attempt already sent,
                 // so theirs starts clean, and free the lock for it. On Xbox the takeover does not reach the
                 // sent login; this also catches the cancel an app-made cancel throws there while a takeover is set.
-                await CancelHeadlessLoginAsync(session, null, cancellationToken);
+                await CancelHeadlessLoginAsync(session, null, sessionEnded);
                 return null;
             }
             finally
@@ -512,18 +514,18 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     // Empties the retry's place when it still holds this retry's; a newer retry has its own token source.
-    private static void EmptyRetryPlace(DaemonSession session, CancellationToken takeOver)
+    private static void EmptyRetryPlace(DaemonSession session, CancellationToken cancellationToken)
     {
         lock (session.PrefillLock)
         {
-            if (session.SignInAgainCancel is { } current && current.Token == takeOver)
+            if (session.SignInAgainCancel is { } current && current.Token == cancellationToken)
             {
                 session.SignInAgainAfterDrop = null;
             }
         }
     }
 
-    private async Task SignInAgainAfterDropAsync(DaemonSession session, int signInCount, CancellationToken takeOver)
+    private async Task SignInAgainAfterDropAsync(DaemonSession session, int signInCount, CancellationToken cancellationToken)
     {
         _logger.LogInformation(
             "Steam sign-in for persistent session {SessionId} was lost; signing in again with the saved login",
@@ -534,7 +536,7 @@ public abstract partial class PrefillDaemonServiceBase
             LoginAttemptOutcome? outcome;
             try
             {
-                using var stop = CancellationTokenSource.CreateLinkedTokenSource(session.CancellationTokenSource.Token, takeOver);
+                using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(session.CancellationTokenSource.Token, cancellationToken);
                 await Task.Delay(delay, CacheStatusClock, stop.Token);
                 bool signedInMeanwhile;
                 lock (session.PrefillLock)
@@ -554,7 +556,7 @@ public abstract partial class PrefillDaemonServiceBase
                     await GetSessionStatusAsync(session.Id, stop.Token);
                     return;
                 }
-                outcome = await AttemptHeadlessPersistentSelfAuthAsync(session, takeOver);
+                outcome = await AttemptHeadlessPersistentSelfAuthAsync(session, cancellationToken);
                 if (outcome == LoginAttemptOutcome.Authenticated)
                 {
                     lock (session.PrefillLock)
@@ -564,7 +566,7 @@ public abstract partial class PrefillDaemonServiceBase
                         // so the read below can start a new one.
                         if (session.SignInCount == signInCount)
                         {
-                            EmptyRetryPlace(session, takeOver);
+                            EmptyRetryPlace(session, cancellationToken);
                         }
                     }
                     // A drop pushed while this sign-in's own status reply was in flight can be applied
@@ -579,12 +581,12 @@ public abstract partial class PrefillDaemonServiceBase
                 // A person's cancel of an earlier sign-in is still finishing.
                 continue;
             }
-            catch (OperationCanceledException) when (session.CancellationTokenSource.IsCancellationRequested || takeOver.IsCancellationRequested)
+            catch (OperationCanceledException) when (session.CancellationTokenSource.IsCancellationRequested || cancellationToken.IsCancellationRequested)
             {
                 // The session was stopped, or a person's sign-in took over, while this waited or tried.
-                if (takeOver.IsCancellationRequested)
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    EmptyRetryPlace(session, takeOver);
+                    EmptyRetryPlace(session, cancellationToken);
                 }
                 return;
             }
@@ -600,9 +602,9 @@ public abstract partial class PrefillDaemonServiceBase
                 return;
             }
 
-            if (takeOver.IsCancellationRequested)
+            if (cancellationToken.IsCancellationRequested)
             {
-                EmptyRetryPlace(session, takeOver);
+                EmptyRetryPlace(session, cancellationToken);
                 return;
             }
             if (outcome == LoginAttemptOutcome.ChallengeIssued
@@ -916,8 +918,8 @@ public abstract partial class PrefillDaemonServiceBase
         TimeSpan? timeout,
         Action onCommandDispatched,
         Guid ownerSessionId,
-        CancellationToken cancellationToken = default,
-        Guid? loginId = null)
+        Guid? loginId = null,
+        CancellationToken cancellationToken = default)
     {
         return StartLoginEntryAsync(
             sessionId,
@@ -940,9 +942,9 @@ public abstract partial class PrefillDaemonServiceBase
         Guid? accountId,
         Action onCommandDispatched,
         Guid ownerSessionId,
-        CancellationToken cancellationToken = default,
         IntegrationLease? lease = null,
-        Guid? loginId = null)
+        Guid? loginId = null,
+        CancellationToken cancellationToken = default)
     {
         return StartLoginEntryAsync(
             sessionId,
@@ -1182,6 +1184,7 @@ public abstract partial class PrefillDaemonServiceBase
             if (startupSignIn is { IsCompleted: false })
             {
                 takeOver!.Cancel();
+                // session.StartupSignIn is an already-running Task that takes no cancellation token.
                 await startupSignIn.WaitAsync(cancellationToken);
             }
             if (signInAgain is not null)
@@ -1191,6 +1194,7 @@ public abstract partial class PrefillDaemonServiceBase
                     if (!signInAgain.IsCompleted)
                     {
                         takeOver!.Cancel();
+                        // session.SignInAgainAfterDrop is an already-running Task that takes no cancellation token.
                         await signInAgain.WaitAsync(cancellationToken);
                     }
                 }
@@ -1341,7 +1345,7 @@ public abstract partial class PrefillDaemonServiceBase
                 }
                 try
                 {
-                    await CancelLoginAsync(sessionId, cancellationToken, loginAttempt: unfinishedAttempt);
+                    await CancelLoginAsync(sessionId, loginAttempt: unfinishedAttempt, cancellationToken: cancellationToken);
                 }
                 catch when (!markedBeforeCancel)
                 {
@@ -1358,7 +1362,7 @@ public abstract partial class PrefillDaemonServiceBase
                             cleared = true;
                         }
                     }
-                    if (cleared) await SaveLoginStateAsync(session);
+                    if (cleared) await SaveLoginStateAsync(session, CancellationToken.None);
                     throw;
                 }
                 // The session can be replaced, ended or errored while that cancel ran.
@@ -1425,7 +1429,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             if (marksCleared)
             {
-                await SaveLoginStateAsync(session);
+                await SaveLoginStateAsync(session, CancellationToken.None);
             }
             session.PreserveLoginExpiry = false;
             var settledBeforeLogin = session.LoginSettled;
@@ -1448,9 +1452,9 @@ public abstract partial class PrefillDaemonServiceBase
                         accountId,
                         onCommandDispatched
                             ?? throw new ArgumentNullException(nameof(onCommandDispatched)),
-                        cancellationToken,
                         lease!,
-                        loginId);
+                        loginId,
+                        cancellationToken);
                 }
                 else
                 {
@@ -1465,8 +1469,8 @@ public abstract partial class PrefillDaemonServiceBase
                             timeout,
                             abandonedLoginCleanup,
                             onCommandDispatched,
-                            cancellationToken,
-                            loginId);
+                            loginId,
+                            cancellationToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -1523,9 +1527,9 @@ public abstract partial class PrefillDaemonServiceBase
         DaemonSession session,
         Guid? accountId,
         Action onCommandDispatched,
-        CancellationToken cancellationToken,
         IntegrationLease lease,
-        Guid? loginId)
+        Guid? loginId,
+        CancellationToken cancellationToken)
     {
         lease.Validate();
         var availability = GetIntegrationLoginAvailability(accountId, lease.Caller);
@@ -1718,6 +1722,7 @@ public abstract partial class PrefillDaemonServiceBase
                 // One 2-minute limit for the whole wait, reads after a drop included.
                 boundStop.CancelAfter(TimeSpan.FromMinutes(2));
                 using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, boundStop.Token);
+                // Task.WhenAny over TaskCompletionSource.Task values takes no cancellation token.
                 await Task.WhenAny(completion.Task, dropped.Task).WaitAsync(wait.Token);
                 if (!completion.Task.IsCompleted)
                 {
@@ -1733,7 +1738,10 @@ public abstract partial class PrefillDaemonServiceBase
                         wait.Token.ThrowIfCancellationRequested();
                     }
                     if (!completion.Task.IsCompleted && afterDrop is { Status: not "logged-in", IsLoggingIn: not false })
+                    {
+                        // TaskCompletionSource.Task (completion.Task) takes no cancellation token.
                         await completion.Task.WaitAsync(wait.Token);
+                    }
                     finalStatus = completion.Task.IsCompleted ? completion.Task.Result : afterDrop;
                 }
                 else
@@ -1768,9 +1776,11 @@ public abstract partial class PrefillDaemonServiceBase
                     : "Integration login completed without authenticating the daemon.");
             return null;
         }
-        // Above the caller's cancel: the bound ends the wait by canceling it, which is a timeout, not a cancel.
+        // Above the caller's cancel: the bound ends the wait by canceling it, and a daemon reply limit ends it with a
+        // cancel that carries a TimeoutException; both are a timeout, not a cancel.
         catch (Exception ex) when (ex is TimeoutException
-            || (ex is OperationCanceledException && boundStop.IsCancellationRequested && !cancellationToken.IsCancellationRequested))
+            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested
+                && (boundStop.IsCancellationRequested || ex.InnerException is TimeoutException)))
         {
             // A logged-in push that landed as the bound ended the wait still signed the daemon in.
             if (completion.Task.IsCompleted && completion.Task.Result.Status == "logged-in")
@@ -1879,8 +1889,8 @@ public abstract partial class PrefillDaemonServiceBase
         TimeSpan? timeout,
         AbandonedLoginCleanupHolder abandonedLoginCleanup,
         Action? onCommandDispatched,
-        CancellationToken cancellationToken,
-        Guid? loginId)
+        Guid? loginId,
+        CancellationToken cancellationToken)
     {
         long loginAttempt;
         lock (session.PrefillLock)
@@ -2529,8 +2539,9 @@ public abstract partial class PrefillDaemonServiceBase
     /// and ignored (nothing is canceled) when the sign-in already ended.
     /// </param>
     /// <returns>False when nothing was canceled: <paramref name="loginAttempt"/> names an older attempt, an app-made cancel found the sign-in already ended, or the sign-in finished while the cancel was on its way.</returns>
-    public async Task<bool> CancelLoginAsync(string sessionId, CancellationToken cancellationToken = default,
-        long? loginAttempt = null, Guid? loginId = null, string? stopReason = null)
+    public async Task<bool> CancelLoginAsync(string sessionId,
+        long? loginAttempt = null, Guid? loginId = null, string? stopReason = null,
+        CancellationToken cancellationToken = default)
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
         {
@@ -2570,7 +2581,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             if (startPending)
             {
-                if (startMarked) await SaveLoginStateAsync(session);
+                if (startMarked) await SaveLoginStateAsync(session, CancellationToken.None);
                 return false;
             }
         }
@@ -2655,7 +2666,8 @@ public abstract partial class PrefillDaemonServiceBase
         retryStop?.Cancel();
         if (joined is not null)
         {
-            if (personCanceled) await SaveLoginStateAsync(session);
+            if (personCanceled) await SaveLoginStateAsync(session, CancellationToken.None);
+            // session.LoginCancelTask (TaskCompletionSource.Task) takes no cancellation token.
             return await joined.WaitAsync(cancellationToken);
         }
 
@@ -2713,7 +2725,7 @@ public abstract partial class PrefillDaemonServiceBase
                 // the cancel still reaches the daemon.
                 if (personCanceled)
                 {
-                    await SaveLoginStateAsync(session);
+                    await SaveLoginStateAsync(session, CancellationToken.None);
                 }
                 // Send cancel-login command to daemon - this will abort any pending credential waits
                 acknowledged = dispatch is null || await dispatch.WaitAsync(cancellationToken)
@@ -2723,7 +2735,11 @@ public abstract partial class PrefillDaemonServiceBase
             catch (Exception ex)
             {
                 RestorePendingChallenge();
-                _logger.LogWarning(ex, "Error sending cancel-login to daemon for session {SessionId}; login was not canceled", sessionId);
+                // The caller's own cancel is not a failed cancel-login; the challenge is restored either way.
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "Error sending cancel-login to daemon for session {SessionId}; login was not canceled", sessionId);
+                }
                 throw;
             }
             // A refused or timed-out cancel of a container login is a failed cancel, not a successful one;
@@ -2858,7 +2874,7 @@ public abstract partial class PrefillDaemonServiceBase
                         }
                         if (witnessArmed)
                         {
-                            await SaveLoginStateAsync(session);
+                            await SaveLoginStateAsync(session, CancellationToken.None);
                         }
                     }
                 }
@@ -2966,7 +2982,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 foreach (var run in session.Runs.Values.Where(run => run.IsActive))
                 {
-                    try { await CancelPrefillRunAsync(session.Id, run.PrefillRunId, true, cancellationToken); }
+                    try { await CancelPrefillRunAsync(session.Id, run.PrefillRunId, true, cancellationToken: cancellationToken); }
                     // A reset removes only finished runs, so a listed run that is gone has ended.
                     catch (DaemonCommandException ex) when (ex.ErrorCode == "operation-not-found"
                         && !session.Runs.ContainsKey(run.PrefillRunId)) { }
@@ -3104,7 +3120,7 @@ public abstract partial class PrefillDaemonServiceBase
         }
         session.NeedsRelogin = false;
         lock (session.PrefillLock) session.SignedOut = true;
-        await SaveLoginStateAsync(session);
+        await SaveLoginStateAsync(session, CancellationToken.None);
         session.LoginSettled = true;
         await NotifyAuthStateChangeAsync(session);
 
@@ -3236,7 +3252,7 @@ public abstract partial class PrefillDaemonServiceBase
             // A status the client could not read verifies nothing.
             verifiedLoggedOut = logoutResult.LoggedOut && status is { Status: not "logged-in" };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             // Could not confirm the logout took effect - refuse to stand behind an unverified success;
             // escalate to the hard remove instead (mirrors the list endpoint's resilient status catch).
@@ -3302,8 +3318,9 @@ public abstract partial class PrefillDaemonServiceBase
     /// attached, so <see cref="ClearPersistentAuthVolumeAsync"/> can actually delete the volume. A
     /// RUNNING container is deliberately skipped (the caller's <c>GetActivePersistentSession()==null</c>
     /// precondition means there is no live session, but a zombie could still be running - leave it so
-    /// the volume remove reports InUse rather than killing it). Never throws: a failed list/remove is
-    /// logged and swallowed, leaving the volume remove to report its own honest result.
+    /// the volume remove reports InUse rather than killing it). A failed list/remove is logged and
+    /// swallowed, leaving the volume remove to report its own honest result; only a canceled
+    /// <paramref name="cancellationToken"/> lets its exception through.
     /// <paramref name="cancellationToken"/> bounds the docker calls. RemoveVolumes stays false - the
     /// named volume is removed separately by the caller, and this reaps only the container shell.
     /// </summary>
@@ -3329,7 +3346,7 @@ public abstract partial class PrefillDaemonServiceBase
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex,
                 "Failed to list persistent {ServiceName} containers while clearing auth volume; leaving the volume remove to report its own result",

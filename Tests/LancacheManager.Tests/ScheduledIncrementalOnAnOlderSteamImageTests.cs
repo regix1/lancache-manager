@@ -43,8 +43,8 @@ public sealed class ScheduledIncrementalOnAnOlderSteamImageTests
             },
             operationId, operationId.ToString(), operationId.ToString(),
             new ScheduledPrefillServiceRunState(PrefillPlatform.Steam, scheduleId, "Nightly",
-                new RunNotice(NotificationMode.All, RunTrigger.Manual)),
-            CancellationToken.None);
+                new RunNotice(NotificationMode.All, RunTrigger.Manual)))
+            { Token = CancellationToken.None };
 
         await (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!

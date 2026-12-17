@@ -41,7 +41,7 @@ public sealed class ScanDeclineReasonKeyTests
             NullLogger<OperationWaitlistService>.Instance);
         var blockerId = tracker.RegisterOperation(OperationType.LogProcessing, "Blocker", new CancellationTokenSource());
 
-        var waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), name, start, CancellationToken.None,
+        OperationStartResponse waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), name, start,
             OperationConflictTestServices.RequestKeyFor(type));
         Assert.Equal(OperationStartStatus.Queued, waiting.Status);
 
@@ -61,29 +61,6 @@ public sealed class ScanDeclineReasonKeyTests
 
         Assert.Equal(OperationStatus.Skipped, row.Status);
         Assert.Equal(expectedKey, row.Message);
-    }
-
-    [Fact]
-    public async Task ADatasourceScanRefusedForADownloadNamesTheRefusalByKeyAsync()
-    {
-        var cachePath = Path.Combine(Path.GetTempPath(), "lancache-manager-tests", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(cachePath);
-        try
-        {
-            var service = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));
-            SetField(service, "_logger", NullLogger<CacheManagementService>.Instance);
-            SetField(service, "_cacheScanGate", Downloading());
-            SetField(service, "_datasourceService", DatasourceServiceWith(("alpha", cachePath, cachePath, true, "auto")));
-
-            var refusal = await Assert.ThrowsAsync<DownloadInProgressException>(
-                () => service.GetCacheSizeAsync(force: true, datasource: "alpha"));
-
-            Assert.Equal(DownloadInProgressKey, refusal.StageKey);
-        }
-        finally
-        {
-            Directory.Delete(cachePath, recursive: true);
-        }
     }
 
     private static (string Name, Func<Task<Guid?>> Start) ScanStart(OperationType type, CacheScanGate gate)

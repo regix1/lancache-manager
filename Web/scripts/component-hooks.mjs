@@ -368,3 +368,48 @@ export const mountSessionPreferences = async (sessionId, { reconnects = false } 
     }
   };
 };
+
+const CONFIG = 'src/contexts/ConfigContext.tsx';
+
+export const mountConfigContext = () => {
+  const hub = eventHub();
+  const requests = [];
+  const fetch = (url, options) =>
+    new Promise((resolve, reject) => {
+      requests.push({ url: String(url), options, resolve, reject });
+    });
+
+  const t = (key) => key;
+  const { draw, unmount } = mount(CONFIG, 'ConfigProvider', {
+    useTranslation: () => ({ t }),
+    useSignalR: () => hub,
+    ConfigContext: { Provider: 'ConfigContext.Provider' },
+    StartupErrorCard: 'StartupErrorCard',
+    LoadingSpinner: 'LoadingSpinner',
+    ApiService: {
+      getFetchOptions: (options) => options,
+      handleResponse: async (response) => {
+        if (!response.ok) {
+          throw new Error(response.error);
+        }
+        return response.body;
+      }
+    },
+    API_BASE: '/api',
+    getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
+    setServerTimezone: () => undefined,
+    window: { setTimeout: () => 1, clearTimeout: () => undefined },
+    fetch
+  });
+
+  const render = () => draw({ children: 'app-body' });
+  const reconnect = async () => {
+    hub.isConnected = false;
+    render();
+    hub.isConnected = true;
+    render();
+    await turns(2);
+  };
+
+  return { hub, requests, render, reconnect, unmount };
+};

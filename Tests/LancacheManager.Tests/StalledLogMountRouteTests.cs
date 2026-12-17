@@ -42,9 +42,13 @@ public sealed class StalledLogMountRouteTests
         "DenyIfKeyDependentUnavailable",
         "EnsureDirectoriesWritable",
         "CheckAllCanMapLogicalObjects",
+        "CheckAllCanMapLogicalObjectsAsync",
         "GetAllCapabilities",
+        "GetAllCapabilitiesAsync",
         "GetCapabilities",
+        "GetCapabilitiesAsync",
         "RefreshPermissions",
+        "RefreshPermissionsAsync",
         "RefreshLogSources",
         "IsLogsWritable",
         "IsDirectoryWritable"
@@ -56,7 +60,7 @@ public sealed class StalledLogMountRouteTests
     /// <summary>Runs inside <c>Task.Run</c> after the removal route has answered, never while a request waits.</summary>
     private const string CorruptionRemovalWorker = "RunCorruptionRemovalCoreAsync";
 
-    private static readonly Regex MethodDeclaration = new(
+    internal static readonly Regex MethodDeclaration = new(
         @"^\s*(?:public|private|internal|protected)\b[^=;]*?\b(\w+)\s*(?:<[^>]*>)?\(",
         RegexOptions.Compiled);
 
@@ -68,28 +72,28 @@ public sealed class StalledLogMountRouteTests
 
     private static readonly Route[] Routes =
     [
-        new(nameof(CacheController.ClearAllCacheAsync), s => s.Cache().ClearAllCacheAsync(CancellationToken.None)),
-        new(nameof(CacheController.ClearDatasourceCacheAsync), s => s.Cache().ClearDatasourceCacheAsync(StalledMountScene.DatasourceName, CancellationToken.None)),
-        new(nameof(CacheController.StartCorruptionDetectionAsync), s => s.Cache().StartCorruptionDetectionAsync(cancellationToken: CancellationToken.None)),
-        new(nameof(CacheController.RemoveCorruptedChunksAsync), s => s.Cache().RemoveCorruptedChunksAsync("steam", CancellationToken.None, Guid.NewGuid())),
-        new(nameof(CacheController.RemoveAllCorruptedChunksAsync), s => s.Cache().RemoveAllCorruptedChunksAsync(CancellationToken.None, Guid.NewGuid())),
-        new(nameof(CacheController.ClearServiceCacheAsync), s => s.Cache().ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles)),
-        new(nameof(CacheController.StartServiceCacheFileCountAsync), s => s.Cache().StartServiceCacheFileCountAsync("steam", CancellationToken.None)),
-        new(nameof(CacheController.StartGameCacheFileCountAsync), s => s.Cache().StartGameCacheFileCountAsync(10, CancellationToken.None)),
-        new(nameof(CacheController.StartEpicGameCacheFileCountAsync), s => s.Cache().StartEpicGameCacheFileCountAsync("game", CancellationToken.None, "epic-app")),
-        new(nameof(CacheController.StartNamedGameCacheFileCountAsync), s => s.Cache().StartNamedGameCacheFileCountAsync("blizzard", "game", CancellationToken.None, "game-key")),
-        new(nameof(CacheController.StartUnmappedCacheFileCountAsync), s => s.Cache().StartUnmappedCacheFileCountAsync(CancellationToken.None)),
-        new(nameof(CacheController.RemoveUnmappedFilesAsync), s => s.Cache().RemoveUnmappedFilesAsync(1, 1, CancellationToken.None, CacheRemovalScope.CacheFiles)),
-        new(nameof(CacheController.RemoveAllEvictedAsync), s => s.Cache().RemoveAllEvictedAsync(CancellationToken.None)),
-        new(nameof(CacheController.RemoveEvictedForEntityAsync), s => s.Cache().RemoveEvictedForEntityAsync("service", "steam", CancellationToken.None)),
-        new(nameof(CacheController.RemoveEvictedForNamedGameAsync), s => s.Cache().RemoveEvictedForNamedGameAsync("blizzard", "game", CancellationToken.None, "game-key")),
-        new(nameof(GamesController.RemoveGameFromCacheAsync), s => s.Games().RemoveGameFromCacheAsync(10, CancellationToken.None, CacheRemovalScope.CacheFiles)),
-        new(nameof(GamesController.RemoveEpicGameFromCacheAsync), s => s.Games().RemoveEpicGameFromCacheAsync("game", CancellationToken.None, CacheRemovalScope.CacheFiles, "epic-app")),
-        new(nameof(GamesController.RemoveNamedGameFromCacheAsync), s => s.Games().RemoveNamedGameFromCacheAsync("blizzard", "game", CancellationToken.None, CacheRemovalScope.CacheFiles, "game-key")),
-        new(nameof(GamesController.DetectGamesAsync), s => s.Games().DetectGamesAsync(false, CancellationToken.None)),
+        new(nameof(CacheController.ClearAllCacheAsync), s => s.Cache().ClearAllCacheAsync()),
+        new(nameof(CacheController.ClearDatasourceCacheAsync), s => s.Cache().ClearDatasourceCacheAsync(StalledMountScene.DatasourceName)),
+        new(nameof(CacheController.StartCorruptionDetectionAsync), s => s.Cache().StartCorruptionDetectionAsync()),
+        new(nameof(CacheController.RemoveCorruptedChunksAsync), s => s.Cache().RemoveCorruptedChunksAsync("steam", Guid.NewGuid())),
+        new(nameof(CacheController.RemoveAllCorruptedChunksAsync), s => s.Cache().RemoveAllCorruptedChunksAsync(Guid.NewGuid())),
+        new(nameof(CacheController.ClearServiceCacheAsync), s => s.Cache().ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles)),
+        new(nameof(CacheController.StartServiceCacheFileCountAsync), s => s.Cache().StartServiceCacheFileCountAsync("steam")),
+        new(nameof(CacheController.StartGameCacheFileCountAsync), s => s.Cache().StartGameCacheFileCountAsync(10)),
+        new(nameof(CacheController.StartEpicGameCacheFileCountAsync), s => s.Cache().StartEpicGameCacheFileCountAsync("game", "epic-app")),
+        new(nameof(CacheController.StartNamedGameCacheFileCountAsync), s => s.Cache().StartNamedGameCacheFileCountAsync("blizzard", "game", "game-key")),
+        new(nameof(CacheController.StartUnmappedCacheFileCountAsync), s => s.Cache().StartUnmappedCacheFileCountAsync()),
+        new(nameof(CacheController.RemoveUnmappedFilesAsync), s => s.Cache().RemoveUnmappedFilesAsync(1, 1, CacheRemovalScope.CacheFiles)),
+        new(nameof(CacheController.RemoveAllEvictedAsync), s => s.Cache().RemoveAllEvictedAsync()),
+        new(nameof(CacheController.RemoveEvictedForEntityAsync), s => s.Cache().RemoveEvictedForEntityAsync("service", "steam")),
+        new(nameof(CacheController.RemoveEvictedForNamedGameAsync), s => s.Cache().RemoveEvictedForNamedGameAsync("blizzard", "game", "game-key")),
+        new(nameof(GamesController.RemoveGameFromCacheAsync), s => s.Games().RemoveGameFromCacheAsync(10, CacheRemovalScope.CacheFiles)),
+        new(nameof(GamesController.RemoveEpicGameFromCacheAsync), s => s.Games().RemoveEpicGameFromCacheAsync("game", CacheRemovalScope.CacheFiles, "epic-app")),
+        new(nameof(GamesController.RemoveNamedGameFromCacheAsync), s => s.Games().RemoveNamedGameFromCacheAsync("blizzard", "game", CacheRemovalScope.CacheFiles, "game-key")),
+        new(nameof(GamesController.DetectGamesAsync), s => s.Games().DetectGamesAsync(false)),
         new(nameof(StatsController.UpdateEvictionSettingsAsync), s => s.Stats().UpdateEvictionSettingsAsync(
             new UpdateEvictionSettingsRequest { EvictedDataMode = EvictedDataMode.Remove.ToWireString() })),
-        new(nameof(StatsController.ReconcileAsync), s => s.Stats().ReconcileAsync(CancellationToken.None)),
+        new(nameof(StatsController.ReconcileAsync), s => s.Stats().ReconcileAsync()),
         new(nameof(StatsController.GetExcludedClients), s => s.Stats().GetExcludedClients(CancellationToken.None)),
         new(nameof(SystemController.GetConfigAsync), s => s.System().GetConfigAsync()),
         new(nameof(SystemController.GetPermissions), s => s.System().GetPermissions())

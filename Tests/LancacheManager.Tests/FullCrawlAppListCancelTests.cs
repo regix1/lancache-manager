@@ -154,6 +154,7 @@ public sealed class FullCrawlAppListCancelTests
             if (check != holdTheDownload)
             {
                 Entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 return await Answer.Task.WaitAsync(cancellationToken);
             }
 

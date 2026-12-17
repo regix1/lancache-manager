@@ -40,14 +40,14 @@ public sealed class RustProcessArgumentTests
             var output = await helper.RunTrackedProcessAsync(
                 launch,
                 operationId: null,
-                CancellationToken.None,
                 async process =>
                 {
                     var printed = await process.StandardOutput.ReadToEndAsync();
                     await process.WaitForExitAsync();
                     return printed;
                 },
-                "test");
+                "test",
+                CancellationToken.None);
 
             Assert.Equal($"[{gameName}][--keyless-name={gameName}]", output);
         }

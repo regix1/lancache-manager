@@ -47,7 +47,7 @@ public class PicsRebuildCatalogResetTests
             "SteamKit2",
             "SteamKit2Service.Pics.cs");
 
-        var method = source.IndexOf("PrepareForScanAsync(CancellationToken", StringComparison.Ordinal);
+        int method = source.IndexOf("PrepareForScanAsync(bool incrementalOnly", StringComparison.Ordinal);
         Assert.True(
             method >= 0,
             "SteamKit2Service.Pics.cs no longer declares PrepareForScanAsync. If the rebuild reset "

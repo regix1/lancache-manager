@@ -80,15 +80,15 @@ public sealed partial class UnmappedFileRemovalTests
     public async Task ADownloadDuringAClaimQuery_StopsTheChildAndKeepsTheListAsync()
     {
         await using var run = await Run.CreateAsync();
-        run.Rust.OnRun = async (process, _, token, _) =>
+        run.Rust.OnRun = async (process, _, cancellationToken, _) =>
         {
             // The claim queries send no progress while they run; the download lands during one.
             await File.WriteAllTextAsync(
                 Run.QuotedArgument(process, 2),
                 """{"status":"querying","stageKey":"signalr.gameDetect.db.querying","percentComplete":20}""",
-                CancellationToken.None);
+                cancellationToken);
             CacheScanGateHarness.MakeBusy(run.Snapshot);
-            await Task.Delay(TimeSpan.FromSeconds(10), token);
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
         var original = await run.StoredBucketAsync();
@@ -107,14 +107,14 @@ public sealed partial class UnmappedFileRemovalTests
     public async Task ADownloadAfterTheDeleteStageStarted_StopsTheChildAndClearsTheListAsync()
     {
         await using var run = await Run.CreateAsync();
-        run.Rust.OnRun = async (process, _, token, _) =>
+        run.Rust.OnRun = async (process, _, cancellationToken, _) =>
         {
             await File.WriteAllTextAsync(
                 Run.QuotedArgument(process, 2),
                 """{"status":"running","stageKey":"signalr.unmappedRemove.running","percentComplete":92}""",
-                CancellationToken.None);
+                cancellationToken);
             CacheScanGateHarness.MakeBusy(run.Snapshot);
-            await Task.Delay(TimeSpan.FromSeconds(10), token);
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
@@ -177,16 +177,16 @@ public sealed partial class UnmappedFileRemovalTests
     public async Task ALogStepAfterTheDeleteStageStarted_StopsTheChildAndClearsTheListAsync()
     {
         await using var run = await Run.CreateAsync();
-        run.Rust.OnRun = async (process, _, token, _) =>
+        run.Rust.OnRun = async (process, _, cancellationToken, _) =>
         {
             await File.WriteAllTextAsync(
                 Run.QuotedArgument(process, 2),
                 """{"status":"running","stageKey":"signalr.unmappedRemove.running","percentComplete":92}""",
-                CancellationToken.None);
+                cancellationToken);
             // A step takes the logs, so the tracker stops its child and sees no download from now on.
             CacheScanGateHarness.SetField(run.Tracker, "_childStoppedForStep", true);
             CacheScanGateHarness.SetField(run.Tracker, "_childStops", 1L);
-            await Task.Delay(TimeSpan.FromSeconds(10), token);
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
@@ -205,9 +205,9 @@ public sealed partial class UnmappedFileRemovalTests
         // The import passes ran under the first child; a step stopped it and a new child, which
         // starts at the end of each log, reports now.
         CacheScanGateHarness.SetField(run.Tracker, "_childStops", 1L);
-        run.Rust.OnRun = async (_, _, token, _) =>
+        run.Rust.OnRun = async (_, _, cancellationToken, _) =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(10), token);
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
@@ -469,7 +469,7 @@ public sealed partial class UnmappedFileRemovalTests
 
         async Task<OperationStartResponse> RemoveAsync(long maxFiles, long maxBytes)
         {
-            var result = await controller.RemoveUnmappedFilesAsync(maxFiles, maxBytes, CancellationToken.None, CacheRemovalScope.CacheFiles);
+            var result = await controller.RemoveUnmappedFilesAsync(maxFiles, maxBytes, CacheRemovalScope.CacheFiles);
             var waitingRun = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(result).Value);
             Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
             return waitingRun;
@@ -716,7 +716,7 @@ public sealed partial class UnmappedFileRemovalTests
         var log = new CapturingLogger<CacheController>();
         var controller = run.CountController(log);
 
-        var id = StartedCount(await controller.StartUnmappedCacheFileCountAsync(CancellationToken.None));
+        var id = StartedCount(await controller.StartUnmappedCacheFileCountAsync());
         var ended = await EndedAsync(run, id);
 
         Assert.Equal(OperationStatus.Failed, ended.Status);
@@ -737,22 +737,22 @@ public sealed partial class UnmappedFileRemovalTests
         typeof(CacheManagementService)
             .GetField("_countPollLimit", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(run.Service, TimeSpan.FromMilliseconds(400));
-        run.Rust.OnRun = async (_, _, token, _) =>
+        run.Rust.OnRun = async (_, _, cancellationToken, _) =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(30), token);
+            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
         var controller = run.CountController(new CapturingLogger<CacheController>());
 
         // The dialog went away before its first poll, as after a reload or a lost start answer.
-        var unwatched = StartedCount(await controller.StartUnmappedCacheFileCountAsync(CancellationToken.None));
+        var unwatched = StartedCount(await controller.StartUnmappedCacheFileCountAsync());
         Assert.Equal(OperationStatus.Canceled, (await EndedAsync(run, unwatched)).Status);
 
         // A device that sleeps wakes long after the tracker dropped the count, and another count
         // may have started meanwhile.
         OperationWaitingBlockerTests.Reap(run.Repairs.Tracker, unwatched);
         Assert.Null(run.Repairs.Tracker.GetOperation(unwatched));
-        var watched = StartedCount(await controller.StartUnmappedCacheFileCountAsync(CancellationToken.None));
+        var watched = StartedCount(await controller.StartUnmappedCacheFileCountAsync());
         var timer = Stopwatch.StartNew();
         while (run.Service.GetCacheFileCount(watched) == null)
         {
@@ -880,7 +880,7 @@ public sealed partial class UnmappedFileRemovalTests
     public async Task ADownloadAfterTheLastDelete_StillSavesTheListAsync()
     {
         await using var run = await Run.CreateAsync();
-        run.Rust.OnRun = async (process, _, token, onProgress) =>
+        run.Rust.OnRun = async (process, _, cancellationToken, onProgress) =>
         {
             await Run.WriteReportAsync(process, Run.RemoveReport());
             CacheScanGateHarness.MakeBusy(run.Snapshot);
@@ -888,7 +888,7 @@ public sealed partial class UnmappedFileRemovalTests
             await onProgress!(new RustProgressEvent { Event = "progress", StageKey = "signalr.gameDetect.writing" });
             await onProgress(new RustProgressEvent { Event = "complete", StageKey = "signalr.gameDetect.complete.default" });
             // The real helper reads the next line with the token, so a cancel from a callback throws.
-            token.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
@@ -903,7 +903,7 @@ public sealed partial class UnmappedFileRemovalTests
     public async Task ADownloadWhileTheEmptiedFoldersAreRemoved_StillSavesTheListAsync()
     {
         await using var run = await Run.CreateAsync();
-        run.Rust.OnRun = async (process, _, token, onProgress) =>
+        run.Rust.OnRun = async (process, _, cancellationToken, onProgress) =>
         {
             // The binary's order after its last delete: the writing event, the report, then the
             // folder removal with its own progress rows.
@@ -912,7 +912,7 @@ public sealed partial class UnmappedFileRemovalTests
             CacheScanGateHarness.MakeBusy(run.Snapshot);
             await WriteProgressAsync(process, "signalr.unmappedRemove.running", 97);
             await onProgress(new RustProgressEvent { Event = "progress", StageKey = "signalr.unmappedRemove.running" });
-            await Task.Delay(TimeSpan.FromMilliseconds(200), token);
+            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
@@ -927,14 +927,14 @@ public sealed partial class UnmappedFileRemovalTests
     public async Task AStopWhileTheEmptiedFoldersAreRemoved_EndsCanceledAndClearsTheListAsync()
     {
         await using var run = await Run.CreateAsync();
-        run.Rust.OnRun = async (process, operationId, token, onProgress) =>
+        run.Rust.OnRun = async (process, operationId, cancellationToken, onProgress) =>
         {
             await onProgress!(new RustProgressEvent { Event = "progress", StageKey = "signalr.gameDetect.writing" });
             await Run.WriteReportAsync(process, Run.RemoveReport());
             await WriteProgressAsync(process, "signalr.unmappedRemove.running", 97);
             await onProgress(new RustProgressEvent { Event = "progress", StageKey = "signalr.unmappedRemove.running" });
             run.Repairs.Tracker.CancelOperation(operationId!.Value);
-            token.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
@@ -1044,14 +1044,14 @@ public sealed partial class UnmappedFileRemovalTests
     public async Task ADownloadSeenOnTheLastLoopEventAfterTheChildFinished_StillSavesTheListAsync()
     {
         await using var run = await Run.CreateAsync();
-        run.Rust.OnRun = async (process, _, token, onProgress) =>
+        run.Rust.OnRun = async (process, _, cancellationToken, onProgress) =>
         {
             // The child printed its last loop event, then deleted the last file and wrote its
             // report before the parent handled that event.
             await Run.WriteReportAsync(process, Run.RemoveReport());
             CacheScanGateHarness.MakeBusy(run.Snapshot);
             await onProgress!(new RustProgressEvent { Event = "progress", StageKey = "signalr.unmappedRemove.running" });
-            token.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
@@ -1074,11 +1074,11 @@ public sealed partial class UnmappedFileRemovalTests
             return new ProcessExecutionResult { ExitCode = 0 };
         };
         // The database commits the list, and the Stop reaches the provider before its reply does.
-        run.Saves.OnSaved = token =>
+        run.Saves.OnSaved = cancellationToken =>
         {
             run.Saves.OnSaved = null;
             run.Repairs.Tracker.CancelOperation(removal);
-            token.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             return Task.CompletedTask;
         };
 
@@ -1420,9 +1420,9 @@ public sealed partial class UnmappedFileRemovalTests
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo process,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             LaunchArguments.Add(process.ArgumentList.ToList());
             Launches.Add(process.ArgumentList.Count > 0 ? string.Join(" ", process.ArgumentList) : process.Arguments);

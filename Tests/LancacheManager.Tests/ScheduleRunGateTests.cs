@@ -61,8 +61,8 @@ public class ScheduleRunGateTests
         Assert.False(await service.HasPendingRunAsync());
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var run = service.InvokeRunScheduledWorkAsync(RunTrigger.Manual, CancellationToken.None, notice,
-            async _ => { entered.SetResult(); await release.Task; });
+        Task<(bool ShuttingDown, bool RunFailed)> run = service.InvokeRunScheduledWorkAsync(RunTrigger.Manual, notice,
+            async _ => { entered.SetResult(); await release.Task; }, CancellationToken.None);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         try
         {
@@ -140,7 +140,7 @@ public class ScheduleRunGateTests
             var type = service == detection ? OperationType.GameDetection
                 : service == eviction ? OperationType.EvictionScan : OperationType.CacheSizeScan;
             await service.InvokeRunScheduledWorkAsync(RunTrigger.Manual, CancellationToken.None, notice,
-                async token =>
+                async cancellationToken =>
                 {
                     await queue.EnqueueAsync(type, ConflictScope.Bulk(), service.ServiceKey, () =>
                     {
@@ -154,7 +154,7 @@ public class ScheduleRunGateTests
                         }
                         starts[service.ServiceKey].TrySetResult(id);
                         return Task.FromResult<Guid?>(id);
-                    }, CancellationToken.None, OperationConflictTestServices.RequestKeyFor(type), notice: notice);
+                    }, OperationConflictTestServices.RequestKeyFor(type), false, notice, null, cancellationToken);
                 });
         }
         foreach (var service in services)
@@ -187,17 +187,17 @@ public class ScheduleRunGateTests
         var notice = new RunNotice(NotificationMode.Silent, RunTrigger.Manual);
         Guid operationId = default;
         var result = await service.InvokeRunScheduledWorkAsync(RunTrigger.Manual, CancellationToken.None, notice,
-            async token =>
+            async cancellationToken =>
             {
-                using var nested = CancellationTokenSource.CreateLinkedTokenSource(token);
+                using CancellationTokenSource nested = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 await using var reporter = new MappingOperationReporter(notifications, tracker, MappingOperations.Steam,
-                    notice, nested.Token, NullLogger.Instance);
+                    notice, NullLogger.Instance, cancellationToken: nested.Token);
                 await reporter.StartAsync();
                 operationId = reporter.OperationId;
                 var reporterToken = reporter.Token;
                 tracker.CancelOperation(operationId);
                 Assert.True(notice.Canceled);
-                Assert.False(token.IsCancellationRequested);
+                Assert.False(cancellationToken.IsCancellationRequested);
                 Assert.False(nested.IsCancellationRequested);
                 await reporter.CompleteAsync(success: false, canceled: true);
                 reporterToken.ThrowIfCancellationRequested();
@@ -232,11 +232,11 @@ public class ScheduleRunGateTests
         var lastRun = DateTime.UtcNow.AddHours(-1);
         service.SetLastRunUtc(lastRun);
         var result = await service.InvokeRunScheduledWorkAsync(RunTrigger.Manual, CancellationToken.None, notice,
-            token =>
+            cancellationToken =>
             {
                 Assert.Equal(OperationCancelResult.Requested, tracker.CancelOperation(operationId));
                 tracker.CompleteOperation(operationId, success: false, canceled: true);
-                token.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 return Task.CompletedTask;
             });
         Assert.False(notice.Canceled);
@@ -494,7 +494,7 @@ public class ScheduleRunGateTests
         var blocker = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var notice = new RunNotice(NotificationMode.Silent, RunTrigger.Manual);
         var waitingRun = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => throw new DownloadInProgressException("Downloading", DownloadKey), CancellationToken.None, OperationRequestKey.Plain, notice: notice);
+            () => throw new DownloadInProgressException("Downloading", DownloadKey), OperationRequestKey.Plain, notice: notice);
         Assert.Same(notice, tracker.GetOperation(waitingRun.OperationId)!.Notice);
         CacheScanGateHarness.MakeBusy(snapshot);
         tracker.CompleteOperation(blocker, success: true);
@@ -512,7 +512,7 @@ public class ScheduleRunGateTests
         Assert.Same(notice, consumed);
         tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var second = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: consumed);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, notice: consumed);
         Assert.Equal(OperationStartStatus.Queued, second.Status);
         Assert.Same(notice, tracker.GetOperation(second.OperationId)!.Notice);
         // A silent run parked a second time is still one background row.
@@ -555,7 +555,7 @@ public class ScheduleRunGateTests
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
             NullLogger<OperationWaitlistService>.Instance);
         var waitingRun = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: notice);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, notice: notice);
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Same(notice, tracker.GetOperation(waitingRun.OperationId)!.Notice);
         // The schedule's mode changed after the hold, but the run keeps the notice it was admitted with.
@@ -651,7 +651,7 @@ public class ScheduleRunGateTests
                     OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
                     NullLogger<OperationWaitlistService>.Instance);
                 var waitingRun = await queue.EnqueueAsync(OperationType.CacheSizeScan, ConflictScope.Bulk(), "size",
-                    () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: notice);
+                    () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, notice: notice);
                 Assert.Equal(RunVisibility.Background,
                     Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId).Visibility);
             }
@@ -1467,7 +1467,7 @@ public class ScheduleRunGateTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var running = WithGateAsync(DeclineOnly("other"), () => service.InvokeRunScheduledWorkAsync(
-            RunTrigger.Scheduled, CancellationToken.None, null, _ => { started.TrySetResult(); return release.Task; }));
+            RunTrigger.Scheduled, null, _ => { started.TrySetResult(); return release.Task; }, CancellationToken.None));
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         try
         {
@@ -1665,7 +1665,7 @@ public class ScheduleRunGateTests
                     ConflictScope.Bulk(),
                     "Game Detection",
                     () => throw new DownloadInProgressException(DownloadReason, DownloadKey),
-                    CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full)));
+                    new GameDetectionRequestKey(DetectionScanType.Full)));
 
             Assert.Equal(DownloadReason, refused.Message);
             Assert.Empty(tracker.GetWaitingOperations());
@@ -1727,7 +1727,7 @@ public class ScheduleRunGateTests
                     ConflictScope.Bulk(),
                     "Game Detection",
                     () => throw new DownloadInProgressException(DownloadReason, DownloadKey),
-                    CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full),
+                    new GameDetectionRequestKey(DetectionScanType.Full),
                     reportRefusal: true));
 
             var terminal = await announced.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1831,7 +1831,7 @@ public class ScheduleRunGateTests
             ConflictScope.Bulk(),
             "Game Detection",
             () => throw startFailure,
-            CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            new GameDetectionRequestKey(DetectionScanType.Full));
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         tracker.CompleteOperation(blocker, success: true);
@@ -2025,19 +2025,19 @@ public class ScheduleRunGateTests
 
         public Task<(bool ShuttingDown, bool RunFailed)> InvokeRunScheduledWorkAsync(
             RunTrigger trigger,
-            CancellationToken stoppingToken,
             RunNotice? notice,
-            Func<CancellationToken, Task> executeWork)
+            Func<CancellationToken, Task> executeWork,
+            CancellationToken cancellationToken)
             => RunScheduledWorkAsync(
                 ScheduleServiceKey,
                 trigger,
                 executeWork,
-                stoppingToken,
                 "{ServiceName} probe run failed",
                 () => { },
-                notice);
+                notice,
+                cancellationToken: cancellationToken);
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class RunGateProbeService : ScheduledBackgroundService
@@ -2072,23 +2072,23 @@ public class ScheduleRunGateTests
 
         public Task<(bool ShuttingDown, bool RunFailed)> InvokeRunScheduledWorkAsync(
             RunTrigger trigger,
-            CancellationToken stoppingToken,
+            CancellationToken cancellationToken,
             RunNotice? notice = null,
             Func<CancellationToken, Task>? executeWork = null)
             => RunScheduledWorkAsync(
                 ServiceKey,
                 trigger,
-                token =>
+                cancellationToken =>
                 {
                     WorkRan = true;
-                    return executeWork?.Invoke(token) ?? Work?.Invoke() ?? Task.CompletedTask;
+                    return executeWork?.Invoke(cancellationToken) ?? Work?.Invoke() ?? Task.CompletedTask;
                 },
-                stoppingToken,
                 "{ServiceName} probe run failed",
                 () => EndBroadcast = true,
-                notice);
+                notice,
+                cancellationToken: cancellationToken);
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class StartupGateProbeService : ScheduledBackgroundService
@@ -2111,13 +2111,13 @@ public class ScheduleRunGateTests
 
         public Task StartupRan => _startupRan.Task;
 
-        protected override Task OnStartupAsync(CancellationToken stoppingToken)
+        protected override Task OnStartupAsync(CancellationToken cancellationToken)
         {
             _startupRan.TrySetResult();
             return Task.CompletedTask;
         }
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     [Fact]

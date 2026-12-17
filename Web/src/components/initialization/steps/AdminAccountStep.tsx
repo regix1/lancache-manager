@@ -121,7 +121,9 @@ export const AdminAccountStep: React.FC = () => {
         return;
       }
 
-      const data: CreateAccountResponse = await response.json();
+      // A reverse proxy's HTML error page (502/503/504) is not JSON; fall through to the
+      // screen's translated failure sentence instead of showing the raw parser SyntaxError.
+      const data: CreateAccountResponse = await response.json().catch(() => ({}));
 
       if (response.ok && data.success) {
         if (recovering) await refreshAuth();

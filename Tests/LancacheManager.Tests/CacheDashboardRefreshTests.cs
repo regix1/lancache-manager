@@ -756,8 +756,8 @@ public sealed class CacheDashboardRefreshTests
         var source = ReadSource("Controllers", "System", "SystemController.cs");
 
         Assert.Contains("SchemeOverride = ds.SchemeOverride.ToWireValue()", source, StringComparison.Ordinal);
-        Assert.Contains("CacheKeyScheme = DatasourceCapabilityService.GetSchemeWireValue(capabilities)", source, StringComparison.Ordinal);
-        Assert.Contains("CapabilityDenialReason = capabilities.DenialReason", source, StringComparison.Ordinal);
+        Assert.Contains("CacheKeyScheme = logsNotAnswering ? \"unknown\" : DatasourceCapabilityService.GetSchemeWireValue(capabilities!)", source, StringComparison.Ordinal);
+        Assert.Contains("CapabilityDenialReason = logsNotAnswering ? null : capabilities!.DenialReason", source, StringComparison.Ordinal);
     }
 
     [Fact]

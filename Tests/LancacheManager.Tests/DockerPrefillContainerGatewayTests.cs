@@ -237,7 +237,8 @@ public sealed class DockerPrefillContainerGatewayTests : IAsyncLifetime
     [Fact]
     public async Task ShortCall_CallerCancels_ThrowsCanceled()
     {
-        using var caller = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        using CancellationTokenSource caller = new();
+        caller.CancelAfter(TimeSpan.FromSeconds(1));
 
         var error = await Record.ExceptionAsync(() =>
             _gateway.ListContainersAsync(new ContainersListParameters { All = true }, caller.Token));

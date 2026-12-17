@@ -125,7 +125,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   const themeRequest = useRef(0);
 
   // Get theme preference from SessionPreferencesContext
-  const { currentPreferences, setOptimisticPreference } = useSessionPreferences();
+  const { currentPreferences, setOptimisticPreference, resyncPreferences } =
+    useSessionPreferences();
 
   // Sync currentTheme with context when it changes (handles SignalR updates)
   useEffect(() => {
@@ -136,7 +137,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
   // Load themes on mount
   useEffect(() => {
-    loadThemes().finally(() => markLoaded());
+    void loadThemes();
 
     // Load preview state first
     if (previewTheme) {
@@ -168,10 +169,10 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       setLoadError(getErrorMessage(error));
     } finally {
       if (request === themesRequestRef.current) {
-        setLoading(false);
+        markLoaded();
       }
     }
-  }, [setLoading]);
+  }, [setLoading, markLoaded]);
 
   const { isConnected } = useSignalR();
   // A list that failed while the connection was down reloads once it is back
@@ -229,9 +230,13 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       return false;
     }
     try {
+      let unanswered = false;
       if (isAdmin) {
         const saved = await preferencesService.setPreference('selectedTheme', themeId);
-        if (!saved) {
+        // A save with no answer may still be stored: the pick is applied like a saved one, and the
+        // preferences read below settles it.
+        unanswered = saved === 'noAnswer';
+        if (saved === 'failed') {
           addNotification({
             type: 'generic',
             status: 'failed',
@@ -254,6 +259,11 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       // preview-change event, which is how the header's stop-preview button knows to disappear
       themeService.clearPreviewTheme();
       themeService.clearOriginalThemeBeforePreview();
+      if (unanswered) {
+        notifyError(t('common.errors.changeNoAnswer'));
+        // A row that names another theme is announced by the read and painted by the theme service.
+        void resyncPreferences();
+      }
       return true;
     } catch (error) {
       // The slider snapping back to the previous stop is the only other sign anything went wrong.

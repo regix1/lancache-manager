@@ -1130,7 +1130,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         notice.Token = cts.Token;
         notice.PendingId = heldId;
         notice.Attach(_tracker, heldId);
-        DropWhenDismissed(loop, _tracker, cts.Token, heldId, notice);
+        DropWhenDismissed(loop, _tracker, heldId, notice, cts.Token);
     }
 
     // Runs on the schedule's run queue, inside the admission of a run waiting behind a busy one.
@@ -1146,7 +1146,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
                 initialStatus: OperationStatus.Queued, notice: notice, detectionScanType: notice.HeldScanType);
             notice.PendingId = pendingId;
             notice.Token = cts.Token;
-            DropWhenDismissed(loop, _tracker, cts.Token, pendingId, notice);
+            DropWhenDismissed(loop, _tracker, pendingId, notice, cts.Token);
         }
         if (notice.OperationId is null) notice.Attach(_tracker, notice.PendingId.Value);
         // The waiting run's row reads the notice, whose trigger a Run Now may have just raised.
@@ -1160,8 +1160,8 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
     /// at once, so a run queue reading it before the dismissal arrives already treats it as gone.
     /// </summary>
     private static void DropWhenDismissed(
-        ScheduledServiceBase loop, IUnifiedOperationTracker tracker, CancellationToken token, Guid cardId, RunNotice notice)
-        => token.Register(() =>
+        ScheduledServiceBase loop, IUnifiedOperationTracker tracker, Guid cardId, RunNotice notice, CancellationToken cancellationToken)
+        => cancellationToken.Register(() =>
         {
             notice.Cancel(tracker, cardId);
             loop.DismissCard(cardId, notice);

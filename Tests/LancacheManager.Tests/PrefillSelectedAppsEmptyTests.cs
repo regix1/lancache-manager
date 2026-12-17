@@ -62,8 +62,7 @@ public class PrefillSelectedAppsEmptyTests
                     Service = PrefillPlatform.Steam,
                     SessionId = sessionId,
                     AppIds = ["10"]
-                },
-                CancellationToken.None);
+                });
 
             Assert.IsType<ConflictObjectResult>(selection);
         }
@@ -100,8 +99,7 @@ public class PrefillSelectedAppsEmptyTests
                 Service = PrefillPlatform.Steam,
                 SessionId = sessionId,
                 AppIds = ["replacement"]
-            },
-            CancellationToken.None);
+            });
 
         Assert.IsType<ConflictObjectResult>(response);
         Assert.DoesNotContain(nameof(IDaemonClient.SetSelectedAppsAsync), client.InvokedMethods);

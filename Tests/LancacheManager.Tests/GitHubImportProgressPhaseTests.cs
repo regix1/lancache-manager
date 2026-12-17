@@ -40,7 +40,7 @@ public sealed class GitHubImportProgressPhaseTests
             // The previous crawl ended completed.
             CacheScanGateHarness.SetField(service, "_currentStatus", DepotScanPhase.Completed);
 
-            import = service.ImportFromGitHubAsync(CancellationToken.None, RunTrigger.Manual);
+            import = service.ImportFromGitHubAsync(RunTrigger.Manual, cancellationToken: CancellationToken.None);
             await gitHub.Entered.Task.WaitAsync(Timeout);
 
             var progress = service.GetProgress();

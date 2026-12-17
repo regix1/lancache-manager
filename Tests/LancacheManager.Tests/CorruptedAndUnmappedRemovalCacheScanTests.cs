@@ -73,8 +73,8 @@ public sealed class CorruptedAndUnmappedRemovalCacheScanTests
         messages.Resume.TrySetResult();
         messages.OnStarted = id => tracker.CompleteOperation(id, true);
         var answer = everyService
-            ? await controller.RemoveAllCorruptedChunksAsync(CancellationToken.None, scanId)
-            : await controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, scanId);
+            ? await controller.RemoveAllCorruptedChunksAsync(scanId)
+            : await controller.RemoveCorruptedChunksAsync("steam", scanId);
         var complete = await messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         if (!complete.Success)
         {

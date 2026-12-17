@@ -664,7 +664,7 @@ public class ConfigurableScheduledServiceCustomScheduleTests
 
         public void ChangeInterval(TimeSpan interval) => UpdateInterval(interval);
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _runCount);
             _firstRun.TrySetResult();
@@ -703,7 +703,7 @@ public class ConfigurableScheduledServiceCustomScheduleTests
         protected override TimeSpan StartupDelay => TimeSpan.Zero;
         public override bool DefaultRunOnStartup => false;
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _runCount);
             return Task.CompletedTask;
@@ -727,7 +727,7 @@ public class ConfigurableScheduledServiceCustomScheduleTests
 
         public bool HasAnyServiceEnabled() => false;
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class WarningCountingLogger : ILogger

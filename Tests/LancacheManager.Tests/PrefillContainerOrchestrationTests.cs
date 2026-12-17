@@ -1442,7 +1442,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             NullLogger<PersistentPrefillController>.Instance);
         var middleware = new GlobalExceptionMiddleware(
             async _ => await controller.StartAsync(
-                new StartPersistentSessionRequest { Service = PrefillPlatform.Steam }, CancellationToken.None),
+                new StartPersistentSessionRequest { Service = PrefillPlatform.Steam }),
             NullLogger<GlobalExceptionMiddleware>.Instance,
             DispatchProxy.Create<IHostEnvironment, NullReturningProxy>());
         var context = new DefaultHttpContext();
@@ -1665,7 +1665,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             NullLogger<PersistentPrefillController>.Instance);
         var middleware = new GlobalExceptionMiddleware(
             async _ => await controller.StartAsync(
-                new StartPersistentSessionRequest { Service = PrefillPlatform.Steam }, CancellationToken.None),
+                new StartPersistentSessionRequest { Service = PrefillPlatform.Steam }),
             NullLogger<GlobalExceptionMiddleware>.Instance,
             DispatchProxy.Create<IHostEnvironment, NullReturningProxy>());
         var context = new DefaultHttpContext();
@@ -2020,8 +2020,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             serviceConfig, Guid.Empty, "op-1", "run-1",
             new ScheduledPrefillServiceRunState(
                 serviceConfig.ServiceId, serviceConfig.ScheduleId, serviceConfig.ScheduleName,
-                new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled)),
-            CancellationToken.None);
+                new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled)))
+            { Token = CancellationToken.None };
         using var schedulerServices = new ServiceCollection().BuildServiceProvider();
         using var scheduler = new ScheduledPrefillService(NullLogger<ScheduledPrefillService>.Instance,
             schedulerServices.GetRequiredService<IServiceScopeFactory>(), deps.StateService);
@@ -2582,7 +2582,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             """{"service":"Steam","editSessionId":"old-edit"}""",
             jsonOptions)!;
 
-        var result = await controller.StartAsync(request, CancellationToken.None);
+        var result = await controller.StartAsync(request);
 
         var started = Assert.IsType<DaemonSessionDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         var session = SessionsOf(daemon).Values.Single(s => s.IsPersistent);
@@ -2768,10 +2768,10 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway,
             () => new FakeReconnectDaemonClient
             {
-                StatusHandler = async token =>
+                StatusHandler = async cancellationToken =>
                 {
                     statusEntered.TrySetResult();
-                    await Task.Delay(Timeout.Infinite, token);
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
                     return null;
                 }
             });
@@ -4324,7 +4324,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             NullLogger<PersistentPrefillController>.Instance);
         var middleware = new GlobalExceptionMiddleware(
             async _ => await controller.StartAsync(
-                new StartPersistentSessionRequest { Service = PrefillPlatform.Steam }, CancellationToken.None),
+                new StartPersistentSessionRequest { Service = PrefillPlatform.Steam }),
             NullLogger<GlobalExceptionMiddleware>.Instance,
             DispatchProxy.Create<IHostEnvironment, NullReturningProxy>());
         var context = new DefaultHttpContext();
@@ -4344,7 +4344,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     // Runs one scheduled Steam run as a tick does, and returns how it ended with the stage key of every event
     // it pushed.
     private static async Task<(ScheduledPrefillServiceRunResult Result, List<string?> StageKeys)> RunScheduledSteamAsync(
-        TestSteamDaemon daemon, DaemonDeps deps, PersistenceMode mode, CancellationToken stop)
+        TestSteamDaemon daemon, DaemonDeps deps, PersistenceMode mode, CancellationToken cancellationToken)
     {
         var serviceConfig = new ScheduledPrefillServiceConfigDto
         {
@@ -4363,8 +4363,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             serviceConfig, Guid.NewGuid(), "op-1", "run-1",
             new ScheduledPrefillServiceRunState(
                 serviceConfig.ServiceId, serviceConfig.ScheduleId, serviceConfig.ScheduleName,
-                new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled)),
-            stop);
+                new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled)))
+            { Token = cancellationToken };
         var notifications = DispatchProxy.Create<ISignalRNotificationService, StageKeyRecorder>();
         using var schedulerServices = new ServiceCollection().BuildServiceProvider();
         using var scheduler = new ScheduledPrefillService(NullLogger<ScheduledPrefillService>.Instance,
@@ -4373,8 +4373,9 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
         var run = (Task<ScheduledPrefillServiceRunResult>)runAndStamp.Invoke(scheduler,
             [serviceRun, FakeInterface<IUnifiedOperationTracker>(), new SingleDaemonServiceProvider(daemon), notifications,
-                Config(mode, steamEnabled: true), CancellationToken.None, true, null])!;
-        var result = await run.WaitAsync(TimeSpan.FromSeconds(30));
+                Config(mode, steamEnabled: true), true, null, CancellationToken.None])!;
+        // RunAndStampServiceAsync's task takes no token here; the wait must outlast a stop so the run reports Canceled
+        ScheduledPrefillServiceRunResult result = await run.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
         return (result, ((StageKeyRecorder)(object)notifications).StageKeys);
     }
 
@@ -4504,6 +4505,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             }
             onCommandDispatched();
             SavedLoginEntered.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await HeldSavedLogin.Task.WaitAsync(cancellationToken);
             return SavedLoginAccepted;
         }

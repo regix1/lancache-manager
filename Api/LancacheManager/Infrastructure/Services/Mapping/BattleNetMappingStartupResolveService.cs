@@ -48,16 +48,16 @@ public class BattleNetMappingStartupResolveService : BackgroundService
     /// the scan runs and rows the pass has not named yet appear at the next scan. Never throws, so a scan
     /// canceled while waiting ends through its own canceled token.
     /// </summary>
-    public async Task WaitForFirstPassAsync(CancellationToken ct)
+    public async Task WaitForFirstPassAsync(CancellationToken cancellationToken)
     {
         if (!_passStarted)
         {
             return;
         }
 
-        var timeoutTask = Task.Delay(TimeSpan.FromSeconds(60), ct);
+        Task timeoutTask = Task.Delay(TimeSpan.FromSeconds(60), cancellationToken);
         // A canceled token also ends the delay, and that is the scan stopping, not a timeout.
-        if (await Task.WhenAny(_firstPassComplete.Task, timeoutTask) == timeoutTask && !ct.IsCancellationRequested)
+        if (await Task.WhenAny(_firstPassComplete.Task, timeoutTask) == timeoutTask && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning("Timed out waiting for the startup Blizzard mapping pass; detecting anyway");
         }

@@ -37,8 +37,8 @@ public partial class EpicMappingService
 
     public async Task<string> CreatePrefillRefreshTokenAsync(
         Guid? accountId,
-        CancellationToken cancellationToken = default,
-        IntegrationLease? lease = null)
+        IntegrationLease? lease = null,
+        CancellationToken cancellationToken = default)
     {
         await using var acquired = lease is null
             ? await AcquireIntegrationLoginAsync(new(accountId, Guid.Empty, true), cancellationToken)
@@ -202,8 +202,8 @@ public partial class EpicMappingService
             // Authentication is an explicit user action, so it gets a fresh manual notice rather than
             // the last scheduled refresh's (which may have been silent under Manual mode).
             reporter = CreateEpicMappingReporter(
-                authCts.Token,
-                new RunNotice(EffectiveNotificationMode, RunTrigger.Manual));
+                new RunNotice(EffectiveNotificationMode, RunTrigger.Manual),
+                authCts.Token);
             hold = HoldEpicRun(reporter);
             _currentMappingReporter = reporter;
             await reporter.StartAsync(CreateEpicContext(), login: login);

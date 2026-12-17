@@ -49,7 +49,8 @@ public class DownloadRowsController : ControllerBase
         [FromQuery] long? startTime = null,
         [FromQuery] long? endTime = null,
         [FromQuery] long? eventId = null,
-        [FromQuery] long? afterId = null)
+        [FromQuery] long? afterId = null,
+        CancellationToken cancellationToken = default)
     {
         const int pageSize = 500;
 
@@ -79,7 +80,7 @@ public class DownloadRowsController : ControllerBase
                 .AsNoTracking()
                 .Where(d => d.Id == afterId.Value)
                 .Select(d => (DateTime?)d.StartTimeUtc)
-                .FirstOrDefaultAsync(HttpContext.RequestAborted);
+                .FirstOrDefaultAsync(cancellationToken);
 
             if (!cursorStartTime.HasValue)
             {
@@ -106,7 +107,7 @@ public class DownloadRowsController : ControllerBase
             .OrderByDescending(d => d.StartTimeUtc)
             .ThenByDescending(d => d.Id)
             .Take(pageSize)
-            .ToListAsync(HttpContext.RequestAborted);
+            .ToListAsync(cancellationToken);
 
         var showClean = evictedMode == EvictedDataMode.ShowClean.ToWireString();
         foreach (var download in downloads)
@@ -126,7 +127,7 @@ public class DownloadRowsController : ControllerBase
             }
         }
 
-        await GameNameResolver.ResolveAsync(_context, downloads, HttpContext.RequestAborted);
+        await GameNameResolver.ResolveAsync(_context, downloads, cancellationToken);
 
         // Timestamps come back from the provider with an unspecified kind, which serializes without
         // the zone and would be read as local time in the browser.

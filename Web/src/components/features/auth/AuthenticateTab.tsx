@@ -68,6 +68,8 @@ const AuthenticateTab: React.FC = () => {
         // three fields rather than the one that was wrong. Telling them apart is what lets somebody
         // work out which usernames exist.
         setAuthError(failedAttempt(result.message));
+        // No answer: the server may have started the session anyway.
+        if (!result.refused) await refreshAuth();
       }
     } catch (err: unknown) {
       setAuthError(failedAttempt(getErrorMessage(err)));

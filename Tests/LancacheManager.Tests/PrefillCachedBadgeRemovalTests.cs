@@ -166,9 +166,9 @@ public sealed class PrefillCachedBadgeRemovalTests
             Task<CacheManagementService.GameCacheRemovalReport>> removeFunc =
             (operationId, cancellationToken, onProgress) => harness.Manager.RemoveGameFromCacheAsync(
                 steamAppId,
-                cancellationToken,
                 onProgress,
-                operationId);
+                operationId,
+                cancellationToken);
         Func<CancellationToken, Task> preflightAsync = _ => Task.CompletedTask;
         Func<long, Task> onSuccess = appId => Task.CompletedTask;
 

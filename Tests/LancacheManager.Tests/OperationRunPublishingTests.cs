@@ -871,7 +871,7 @@ public sealed class OperationRunPublishingTests
             var id = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource());
             started.TrySetResult(id);
             return id;
-        }, CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+        }, new GameDetectionRequestKey(DetectionScanType.Full));
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         tracker.CompleteOperation(blocker, success: true);
@@ -904,7 +904,7 @@ public sealed class OperationRunPublishingTests
             .GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(queue));
         var blocker = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var waitingRun = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
         Guid duplicate;
         int duplicateRow;
         await gate.WaitAsync();
@@ -956,7 +956,7 @@ public sealed class OperationRunPublishingTests
         {
             entered.TrySetResult();
             return await release.Task;
-        }, CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+        }, new GameDetectionRequestKey(DetectionScanType.Full));
         tracker.CompleteOperation(blocker, success: true);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -968,7 +968,7 @@ public sealed class OperationRunPublishingTests
         var duplicate = tracker.RegisterOperation(OperationType.GameDetection, "Game Detection", new CancellationTokenSource());
         release.SetResult(startsDuplicate ? duplicate : null);
         await queue.EnqueueAsync(OperationType.LogProcessing, ConflictScope.Bulk(), "Promotion barrier",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
 
         var ending = SentRows(recorder).Last(row => row.OperationId == waitingRun.OperationId);
         if (startsDuplicate)

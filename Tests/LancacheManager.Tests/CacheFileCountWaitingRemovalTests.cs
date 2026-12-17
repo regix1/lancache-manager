@@ -158,7 +158,6 @@ public sealed class CacheFileCountWaitingRemovalTests
             ConflictScope.Service(RemoveAllGames[0].Service),
             "Corruption Removal (all services)",
             StartRemoveAll,
-            CancellationToken.None,
             new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
     }
 
@@ -265,7 +264,6 @@ public sealed class CacheFileCountWaitingRemovalTests
                 new CancellationTokenSource(),
                 removal.Metrics,
                 target: removal.Target)),
-            CancellationToken.None,
             removal.RequestKey,
             target: removal.Target);
 
@@ -273,7 +271,7 @@ public sealed class CacheFileCountWaitingRemovalTests
         CacheFileCountBackgroundTests.CountRunHarness harness,
         WaitBesideJob waitCase) =>
         waitCase.Count == CountOn.Unmapped
-            ? harness.Controller.StartUnmappedCacheFileCountAsync(CancellationToken.None)
+            ? harness.Controller.StartUnmappedCacheFileCountAsync()
             : CacheFileCountAliasAndWaiterTests.StartCountAsync(harness, RemoveAllGames[0]);
 
     private sealed record WaitBesideJob(

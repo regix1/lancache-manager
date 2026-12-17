@@ -8,19 +8,24 @@ namespace LancacheManager.Core.Services;
 internal sealed record HostnameResolver(LookupClient Client, string Address);
 
 /// <summary>
-/// A built resolver chain, when it was built, and the client subnets it was built for. The subnets
-/// belong to it because the router addresses in the chain are derived from them, so a chain is only
-/// reusable for a client whose subnet it already covers.
+/// A built resolver chain, when it expires, the client subnets it was built for, and the lifetime
+/// window chosen when it was built. The subnets belong to it because the router addresses in the
+/// chain are derived from them, so a chain is only reusable for a client whose subnet it already
+/// covers. The lifetime window distinguishes a full chain from a short-lived chain built without
+/// Docker resolvers even after a full chain enters its final minutes.
 /// </summary>
 internal sealed record CachedResolver(
     IReadOnlyList<HostnameResolver> Resolvers,
-    DateTime CreatedAtUtc,
-    IReadOnlySet<string> SubnetPrefixes);
+    DateTime ExpiresAtUtc,
+    IReadOnlySet<string> SubnetPrefixes,
+    TimeSpan Lifetime);
 
 /// <summary>
-/// What one reverse lookup established: the name the network published, if any, and whether the
-/// question was answered at all. "This machine has no reverse record" is a settled fact about the
-/// network and stands for the full name window; "the query never got through" says nothing about
-/// the address and is forgotten quickly so the next refresh asks again.
+/// What one reverse lookup established: the name the network published, if any, whether the
+/// question was answered at all, and whether the cache entry should stand only for the short
+/// window (for example when a resolver chain was built without Docker resolvers while Docker
+/// lookup is enabled). "This machine has no reverse record" is an answered result; "the query
+/// never got through" says nothing about the address and is forgotten quickly so the next refresh
+/// asks again.
 /// </summary>
-internal readonly record struct HostnameLookupResult(string? Hostname, bool Answered);
+internal readonly record struct HostnameLookupResult(string? Hostname, bool Answered, bool ShortLifetime = false);

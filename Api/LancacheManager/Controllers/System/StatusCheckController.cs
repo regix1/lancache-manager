@@ -126,9 +126,9 @@ public class StatusCheckController : ControllerBase
     /// </remarks>
     [HttpPost("refresh-domains")]
     [ProducesResponseType(typeof(RefreshDomainsResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<RefreshDomainsResponse>> RefreshDomainsAsync(CancellationToken cancellationToken)
+    public async Task<ActionResult<RefreshDomainsResponse>> RefreshDomainsAsync()
     {
-        var outcome = await _domainsService.RefreshDomainsAsync(cancellationToken);
+        var outcome = await _domainsService.RefreshDomainsAsync(CancellationToken.None);
         if (!outcome.Success)
         {
             throw new ConflictException(outcome.BlockedReason ?? "Domain refresh was blocked.")
@@ -155,7 +155,7 @@ public class StatusCheckController : ControllerBase
     [ProducesResponseType(typeof(GetDomainsResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<GetDomainsResponse>> GetDomainsAsync(CancellationToken cancellationToken)
     {
-        var domains = await _domainsService.GetDomainsAsync(forceRefresh: false, cancellationToken);
-        return Ok(new GetDomainsResponse { Services = domains.Services });
+        (CacheDomainsList domains, DomainsSource domainsSource) = await _domainsService.GetDomainsAsync(forceRefresh: false, cancellationToken);
+        return Ok(new GetDomainsResponse { Services = domains.Services, DomainsSource = domainsSource });
     }
 }

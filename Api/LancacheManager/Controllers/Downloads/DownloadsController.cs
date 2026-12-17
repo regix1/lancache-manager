@@ -43,12 +43,14 @@ public class DownloadsController : ControllerBase
     /// </summary>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(DownloadWithEventsResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<DownloadWithEventsResponse>> GetByIdAsync(long id)
+    public async Task<ActionResult<DownloadWithEventsResponse>> GetByIdAsync(
+        long id,
+        CancellationToken cancellationToken = default)
     {
         var download = await _context.Downloads
             .AsNoTracking()
             .ApplyClientFilters(_stateRepository.GetHiddenClientIps(), [], _stateRepository.GetHiddenPrefillRules())
-            .FirstOrDefaultAsync(d => d.Id == id)
+            .FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
             ?? throw new NotFoundException("Download");
 
         // Hide evicted downloads in hide/remove mode
@@ -80,7 +82,7 @@ public class DownloadsController : ControllerBase
                 StartTimeUtc = e.StartTimeUtc,
                 EndTimeUtc = e.EndTimeUtc
             })
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return Ok(new DownloadWithEventsResponse
         {
@@ -94,7 +96,9 @@ public class DownloadsController : ControllerBase
     /// </summary>
     [HttpPost("batch-download-events")]
     [ProducesResponseType(typeof(Dictionary<long, DownloadEventBatchEntry>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<Dictionary<long, DownloadEventBatchEntry>>> GetBatchEventsAsync([FromBody] BatchDownloadEventsRequest request)
+    public async Task<ActionResult<Dictionary<long, DownloadEventBatchEntry>>> GetBatchEventsAsync(
+        [FromBody] BatchDownloadEventsRequest request,
+        CancellationToken cancellationToken = default)
     {
         if (request.DownloadIds == null || request.DownloadIds.Count == 0)
         {
@@ -113,7 +117,7 @@ public class DownloadsController : ControllerBase
                 // Same overlap as DownloadQueryExtensions.ApplyEventFilter, seen from the download.
                 where e.StartTimeUtc <= d.EndTimeUtc && e.EndTimeUtc >= d.StartTimeUtc
                 select new { DownloadId = d.Id, e.Id, e.Name, e.ColorIndex })
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         // Group by download ID and return as dictionary
         var result = downloadIds.ToDictionary(
@@ -143,7 +147,8 @@ public class DownloadsController : ControllerBase
     public async Task<ActionResult<List<DownloadWithEventTags>>> GetWithEventsAsync(
         [FromQuery] int count = 100,
         [FromQuery] long? startTime = null,
-        [FromQuery] long? endTime = null)
+        [FromQuery] long? endTime = null,
+        CancellationToken cancellationToken = default)
     {
         const int maxCount = 200;
 
@@ -183,7 +188,7 @@ public class DownloadsController : ControllerBase
                     .Select(e => new { e.Id, e.Name, e.ColorIndex })
                     .ToList()
             })
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         if (downloadsWithEvents.Count == 0)
         {
@@ -286,7 +291,7 @@ public class DownloadsController : ControllerBase
                 var downloadCount = await BuildRetroBaseQuery(query).CountAsync(cancellationToken);
                 var pageRows = await BuildRetroPagedQuery(query).ToListAsync(cancellationToken);
 
-                await GameNameResolver.ResolveAsync(_context, pageRows, HttpContext.RequestAborted);
+                await GameNameResolver.ResolveAsync(_context, pageRows, cancellationToken);
 
                 var pageItems = pageRows.Select(r => BuildRetroRow(r, maskEviction)).ToList();
                 var pagePairs = pageItems
@@ -321,7 +326,7 @@ public class DownloadsController : ControllerBase
 
             // Resolve game names at group level over the same shared resolver the dashboard
             // batch uses, so both views pick the same owner when a depot has multiple mappings.
-            await GameNameResolver.ResolveAsync(_context, groupedRows, HttpContext.RequestAborted);
+            await GameNameResolver.ResolveAsync(_context, groupedRows, cancellationToken);
 
             var grouped = groupedRows.Select(r => BuildRetroRow(r, maskEviction)).ToList();
 
@@ -1089,7 +1094,7 @@ public class DownloadsController : ControllerBase
             .Where(d => primaryIds.Contains(d.Id))
             .ToListAsync(cancellationToken);
 
-        await GameNameResolver.ResolveAsync(_context, rows, HttpContext.RequestAborted);
+        await GameNameResolver.ResolveAsync(_context, rows, cancellationToken);
 
         if (_stateRepository.GetEvictedDataMode() == EvictedDataMode.ShowClean.ToWireString())
         {
@@ -1115,7 +1120,9 @@ public class DownloadsController : ControllerBase
     /// </summary>
     [HttpPost("by-ids")]
     [ProducesResponseType(typeof(List<Download>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<Download>>> GetByIdsAsync([FromBody] BatchDownloadEventsRequest request)
+    public async Task<ActionResult<List<Download>>> GetByIdsAsync(
+        [FromBody] BatchDownloadEventsRequest request,
+        CancellationToken cancellationToken = default)
     {
         if (request.DownloadIds.Count == 0)
         {
@@ -1141,9 +1148,9 @@ public class DownloadsController : ControllerBase
             .OrderByDescending(d => d.StartTimeUtc)
             .ThenByDescending(d => d.Id)
             .Take(maxIds)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
-        await GameNameResolver.ResolveAsync(_context, rows, HttpContext.RequestAborted);
+        await GameNameResolver.ResolveAsync(_context, rows, cancellationToken);
 
         if (evictedMode == EvictedDataMode.ShowClean.ToWireString())
         {

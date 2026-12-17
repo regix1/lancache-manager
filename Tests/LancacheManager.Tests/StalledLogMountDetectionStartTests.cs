@@ -60,7 +60,6 @@ public sealed class StalledLogMountDetectionStartTests
             ConflictScope.Bulk(),
             "Game Detection",
             StartDetectionAsync,
-            CancellationToken.None,
             new GameDetectionRequestKey(DetectionScanType.Incremental),
             notice: notice));
         Task? otherStart = null;
@@ -74,7 +73,6 @@ public sealed class StalledLogMountDetectionStartTests
                 ConflictScope.Bulk(),
                 "Eviction Scan",
                 () => Task.FromResult<Guid?>(Guid.NewGuid()),
-                CancellationToken.None,
                 OperationRequestKey.Plain));
             answered = await Task.WhenAny(otherStart, Task.Delay(AnswerWindow)) == otherStart;
         }

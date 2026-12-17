@@ -514,10 +514,12 @@ test('a completed installation still reopens the wizard for missing database cre
 
 test('the wizard does not close itself on an installation that owes an account', () => {
   const completionExit = hookSource.slice(hookSource.indexOf('const checkSetupStatus'));
+  const accountAt = completionExit.indexOf('if (adminAccountRequired)');
+  const completedAt = completionExit.indexOf('if (setupData.isCompleted)');
 
+  assert.ok(accountAt >= 0 && completedAt >= 0, 'expected both wizard exit checks in source');
   assert.ok(
-    completionExit.indexOf('if (adminAccountRequired)') <
-      completionExit.indexOf('if (setupData.isCompleted)'),
+    accountAt < completedAt,
     'the completion check runs before the account check and would close the wizard'
   );
 });

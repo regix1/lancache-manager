@@ -151,6 +151,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             connect = _dockerConnect;
         }
+        // Shared _dockerConnect task takes no caller token so one caller's cancel ends only its own wait.
         return connect.WaitAsync(cancellationToken);
 
         async Task ConnectOnceAsync()
@@ -369,7 +370,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// for the next start to re-adopt); a guest or KillOnRestart session has its fresh container REMOVED so
     /// nothing survives shutdown. Drops any in-memory registration first (no-op on the pre-gate path).
     /// </summary>
-    internal async Task RejectEscapedCreateAsync(DaemonSession session, bool involuntaryRecreate, bool wasRegistered, CancellationToken cancellationToken = default, ScheduledPrefillConfigDto? config = null)
+    internal async Task RejectEscapedCreateAsync(DaemonSession session, bool involuntaryRecreate, bool wasRegistered, ScheduledPrefillConfigDto? config = null, CancellationToken cancellationToken = default)
     {
         var removed = _sessions.TryRemove(session.Id, out var removedSession);
 
@@ -446,7 +447,7 @@ public abstract partial class PrefillDaemonServiceBase
 
         // Pass the config snapshot already read here so the reject chain does not re-read it (and cannot
         // decide off a different snapshot than the detach decision above).
-        await RejectEscapedCreateAsync(session, involuntaryRecreate, wasRegistered: true, cancellationToken, config);
+        await RejectEscapedCreateAsync(session, involuntaryRecreate, wasRegistered: true, config, cancellationToken);
         return true;
     }
 
@@ -461,6 +462,10 @@ public abstract partial class PrefillDaemonServiceBase
         try
         {
             await session.Client.DrainEventsAsync(_eventDrainTimeout, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The teardown's own cancel ends the drain; that is not a drain failure, and this method never throws.
         }
         catch (Exception ex)
         {
@@ -481,8 +486,8 @@ public abstract partial class PrefillDaemonServiceBase
         bool reuseExistingSession = true,
         DateTime? persistentExpiresAtOverrideUtc = null,
         bool involuntaryRecreate = false,
-        CancellationToken cancellationToken = default,
-        DateTime? persistentLastLoginAtUtc = null)
+        DateTime? persistentLastLoginAtUtc = null,
+        CancellationToken cancellationToken = default)
     {
         await ConnectDockerAsync(cancellationToken);
         if (!_containerGateway.IsAvailable)
@@ -1171,7 +1176,7 @@ public abstract partial class PrefillDaemonServiceBase
             // by name elsewhere, so it and its volumes are removed here. The timeout stays the answer.
             try
             {
-                await ForceRemoveContainersByExactNameAsync(containerName, CancellationToken.None, removeVolumes: true);
+                await ForceRemoveContainersByExactNameAsync(containerName, removeVolumes: true, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -1237,7 +1242,7 @@ public abstract partial class PrefillDaemonServiceBase
                             _logger.LogError("Container produced no logs before exiting");
                         }
                     }
-                    catch (Exception logEx)
+                    catch (Exception logEx) when (!cancellationToken.IsCancellationRequested)
                     {
                         _logger.LogWarning(logEx, "Could not retrieve container logs");
                     }
@@ -1553,6 +1558,10 @@ public abstract partial class PrefillDaemonServiceBase
                     sessionId, ex.FileName ?? "the expected path");
                 throw;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex) when (attempt < maxRetries)
             {
                 _logger.LogWarning(ex, "Socket connection attempt {Attempt} failed for session {SessionId}, retrying...",
@@ -1651,7 +1660,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             // Pre-registration: this session was never in _sessions, so StopAsync's snapshot can never see
             // it - the create is its sole owner and must tear it down (wasRegistered: false).
-            await RejectEscapedCreateAsync(session, involuntaryRecreate, wasRegistered: false, cancellationToken);
+            await RejectEscapedCreateAsync(session, involuntaryRecreate, wasRegistered: false, cancellationToken: cancellationToken);
             throw new ServiceUnavailableException(
                 $"{ServiceName} daemon is shutting down; refusing to register a new session.")
             {
@@ -1686,7 +1695,7 @@ public abstract partial class PrefillDaemonServiceBase
             // Post-registration: this session was registered, so StopAsync's snapshot may have claimed it.
             // Reject as a registered owner (wasRegistered: true) - RejectEscapedCreateAsync tears down only
             // if it still owns the session; if shutdown already won the TryRemove it leaves the client alone.
-            await RejectEscapedCreateAsync(session, involuntaryRecreate, wasRegistered: true, cancellationToken);
+            await RejectEscapedCreateAsync(session, involuntaryRecreate, wasRegistered: true, cancellationToken: cancellationToken);
             throw new ServiceUnavailableException(
                 $"{ServiceName} daemon is shutting down; refusing to register a new session.")
             {
@@ -1734,7 +1743,7 @@ public abstract partial class PrefillDaemonServiceBase
         // Cancel after registration whose write found no row yet, is stored now, so a manager restart keeps it.
         if (!isReconnect && (session.LoginCanceledByPerson || session.SignedOut))
         {
-            await SaveLoginStateAsync(session);
+            await SaveLoginStateAsync(session, CancellationToken.None);
         }
 
         if (guestStart != null)

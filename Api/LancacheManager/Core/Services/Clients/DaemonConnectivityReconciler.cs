@@ -38,7 +38,7 @@ public class DaemonConnectivityReconciler : BackgroundService
         {
             await Task.Delay(_startupDelay, stoppingToken);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             return;
         }
@@ -59,7 +59,7 @@ public class DaemonConnectivityReconciler : BackgroundService
             {
                 await Task.Delay(_interval, stoppingToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }

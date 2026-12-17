@@ -36,7 +36,7 @@ public sealed class GamesControllerDetectionNoticeTests
             var (controller, detectionLoop) = CreateController(root, queue, tracker);
             detectionLoop.SetNotificationMode(mode);
 
-            var result = await controller.DetectGamesAsync(cancellationToken: CancellationToken.None);
+            var result = await controller.DetectGamesAsync();
 
             Assert.IsType<AcceptedResult>(result);
             var notice = Assert.IsType<RunNotice>(queue.Notice);
@@ -79,7 +79,7 @@ public sealed class GamesControllerDetectionNoticeTests
                 NullLogger<UnifiedOperationTracker>.Instance);
             var (controller, _) = CreateController(root, queue, tracker);
 
-            var result = await controller.DetectGamesAsync(forceRefresh: true, cancellationToken: CancellationToken.None);
+            var result = await controller.DetectGamesAsync(forceRefresh: true);
 
             var accepted = Assert.IsType<AcceptedResult>(result);
             Assert.Equal(OperationType.GameDetection, queue.Type);
@@ -215,11 +215,11 @@ public sealed class GamesControllerDetectionNoticeTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             Notice = notice;
             Type = type;
@@ -228,10 +228,10 @@ public sealed class GamesControllerDetectionNoticeTests
             return Task.FromResult(Response);
         }
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
-            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
+            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, OperationRequestKey requestKey, CancellationToken cancellationToken)
             => throw new NotSupportedException();
     }
 }

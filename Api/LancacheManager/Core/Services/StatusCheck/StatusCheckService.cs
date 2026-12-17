@@ -202,7 +202,7 @@ public sealed class StatusCheckService : IStatusCheckService
                 currentService = (string?)null
             });
 
-            var domains = await _domainsService.GetDomainsAsync(forceRefresh: false, token);
+            (CacheDomainsList domains, DomainsSource domainsSource) = await _domainsService.GetDomainsAsync(forceRefresh: false, token);
             var location = await _serverLocator.LocateAsync(token);
             var (resolverSource, dnsServer, dnsClient) = await ResolveDnsTargetAsync(location, token);
 
@@ -341,9 +341,10 @@ public sealed class StatusCheckService : IStatusCheckService
             var failingDomains = sweptDomains
                 .Where(domain => domain.Status is "mismatched" or "unresolved")
                 .ToList();
-            var addedDates = await _domainsService.GetAddedDatesAsync(
+            Dictionary<string, DateTime> addedDates = await _domainsService.GetAddedDatesAsync(
                 failingDomains.Select(domain => domain.OriginalEntry).ToList(),
                 sweptDomains.Where(domain => domain.Status == "resolved").Select(domain => domain.OriginalEntry).ToList(),
+                domainsSource,
                 token);
             foreach (var domain in failingDomains)
             {
@@ -401,7 +402,7 @@ public sealed class StatusCheckService : IStatusCheckService
                     "Status Check sweep {OperationId} completed but the completion broadcast failed", operationId);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             _logger.LogInformation("Status Check sweep {OperationId} canceled", operationId);
             _operationTracker.CompleteOperation(operationId, false, "signalr.statusCheck.canceled", canceled: true);
@@ -476,13 +477,13 @@ public sealed class StatusCheckService : IStatusCheckService
     /// every listed service via the tiered env source. Per-service IP overrides
     /// (<c>&lt;SERVICE&gt;CACHE_IP</c>-style) are explicitly out of scope (v1.1) - not implemented,
     /// not guessed.</summary>
-    private async Task<HashSet<string>> DetermineDisabledServicesAsync(List<CacheDomainService> services, CancellationToken ct)
+    private async Task<HashSet<string>> DetermineDisabledServicesAsync(List<CacheDomainService> services, CancellationToken cancellationToken)
     {
         var disabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var service in services)
         {
             var envKey = $"DISABLE_{service.Name.ToUpperInvariant()}";
-            var envResult = await _environmentSource.GetValueAsync(envKey, ct);
+            EnvValueResult envResult = await _environmentSource.GetValueAsync(envKey, cancellationToken);
             if (EnvValueParsing.ParseBool(envResult.Value) == true)
             {
                 disabled.Add(service.Name);
@@ -492,7 +493,7 @@ public sealed class StatusCheckService : IStatusCheckService
     }
 
     private async Task<(string ResolverSource, string? DnsServer, LookupClient? Client)> ResolveDnsTargetAsync(
-        LancacheServerLocation location, CancellationToken ct)
+        LancacheServerLocation location, CancellationToken cancellationToken)
     {
         var configuredDnsIp = _networkOptions.CurrentValue.LancacheDnsIp;
         if (!string.IsNullOrWhiteSpace(configuredDnsIp) &&
@@ -505,7 +506,7 @@ public sealed class StatusCheckService : IStatusCheckService
         // Auto-detect the on-host lancache DNS. The user-selected resolver mode ("auto" | "bridge" |
         // "host") scopes which candidate groups are probed. Pass the located cache IP(s) as candidates
         // - a monolithic image co-locates DNS + cache on the same host, so cacheIp:53 is often the DNS.
-        var detectedIp = await _serverLocator.DetectDnsServerIpAsync(GetResolverMode(), location.CacheIps, ct);
+        string? detectedIp = await _serverLocator.DetectDnsServerIpAsync(GetResolverMode(), location.CacheIps, cancellationToken);
         if (string.IsNullOrWhiteSpace(detectedIp))
         {
             // Detection is a handful of 2s UDP probes - one dropped packet must not silently demote
@@ -513,7 +514,7 @@ public sealed class StatusCheckService : IStatusCheckService
             // name and reads as "nothing is cached". Retry once before conceding.
             _logger.LogInformation(
                 "Status Check: DNS auto-detection found no resolver on the first pass; retrying once before falling back to the system resolver");
-            detectedIp = await _serverLocator.DetectDnsServerIpAsync(GetResolverMode(), location.CacheIps, ct);
+            detectedIp = await _serverLocator.DetectDnsServerIpAsync(GetResolverMode(), location.CacheIps, cancellationToken);
         }
         if (!string.IsNullOrWhiteSpace(detectedIp) && IPAddress.TryParse(detectedIp, out var detectedAddress))
         {
@@ -528,7 +529,7 @@ public sealed class StatusCheckService : IStatusCheckService
         string serviceName,
         List<string> expectedIps,
         LookupClient? dnsClient,
-        CancellationToken ct,
+        CancellationToken cancellationToken,
         ConcurrentDictionary<string, string>? verifiedIpSink = null)
     {
         var queryDomain = originalEntry.StartsWith('*')
@@ -539,7 +540,7 @@ public sealed class StatusCheckService : IStatusCheckService
         List<string> resolvedIps = new();
         string? error = null;
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(_perDomainTimeout);
 
         try
@@ -562,7 +563,7 @@ public sealed class StatusCheckService : IStatusCheckService
                     .ToList();
             }
         }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             error = "signalr.statusCheck.dnsTimeout";
         }
@@ -599,7 +600,7 @@ public sealed class StatusCheckService : IStatusCheckService
         string? servedBy = null;
         foreach (var ip in resolvedIps.Where(LancacheServerLocator.IsPrivateIp).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var probe = await _heartbeatCache.GetAsync(ip, ct);
+            HeartbeatResult probe = await _heartbeatCache.GetAsync(ip, cancellationToken);
             if (probe.Reachable)
             {
                 heartbeatVerified = true;
@@ -628,7 +629,7 @@ public sealed class StatusCheckService : IStatusCheckService
     }
 
 
-    private async Task<HeartbeatResult> BuildHeartbeatResultAsync(LancacheServerLocation location, CancellationToken ct)
+    private async Task<HeartbeatResult> BuildHeartbeatResultAsync(LancacheServerLocation location, CancellationToken cancellationToken)
     {
         var candidateIp = location.CacheIps.FirstOrDefault();
         if (string.IsNullOrWhiteSpace(candidateIp))
@@ -642,7 +643,7 @@ public sealed class StatusCheckService : IStatusCheckService
             };
         }
 
-        return await _serverLocator.ProbeHeartbeatAsync(candidateIp, ct);
+        return await _serverLocator.ProbeHeartbeatAsync(candidateIp, cancellationToken);
     }
 
     /// <summary>

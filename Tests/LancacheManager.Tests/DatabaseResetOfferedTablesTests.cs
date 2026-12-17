@@ -115,7 +115,8 @@ public sealed partial class DatabaseResetOfferedTablesTests
                   AND objid = {PrefillCacheService.DepotOwnerLockKey & 0xFFFFFFFF}::oid
                   AND objsubid = 1
                 """;
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using CancellationTokenSource timeout = new();
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             while (!reset.IsCompleted && (long)(await count.ExecuteScalarAsync())! < 1)
                 await Task.Delay(10, timeout.Token);
         }

@@ -4,6 +4,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert, withStubs } from './component-tree.mjs';
+import { shippedUtils } from './lifted-handlers.mjs';
+import { deferred } from './login-hook-drivers.mjs';
 import { builtStyles, compileToUrl, compileTree, make, translator } from './transpile-module.mjs';
 
 /**
@@ -18,6 +20,18 @@ const PANEL = 'src/components/features/prefill/PrefillPanel.tsx';
 
 /** A server call that never answers: the page's other reads stay pending and change nothing. */
 const never = () => new Promise(() => undefined);
+
+/** A server call held until the test answers it, failing as fetch does when `signal` aborts it. */
+export const abortableHold = (signal) => {
+  const gate = deferred();
+  const rejectAborted = () => gate.reject(new DOMException('aborted', 'AbortError'));
+  if (signal?.aborted) {
+    rejectAborted();
+  } else {
+    signal?.addEventListener('abort', rejectAborted, { once: true });
+  }
+  return gate;
+};
 
 const typeName = (element) =>
   typeof element.type === 'string' ? element.type : (element.type?.name ?? '');
@@ -357,7 +371,11 @@ export const mountPanel = async ({
     requests: []
   };
   const broadcasts = new Map();
+  // The page's latest reconnect handler; `reconnect()` runs it as the main hub coming back would.
+  let onReconnect = () => undefined;
   const logs = [];
+  // Every app-wide error popup the page raises, as the message it shows.
+  const notified = [];
   const prefillContext = {
     logEntries: [],
     addLog: (type, message) => logs.push({ type, message }),
@@ -444,8 +462,10 @@ export const mountPanel = async ({
       },
       isConnected: true
     }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    useReconnectRefetch: () => undefined,
+    useErrorHandler: () => ({ notifyError: (message) => notified.push(message) }),
+    useReconnectRefetch: (_isConnected, handler) => {
+      onReconnect = handler;
+    },
     usePrefillSignalR: () => signalR,
     usePrefillSteamAuth: () => ({
       state: {},
@@ -470,6 +490,7 @@ export const mountPanel = async ({
     }),
     // These helpers read the app's translations module, which the harness does not load.
     getErrorMessage: (error) => error.message,
+    isTimeoutError: (await shippedUtils(PANEL))('isTimeoutError'),
     formatBytes,
     ...estimateText,
     formatTimeRemaining: (seconds) => `${seconds} s`
@@ -518,12 +539,18 @@ export const mountPanel = async ({
     server,
     signalR,
     logs,
+    notified,
     settle,
     propsOf,
     drawn: () => drawn,
     unmount: cleanup,
-    broadcast: async (event) => {
-      await broadcasts.get(event)?.();
+    broadcast: async (event, sent) => {
+      await broadcasts.get(event)?.(sent);
+      await settle();
+    },
+    /** The main hub comes back after a drop. */
+    reconnect: async () => {
+      onReconnect();
       await settle();
     },
     /** The server stores the save, answers it and broadcasts PrefillDefaultsChanged. */

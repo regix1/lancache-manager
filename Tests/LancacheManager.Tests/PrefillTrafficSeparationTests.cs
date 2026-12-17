@@ -972,7 +972,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         CacheScanGateHarness.SetField(controller, "_context", new AppDbContext(database.Options));
         CacheScanGateHarness.SetField(controller, "_stateRepository", State([CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide)]));
 
-        var result = await controller.GetServicesAsync(ct: CancellationToken.None);
+        ActionResult<List<ServiceStats>> result = await controller.GetServicesAsync(cancellationToken: CancellationToken.None);
 
         var steam = Assert.Single(Assert.IsType<List<ServiceStats>>(Assert.IsType<OkObjectResult>(result.Result).Value));
         Assert.Equal(1200, steam.TotalBytes);
@@ -1283,7 +1283,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         CacheScanGateHarness.SetField(controller, "_readActivity", new Func<DownloadSpeedSnapshot>(() => new DownloadSpeedSnapshot { StreamId = "prefill-tests" }));
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
 
-        var result = await controller.DashboardStatsAsync(startTime: null, endTime: null, eventId: null, ct: CancellationToken.None);
+        ActionResult<DashboardStatsResponse> result = await controller.DashboardStatsAsync(startTime: null, endTime: null, eventId: null, cancellationToken: CancellationToken.None);
         return Assert.IsType<DashboardStatsResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
     }
 
@@ -1301,7 +1301,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         CacheScanGateHarness.SetField(controller, "_clientHostnameService", CacheScanGateHarness.CreateProxy<IClientHostnameService>(
             (_, _) => Task.FromResult(new ClientHostnameLookupOutcome(new Dictionary<string, string>(), ClientHostnamesReason.None))));
 
-        var result = await controller.GetClientsAsync(includeExcluded: includeExcluded, ct: CancellationToken.None);
+        ActionResult<List<ClientStatsWithGroup>> result = await controller.GetClientsAsync(includeExcluded: includeExcluded, cancellationToken: CancellationToken.None);
         return Assert.IsType<List<ClientStatsWithGroup>>(Assert.IsType<OkObjectResult>(result.Result).Value);
     }
 

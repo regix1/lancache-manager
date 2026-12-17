@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import React from 'react';
-import { hookStore, turns } from './component-hooks.mjs';
-import { elementsIn, inert, withStubs } from './component-tree.mjs';
+import { eventHub, heldPage, hookStore, readsSentBy, turn, turns } from './component-hooks.mjs';
+import { elementsIn, inert, passThrough, withStubs } from './component-tree.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
+import { shippedUtils } from './lifted-handlers.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { compileTree, make, operationBusyFor } from './transpile-module.mjs';
 
@@ -14,12 +15,17 @@ import { compileTree, make, operationBusyFor } from './transpile-module.mjs';
 const OPTIMISTIC_PENDING = 'src/hooks/useOptimisticPending.ts';
 const CORRUPTION_MANAGER = 'src/components/features/management/cache/CorruptionManager.tsx';
 const LOG_REMOVAL = 'src/components/features/management/log-processing/LogRemovalManager.tsx';
+const HISTORY = 'src/components/features/management/cache/CorruptionScanHistory.tsx';
+const historyUtil = await shippedUtils(HISTORY);
 
 const { projectCorruptionCounts } = await import(
   await compileTree('../src/components/features/management/cache/corruptionCountProjection.ts')
 );
 const corruptionValidation = await import(
   await compileTree('../src/components/features/management/cache/corruptionContractValidation.ts')
+);
+const historyValidation = await import(
+  await compileTree('../src/components/features/management/cache/corruptionHistoryValidation.ts')
 );
 
 const t = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
@@ -120,6 +126,107 @@ export const corruptionManagerOn = (hooks, timers, bindings) =>
       ...bindings
     })
   );
+
+/** One valid saved structural scan, as the history list reply carries it. */
+export const scanRow = (scanId, completedAtUtc, isCurrent) => ({
+  scanId,
+  detectionMethod: 'structural',
+  isCurrent,
+  completedAtUtc,
+  settings: { minStableAgeSeconds: 600, maxPrefixBytes: 65_535 },
+  contractVersion: 4,
+  corruptionCounts: { steam: 1 },
+  detectionCounts: { structural: 1 },
+  coverage: {
+    filesSeen: 100,
+    filesChecked: 100,
+    consistent: 99,
+    bytesRead: 65_535,
+    sparseFiles: 0,
+    skippedByReason: {},
+    ioErrors: 0
+  },
+  totalServicesWithCorruption: 1,
+  totalCorruptedChunks: 1,
+  scanMode: 'full'
+});
+
+/**
+ * The saved-scan history list, drawn with every list read and every delete held in `reads` and
+ * `deletes` until the test answers it.
+ */
+export const mountHistory = () => {
+  const store = hookStore();
+  const reads = [];
+  const deletes = [];
+  const ErrorBlock = inert('ErrorBlock');
+  const EmptyState = inert('EmptyState');
+  const ConfirmationModal = inert('ConfirmationModal');
+  const AccordionSection = ({ badge, children }) => React.createElement('div', { badge }, children);
+  const translate = (key) => key;
+  const notified = [];
+  const notifyError = (message) => notified.push(message);
+  const notifySuccess = () => undefined;
+  const Component = make(HISTORY, 'CorruptionScanHistory', {
+    ...withStubs(HISTORY, {}),
+    isTimeoutError: historyUtil('isTimeoutError'),
+    React: { ...React, ...store.hooks },
+    ...store.hooks,
+    useTranslation: () => ({ t: translate }),
+    useErrorHandler: () => ({ notifyError }),
+    useNotifySuccess: () => ({ notifySuccess }),
+    useFormattedDateTime: (value) => value,
+    useAccordionGroupItem: () => undefined,
+    formatServiceLabel: (service) => service,
+    getErrorMessage: (error) => error.message,
+    formatCount: (count) => String(count),
+    validateCorruptionScanHistory: historyValidation.validateCorruptionScanHistory,
+    validateCorruptionHistoryDetails: historyValidation.validateCorruptionHistoryDetails,
+    projectCorruptionCounts,
+    AccordionSection,
+    CollapsibleRegion: passThrough,
+    ErrorBlock,
+    EmptyState,
+    ConfirmationModal,
+    ApiService: {
+      getCorruptionScanHistory: () =>
+        new Promise((resolve, reject) => {
+          reads.push({ resolve, reject });
+        }),
+      deleteCorruptionScanHistory: (scanId) =>
+        new Promise((resolve, reject) => {
+          deletes.push({ scanId, resolve, reject });
+        })
+    }
+  });
+
+  const props = {
+    authMode: 'authenticated',
+    mockMode: false,
+    refreshKey: 0,
+    deletionLocked: false,
+    onCurrentSnapshotDeleted: () => undefined
+  };
+  const draw = () => store.draw(() => Component(props));
+  const settle = async () => {
+    for (let step = 0; step < 6; step += 1) {
+      await turn();
+      draw();
+    }
+  };
+  return {
+    props,
+    reads,
+    deletes,
+    notified,
+    draw,
+    settle,
+    unmount: store.unmount,
+    ErrorBlock,
+    EmptyState,
+    ConfirmationModal
+  };
+};
 
 /** The last results the Corruption card reads: a repeated-miss scan. */
 export const cachedCorruptionScan = {
@@ -287,6 +394,64 @@ export const drawLogRemoval = async (rows) => {
   } finally {
     unmount();
   }
+};
+
+/** A single Log Removal datasource row, either queued or counted with `steam` entries. */
+export const countsRow = (countQueued, steam = 1200) => ({
+  datasource: 'alpha',
+  logsPath: '/logs/alpha',
+  logsWritable: true,
+  logsDiskFull: false,
+  enabled: true,
+  countFailed: false,
+  countQueued,
+  serviceCounts: countQueued ? {} : { steam }
+});
+
+/** The read `event` sends on `page`; fails the case when it sends none. */
+export const readSentOn = async (page, event) => {
+  const [read] = await readsSentBy(page, () => page.hub.deliver(event, {}));
+  assert.ok(read, `${event} sent no read, so this case proves nothing`);
+  return read;
+};
+
+/** Log Removal: the first counts read answered, then a removal's two events send two reads. */
+export const twoCountReads = async (card) => {
+  await card.answer([card.reads[0]], [countsRow(false, 1200)]);
+  const older = await readSentOn(card, 'ServiceCountsChanged');
+  return { older, newer: await readSentOn(card, 'LogRemovalComplete') };
+};
+
+/**
+ * The shipped Log Removal card whose counts reads are held until the test answers them.
+ *
+ * @param {Record<string, unknown>} [bindings] Imported names that replace the mount's stand-ins.
+ * @returns {object} The card's `heldPage` (its `reads` are the held counts reads), its `hub`, and
+ *   its held `timers`.
+ */
+export const mountLogRemoval = (bindings = {}) => {
+  const { hooks, draw, unmount } = hookStore();
+  const hub = eventHub();
+  const timers = heldTimers();
+  const timerBindings = { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout };
+  let card;
+  const Manager = logRemovalManagerOn(hooks, timers, {
+    useSignalR: () => hub,
+    ...timerBindings,
+    window: timerBindings,
+    useTimeoutCallback: make('src/hooks/useTimeoutCallback.ts', 'useTimeoutCallback', {
+      ...hooks,
+      ...timerBindings
+    }),
+    ApiService: {
+      getServiceLogCountsByDatasource: (...args) => card.held('counts')(...args)
+    },
+    ...bindings
+  });
+  const drawOnce = () =>
+    draw(() => Manager({ authMode: 'authenticated', mockMode: false, onError: () => undefined }));
+  card = { ...heldPage(drawOnce, unmount), hub, timers };
+  return card;
 };
 
 /** A removal request held until the test answers it; `calls` counts the requests sent. */

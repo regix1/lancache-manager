@@ -1,5 +1,6 @@
 using System.Net;
 using LancacheManager.Core.Services.StatusCheck;
+using LancacheManager.Models;
 using Microsoft.Extensions.Logging;
 using Xunit;
 
@@ -39,7 +40,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
         var finished = await Task.WhenAny(quick, Task.Delay(TimeSpan.FromSeconds(1)));
 
         Assert.Same(quick, finished);
-        Assert.Equal("steam", Assert.Single((await quick).Services).Name);
+        Assert.Equal("steam", Assert.Single((await quick).List.Services).Name);
 
         _handler.Release();
         await forced;
@@ -55,7 +56,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
         await service.GetDomainsAsync(true, CancellationToken.None);
         Assert.Equal(1, _handler.RequestCount);
 
-        var later = await service.GetDomainsAsync(false, CancellationToken.None);
+        CacheDomainsList later = (await service.GetDomainsAsync(false, CancellationToken.None)).List;
 
         Assert.Equal(1, _handler.RequestCount);
         Assert.Equal("steam", Assert.Single(later.Services).Name);
@@ -67,7 +68,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
         var service = NewService();
         _handler.Release();
 
-        var first = await service.GetDomainsAsync(false, CancellationToken.None);
+        CacheDomainsList first = (await service.GetDomainsAsync(false, CancellationToken.None)).List;
         Assert.Empty(first.Services);
         Assert.Equal(1, _handler.RequestCount);
 
@@ -101,7 +102,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
     {
         var service = NewService();
         await PrimeFromStaleDiskCopy(service);
-        _handler.Archive = Archive(
+        _handler.Archive = CacheDomainsTestEnvironment.Archive(
             ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]},{"name":"epic","description":"Epic","domain_files":["epic.txt"]}]}"""),
             ("steam.txt", "new.steamcontent.com\n"));
         _handler.Release();
@@ -123,7 +124,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
         // A restart serves the copy on disk.
         _logger.OnLogged = null;
         _environment.NoFetch = "true";
-        var restarted = await NewService().GetDomainsAsync(false, CancellationToken.None);
+        CacheDomainsList restarted = (await NewService().GetDomainsAsync(false, CancellationToken.None)).List;
         Assert.Equal(new[] { "new.steamcontent.com" }, restarted.Services.Single(s => s.Name == "steam").Domains);
     }
 
@@ -132,7 +133,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
     {
         var service = NewService();
         await PrimeFromStaleDiskCopy(service);
-        _handler.Archive = Archive(
+        _handler.Archive = CacheDomainsTestEnvironment.Archive(
             ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]},{"name":"epic","description":"Epic","domain_files":["epic.txt"]}]}"""),
             ("steam.txt", "new.steamcontent.com\n"),
             ("epic.txt", "epicgames-download1.akamaized.net\n"));
@@ -143,7 +144,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
 
         var loading = service.GetDomainsAsync(true, CancellationToken.None);
         Assert.Null(await Record.ExceptionAsync(() => loading));
-        var load = await loading;
+        CacheDomainsList load = (await loading).List;
 
         Assert.Equal(new[] { "epic", "steam" }, load.Services.Select(s => s.Name).Order());
         var source = service.GetCurrentSource();
@@ -154,7 +155,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
 
         // A restart serves the whole old list, not any part of the new one.
         _environment.NoFetch = "true";
-        var restarted = await NewService().GetDomainsAsync(false, CancellationToken.None);
+        CacheDomainsList restarted = (await NewService().GetDomainsAsync(false, CancellationToken.None)).List;
         var steam = Assert.Single(restarted.Services);
         Assert.Equal("steam", steam.Name);
         Assert.Equal(new[] { "lancache.steamcontent.com" }, steam.Domains);
@@ -169,7 +170,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
 
         foreach (var steamDomain in new[] { "a.steamcontent.com", "b.steamcontent.com" })
         {
-            _handler.Archive = Archive(
+            _handler.Archive = CacheDomainsTestEnvironment.Archive(
                 ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
                 ("steam.txt", steamDomain + "\n"));
             _handler.Release();
@@ -183,7 +184,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
         }
 
         _environment.NoFetch = "true";
-        var restarted = await NewService().GetDomainsAsync(false, CancellationToken.None);
+        CacheDomainsList restarted = (await NewService().GetDomainsAsync(false, CancellationToken.None)).List;
         Assert.Equal(new[] { "b.steamcontent.com" }, Assert.Single(restarted.Services).Domains);
     }
 
@@ -210,24 +211,33 @@ public sealed class CacheDomainsLoadTests : IDisposable
         Assert.Null(source.Error);
     }
 
-    /// <summary>Builds a gzipped tarball as GitHub serves a branch, with every file under a
-    /// "{repo}-{branch}/" folder.</summary>
-    private static byte[] Archive(params (string Name, string Content)[] files)
+    [Fact]
+    public async Task SavedListThatFailedOneRead_IsReadAgainOnTheNextLoad()
     {
-        using var archive = new MemoryStream();
-        using (var gzip = new System.IO.Compression.GZipStream(archive, System.IO.Compression.CompressionMode.Compress, leaveOpen: true))
-        using (var writer = new System.Formats.Tar.TarWriter(gzip))
+        // The failed read is a manifest that is a link to itself; creating one needs no privilege off Windows.
+        if (OperatingSystem.IsWindows())
         {
-            foreach (var (name, content) in files)
-            {
-                writer.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, "cache-domains-master/" + name)
-                {
-                    DataStream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(content))
-                });
-            }
+            return;
         }
 
-        return archive.ToArray();
+        var service = NewService();
+        var domainsDirectory = Path.Combine(_rootDirectory, "cache-domains");
+        Directory.CreateDirectory(domainsDirectory);
+        var manifestPath = Path.Combine(domainsDirectory, "cache_domains.json");
+        File.CreateSymbolicLink(manifestPath, manifestPath);
+        await File.WriteAllTextAsync(Path.Combine(domainsDirectory, "steam.txt"), "lancache.steamcontent.com\n");
+        _environment.NoFetch = "true";
+
+        Assert.Empty((await service.GetDomainsAsync(false, CancellationToken.None)).List.Services);
+
+        File.Delete(manifestPath);
+        await File.WriteAllTextAsync(manifestPath,
+            """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}""");
+        CacheDomainsList later = (await service.GetDomainsAsync(false, CancellationToken.None)).List;
+
+        Assert.True(later.Services.Count == 1,
+            "the saved cache-domains list is readable again, and Status Check still shows no list because one "
+            + "failed read left the empty list in place until a restart");
     }
 
     private CacheDomainsService NewService() => _environment.NewService(_rootDirectory, _handler, _logger);
@@ -245,7 +255,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
         File.SetLastWriteTimeUtc(manifestPath, DateTime.UtcNow.AddDays(-2));
 
         _environment.NoFetch = "true";
-        var primed = await service.GetDomainsAsync(false, CancellationToken.None);
+        CacheDomainsList primed = (await service.GetDomainsAsync(false, CancellationToken.None)).List;
         _environment.NoFetch = null;
 
         Assert.Equal("steam", Assert.Single(primed.Services).Name);
@@ -274,6 +284,7 @@ public sealed class CacheDomainsLoadTests : IDisposable
         {
             Interlocked.Increment(ref _requests);
             _reached.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await _released.Task.WaitAsync(cancellationToken);
             return Archive is { } archive
                 ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(archive) }

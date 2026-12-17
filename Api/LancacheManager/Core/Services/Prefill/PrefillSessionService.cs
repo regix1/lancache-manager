@@ -1,9 +1,11 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using System.Net;
 using System.Text.Json;
 
@@ -239,29 +241,29 @@ public class PrefillSessionService
     /// <summary>
     /// Gets all active bans.
     /// </summary>
-    public async Task<List<BannedPrefillUser>> GetActiveBansAsync()
+    public async Task<List<BannedPrefillUser>> GetActiveBansAsync(CancellationToken cancellationToken = default)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
         return await context.BannedPrefillUsers
             .AsNoTracking()
             .Where(b => !b.IsLifted)
             .Where(b => b.ExpiresAtUtc == null || b.ExpiresAtUtc > DateTime.UtcNow)
             .OrderByDescending(b => b.BannedAtUtc)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
     }
 
     /// <summary>
     /// Gets all bans (including lifted and expired).
     /// </summary>
-    public async Task<List<BannedPrefillUser>> GetAllBansAsync()
+    public async Task<List<BannedPrefillUser>> GetAllBansAsync(CancellationToken cancellationToken = default)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
         return await context.BannedPrefillUsers
             .AsNoTracking()
             .OrderByDescending(b => b.BannedAtUtc)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
     }
 
     #endregion
@@ -302,7 +304,7 @@ public class PrefillSessionService
             CreatedByAccountId = await CreatedByAccountIdAsync(context, createdBySessionId),
             ContainerId = containerId,
             ContainerName = containerName,
-            Platform = Enum.TryParse<PrefillPlatform>(platform, ignoreCase: true, out var parsedPlatform)
+            Platform = EnumNames.TryParse<PrefillPlatform>(platform, out var parsedPlatform)
                 ? parsedPlatform
                 : PrefillPlatform.Steam,
             Status = PrefillSessionStatus.Active,
@@ -354,7 +356,7 @@ public class PrefillSessionService
                 CreatedByAccountId = await CreatedByAccountIdAsync(context, createdBySessionId),
                 ContainerId = containerId,
                 ContainerName = containerName,
-                Platform = Enum.TryParse<PrefillPlatform>(platform, ignoreCase: true, out var parsedPlatform)
+                Platform = EnumNames.TryParse<PrefillPlatform>(platform, out var parsedPlatform)
                     ? parsedPlatform
                     : PrefillPlatform.Steam,
                 Status = PrefillSessionStatus.Active,
@@ -535,13 +537,14 @@ public class PrefillSessionService
         int page = 1,
         int pageSize = 20,
         string? statusFilter = null,
-        string? platformFilter = null)
+        string? platformFilter = null,
+        CancellationToken cancellationToken = default)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
         var query = context.PrefillSessions.AsNoTracking().AsQueryable();
 
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller);
+        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
         if (hiddenAccountId is { } accountId)
         {
             // CreatedByAccountId is null on API-key and authentication-off sessions, and SQL treats
@@ -550,24 +553,24 @@ public class PrefillSessionService
         }
 
         if (!string.IsNullOrEmpty(statusFilter)
-            && Enum.TryParse<PrefillSessionStatus>(statusFilter, ignoreCase: true, out var parsedStatus))
+            && EnumNames.TryParse<PrefillSessionStatus>(statusFilter, out var parsedStatus))
         {
             query = query.Where(s => s.Status == parsedStatus);
         }
 
         if (!string.IsNullOrEmpty(platformFilter)
-            && Enum.TryParse<PrefillPlatform>(platformFilter, ignoreCase: true, out var parsedPlatformFilter))
+            && EnumNames.TryParse<PrefillPlatform>(platformFilter, out var parsedPlatformFilter))
         {
             query = query.Where(s => s.Platform == parsedPlatformFilter);
         }
 
-        var totalCount = await query.CountAsync();
+        var totalCount = await query.CountAsync(cancellationToken);
 
         var sessions = await query
             .OrderByDescending(s => s.CreatedAtUtc)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return (sessions, totalCount);
     }
@@ -580,11 +583,11 @@ public class PrefillSessionService
     /// A ban row records the acting administrator's <see cref="UserSession.Id"/>, the id the
     /// session list withholds. Read as a set rather than joined: the ban column stores text.
     /// </remarks>
-    public async Task<HashSet<Guid>> HiddenSessionIdsAsync(UserSession? caller)
+    public async Task<HashSet<Guid>> HiddenSessionIdsAsync(UserSession? caller, CancellationToken cancellationToken = default)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller);
+        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
         if (hiddenAccountId is not { } accountId)
         {
             return [];
@@ -594,7 +597,7 @@ public class PrefillSessionService
             .AsNoTracking()
             .Where(s => s.AccountId == accountId)
             .Select(s => s.Id)
-            .ToListAsync())
+            .ToListAsync(cancellationToken))
             .ToHashSet();
     }
 
@@ -622,11 +625,11 @@ public class PrefillSessionService
     /// A daemon session id with no stored row stays visible, which is what a live session whose
     /// row has not been written yet hits, and keeps the answer the endpoint already gives.
     /// </remarks>
-    public async Task<bool> CallerMaySeeSessionAsync(UserSession? caller, string sessionId)
+    public async Task<bool> CallerMaySeeSessionAsync(UserSession? caller, string sessionId, CancellationToken cancellationToken = default)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller);
+        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
         if (hiddenAccountId is null)
         {
             return true;
@@ -634,7 +637,7 @@ public class PrefillSessionService
 
         return !await context.PrefillSessions
             .AsNoTracking()
-            .AnyAsync(s => s.SessionId == sessionId && s.CreatedByAccountId == hiddenAccountId);
+            .AnyAsync(s => s.SessionId == sessionId && s.CreatedByAccountId == hiddenAccountId, cancellationToken);
     }
 
     /// <summary>
@@ -809,19 +812,9 @@ public class PrefillSessionService
                 Start: run.StartedAtUtc,
                 End: run.CompletedAtUtc ?? now)).ToList();
 
-            Task MarkAsync(List<string> addresses, IReadOnlyList<string> services, DateTime start, DateTime end, CancellationToken token)
-                => context.Downloads
-                    .Where(d => !d.IsPrefill
-                        && d.Datasource == datasourceName
-                        && services.Contains(d.Service)
-                        && addresses.Contains(d.ClientIp)
-                        && d.StartTimeUtc <= end
-                        && d.EndTimeUtc >= start)
-                    .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.IsPrefill, true), token);
-
             foreach (var mark in marks.Where(mark => mark.Unbudgeted))
             {
-                await MarkAsync(mark.Addresses, mark.Services, mark.Start, mark.End, cancellationToken);
+                await MarkAsync(context, datasourceName, mark.Addresses, mark.Services, mark.Start, mark.End, cancellationToken);
             }
 
             DateTime? firstUnmarkedUtc = null;
@@ -831,7 +824,7 @@ public class PrefillSessionService
             {
                 try
                 {
-                    await MarkAsync(mark.Addresses, mark.Services, mark.Start, mark.End, budget.Token);
+                    await MarkAsync(context, datasourceName, mark.Addresses, mark.Services, mark.Start, mark.End, budget.Token);
                 }
                 catch (OperationCanceledException) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
@@ -850,6 +843,17 @@ public class PrefillSessionService
             _markingGate.Release();
         }
     }
+
+    private static Task<int> MarkAsync(AppDbContext context, string datasourceName, List<string> addresses,
+        IReadOnlyList<string> services, DateTime start, DateTime end, CancellationToken cancellationToken)
+        => context.Downloads
+            .Where(d => !d.IsPrefill
+                && d.Datasource == datasourceName
+                && services.Contains(d.Service)
+                && addresses.Contains(d.ClientIp)
+                && d.StartTimeUtc <= end
+                && d.EndTimeUtc >= start)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.IsPrefill, true), cancellationToken);
 
     /// <summary>
     /// The addresses the cache logged for the tagged start request of new prefill runs, read from
@@ -912,21 +916,21 @@ public class PrefillSessionService
             var execution = executionContext.Database.CreateExecutionStrategy();
             // ExecuteUpdateAsync skips the run's Revision check, so a progress save of the same run
             // between the read and this commit never makes it throw.
-            await execution.ExecuteAsync(async attemptToken =>
+            await execution.ExecuteAsync(async _ =>
             {
-                await using var context = await _contextFactory.CreateDbContextAsync(attemptToken);
-                await using var transaction = await context.Database.BeginTransactionAsync(attemptToken);
+                await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+                await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
                 foreach (var (runId, address) in measured.Addresses)
                 {
                     var addressesJson = JsonSerializer.Serialize(new[] { address });
                     await context.PrefillRuns
                         .Where(run => run.Id == runId)
-                        .ExecuteUpdateAsync(setters => setters.SetProperty(run => run.ClientAddressesJson, addressesJson), attemptToken);
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(run => run.ClientAddressesJson, addressesJson), cancellationToken);
                 }
                 await context.PrefillAddressProbes
                     .Where(probe => measured.Tokens.Contains(probe.Token))
-                    .ExecuteDeleteAsync(attemptToken);
-                await transaction.CommitAsync(attemptToken);
+                    .ExecuteDeleteAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
             }, cancellationToken);
         }
         finally
@@ -1146,11 +1150,11 @@ public class PrefillSessionService
         var execution = executionContext.Database.CreateExecutionStrategy();
         // A pass that lost a write conflict answers null, after its transaction is gone, and the next pass reads
         // the run and its games again.
-        Func<CancellationToken, Task<(bool Applied, List<DaemonRunItem> Items)?>> save = async attemptToken =>
+        Func<CancellationToken, Task<(bool Applied, List<DaemonRunItem> Items)?>> save = async _ =>
         {
-            await using var context = await _contextFactory.CreateDbContextAsync(attemptToken);
-            await using var transaction = await context.Database.BeginTransactionAsync(attemptToken);
-            var saved = await context.PrefillRuns.SingleOrDefaultAsync(r => r.Id == run.PrefillRunId, attemptToken);
+            await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+            await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+            PrefillRun? saved = await context.PrefillRuns.SingleOrDefaultAsync(r => r.Id == run.PrefillRunId, cancellationToken);
             // A Prefill Sessions reset deleted the run with its session row. Nothing is left to write, so the save
             // counts as done and the run's progress and end still apply in memory.
             if (saved is null)
@@ -1164,7 +1168,7 @@ public class PrefillSessionService
                 var endedByThisSave = await context.PrefillHistoryEntries
                     .Where(entry => entry.RunId == run.PrefillRunId && entry.CompletedAtUtc == saved.CompletedAtUtc)
                     .Select(entry => entry.AppId)
-                    .ToListAsync(attemptToken);
+                    .ToListAsync(cancellationToken);
                 return (true, items.Where(item => endedByThisSave.Contains(item.AppId)).ToList());
             }
             if (saved.CompletedAtUtc.HasValue || saved.DaemonInstanceId != snapshot.DaemonInstanceId
@@ -1173,7 +1177,7 @@ public class PrefillSessionService
 
             var changed = new List<DaemonRunItem>();
             var history = await context.PrefillHistoryEntries.Where(e => e.RunId == run.PrefillRunId)
-                .ToDictionaryAsync(e => e.AppId, StringComparer.Ordinal, attemptToken);
+                .ToDictionaryAsync(e => e.AppId, StringComparer.Ordinal, cancellationToken);
             foreach (var item in items)
             {
                 var completed = false;
@@ -1231,8 +1235,8 @@ public class PrefillSessionService
             saved.HistoryIncomplete = run.HistoryIncomplete;
             try
             {
-                await context.SaveChangesAsync(attemptToken);
-                await transaction.CommitAsync(attemptToken);
+                await context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -1253,15 +1257,15 @@ public class PrefillSessionService
     /// <summary>
     /// Gets prefill history for a session.
     /// </summary>
-    public async Task<List<PrefillHistoryEntry>> GetHistoryAsync(string sessionId)
+    public async Task<List<PrefillHistoryEntry>> GetHistoryAsync(string sessionId, CancellationToken cancellationToken = default)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
         return await context.PrefillHistoryEntries
             .AsNoTracking()
             .Where(e => e.SessionId == sessionId)
             .OrderByDescending(e => e.StartedAtUtc)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
     }
 
     #endregion

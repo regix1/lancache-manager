@@ -114,7 +114,7 @@ public sealed class RunEndingWhenStateFileUnwritableTests
         run.Messages.Resume.TrySetResult();
         run.Messages.OnStarted = _ => run.State.FailStateWrites = true;
 
-        _ = await run.Controller.RemoveCorruptedChunksAsync("steam", CancellationToken.None, run.ScanId);
+        _ = await run.Controller.RemoveCorruptedChunksAsync("steam", run.ScanId);
         var deadline = DateTime.UtcNow.AddSeconds(10);
         Guid operationId;
         while (!run.Messages.Started.TryPeek(out operationId))

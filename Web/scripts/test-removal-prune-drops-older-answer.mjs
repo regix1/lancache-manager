@@ -196,6 +196,9 @@ test('evicted items: a read older than an eviction removal does not bring the it
     ...hooks,
     ...setters,
     evictedItemsRequestRef,
+    isAnyEvictedRemovalRunningRef: { current: false },
+    scheduleEvictedItemsRefresh: () => undefined,
+    fetchEvictedItems,
     removalTargetRef,
     useCompletedRemovalPruning: pruningHook(hooks, hub)
   });

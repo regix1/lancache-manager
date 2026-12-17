@@ -88,7 +88,8 @@ public sealed class SteamDepotOwnerMappingTests
 
         // The depot mapping is written in the background after the cache rows commit.
         List<SteamDepotMapping> mappings;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
         while (true)
         {
             await using var verification = new AppDbContext(options);

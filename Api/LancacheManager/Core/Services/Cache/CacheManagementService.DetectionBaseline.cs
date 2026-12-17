@@ -1,4 +1,5 @@
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 
 namespace LancacheManager.Core.Services;
 
@@ -94,9 +95,9 @@ public partial class CacheManagementService
     /// Already-known live used cache size, when the caller has one. When omitted and the
     /// baseline has no per-mount data, current usage is read via <see cref="GetCacheInfoAsync"/>.
     /// </param>
-    public async Task<bool> IsDetectionSummaryStaleAsync(long? liveUsedCacheSize = null)
+    public async Task<bool> IsDetectionSummaryStaleAsync(long? liveUsedCacheSize = null, CancellationToken cancellationToken = default)
     {
-        await LoadDetectionBaselineAsync();
+        await LoadDetectionBaselineAsync(cancellationToken);
         var baseline = _detectionUsageBaseline;
         if (baseline == null)
         {
@@ -106,9 +107,28 @@ public partial class CacheManagementService
         var currentUsedBytesByMount = baseline.UsedCacheSizeByMountAtDetection is { Count: > 0 }
             ? ReadCacheMountUsage(baseline.UsedCacheSizeByMountAtDetection.Keys)
             : null;
-        var currentUsedBytes = baseline.UsedCacheSizeByMountAtDetection is { Count: > 0 }
-            ? 0L
-            : liveUsedCacheSize ?? (await GetCacheInfoAsync()).UsedCacheSize;
+        long currentUsedBytes = 0L;
+        if (baseline.UsedCacheSizeByMountAtDetection is not { Count: > 0 })
+        {
+            if (liveUsedCacheSize.HasValue)
+            {
+                currentUsedBytes = liveUsedCacheSize.Value;
+            }
+            else
+            {
+                try
+                {
+                    currentUsedBytes = (await GetCacheInfoAsync()).UsedCacheSize;
+                }
+                catch (ServiceUnavailableException ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Cache mount did not answer while checking detection summary staleness; marking stale");
+                    return true;
+                }
+            }
+        }
 
         return IsDetectionBaselineStale(baseline, currentUsedBytesByMount, currentUsedBytes);
     }
@@ -139,7 +159,7 @@ public partial class CacheManagementService
             baseline.UsedCacheSizeAtDetection);
     }
 
-    private async Task LoadDetectionBaselineAsync()
+    private async Task LoadDetectionBaselineAsync(CancellationToken cancellationToken = default)
     {
         if (_detectionUsageBaseline != null)
         {
@@ -153,13 +173,18 @@ public partial class CacheManagementService
                 return;
             }
 
-            var json = await File.ReadAllTextAsync(DetectionBaselineFilePath);
+            var json = await File.ReadAllTextAsync(DetectionBaselineFilePath, cancellationToken);
             var options = new System.Text.Json.JsonSerializerOptions
             {
                 PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
             };
             _detectionUsageBaseline =
                 System.Text.Json.JsonSerializer.Deserialize<DetectionUsageBaseline>(json, options);
+        }
+        // A canceled caller is not a broken baseline file: logging it as one would send people looking for a fault.
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

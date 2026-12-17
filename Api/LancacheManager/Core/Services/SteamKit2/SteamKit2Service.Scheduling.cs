@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services.SteamKit2;
@@ -28,10 +29,10 @@ public partial class SteamKit2Service
     /// rather than claiming work it never did, and the notification mode still gates the card - an
     /// automatic tick on the Manual default stays quiet.
     /// </summary>
-    private async Task ReportRunSkippedAsync(string stageKey, CancellationToken stoppingToken)
+    private async Task ReportRunSkippedAsync(string stageKey, CancellationToken cancellationToken)
     {
         // The notice carries the Hidden flag too, so a Hidden schedule draws nothing here.
-        await using var reporter = CreateDepotMappingReporter(stoppingToken, CurrentRunNotice);
+        await using MappingOperationReporter reporter = CreateDepotMappingReporter(CurrentRunNotice, cancellationToken);
         reporter.SuppressProgress();
         await reporter.StartAsync(CreateDepotContext());
         await reporter.CompleteSkippedAsync(stageKey, CreateDepotContext());
@@ -42,9 +43,9 @@ public partial class SteamKit2Service
     /// <see cref="ReportRunSkippedAsync"/> because nothing here is a normal "nothing to do" - calling
     /// these skipped would hide a real failure behind the same wording a signed-out mapping run uses.
     /// </summary>
-    private async Task ReportRunFailedAsync(string error, CancellationToken stoppingToken)
+    private async Task ReportRunFailedAsync(string error, CancellationToken cancellationToken)
     {
-        await using var reporter = CreateDepotMappingReporter(stoppingToken, CurrentRunNotice);
+        await using MappingOperationReporter reporter = CreateDepotMappingReporter(CurrentRunNotice, cancellationToken);
         reporter.SuppressProgress();
         await reporter.StartAsync(CreateDepotContext());
         await reporter.CompleteAsync(
@@ -59,9 +60,9 @@ public partial class SteamKit2Service
     /// rides as the error too, so the run row, another browser and Schedule History keep the reason in the
     /// reader's language.
     /// </summary>
-    private async Task ReportRunNotStartedAsync(string stageKey, CancellationToken stoppingToken)
+    private async Task ReportRunNotStartedAsync(string stageKey, CancellationToken cancellationToken)
     {
-        await using var reporter = CreateDepotMappingReporter(stoppingToken, CurrentRunNotice);
+        await using MappingOperationReporter reporter = CreateDepotMappingReporter(CurrentRunNotice, cancellationToken);
         reporter.SuppressProgress();
         await reporter.StartAsync(CreateDepotContext());
         await reporter.CompleteAsync(success: false, stageKey: stageKey, error: stageKey, context: CreateDepotContext());
@@ -71,18 +72,18 @@ public partial class SteamKit2Service
     /// Called by the ConfigurableScheduledService base class on each interval tick.
     /// Checks preconditions and triggers a PICS crawl if appropriate.
     /// </summary>
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         // If initialization failed (e.g. DB was unavailable), retry it before doing any work
         if (!_initialized)
         {
             _logger.LogInformation("SteamKit2Service was not initialized - retrying initialization");
-            await InitializeAsync(stoppingToken);
+            await InitializeAsync(cancellationToken);
             if (!_initialized)
             {
                 _logger.LogWarning("SteamKit2Service initialization retry failed - will try again on next tick");
                 await ReportRunFailedAsync(
-                    "Depot mapping could not start: the service failed to initialize", stoppingToken);
+                    "Depot mapping could not start: the service failed to initialize", cancellationToken);
                 return;
             }
             _logger.LogInformation("SteamKit2Service initialization succeeded on retry");
@@ -122,18 +123,17 @@ public partial class SteamKit2Service
                 }
 
                 Task<bool>? import = null;
-                async Task<Guid?> StartImportAsync(CancellationToken runToken)
-                {
-                    var registered = new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    import = ImportFromGitHubAsync(runToken, trigger, notice, started: registered);
-                    await Task.WhenAny(registered.Task, import);
-                    return registered.Task.IsCompleted ? await registered.Task : null;
-                }
 
                 // The import never joins a crawl, nor a crawl the import: each is other work.
                 var conflict = await queue.StartUnlessBusyAsync(
-                    OperationType.DepotMapping, ConflictScope.Bulk(), () => StartImportAsync(stoppingToken), stoppingToken,
-                    new DepotMappingRequestKey(DepotMappingWork.GitHubImport));
+                    OperationType.DepotMapping, ConflictScope.Bulk(),
+                    async () =>
+                    {
+                        (Guid? operationId, Task<bool> startedImport) = await StartGitHubImportAsync(trigger, notice, cancellationToken);
+                        import = startedImport;
+                        return operationId;
+                    },
+                    new DepotMappingRequestKey(DepotMappingWork.GitHubImport), cancellationToken);
                 if (conflict != null)
                 {
                     // An import blocked by another job waits on the queue's card and starts when that job ends.
@@ -141,8 +141,14 @@ public partial class SteamKit2Service
                     // waiting import starts; the import's own card cancels it from then on.
                     var queueResponse = await queue.EnqueueAsync(
                         OperationType.DepotMapping, ConflictScope.Bulk(), "Depot Mapping",
-                        () => StartImportAsync(CancellationToken.None), stoppingToken,
-                        new DepotMappingRequestKey(DepotMappingWork.GitHubImport), notice: notice);
+                        async () =>
+                        {
+                            (Guid? operationId, Task<bool> startedImport) = await StartGitHubImportAsync(trigger, notice, CancellationToken.None);
+                            import = startedImport;
+                            return operationId;
+                        },
+                        new DepotMappingRequestKey(DepotMappingWork.GitHubImport),
+                        reportRefusal: false, notice: notice, target: null, cancellationToken);
                     // The queue's re-check starts the import at once when the blocker ended meanwhile; this
                     // tick then ends with that import, as an unblocked one does.
                     if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
@@ -179,7 +185,7 @@ public partial class SteamKit2Service
                     _logger.LogInformation("Checking incremental scan viability before starting scheduled scan");
                     long version;
                     lock (_baselineLock) version = _baselineVersion;
-                    var viability = await CheckViabilityAsync(stoppingToken);
+                    IncrementalViabilityCheck viability = await CheckViabilityAsync(cancellationToken);
                     lock (_baselineLock)
                     {
                         if (version != _baselineVersion || IsRebuildRunning) return;
@@ -190,7 +196,7 @@ public partial class SteamKit2Service
                     {
                         _logger.LogWarning("Scheduled incremental scan skipped - failed to connect to Steam: {Error}", viability.Error);
                         _logger.LogInformation("Will retry on next scheduled check. If this persists, check network connectivity and Steam service status.");
-                        await ReportRunNotStartedAsync(SteamUnreachableSkipStageKey, stoppingToken);
+                        await ReportRunNotStartedAsync(SteamUnreachableSkipStageKey, cancellationToken);
                         return;
                     }
 
@@ -198,7 +204,7 @@ public partial class SteamKit2Service
                     // that list a full crawl would clear the loaded mappings and fail on every tick, so
                     // Hybrid skips and asks for a full scan as the other modes do.
                     var hybrid = viability.WillTriggerFullScan && IsHybridMode(_crawlIncrementalMode);
-                    if (hybrid && (await _steamWebApiService.GetApiStatusAsync(cancellationToken: stoppingToken)).IsFullyOperational)
+                    if (hybrid && (await _steamWebApiService.GetApiStatusAsync(cancellationToken: cancellationToken)).IsFullyOperational)
                     {
                         lock (_baselineLock)
                         {
@@ -238,7 +244,7 @@ public partial class SteamKit2Service
                         // The event above drives the full-scan prompt; this terminal is what the
                         // Schedules card reads, so a Run Now here reports the same outcome the other
                         // mapping services do rather than appearing to have done nothing.
-                        await ReportRunSkippedAsync(FullScanRequiredSkipStageKey, stoppingToken);
+                        await ReportRunSkippedAsync(FullScanRequiredSkipStageKey, cancellationToken);
                         return;
                     }
                     else
@@ -248,19 +254,19 @@ public partial class SteamKit2Service
                     }
                 }
                 // A shutdown or a canceled run is not a failed run; the base class reports it as such.
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Unexpected exception during viability check, skipping scheduled scan");
-                    await ReportRunFailedAsync(ex.Message, stoppingToken);
+                    await ReportRunFailedAsync(ex.Message, cancellationToken);
                     return;
                 }
             }
 
-            if (await StartRebuildThroughQueueAsync(incremental, CurrentRunNotice, stoppingToken))
+            if (await StartRebuildThroughQueueAsync(incremental, CurrentRunNotice, cancellationToken))
             {
                 // Await the background task so the base class sets LastRunUtc and fires the run-end
                 // ServiceExecutionStateChanged broadcast only after the actual PICS crawl finishes -
@@ -272,6 +278,18 @@ public partial class SteamKit2Service
 
             }
         }
+    }
+
+    internal async Task<(Guid? OperationId, Task<bool> ImportTask)> StartGitHubImportAsync(
+        RunTrigger trigger,
+        RunNotice notice,
+        CancellationToken cancellationToken)
+    {
+        TaskCompletionSource<Guid?> registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> import = ImportFromGitHubAsync(trigger, notice, started: registered, cancellationToken: cancellationToken);
+        await Task.WhenAny(registered.Task, import);
+        Guid? operationId = registered.Task.IsCompleted ? await registered.Task : null;
+        return (operationId, import);
     }
 
     /// <summary>

@@ -22,14 +22,19 @@ internal sealed class TestLancacheServerLocator : ILancacheServerLocator
     /// <summary>Optional override for <see cref="DetectLanResolverIpsAsync"/> so a test can model a hung Docker lookup.</summary>
     private readonly Func<CancellationToken, Task<IReadOnlyList<string>>>? _detectLanResolverIps;
 
+    /// <summary>Optional override for <see cref="DetectHostDockerInternalIpsAsync"/> so a test can model the host lookup.</summary>
+    private readonly Func<CancellationToken, Task<IReadOnlyList<string>>>? _detectHostDockerInternalIps;
+
     public TestLancacheServerLocator(IReadOnlyList<string>? lanResolverIps = null, Action? onDetect = null,
         LancacheServerLocation? location = null,
-        Func<CancellationToken, Task<IReadOnlyList<string>>>? detectLanResolverIps = null)
+        Func<CancellationToken, Task<IReadOnlyList<string>>>? detectLanResolverIps = null,
+        Func<CancellationToken, Task<IReadOnlyList<string>>>? detectHostDockerInternalIps = null)
     {
         _lanResolverIps = lanResolverIps ?? Array.Empty<string>();
         _onDetect = onDetect;
         _location = location ?? new LancacheServerLocation();
         _detectLanResolverIps = detectLanResolverIps;
+        _detectHostDockerInternalIps = detectHostDockerInternalIps;
     }
 
     public Task<LancacheServerLocation> LocateAsync(CancellationToken cancellationToken)
@@ -55,7 +60,9 @@ internal sealed class TestLancacheServerLocator : ILancacheServerLocator
     public Task<IReadOnlyList<string>> DetectHostDockerInternalIpsAsync(CancellationToken cancellationToken)
     {
         _onDetect?.Invoke();
-        return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        return _detectHostDockerInternalIps != null
+            ? _detectHostDockerInternalIps(cancellationToken)
+            : Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
     }
 
     public Task<HeartbeatResult> ProbeHeartbeatAsync(string ip, CancellationToken cancellationToken)

@@ -9,6 +9,7 @@ import { ToggleSwitch } from '@components/ui/ToggleSwitch';
 import { LoadingState } from '@components/ui/ManagerCard';
 import ApiService from '@services/api.service';
 import themeService from '@services/theme.service';
+import type { SaveAnswer } from '@services/preferences.service';
 import { isAccountHolder } from '@services/auth.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useAuth } from '@contexts/useAuth';
@@ -210,7 +211,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     const write = writeChainRef.current.then(async (): Promise<void> => {
       try {
         // The viewer's own display switches go through the app's own store, which also repaints.
-        let ownStore: Promise<boolean> | null = null;
+        let ownStore: Promise<SaveAnswer> | null = null;
         if (session.isCurrentSession) {
           const flag = value === true;
           if (key === 'sharpCorners') ownStore = themeService.setSharpCorners(flag);
@@ -226,7 +227,11 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
             typeof value === 'string' ? value : ''
           );
         } else if (ownStore !== null) {
-          if (!(await ownStore)) {
+          const answer = await ownStore;
+          // No answer is not a refusal: the server may still store it, and its broadcast reloads
+          // this pane.
+          if (answer === 'noAnswer') throw new Error(t('common.errors.changeNoAnswer'));
+          if (answer === 'failed') {
             throw new Error(t('management.sections.displayPreferences.saveFailed'));
           }
         } else {

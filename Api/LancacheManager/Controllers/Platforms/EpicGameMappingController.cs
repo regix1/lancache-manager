@@ -34,9 +34,9 @@ public class EpicGameMappingController : ControllerBase
     public async Task<ActionResult<List<EpicGameMappingDto>>> GetAllMappingsAsync(
         [FromQuery] int? skip = null,
         [FromQuery] int? take = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
-        var mappings = await _epicMappingService.GetAllMappingsAsync(ct);
+        List<EpicGameMapping> mappings = await _epicMappingService.GetAllMappingsAsync(cancellationToken);
 
         var dtos = mappings.Select(m => new EpicGameMappingDto
         {
@@ -61,9 +61,9 @@ public class EpicGameMappingController : ControllerBase
     /// </summary>
     [HttpGet("stats")]
     [ProducesResponseType(typeof(EpicMappingStats), StatusCodes.Status200OK)]
-    public async Task<ActionResult<EpicMappingStats>> GetStatsAsync(CancellationToken ct = default)
+    public async Task<ActionResult<EpicMappingStats>> GetStatsAsync(CancellationToken cancellationToken = default)
     {
-        return Ok(await _epicMappingService.GetStatsAsync(ct));
+        return Ok(await _epicMappingService.GetStatsAsync(cancellationToken));
     }
 
     /// <summary>
@@ -75,7 +75,9 @@ public class EpicGameMappingController : ControllerBase
     [HttpGet("auth-status")]
     [ProducesResponseType(typeof(EpicMappingAuthStatus), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
-    public async Task<ActionResult<EpicMappingAuthStatus>> GetAuthStatus([FromQuery] Guid? attemptId = null)
+    public async Task<ActionResult<EpicMappingAuthStatus>> GetAuthStatus(
+        [FromQuery] Guid? attemptId = null,
+        CancellationToken cancellationToken = default)
     {
         return Ok(_epicMappingService.GetAuthStatus(await IntegrationLease.ResolveCallerAsync(HttpContext), attemptId));
     }
@@ -192,12 +194,12 @@ public class EpicGameMappingController : ControllerBase
     [ProducesResponseType(typeof(List<EpicGameMappingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<EpicGameMappingDto>>> SearchGamesAsync(
         [FromQuery] string q,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(q) || q.Length < 2)
             return BadRequest(ApiResponse.Error("Search query must be at least 2 characters"));
 
-        var results = await _epicMappingService.SearchAsync(q, ct);
+        List<EpicGameMapping> results = await _epicMappingService.SearchAsync(q, cancellationToken);
 
         var dtos = results.Select(m => new EpicGameMappingDto
         {

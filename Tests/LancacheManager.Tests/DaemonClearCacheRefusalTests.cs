@@ -20,7 +20,8 @@ public sealed class DaemonClearCacheRefusalTests
     {
         using var endpoint = DaemonClientConnectionLifecycleTests.LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var daemon = Task.Run(async () =>
         {
@@ -30,6 +31,7 @@ public sealed class DaemonClearCacheRefusalTests
             await DaemonClientConnectionLifecycleTests.WriteResponseAsync(stream, request.GetProperty("id").GetString()!,
                 false, null, "App details or manifests are in use; try clearing the cache again when they finish.",
                 timeout.Token, errorCode: errorCode);
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return request.GetProperty("type").GetString();
         }, timeout.Token);

@@ -33,6 +33,10 @@ public sealed record ScheduledPrefillServiceRun(
     string OperationIdString,
     string RunOperationId,
     ScheduledPrefillServiceRunState State,
-    CancellationToken Token,
     DaemonRun? RestoredRun = null,
-    Guid ClaimId = default);
+    Guid ClaimId = default)
+{
+    // Set by initializer, not by position: a positional token parameter would have to be named
+    // cancellationToken and so become a lowercase public property.
+    public required CancellationToken Token { get; init; }
+}

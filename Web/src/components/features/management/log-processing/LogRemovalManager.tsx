@@ -21,6 +21,7 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useManagerLoading } from '@/hooks/useManagerLoading';
 import { useReconnectRefetch } from '@/hooks/useReconnectRefetch';
 import { AccordionSection } from '@components/ui/AccordionSection';
+import Badge from '@components/ui/Badge';
 import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
 import { useAccordionGroupItem } from '@contexts/AccordionGroupContext';
 import { Button } from '@components/ui/Button';
@@ -41,6 +42,7 @@ import { LoadingState, EmptyState } from '@components/ui/ManagerCard';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import type { DatasourceInfo, DatasourceServiceCounts } from '@/types';
 import { getNginxReopenGate } from '@utils/nginxReopenAvailability';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
 
 // Main services that should always be shown first
@@ -58,6 +60,9 @@ const MAIN_SERVICES = [
   'nintendo',
   'apple'
 ];
+
+// Delay after a queued answer arrives before asking again; chained per answer so requests never stack.
+const QUEUED_RETRY_DELAY_MS = 3000;
 
 const ServiceRow: React.FC<{
   service: string;
@@ -261,13 +266,18 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   // Refetch whenever the backend invalidates the per-service counts cache. This is the
   // single live-update signal covering every log writer (manual clear, eviction log
   // purge, partial cache removals) - the backend broadcasts it from the one invalidation
-  // choke point, so this panel never needs a manual refresh after a removal.
+  // choke point, so this panel never needs a manual refresh after a removal. A log folder
+  // answering again after a mount stall also clears a failed count via DirectoryPermissionsChanged.
   useEffect(() => {
     const handleServiceCountsChanged = () => {
       void loadData(true);
     };
     on('ServiceCountsChanged', handleServiceCountsChanged);
-    return () => off('ServiceCountsChanged', handleServiceCountsChanged);
+    on('DirectoryPermissionsChanged', handleServiceCountsChanged);
+    return () => {
+      off('ServiceCountsChanged', handleServiceCountsChanged);
+      off('DirectoryPermissionsChanged', handleServiceCountsChanged);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [on, off]);
 
@@ -547,6 +557,20 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   );
   // A datasource whose counts could not be read has no entries to show, but it is not empty.
   const hasCountFailure = datasourceCounts.some((ds) => ds.countFailed);
+  const hasCountQueued = datasourceCounts.some((ds) => ds.countQueued);
+
+  // Lock holders release without a count event; ask again after each queued answer arrives rather
+  // than on a fixed interval so requests never stack, and stop on unmount or a non-queued answer.
+  useEffect(() => {
+    if (mockMode || isLoading || isRefreshing || loadError !== null || !hasCountQueued) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void loadData(true);
+    }, QUEUED_RETRY_DELAY_MS);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mockMode, isLoading, isRefreshing, loadError, hasCountQueued, datasourceCounts]);
 
   const selectedDatasourceNames = [...selection.selected].map((key) =>
     key.slice(0, key.indexOf('::'))
@@ -660,7 +684,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                 message={t('management.logRemoval.loading.scanning')}
                 submessage={t('management.logRemoval.loading.mayTakeMinutes')}
               />
-            ) : hasAnyLogEntries || hasCountFailure ? (
+            ) : hasAnyLogEntries || hasCountFailure || hasCountQueued ? (
               <div className="space-y-3">
                 {selectableKeys.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -718,6 +742,28 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                         ? t('management.datasources.layout.mixed')
                         : null;
 
+                  const queuedBadge = ds.countQueued ? (
+                    <Badge variant={VARIANT_BY_STATUS.queued}>{t('status.words.queued')}</Badge>
+                  ) : null;
+                  const layoutPill = layoutLabel ? (
+                    <span
+                      className={`text-xs inline-flex items-center px-2.5 py-1 rounded-full transition duration-300 ${
+                        isExpanded
+                          ? 'bg-[var(--theme-accent-subtle)] text-themed-accent'
+                          : 'bg-themed-tertiary text-themed-muted'
+                      }`}
+                    >
+                      {layoutLabel}
+                    </span>
+                  ) : null;
+                  const statusIcons =
+                    queuedBadge || layoutPill ? (
+                      <>
+                        {queuedBadge}
+                        {layoutPill}
+                      </>
+                    ) : undefined;
+
                   return (
                     <DatasourceListItem
                       key={ds.datasource}
@@ -727,25 +773,15 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                       onToggle={() => toggleDatasourceExpanded(ds.datasource)}
                       enabled={ds.enabled}
                       statusBadge={
-                        ds.countFailed
-                          ? t('management.logRemoval.labels.countUnavailable')
-                          : `${formatCount(totalEntries)} ${t('management.logRemoval.labels.entries')}`
+                        ds.countQueued
+                          ? undefined
+                          : ds.countFailed
+                            ? t('management.logRemoval.labels.countUnavailable')
+                            : `${formatCount(totalEntries)} ${t('management.logRemoval.labels.entries')}`
                       }
-                      statusIcons={
-                        layoutLabel ? (
-                          <span
-                            className={`text-xs inline-flex items-center px-2.5 py-1 rounded-full transition duration-300 ${
-                              isExpanded
-                                ? 'bg-[var(--theme-accent-subtle)] text-themed-accent'
-                                : 'bg-themed-tertiary text-themed-muted'
-                            }`}
-                          >
-                            {layoutLabel}
-                          </span>
-                        ) : undefined
-                      }
+                      statusIcons={statusIcons}
                     >
-                      {ds.countFailed ? (
+                      {ds.countQueued ? null : ds.countFailed ? (
                         <div className="pt-3">
                           <ErrorBlock
                             title={t('management.logRemoval.errors.countFailedTitle')}

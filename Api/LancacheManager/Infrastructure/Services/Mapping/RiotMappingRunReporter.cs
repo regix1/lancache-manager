@@ -32,14 +32,14 @@ internal sealed class RiotMappingRunReporter : IAsyncDisposable
         ISignalRNotificationService notifications,
         IUnifiedOperationTracker tracker,
         ILogger logger,
-        CancellationToken sourceToken,
         RunNotice notice,
-        Action cancelOwner)
+        Action cancelOwner,
+        CancellationToken cancellationToken)
     {
         _notifications = notifications;
         _tracker = tracker;
         _logger = logger;
-        _sourceToken = sourceToken;
+        _sourceToken = cancellationToken;
         _notice = notice;
         _cancelOwner = cancelOwner;
     }
@@ -66,8 +66,8 @@ internal sealed class RiotMappingRunReporter : IAsyncDisposable
                     _tracker,
                     MappingOperations.Riot,
                     _notice,
-                    _sourceToken,
-                    _logger);
+                    _logger,
+                    cancellationToken: _sourceToken);
                 _processed = processed;
                 _mapped = mapped;
                 _percent = Math.Clamp(percent, 0, 100);

@@ -655,7 +655,8 @@
       "connectionLostTitle": "Lost connection to the LANCache Manager server",
       "connectionLostBody": "Showing the last loaded data. Pages refresh when the connection is back.",
       "signInFailed": "Failed to sign in to {{platform}}",
-      "invalidJsonResponse": "Invalid JSON response from server"
+      "invalidJsonResponse": "Invalid JSON response from server",
+      "changeNoAnswer": "The server did not answer in time, so the change may still go through. This page shows what the server keeps once it hears back."
     },
     "time": {
       "justNow": "just now",
@@ -1976,6 +1977,7 @@
       "grantSignalPrivilege": "The manager can see host nginx but was denied permission to signal it. Check that CAP_KILL was not removed with cap_drop (Docker grants it by default), and that AppArmor or user-namespace remapping is not blocking signals from containers to host processes.",
       "enablePidHost": "Nginx appears to run on the host, so run the manager with pid: host so it can signal nginx after log changes. CAP_KILL is granted by default; do not drop it.",
       "dockerUnavailable": "Nginx appears to run in a container, so mount /var/run/docker.sock into the manager to reopen nginx logs after log changes.",
+      "logsNotAnswering": "A log folder did not answer in time, so this action is unavailable until it answers.",
       "writerUnknown": "LANCache Manager could not verify the log writer. Check access to the writer before changing these logs.",
       "checkOnAction": "LANCache Manager will check the log writer before changing these logs."
     },
@@ -2271,6 +2273,7 @@
         "testEdgeProbe": "Download-server HTTP/HTTPS check",
         "domainsUnavailable": "Domain list unavailable",
         "footerSource": "Domain list from {{repo}}@{{branch}}",
+        "footerSourceUnknown": "Domain list from an unknown source",
         "footerLine": "{{parts}}.",
         "footerSeparator": ", ",
         "footerEnvDocker": "Settings read from the running container.",
@@ -3316,6 +3319,7 @@
       "noActiveDatasources": "No datasources are enabled. Enable one in the manager’s datasource configuration, then restart LANCache Manager.",
       "reposition": "Reposition",
       "logsInUse": "Unavailable while log processing or a Start from End count is reading the logs. Try again once it finishes.",
+      "logsNotAnswering": "The log folder for {{datasource}} did not answer in time, so its disk actions are unavailable until it answers.",
       "resetRunning": "Unavailable while a log position reset is running. Try again once it finishes.",
       "resetRunningUnknown": "Unavailable until the server reports whether a log position reset is running.",
       "repositionLoading": "Unavailable until the log positions and folder permissions finish loading.",
@@ -8218,7 +8222,8 @@
       "countFailed": "The count stopped with an error, so there is no number to confirm against. Try again; the server log has the details.",
       "countStopped": "The count was stopped before it finished, so there is no number to confirm against. Try again to count.",
       "countNotRunning": "This count already ended, so it cannot move to the background",
-      "sliceSizeInvalid": "The slice size must be a positive whole number of megabytes."
+      "sliceSizeInvalid": "The slice size must be a positive whole number of megabytes.",
+      "mountNotAnswering": "The cache directory {{path}} did not answer. Check the cache mount, then try again."
     },
     "clientGroups": {
       "nicknameTaken": "Another client already has this nickname",
@@ -8327,6 +8332,7 @@
       "writerCheckFailed": "The delete could not check that no other program is writing to the log files, so nothing was deleted. Try again in a moment, or after logrotate finishes if it is compressing or copying a log. Details: {{reason}}",
       "windowsDockerUnsupported": "This manager cannot safely change logs held by a Docker writer while running natively on Windows. Run the manager in a Linux environment with the same log mounts, or use a static log source.",
       "countFailed": "The log count for '{{datasource}}' could not be read. Check its log directory, then try again.",
+      "countQueued": "Log counts are queued while another log operation is running. Try again once it finishes.",
       "mountNotAnswering": "The log directory {{path}} did not answer. Check the log mount, then try again."
     },
     "migration": {

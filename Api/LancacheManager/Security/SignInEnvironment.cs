@@ -71,6 +71,9 @@ public sealed class SignInEnvironment
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     logger.LogError(ex, "{FileVariable} could not be read", $"Security__{name}__{setting}File");
+                    // Still counted as set by the environment, so a stored or submitted secret cannot stand in for
+                    // the file's: without an inline value the login is refused as incomplete until a restart.
+                    fields.Add(field);
                     return inline;
                 }
             }

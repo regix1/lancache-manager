@@ -82,7 +82,13 @@ const buildSaveHarness = (initialConfig) => {
   };
   const updateConfig = bindLifted(
     liftHookCallback(CONFIG_CONTEXT, 'useCallback', "typeof patch === 'function'"),
-    { setConfig }
+    {
+      setConfig,
+      configRef,
+      configRequestRef: { current: 0 },
+      refreshInFlightRef: { current: 0 },
+      refreshConfig: async () => undefined
+    }
   );
   const saveSource = liftConstArrow(DATASOURCES, 'saveCacheSize');
   // Each click runs the handler of the render it happened in, so it reads the state of that moment.
@@ -276,7 +282,7 @@ test('the positions panel reloads when the log files change', () => {
 
   assert.deepEqual(
     subscribed.map(({ name }) => name),
-    ['LogProcessingComplete', 'ServiceCountsChanged']
+    ['LogProcessingComplete', 'ServiceCountsChanged', 'DirectoryPermissionsChanged']
   );
   subscribed.find(({ name }) => name === 'ServiceCountsChanged').handler();
   assert.equal(refreshes, 1);

@@ -339,13 +339,13 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
                 var (shuttingDown, runFailed) = await RunScheduledWorkAsync(
                     ServiceKey,
                     runTrigger,
-                    async runToken =>
+                    async cancellationToken =>
                     {
                         // Broadcast the start so the Schedules status dot lights up for the whole run.
                         ServiceExecutionStateChanged?.Invoke(ServiceKey);
                         try
                         {
-                            await ExecuteWorkAsync(runToken);
+                            await ExecuteWorkAsync(cancellationToken);
                         }
                         finally
                         {
@@ -357,11 +357,11 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
                             if (!extraRun) NextRunUtc = ComputeNextRun(ConfiguredCustomSchedule, EffectiveInterval);
                         }
                     },
-                    stoppingToken,
                     "{ServiceName} error in execution loop",
                     () => ServiceExecutionStateChanged?.Invoke(ServiceKey),
                     manualPending ? manualNotice : deferredNotice,
-                    workIsDue && !extraRun);
+                    workIsDue && !extraRun,
+                    stoppingToken);
 
                 if (shuttingDown)
                 {
@@ -438,7 +438,7 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
     /// <summary>
     /// Override to run work on startup before the main loop.
     /// </summary>
-    protected virtual Task OnStartupAsync(CancellationToken stoppingToken)
+    protected virtual Task OnStartupAsync(CancellationToken cancellationToken)
         => Task.CompletedTask;
 
     /// <summary>
@@ -463,7 +463,7 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
     /// <summary>
     /// The main work to execute on each interval.
     /// </summary>
-    protected abstract Task ExecuteWorkAsync(CancellationToken stoppingToken);
+    protected abstract Task ExecuteWorkAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Check if the service is enabled based on configuration.

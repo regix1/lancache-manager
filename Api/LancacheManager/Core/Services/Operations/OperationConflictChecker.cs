@@ -31,19 +31,19 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
     public Task<OperationConflictResponse?> CheckAsync(
         OperationType newType,
         ConflictScope newScope,
-        CancellationToken ct) =>
-        CheckCoreAsync(newType, newScope, logPassOnly: false, ct);
+        CancellationToken cancellationToken) =>
+        CheckCoreAsync(newType, newScope, logPassOnly: false, cancellationToken);
 
-    public Task<OperationConflictResponse?> CheckForLogPassAsync(CancellationToken ct) =>
-        CheckCoreAsync(OperationType.LogProcessing, ConflictScope.Bulk(), logPassOnly: true, ct);
+    public Task<OperationConflictResponse?> CheckForLogPassAsync(CancellationToken cancellationToken) =>
+        CheckCoreAsync(OperationType.LogProcessing, ConflictScope.Bulk(), logPassOnly: true, cancellationToken);
 
     private async Task<OperationConflictResponse?> CheckCoreAsync(
         OperationType newType,
         ConflictScope newScope,
         bool logPassOnly,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        await _operationStateService.WaitForRecoveryOwnershipAsync(ct);
+        await _operationStateService.WaitForRecoveryOwnershipAsync(cancellationToken);
         if (RepairBlocks(newType) && _operationStateService.GetBlockingRepair() is { } pendingRepair)
         {
             return new OperationConflictResponse
@@ -67,7 +67,7 @@ public sealed class OperationConflictChecker : IOperationConflictChecker
 
         foreach (var op in active)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
             var verdict = Evaluate(newType, newScope, op, logPassOnly);
             if (verdict != null)

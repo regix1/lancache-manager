@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { failedAttempt, slot } from './failure-attempt.mjs';
-import { bindLifted, compileTree, liftConstArrow } from './transpile-module.mjs';
+import { signInDialog } from './lifted-handlers.mjs';
+import { bindLifted, liftConstArrow } from './transpile-module.mjs';
 
 /**
  * Every failure of the sign-in dialog and of the account delete dialog shows its text inside the
@@ -9,49 +10,7 @@ import { bindLifted, compileTree, liftConstArrow } from './transpile-module.mjs'
  * the dialog then holds.
  */
 
-const SIGN_IN = 'src/components/modals/auth/AuthenticationModal.tsx';
 const ACCOUNTS = 'src/components/features/user/AccountDialogs.tsx';
-
-const { requiresApiKey, usesOidc } = await import(await compileTree('../src/utils/accountMode.ts'));
-
-/** The sign-in dialog's state and the names its handlers read, with `overrides` replacing any. */
-const signInDialog = (overrides = {}) => {
-  const shown = slot(null);
-  const refused = slot(false);
-  const bindings = {
-    authenticateInProgressRef: { current: false },
-    requiresApiKey,
-    usesOidc,
-    accountMode: 'password',
-    apiKey: '',
-    username: 'owner',
-    password: 'secret',
-    setAuthError: shown.set,
-    setSignInRefused: refused.set,
-    setAuthenticating: () => undefined,
-    startingService: null,
-    setStartingService: () => undefined,
-    guestModeLocked: false,
-    setCheckingDataAvailability: () => undefined,
-    setDataAvailable: () => undefined,
-    onAuthComplete: () => assert.fail('a failed attempt completed the sign-in'),
-    authService: {
-      checkAuth: async () => ({ hasData: true }),
-      startLogin: async () => {
-        throw new Error('The identity service did not answer');
-      }
-    },
-    authLogin: async () => ({ success: false, message: 'Wrong username or password' }),
-    authStartGuest: async () => ({ success: false, message: 'Guest sessions are full' }),
-    failedAttempt,
-    getErrorMessage: (error) => error.message,
-    t: (key) => key,
-    ...overrides
-  };
-  const run = (name) => bindLifted(liftConstArrow(SIGN_IN, name), bindings);
-  bindings.checkDataAvailability = run('checkDataAvailability');
-  return { run, shown: () => shown.value?.text, refused };
-};
 
 test('a sign-in with no API key says the key is needed', async () => {
   const dialog = signInDialog({ accountMode: 'apiKeyPassword' });

@@ -108,14 +108,14 @@ public sealed class CacheScanGateTests
                 && operation.Notice is not null)
                 registered.TrySetResult(operation);
         };
-        var result = await controller.ReconcileAsync(CancellationToken.None);
+        var result = await controller.ReconcileAsync();
         RunNotice? admitted = null;
         if (blocker.HasValue)
         {
             var waitingRun = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(result.Result).Value);
             Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
             admitted = Assert.IsType<RunNotice>(tracker.GetOperation(waitingRun.OperationId)!.Notice);
-            var duplicate = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>((await controller.ReconcileAsync(CancellationToken.None)).Result).Value);
+            var duplicate = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>((await controller.ReconcileAsync()).Result).Value);
             Assert.Equal(waitingRun.OperationId, duplicate.OperationId);
             var waiting = Assert.Single(tracker.GetWaitingOperations());
             Assert.Equal(waitingRun.OperationId, waiting.Id);
@@ -138,7 +138,7 @@ public sealed class CacheScanGateTests
         Assert.False(notice.ShowNotification);
         if (admitted is not null) Assert.Same(admitted, notice);
         SetField(sources, "_datasources", new List<ResolvedDatasource>());
-        var invalid = Assert.IsType<BadRequestObjectResult>((await controller.ReconcileAsync(CancellationToken.None)).Result);
+        var invalid = Assert.IsType<BadRequestObjectResult>((await controller.ReconcileAsync()).Result);
         Assert.Null(Assert.IsType<ErrorResponse>(invalid.Value).Code);
         Assert.Empty(tracker.GetWaitingOperations());
     }
@@ -303,7 +303,7 @@ public sealed class CacheScanGateTests
         SetField(tracker, "_currentSnapshot", busy);
 
         var gate = GateOver(tracker);
-        var stop = new CancellationTokenSource();
+        using CancellationTokenSource stop = new();
         var allowed = false;
 
         var reader = Task.Run(() =>
@@ -637,7 +637,7 @@ public sealed class CacheScanGateTests
         SetField(controller, "_cacheScanGate", Downloading());
         SetField(controller, "_operationTracker", OperationTrackerWithNothingRunning());
 
-        var result = await controller.GetCacheSizeAsync(datasource: null, force: false, CancellationToken.None);
+        IActionResult result = await controller.GetCacheSizeAsync(force: false, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.IsType<CacheSizeUnavailableResponse>(ok.Value);
@@ -673,7 +673,7 @@ public sealed class CacheScanGateTests
         }
 
         var waitingRun = await queue.EnqueueAsync(
-            OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan", StartScanAsync, CancellationToken.None, OperationRequestKey.Plain);
+            OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan", StartScanAsync, OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // Nothing was downloading when the request was accepted. The download starts while the
@@ -731,7 +731,7 @@ public sealed class CacheScanGateTests
         }
 
         var waitingRun = await queue.EnqueueAsync(
-            OperationType.CacheSizeScan, ConflictScope.Bulk(), "Cache File Scan", StartScanAsync, CancellationToken.None, OperationRequestKey.Plain);
+            OperationType.CacheSizeScan, ConflictScope.Bulk(), "Cache File Scan", StartScanAsync, OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // Nothing was downloading when Refresh cache size was accepted. The download starts while
@@ -808,7 +808,7 @@ public sealed class CacheScanGateTests
             ConflictScope.Bulk(),
             "Eviction Scan",
             RefuseAsync,
-            CancellationToken.None, OperationRequestKey.Plain,
+            OperationRequestKey.Plain,
             reportRefusal: true));
 
         var skipped = await announced.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -846,7 +846,7 @@ public sealed class CacheScanGateTests
         if (afterParking)
         {
             var blockerId = tracker.RegisterOperation(OperationType.LogProcessing, "Blocker", new CancellationTokenSource());
-            var waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), "Scan", RefuseAsync, CancellationToken.None,
+            OperationStartResponse waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), "Scan", RefuseAsync,
                 OperationConflictTestServices.RequestKeyFor(type));
             Assert.Equal(OperationStartStatus.Queued, waiting.Status);
             tracker.CompleteOperation(blockerId, success: true);
@@ -854,7 +854,7 @@ public sealed class CacheScanGateTests
         else
         {
             await Assert.ThrowsAsync<DownloadInProgressException>(() => queue.EnqueueAsync(
-                type, ConflictScope.Bulk(), "Scan", RefuseAsync, CancellationToken.None,
+                type, ConflictScope.Bulk(), "Scan", RefuseAsync,
                 OperationConflictTestServices.RequestKeyFor(type), reportRefusal: true));
         }
 
@@ -892,7 +892,7 @@ public sealed class CacheScanGateTests
         SetField(controller, "_operationTracker", tracker);
         SetField(controller, "_operationStateService", OperationConflictTestServices.Owner);
 
-        var result = await controller.ResetEvictionsAsync(CancellationToken.None);
+        var result = await controller.ResetEvictionsAsync();
 
         var conflict = Assert.IsType<OperationConflictResponse>(Assert.IsType<ConflictObjectResult>(result.Result).Value);
         Assert.Equal("errors.conflict.evictionResetBusy", conflict.StageKey);
@@ -922,7 +922,7 @@ public sealed class CacheScanGateTests
             new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance));
         SetField(controller, "_operationStateService", OperationConflictTestServices.Owner);
 
-        var result = await controller.ResetEvictionsAsync(CancellationToken.None);
+        var result = await controller.ResetEvictionsAsync();
 
         var reset = Assert.IsType<EvictionResetResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(1, reset.Reset);
@@ -946,6 +946,7 @@ public sealed class CacheScanGateTests
                 apply: async (_, cancellationToken) =>
                 {
                     entered.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
                     await release.Task.WaitAsync(cancellationToken);
                 });
             await using var database = await TestDatabase.CreateAsync();
@@ -970,7 +971,7 @@ public sealed class CacheScanGateTests
             await harness.Owner.FinishRepairAsync(repair.Id, success: false, canceled: false, error: "interrupted");
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            var refused = Assert.IsType<ConflictObjectResult>((await controller.ResetEvictionsAsync(CancellationToken.None)).Result);
+            var refused = Assert.IsType<ConflictObjectResult>((await controller.ResetEvictionsAsync()).Result);
             Assert.Equal("errors.conflict.evictionResetBusy", Assert.IsType<OperationConflictResponse>(refused.Value).StageKey);
 
             // The repair's end is announced off its own stack, so the second reset waits for it.
@@ -982,7 +983,7 @@ public sealed class CacheScanGateTests
             release.TrySetResult();
             await ended.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-            var accepted = Assert.IsType<OkObjectResult>((await controller.ResetEvictionsAsync(CancellationToken.None)).Result);
+            var accepted = Assert.IsType<OkObjectResult>((await controller.ResetEvictionsAsync()).Result);
             Assert.Equal(1, Assert.IsType<EvictionResetResponse>(accepted.Value).Reset);
         }
         finally
@@ -1029,7 +1030,7 @@ public sealed class CacheScanGateTests
             }
         }
 
-        var waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), name, StartAsync, CancellationToken.None,
+        OperationStartResponse waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), name, StartAsync,
             OperationConflictTestServices.RequestKeyFor(type));
         Assert.Equal(OperationStartStatus.Queued, waiting.Status);
 
@@ -1068,7 +1069,7 @@ public sealed class CacheScanGateTests
             "ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var run = (Task)reconcile.Invoke(
             service,
-            [null, Guid.NewGuid(), CancellationToken.None, new RunNotice(NotificationMode.All, trigger)])!;
+            [null, Guid.NewGuid(), new RunNotice(NotificationMode.All, trigger), CancellationToken.None])!;
         await run;
 
         var outcome = run.GetType().GetProperty("Result")!.GetValue(run)!;

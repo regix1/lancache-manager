@@ -49,7 +49,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = (DaemonClientBase)endpoint.CreateClient();
         client.CacheStatusClock = new CacheStatusClock(now);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
@@ -70,6 +71,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                     Version = 2,
                     Apps = [AppCacheStatus.Current("20")]
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return request;
         }, timeout.Token);
@@ -83,7 +85,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
                 expiresAtUtc,
                 operatingSystems: null,
-                timeout.Token);
+                cancellationToken: timeout.Token);
         }
         finally
         {
@@ -110,7 +112,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = (DaemonClientBase)endpoint.CreateClient();
         client.CacheStatusClock = new CacheStatusClock(now);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
@@ -142,6 +145,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                         }
                     ]
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return request;
         }, timeout.Token);
@@ -184,7 +188,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = (DaemonClientBase)endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
@@ -208,6 +213,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                         new AppCacheStatus { AppId = "outdated/id", IsUpToDate = false }
                     ]
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return request;
         }, timeout.Token);
@@ -248,7 +254,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = (DaemonClientBase)endpoint.CreateClient();
         client.CacheStatusClock = clock;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var statusId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var respond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
@@ -257,6 +264,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             using var stream = new NetworkStream(connection, ownsSocket: false);
             var statusRequest = await ReadRequestAsync(stream, timeout.Token);
             statusId.TrySetResult(statusRequest.Id);
+            // TaskCompletionSource.Task takes no token
             await respond.Task.WaitAsync(timeout.Token);
             await WriteResponseAsync(stream, statusRequest.Id, true, null, null, timeout.Token,
                 result: JsonSerializer.SerializeToElement(new
@@ -265,7 +273,8 @@ public sealed class DaemonClientConnectionLifecycleTests
                     isInitialized = true,
                     features = new[] { "cacheStatusV2" }
                 }));
-            using var noCommand = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadRequestAsync(stream, noCommand.Token));
         }, timeout.Token);
 
@@ -273,6 +282,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             [new CachedAppInput { AppId = "app/id", Revision = "one" }],
             now.AddSeconds(120),
             timeout.Token);
+        // TaskCompletionSource.Task takes no token
         var firstId = await statusId.Task.WaitAsync(timeout.Token);
         var sendLock = (SemaphoreSlim)typeof(DaemonClientBase)
             .GetField("_sendLock", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -307,7 +317,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = (DaemonClientBase)endpoint.CreateClient();
         session.Client = client;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var expiresAtUtc = now.AddSeconds(120);
         var ids = Enumerable.Range(1, 33).Select(value => $"app-{value:D2}").ToList();
         var server = Task.Run(async () =>
@@ -345,7 +356,8 @@ public sealed class DaemonClientConnectionLifecycleTests
                     }));
             }
 
-            using var noCommand = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadRequestAsync(stream, noCommand.Token));
         }, timeout.Token);
 
@@ -370,7 +382,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = (DaemonClientBase)endpoint.CreateClient();
         session.Client = client;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var ids = Enumerable.Range(1, 33).Select(value => $"app-{value:D2}").ToList();
         var commands = 0;
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -400,6 +413,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 await WriteResponseAsync(stream, request.GetProperty("id").GetString()!, true, null, null,
                     timeout.Token, result: JsonSerializer.SerializeToElement(new CacheStatusResult { Apps = rows }));
             }
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
@@ -434,7 +448,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = (DaemonClientBase)endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
@@ -454,6 +469,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 {
                     Apps = [new AppCacheStatus { AppId = "20", IsUpToDate = false }]
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
@@ -466,7 +482,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
                 DateTimeOffset.UtcNow.AddMinutes(2),
                 operatingSystems: null,
-                timeout.Token);
+                cancellationToken: timeout.Token);
         }
         finally
         {
@@ -491,7 +507,8 @@ public sealed class DaemonClientConnectionLifecycleTests
                     isInitialized = true,
                     features = new[] { "cacheStatusAppIds" }
                 }));
-            using var noCommand = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadRequestAsync(stream, noCommand.Token));
         }, timeout.Token);
         var absent = await secondClient.CheckCacheStatusAsync(
@@ -500,7 +517,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Absent }],
             DateTimeOffset.UtcNow.AddMinutes(2),
             operatingSystems: null,
-            timeout.Token);
+            cancellationToken: timeout.Token);
         await noCommandServer;
         Assert.Equal(CacheReason.UnsupportedDaemon, Assert.Single(absent.Apps).Reason);
     }
@@ -525,7 +542,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
         session.Client = client;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var ids = Enumerable.Range(1, 33).Select(value => value.ToString()).ToList();
         var commands = 0;
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -560,6 +578,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 await WriteResponseAsync(stream, request.GetProperty("id").GetString()!, true, null, null,
                     timeout.Token, result: JsonSerializer.SerializeToElement(new CacheStatusResult { Apps = rows }));
             }
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
@@ -597,7 +616,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = (DaemonClientBase)endpoint.CreateClient();
         client.CacheStatusClock = clock;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
@@ -611,7 +631,8 @@ public sealed class DaemonClientConnectionLifecycleTests
                     isInitialized = true,
                     features = new[] { "cacheStatusAppIds", "cacheStatusV2" }
                 }));
-            using var noCommand = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadRequestAsync(stream, noCommand.Token));
         }, timeout.Token);
 
@@ -621,7 +642,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
             now.AddSeconds(120),
             operatingSystems: null,
-            timeout.Token);
+            cancellationToken: timeout.Token);
         await server;
         Assert.Equal(CacheReason.DeadlineReached, Assert.Single(result.Apps).Reason);
     }
@@ -652,7 +673,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
         session.Client = client;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
@@ -673,6 +695,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 {
                     Apps = [new AppCacheStatus { AppId = "20", IsUpToDate = true }]
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return request;
         }, timeout.Token);
@@ -718,7 +741,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
@@ -732,7 +756,8 @@ public sealed class DaemonClientConnectionLifecycleTests
                     isInitialized = true,
                     features = Array.Empty<string>()
                 }));
-            using var noCommand = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             try
             {
                 await ReadRequestAsync(stream, noCommand.Token);
@@ -750,7 +775,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
             DateTimeOffset.UtcNow.AddMinutes(2),
             operatingSystems: null,
-            timeout.Token);
+            cancellationToken: timeout.Token);
         var app = Assert.Single(result.Apps);
         Assert.Equal(CacheOutcome.Unknown, app.Outcome);
         Assert.Equal(CacheReason.UnsupportedDaemon, app.Reason);
@@ -765,7 +790,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         const ulong manifestId = ulong.MaxValue - 1;
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
@@ -790,7 +816,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
             DateTimeOffset.UtcNow.AddMinutes(2),
             operatingSystems: null,
-            timeout.Token);
+            cancellationToken: timeout.Token);
         var command = await server;
         using var cachedDepots = JsonDocument.Parse(
             command.GetProperty("parameters").GetProperty("cachedDepots").GetString()!);
@@ -808,12 +834,14 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
             using var stream = new NetworkStream(connection, ownsSocket: false);
-            using var noCommand = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             try
             {
                 await ReadRequestAsync(stream, noCommand.Token);
@@ -865,7 +893,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
         session.Client = client;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
@@ -886,6 +915,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 {
                     Apps = [new AppCacheStatus { AppId = "Case/opaque-id", IsUpToDate = true }]
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return request.RootElement.Clone();
         }, timeout.Token);
@@ -935,7 +965,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var runId = Guid.NewGuid();
         var instanceId = Guid.NewGuid().ToString();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -959,6 +990,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                     daemonInstanceId = instanceId,
                     state = "started"
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return request.RootElement.Clone();
         }, timeout.Token);
@@ -1002,7 +1034,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var runId = Guid.NewGuid();
         var instanceId = Guid.NewGuid().ToString();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1026,6 +1059,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                     daemonInstanceId = instanceId,
                     state = "started"
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return request.RootElement.Clone();
         }, timeout.Token);
@@ -1056,7 +1090,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var runId = Guid.NewGuid();
         var instanceId = Guid.NewGuid().ToString();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1083,6 +1118,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                     daemonInstanceId = instanceId,
                     state = "started"
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
         try
@@ -1110,7 +1146,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
         using var key = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
         var parameters = key.ExportParameters(false);
         byte[] publicKey = [4, .. parameters.Q.X!, .. parameters.Q.Y!];
@@ -1132,6 +1169,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             var credential = await ReadRequestAsync(stream, timeout.Token);
             Assert.Equal("provide-auto-login", credential.Type);
             await WriteResponseAsync(stream, credential.Id, true, null, null, timeout.Token);
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
         try
@@ -1156,7 +1194,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
 
         var closeServer = Task.Run(async () =>
         {
@@ -1183,6 +1222,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             var request = await ReadRequestAsync(stream, timeout.Token);
             await WriteResponseAsync(stream, request.Id, success: true, request.Type, null, timeout.Token);
             responseWritten.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await closeReconnectedServer.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
@@ -1192,6 +1232,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                 "after-reconnect",
                 timeout: TimeSpan.FromSeconds(5),
                 cancellationToken: timeout.Token);
+            // TaskCompletionSource.Task takes no token
             await responseWritten.Task.WaitAsync(timeout.Token);
 
             Assert.True(response.Success);
@@ -1214,7 +1255,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         {
             SignInLostStageKey = "errors.steam.signInLost"
         };
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
         using var cancelSend = new CancellationTokenSource();
 
         // The first daemon accepts and never reads, so a command too large for the socket buffers stays
@@ -1260,7 +1302,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
 
         var server = Task.Run(async () =>
         {
@@ -1297,7 +1340,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
@@ -1319,6 +1363,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             Assert.Equal(command, request.Type);
             await WriteResponseAsync(stream, request.Id, false, null, "Remote.JobFailure: stack details",
                 timeout.Token, requiresLogin, errorCode);
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
@@ -1358,7 +1403,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
@@ -1379,6 +1425,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             }
             await WriteResponseAsync(stream, request.Id, true, null, null, timeout.Token,
                 result: body is null ? null : JsonSerializer.Deserialize<JsonElement>(body));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
@@ -1413,7 +1460,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
@@ -1446,7 +1494,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var games = Enumerable.Range(0, 208).Select(index => new
         {
@@ -1463,6 +1512,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             Assert.Equal("get-owned-games", request.Type);
             await WriteResponseAsync(stream, request.Id, true, null, null, timeout.Token,
                 result: JsonSerializer.SerializeToElement(games));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
@@ -1501,7 +1551,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             [new CacheAppScope { AppId = 10, Authority = CacheAuthority.Snapshot }],
             DateTimeOffset.UtcNow.AddMinutes(2),
             operatingSystems: null,
-            cancellationToken);
+            cancellationToken: cancellationToken);
 
     [Theory]
     [InlineData("get-owned-games")]
@@ -1524,7 +1574,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
@@ -1580,7 +1631,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(useTcp);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var id = Guid.NewGuid();
         var instance = Guid.NewGuid().ToString();
         var options = new DaemonRunOptions { AppIds = ["10"], MaxConcurrency = 3 };
@@ -1619,6 +1671,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             Assert.Equal("cancel-prefill", cancel.Type);
             await WriteResponseAsync(stream, cancel.Id, true, null, null, timeout.Token,
                 result: JsonSerializer.SerializeToElement(snapshot with { State = "canceling" }, json));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
         try
@@ -1642,7 +1695,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var client = endpoint.CreateClient();
         var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
         ((DaemonClientBase)client).CacheStatusClock = clock;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
         var id = Guid.NewGuid();
         var instance = Guid.NewGuid().ToString();
         var options = new DaemonRunOptions { AppIds = ["10"], MaxConcurrency = 3 };
@@ -1693,7 +1747,8 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var client = endpoint.CreateClient();
         var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
         ((DaemonClientBase)client).CacheStatusClock = clock;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var id = Guid.NewGuid();
         var instance = Guid.NewGuid().ToString();
         var options = new DaemonRunOptions { AppIds = ["10"], MaxConcurrency = 3 };
@@ -1711,16 +1766,19 @@ public sealed class DaemonClientConnectionLifecycleTests
             var start = await ReadRequestAsync(stream, timeout.Token);
             Assert.Equal("prefill", start.Type);
             frameRead.SetResult();
+            // TaskCompletionSource.Task takes no token
             await answer.Task.WaitAsync(timeout.Token);
             await WriteResponseAsync(stream, start.Id, true, null, null, timeout.Token,
                 result: JsonSerializer.SerializeToElement(new PrefillResult
                 { Success = true, RunId = id, DaemonInstanceId = instance, State = "started" }, json));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
         try
         {
             Assert.True((await client.GetStatusAsync(timeout.Token))!.SupportsConcurrentPrefill);
             var send = client.PrefillAsync(id, instance, options, cancellationToken: timeout.Token);
+            // TaskCompletionSource.Task takes no token
             await frameRead.Task.WaitAsync(timeout.Token);
             // The send ends when the send lock is free again; only the acknowledgment is left.
             var sendLock = (SemaphoreSlim)typeof(DaemonClientBase)
@@ -1729,6 +1787,7 @@ public sealed class DaemonClientConnectionLifecycleTests
             clock.Advance(TimeSpan.FromSeconds(15));
             answer.SetResult();
 
+            // PrefillAsync already has the token; the outer wait bounds any daemon wait inside it that does not
             Assert.Equal(id, (await send.WaitAsync(timeout.Token)).RunId);
             Assert.True(IsConnected(client));
         }
@@ -1741,13 +1800,15 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         client.OnProgressUpdate += async _ =>
         {
             entered.SetResult();
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             finished.SetResult();
         };
@@ -1760,16 +1821,19 @@ public sealed class DaemonClientConnectionLifecycleTests
             await WriteResponseAsync(stream, first.Id, true, null, null, timeout.Token);
             var second = await ReadRequestAsync(stream, timeout.Token);
             await WriteResponseAsync(stream, second.Id, true, null, null, timeout.Token);
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
         try
         {
             Assert.True((await client.SendCommandAsync("first", cancellationToken: timeout.Token)).Success);
+            // TaskCompletionSource.Task takes no token
             await entered.Task.WaitAsync(timeout.Token);
             Assert.True((await client.SendCommandAsync("second", cancellationToken: timeout.Token)).Success);
             Assert.False(finished.Task.IsCompleted);
         }
         finally { release.TrySetResult(); }
+        // TaskCompletionSource.Task takes no token
         await finished.Task.WaitAsync(timeout.Token);
         await server;
     }
@@ -1816,7 +1880,8 @@ public sealed class DaemonClientConnectionLifecycleTests
     {
         using var endpoint = LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);

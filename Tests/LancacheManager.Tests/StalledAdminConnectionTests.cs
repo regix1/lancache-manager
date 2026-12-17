@@ -32,7 +32,8 @@ public sealed class StalledAdminConnectionTests
     [Fact]
     public async Task AnUnreadBrowserHoldsBackNoRowFromAnotherAndGetsEveryRowInOrderOnceItReads()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
         using var services = CreateServices();
         var manager = services.GetRequiredService<HubLifetimeManager<DownloadHub>>();
         var notifications = ActivatorUtilities.CreateInstance<SignalRNotificationService>(services);
@@ -71,7 +72,8 @@ public sealed class StalledAdminConnectionTests
     [Fact]
     public async Task ASlowBrowserNeverDelaysASendAndIsAskedToCloseOnceItFallsTooFarBehind()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
         using var services = CreateServices();
         var manager = services.GetRequiredService<HubLifetimeManager<DownloadHub>>();
         var notifications = ActivatorUtilities.CreateInstance<SignalRNotificationService>(services);
@@ -101,6 +103,7 @@ public sealed class StalledAdminConnectionTests
         var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using (slow.Hub.ConnectionAborted.Register(() => aborted.TrySetResult()))
         {
+            // TaskCompletionSource.Task takes no token
             await aborted.Task.WaitAsync(deadline.Token);
         }
 
@@ -118,7 +121,8 @@ public sealed class StalledAdminConnectionTests
     [Fact]
     public async Task AGuestNeverReceivesAnAdminUpdateAndADisconnectedBrowserReceivesNothingMore()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
         using var services = CreateServices();
         var manager = services.GetRequiredService<HubLifetimeManager<DownloadHub>>();
         var notifications = ActivatorUtilities.CreateInstance<SignalRNotificationService>(services);
@@ -150,7 +154,8 @@ public sealed class StalledAdminConnectionTests
     [Fact]
     public async Task ASendThatCannotSerializeHoldsNoPendingWrite()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
         using var services = CreateServices();
         var manager = services.GetRequiredService<HubLifetimeManager<DownloadHub>>();
         var healthy = await ConnectAsync(manager, DownloadHub.AdminGroup, PipeOptions.Default);
@@ -172,7 +177,8 @@ public sealed class StalledAdminConnectionTests
     [Fact]
     public async Task TwoSendersKeepEachSendersOwnOrder()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
         using var services = CreateServices();
         var manager = services.GetRequiredService<HubLifetimeManager<DownloadHub>>();
         var slow = await ConnectAsync(manager, DownloadHub.AdminGroup, SlowReader);
@@ -205,7 +211,8 @@ public sealed class StalledAdminConnectionTests
     [Fact]
     public async Task RemovingAConnectionFromAGroupIsRefused()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
         using var services = CreateServices();
         var manager = services.GetRequiredService<HubLifetimeManager<DownloadHub>>();
         var admin = await ConnectAsync(manager, DownloadHub.AdminGroup, PipeOptions.Default);

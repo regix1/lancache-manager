@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LancacheManager.Configuration;
@@ -94,7 +95,6 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
     {
         var result = await _controller.RemoveGameFromCacheAsync(
             570,
-            CancellationToken.None,
             CacheRemovalScope.CacheFiles);
 
         AssertWaitingGameRemoval(result, ConflictScope.SteamGame(570));
@@ -105,7 +105,6 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
     {
         var result = await _controller.RemoveEpicGameFromCacheAsync(
             "Fortnite",
-            CancellationToken.None,
             CacheRemovalScope.CacheFiles,
             epicAppId: "cat-fortnite");
 
@@ -118,7 +117,6 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
         var result = await _controller.RemoveNamedGameFromCacheAsync(
             "blizzard",
             "Diablo IV",
-            CancellationToken.None,
             CacheRemovalScope.CacheFiles,
             gameKey: "fenris");
 
@@ -155,11 +153,11 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
             services: null!);
 
         var removal = await _controller.RemoveNamedGameFromCacheAsync(
-            "xbox", "Halo", CancellationToken.None, CacheRemovalScope.CacheFiles, gameKey);
+            "xbox", "Halo", CacheRemovalScope.CacheFiles, gameKey);
         var count = await cacheController.StartNamedGameCacheFileCountAsync(
-            "xbox", "Halo", CancellationToken.None, gameKey);
+            "xbox", "Halo", gameKey);
         var evicted = await cacheController.RemoveEvictedForNamedGameAsync(
-            "xbox", "Halo", CancellationToken.None, gameKey);
+            "xbox", "Halo", gameKey);
 
         Assert.Equal(
             new[] { typeof(BadRequestObjectResult), typeof(BadRequestObjectResult), typeof(BadRequestObjectResult) },
@@ -623,11 +621,11 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             Type = type;
             Scope = scope;
@@ -636,10 +634,10 @@ public sealed class GamesControllerGameRemovalWaitlistTests : IDisposable
             return Task.FromResult(Response);
         }
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
-            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
+            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, OperationRequestKey requestKey, CancellationToken cancellationToken)
             => throw new NotSupportedException();
     }
 }
@@ -986,6 +984,153 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         Func<Guid, CancellationToken, Func<RemovalProgressUpdate, Task>,
             Task<(int Files, long Bytes)>> execute)
     {
+        return CreateConfig(type, metrics, id => BuildRepair(id, type, metrics), Owner.PrepareRepairAsync, Manager, execute);
+    }
+
+    /// <summary>
+    /// Runs one removal the way the cache and games controllers start it: registered with the tracker, its repair
+    /// built by the service and prepared before the removal runs, and finished after it. Returns what the removal
+    /// returned, or throws what it threw, once the operation has ended.
+    /// </summary>
+    internal static async Task<TReport> RunTrackedAsync<TReport>(
+        CacheManagementService manager,
+        UnifiedOperationTracker tracker,
+        ISignalRNotificationService notifications,
+        OperationType type,
+        RemovalMetrics metrics,
+        CacheRepairTarget target,
+        Func<Guid, CancellationToken, Task<TReport>> removal)
+    {
+        TReport? report = default;
+        bool ran = false;
+        ExceptionDispatchInfo? failure = null;
+        RemovalOperationConfig<(int Files, long Bytes)> config = CreateConfig(
+            type,
+            metrics,
+            id => manager.BuildRemovalRepair(
+                id, type, type == OperationType.ServiceRemoval ? "Service removal" : "Game removal", metrics, target),
+            manager.PrepareRepairAsync,
+            manager,
+            async (operationId, cancellationToken, _) =>
+            {
+                ran = true;
+                try
+                {
+                    report = await removal(operationId, cancellationToken);
+                }
+                catch (Exception exception)
+                {
+                    // The runner turns a throw into a Failed ending, so the caller gets it back here.
+                    failure = ExceptionDispatchInfo.Capture(exception);
+                    throw;
+                }
+                return (0, 0L);
+            });
+        Guid operationId = await TrackedRemovalOperationRunner.StartAsync(tracker, notifications, config);
+        OperationInfo ended = await WaitForTerminalAsync(tracker, operationId);
+        failure?.Throw();
+        if (!ran)
+        {
+            throw new InvalidOperationException(
+                $"Removal operation {operationId} ended {ended.Status} ({ended.Message}) before the removal ran.");
+        }
+        return report!;
+    }
+
+    /// <summary>A Steam game removal with the metrics and repair target GamesController gives it.</summary>
+    internal static Task<CacheManagementService.GameCacheRemovalReport> RemoveSteamGameTrackedAsync(
+        CacheManagementService manager,
+        UnifiedOperationTracker tracker,
+        ISignalRNotificationService notifications,
+        long steamAppId,
+        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null) =>
+        RunTrackedAsync(
+            manager,
+            tracker,
+            notifications,
+            OperationType.GameRemoval,
+            new RemovalMetrics { EntityKey = steamAppId.ToString(), EntityName = steamAppId.ToString(), EntityKind = "steam" },
+            new CacheRepairTarget { SteamAppId = checked((uint)steamAppId) },
+            (operationId, cancellationToken) =>
+                manager.RemoveGameFromCacheAsync(steamAppId, onProgress, operationId, cancellationToken));
+
+    /// <summary>An Epic game removal with the metrics and repair target GamesController gives it.</summary>
+    internal static Task<CacheManagementService.GameCacheRemovalReport> RemoveEpicGameTrackedAsync(
+        CacheManagementService manager,
+        UnifiedOperationTracker tracker,
+        ISignalRNotificationService notifications,
+        string gameName,
+        string epicAppId,
+        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null) =>
+        RunTrackedAsync(
+            manager,
+            tracker,
+            notifications,
+            OperationType.GameRemoval,
+            new RemovalMetrics
+            {
+                EntityKey = epicAppId,
+                EntityName = gameName,
+                EntityKind = "epic",
+                EpicAppId = epicAppId,
+                Service = "epicgames"
+            },
+            new CacheRepairTarget { EpicGame = gameName, GameKey = epicAppId },
+            (operationId, cancellationToken) =>
+                manager.RemoveEpicGameFromCacheAsync(gameName, epicAppId, onProgress, operationId, cancellationToken));
+
+    /// <summary>A named (Blizzard, Riot, Xbox) game removal with the metrics and repair target GamesController gives it.</summary>
+    internal static Task<CacheManagementService.GameCacheRemovalReport> RemoveNamedGameTrackedAsync(
+        CacheManagementService manager,
+        UnifiedOperationTracker tracker,
+        ISignalRNotificationService notifications,
+        string service,
+        string gameName,
+        string gameKey,
+        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null) =>
+        RunTrackedAsync(
+            manager,
+            tracker,
+            notifications,
+            OperationType.GameRemoval,
+            new RemovalMetrics
+            {
+                EntityKey = gameKey,
+                EntityName = gameName,
+                EntityKind = "named",
+                Service = service,
+                GameKey = gameKey
+            },
+            new CacheRepairTarget { GameName = gameName, Service = service, GameKey = gameKey },
+            (operationId, cancellationToken) =>
+                manager.RemoveNamedGameFromCacheAsync(service, gameName, gameKey, onProgress, operationId, cancellationToken));
+
+    /// <summary>A service removal with the metrics and repair target CacheController gives it.</summary>
+    internal static Task<CacheManagementService.ServiceCacheRemovalReport> RemoveServiceTrackedAsync(
+        CacheManagementService manager,
+        UnifiedOperationTracker tracker,
+        ISignalRNotificationService notifications,
+        string serviceName,
+        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null) =>
+        RunTrackedAsync(
+            manager,
+            tracker,
+            notifications,
+            OperationType.ServiceRemoval,
+            CacheController.CreateServiceRemovalMetrics(serviceName),
+            new CacheRepairTarget { Service = serviceName },
+            (operationId, cancellationToken) =>
+                manager.RemoveServiceFromCacheAsync(serviceName, onProgress, operationId, cancellationToken: cancellationToken));
+
+    private static RemovalOperationConfig<(int Files, long Bytes)> CreateConfig(
+        OperationType type,
+        RemovalMetrics metrics,
+        Func<Guid, OperationRepair> buildRepair,
+        Func<OperationRepair, CancellationToken, Task> prepareRepairAsync,
+        CacheManagementService manager,
+        Func<Guid, CancellationToken, Func<RemovalProgressUpdate, Task>,
+            Task<(int Files, long Bytes)>> execute)
+    {
         return new RemovalOperationConfig<(int Files, long Bytes)>(
             type,
             type == OperationType.ServiceRemoval ? "Service removal" : "Game removal",
@@ -1012,9 +1157,9 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                 metrics.FilesDeleted,
                 metrics.BytesFreed),
             execute,
-            id => BuildRepair(id, type, metrics),
-            Owner.PrepareRepairAsync,
-            Manager.FinishRemovalRepairAsync,
+            buildRepair,
+            prepareRepairAsync,
+            manager.FinishRemovalRepairAsync,
             ApplyProgressMetrics: (current, update) =>
             {
                 current.FilesDeleted = update.FilesDeleted;
@@ -1089,11 +1234,13 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         return _rust!.BetaExit.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    internal async Task<OperationInfo> WaitForTerminalAsync(Guid operationId)
+    internal Task<OperationInfo> WaitForTerminalAsync(Guid operationId) => WaitForTerminalAsync(Tracker, operationId);
+
+    private static async Task<OperationInfo> WaitForTerminalAsync(UnifiedOperationTracker tracker, Guid operationId)
     {
         for (var attempt = 0; attempt < 400; attempt++)
         {
-            var operation = Tracker.GetOperation(operationId);
+            var operation = tracker.GetOperation(operationId);
             if (operation?.Status.IsTerminal() == true)
             {
                 return operation;
@@ -1219,7 +1366,8 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
     /// <summary>Whether a log step holds the logs when a child launches, given 200 ms to show it.</summary>
     internal static async Task<bool> StepHeldAsync(OperationStateService owner)
     {
-        using var probe = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        using CancellationTokenSource probe = new();
+        probe.CancelAfter(TimeSpan.FromMilliseconds(200));
         try
         {
             await owner.WaitForLogStepAsync(active: true, probe.Token);
@@ -1340,9 +1488,9 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Assert.NotNull(operationId);
@@ -1425,6 +1573,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                     StageKey = BetaStage
                 });
                 _betaProgress.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await _release.Task.WaitAsync(cancellationToken);
                 await WriteReportAsync(quoted[3], 0, 0, cancellationToken);
                 return new ProcessExecutionResult

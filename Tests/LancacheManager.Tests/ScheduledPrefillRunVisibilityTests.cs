@@ -208,8 +208,8 @@ public class ScheduledPrefillRunVisibilityTests
                 serviceConfig.ServiceId,
                 serviceConfig.ScheduleId,
                 serviceConfig.ScheduleName,
-                new RunNotice(NotificationMode.All, RunTrigger.Manual)),
-            CancellationToken.None);
+                new RunNotice(NotificationMode.All, RunTrigger.Manual)))
+            { Token = CancellationToken.None };
 
         var complete = typeof(ScheduledPrefillService)
             .GetMethod("CompleteServiceRunAsync", BindingFlags.Static | BindingFlags.NonPublic)!;

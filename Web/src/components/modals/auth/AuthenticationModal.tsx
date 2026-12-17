@@ -142,7 +142,7 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
         onAuthComplete();
       } else {
         setAuthError(failedAttempt(result.message));
-        setSignInRefused(true);
+        setSignInRefused(result.refused);
       }
     } catch (error: unknown) {
       setAuthError(failedAttempt(getErrorMessage(error)));

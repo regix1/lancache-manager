@@ -35,7 +35,7 @@ public sealed class NoLogServiceWholeRemovalTests
 
         // 1. Without limits the no-log removal is still refused: it ends on the count-needed key.
         Assert.IsType<AcceptedResult>(
-            await harness.Controller.ClearServiceCacheAsync("epic", CancellationToken.None, CacheRemovalScope.CacheFiles));
+            await harness.Controller.ClearServiceCacheAsync("epic", CacheRemovalScope.CacheFiles));
         Assert.True(SpinWait.SpinUntil(() => !harness.Tracker.GetActiveOperations().Any(), Bound),
             "The unlimited epic removal did not end within 10 s");
         Assert.True(harness.Tracker.GetRuns().Runs.Any(run => run.FailureReason?.StageKey == NeedsCountKey || run.Message == NeedsCountKey),
@@ -65,7 +65,7 @@ public sealed class NoLogServiceWholeRemovalTests
 
             return new ProcessExecutionResult { ExitCode = 0 };
         };
-        var countStart = await harness.Controller.StartUnmappedCacheFileCountAsync(CancellationToken.None);
+        var countStart = await harness.Controller.StartUnmappedCacheFileCountAsync();
         var countId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(countStart).Value).OperationId!.Value;
         var countEnd = await harness.WaitForEndAsync(countId);
         var countStatus = CacheFileCountContractTests.Status(harness.Controller, countId);
@@ -76,7 +76,7 @@ public sealed class NoLogServiceWholeRemovalTests
             string.Join(" | ", harness.Rust.Launches.Select(launch => string.Join(" ", launch.ArgumentList))));
 
         var removalStart = await harness.Controller.ClearServiceCacheAsync(
-            "epic", CancellationToken.None, CacheRemovalScope.CacheFiles, counted.FileCount, (long)counted.TotalSizeBytes);
+            "epic", CacheRemovalScope.CacheFiles, counted.FileCount, (long)counted.TotalSizeBytes);
         var removalId = Assert.IsType<AcceptedResult>(removalStart).Value switch
         {
             CacheOperationResponse accepted => accepted.OperationId!.Value,

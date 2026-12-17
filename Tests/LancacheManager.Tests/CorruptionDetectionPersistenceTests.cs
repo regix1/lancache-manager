@@ -133,7 +133,7 @@ public sealed class CorruptionDetectionPersistenceTests
             .GetParameters()
             .Select(parameter => parameter.Name)
             .ToList();
-        Assert.Equal(["threshold", "lookbackDays", "detectionMethod", "scanMode", "cancellationToken"], parameters);
+        Assert.Equal(["threshold", "lookbackDays", "detectionMethod", "scanMode"], parameters);
         Assert.DoesNotContain(parameters, name => name is "path" or "reason" or "evidence" or "datasource");
     }
 

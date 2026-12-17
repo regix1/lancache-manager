@@ -614,7 +614,10 @@ const loadAuthService = async (answer) => {
       `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(`export const isAbortError = () => false;`),
+    '@utils/error': moduleUrl(
+      `export const isAbortError = () => false;
+      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
+    ),
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     ),
@@ -643,7 +646,8 @@ test('a refused sign-in reads the same zh sentence for a wrong username and a wr
 
   assert.deepEqual(wrongUsername, {
     success: false,
-    message: sentence('errors.login.invalidCredentials')
+    message: sentence('errors.login.invalidCredentials'),
+    refused: true
   });
   assert.deepEqual(wrongPassword, wrongUsername);
 });
@@ -659,7 +663,8 @@ test('a sign-in answered by a proxy page reads the status sentence', async (t) =
 
   assert.deepEqual(await authService.login('key', 'admin', 'Password-1'), {
     success: false,
-    message: translator.t('auth.errors.loginFailedStatus', { status: 502 })
+    message: translator.t('auth.errors.loginFailedStatus', { status: 502 }),
+    refused: true
   });
 });
 
@@ -678,7 +683,8 @@ test('a refused guest session reads in the reader language', async (t) => {
 
   assert.deepEqual(await authService.startGuestSession(), {
     success: false,
-    message: sentence('errors.guest.disabled')
+    message: sentence('errors.guest.disabled'),
+    refused: true
   });
 });
 

@@ -60,10 +60,10 @@ export const ownPane = (themeDownload, ownThemeService = null) => {
     },
     themeService: ownThemeService ?? {
       setTheme: themeDownload,
-      setSharpCorners: async () => true,
-      setDisableTooltips: async () => true,
-      setPicsAlwaysVisible: async () => true,
-      setDisableStickyNotifications: async () => true
+      setSharpCorners: async () => 'saved',
+      setDisableTooltips: async () => 'saved',
+      setPicsAlwaysVisible: async () => 'saved',
+      setDisableStickyNotifications: async () => 'saved'
     },
     notifyError: (message, error) => notices.push({ message, error }),
     t: (key) => key

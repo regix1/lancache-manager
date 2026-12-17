@@ -27,7 +27,6 @@ public sealed class CacheSizeWaitlistTests
         var queue = new RecordingOperationWaitlist(waitingResponse);
 
         var result = await CreateController(queue, NotificationMode.All, datasourceService: null!).GetCacheSizeAsync(
-            datasource: null,
             force: true,
             CancellationToken.None);
 
@@ -51,7 +50,7 @@ public sealed class CacheSizeWaitlistTests
     {
         var queue = new RecordingOperationWaitlist(new OperationStartResponse { Status = OperationStartStatus.Started });
 
-        await CreateController(queue, mode, datasourceService: null!).GetCacheSizeAsync(datasource: null, force: true, CancellationToken.None);
+        await CreateController(queue, mode, datasourceService: null!).GetCacheSizeAsync(force: true, CancellationToken.None);
 
         var notice = Assert.IsType<RunNotice>(queue.Notice);
         Assert.Equal(mode, notice.Mode);
@@ -127,7 +126,7 @@ public sealed class CacheSizeWaitlistTests
             var queue = new RecordingOperationWaitlist(waiting);
 
             var result = await CreateController(queue, NotificationMode.All, CreateDatasourceService(root))
-                .StartUnmappedCacheFileCountAsync(CancellationToken.None);
+                .StartUnmappedCacheFileCountAsync();
 
             var accepted = Assert.IsAssignableFrom<ObjectResult>(result);
             Assert.Equal(202, accepted.StatusCode);
@@ -153,7 +152,7 @@ public sealed class CacheSizeWaitlistTests
             var queue = new RecordingOperationWaitlist(new OperationStartResponse { OperationId = operationId, Status = OperationStartStatus.Started });
 
             var result = await CreateController(queue, NotificationMode.All, CreateDatasourceService(root))
-                .StartUnmappedCacheFileCountAsync(CancellationToken.None);
+                .StartUnmappedCacheFileCountAsync();
 
             var accepted = Assert.IsAssignableFrom<ObjectResult>(result);
             Assert.Equal(202, accepted.StatusCode);
@@ -202,8 +201,8 @@ public sealed class CacheSizeWaitlistTests
 
     private static Task<IActionResult> ClearAsync(CacheController controller, string? datasourceName) =>
         datasourceName is null
-            ? controller.ClearAllCacheAsync(CancellationToken.None)
-            : controller.ClearDatasourceCacheAsync(datasourceName, CancellationToken.None);
+            ? controller.ClearAllCacheAsync()
+            : controller.ClearDatasourceCacheAsync(datasourceName);
 
     private static string CreateDatasourceRoot()
     {
@@ -274,11 +273,11 @@ public sealed class CacheSizeWaitlistTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             Type = type;
             Scope = scope;
@@ -289,12 +288,13 @@ public sealed class CacheSizeWaitlistTests
             return Task.FromResult(response);
         }
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
             OperationType type,
             ConflictScope scope,
             Func<Task<Guid?>> start,
-            CancellationToken ct, OperationRequestKey requestKey) => throw new NotSupportedException();
+            OperationRequestKey requestKey,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

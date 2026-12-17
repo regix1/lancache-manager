@@ -498,6 +498,8 @@ export function ScheduledPrefillConfigModal({
     gameSelectionRef.current = null;
     gameAuthRef.current = null;
     setGameSelection(null);
+    setLoadingGameSelectionService(null);
+    setGameLoaded(false);
   }, [identity]);
   useEffect(() => {
     const refresh = () => {

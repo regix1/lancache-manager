@@ -14,10 +14,10 @@ public partial class SteamKit2Service
     /// another source found.
     /// </summary>
     public async Task<bool> ImportFromGitHubAsync(
-        CancellationToken cancellationToken = default,
         RunTrigger trigger = RunTrigger.Manual,
         RunNotice? notice = null,
-        TaskCompletionSource<Guid?>? started = null)
+        TaskCompletionSource<Guid?>? started = null,
+        CancellationToken cancellationToken = default)
     {
         if (!TryTakeDepotLock())
         {
@@ -191,7 +191,7 @@ public partial class SteamKit2Service
                 });
             return true;
         }
-        catch (TaskCanceledException ex)
+        catch (OperationCanceledException ex)
             when (ex.InnerException is TimeoutException && !runCts.IsCancellationRequested)
         {
             _logger.LogError(ex, "[GitHub Mode] Depot mapping download timed out");
@@ -249,9 +249,9 @@ public partial class SteamKit2Service
     /// run can vouch for.
     /// </summary>
     public async Task ImportFromLocalFileAsync(
-        CancellationToken cancellationToken,
         RunNotice notice,
-        TaskCompletionSource<Guid?> started)
+        TaskCompletionSource<Guid?> started,
+        CancellationToken cancellationToken)
     {
         if (!TryTakeDepotLock())
         {

@@ -43,7 +43,7 @@ public sealed class RangedDashboardRowChangeTests
         var problem = await StaleRangedBatchProblemAsync(database, async services =>
         {
             var controller = ActivatorUtilities.CreateInstance<StatsController>(services);
-            var reply = await controller.ResetEvictionsAsync(CancellationToken.None);
+            var reply = await controller.ResetEvictionsAsync();
             var reset = Assert.IsType<EvictionResetResponse>(Assert.IsType<OkObjectResult>(reply.Result).Value);
             return reset.Reset == 1;
         });
@@ -69,8 +69,7 @@ public sealed class RangedDashboardRowChangeTests
         {
             var controller = ActivatorUtilities.CreateInstance<StatsController>(services);
             var reply = await controller.RemoveOrphanedDownloadsAsync(
-                new RemoveOrphanedDownloadsRequest { DownloadIds = [orphan.Id] },
-                CancellationToken.None);
+                new RemoveOrphanedDownloadsRequest { DownloadIds = [orphan.Id] });
             var removed = Assert.IsType<OrphanedDownloadsRemovedResponse>(
                 Assert.IsType<OkObjectResult>(reply.Result).Value);
             return removed.Removed == 1;
@@ -189,8 +188,11 @@ public sealed class RangedDashboardRowChangeTests
         registrations.AddSingleton(new EpicApiDirectClient(http, NullLogger<EpicApiDirectClient>.Instance));
         registrations.AddSingleton(new XboxApiDirectClient(http, NullLogger<XboxApiDirectClient>.Instance));
         await using var services = registrations.BuildServiceProvider();
-        // The orphaned-downloads removal takes the log lock from the repair owner it finds in its container.
+        // The orphaned-downloads removal takes the log lock from the repair owner it finds in its container and
+        // broadcasts ServiceCountsChanged after the lock releases.
         CacheScanGateHarness.SetField(reconciliation, "_serviceProvider", services);
+        CacheScanGateHarness.SetField(reconciliation, "_notifications", services.GetRequiredService<ISignalRNotificationService>());
+        CacheScanGateHarness.SetField(reconciliation, "_logger", services.GetRequiredService<ILogger<CacheReconciliationService>>());
 
         if (await CacheDashboardRefreshTests.CacheRangedBatchAsync(contexts, cache, batches) is { } notProving)
         {

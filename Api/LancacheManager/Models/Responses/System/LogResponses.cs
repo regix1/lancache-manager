@@ -120,6 +120,13 @@ public class DatasourceServiceCountsResponse
     [JsonPropertyName("countFailed")]
     public bool CountFailed { get; set; }
 
+    /// <summary>
+    /// True when the service-count request could not acquire the log count locks within the request
+    /// wait budget because another log operation or background count held them.
+    /// </summary>
+    [JsonPropertyName("countQueued")]
+    public bool CountQueued { get; set; }
+
     [JsonPropertyName("serviceCounts")]
     public Dictionary<string, ulong> ServiceCounts { get; set; } = new();
 }
@@ -139,6 +146,14 @@ public class DatasourceLogPositionResponse
 
     [JsonPropertyName("totalLines")]
     public long TotalLines { get; set; }
+
+    /// <summary>
+    /// True when no line total is stored yet and the first-run line count did not finish within the
+    /// request wait budget (or the log mount did not answer the listing), so <see cref="TotalLines"/>
+    /// is 0 only because the count is not yet known rather than confirmed empty.
+    /// </summary>
+    [JsonPropertyName("totalLinesUnknown")]
+    public bool TotalLinesUnknown { get; set; }
 
     [JsonPropertyName("logPath")]
     public string LogPath { get; set; } = string.Empty;

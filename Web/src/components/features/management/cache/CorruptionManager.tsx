@@ -242,8 +242,30 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     setSectionExpanded((expanded) => !expanded)
   );
 
-  const { isLoading, isRefreshing, hasInitiallyLoaded, beginLoad, markLoaded, markFailed } =
-    useManagerLoading();
+  const {
+    isLoading,
+    isRefreshing,
+    hasInitiallyLoaded,
+    beginLoad: beginManagerLoad,
+    markLoaded: markManagerLoaded,
+    markFailed: markManagerFailed
+  } = useManagerLoading();
+  const cachedReadPendingRef = useRef(false);
+  const beginLoad = useCallback(
+    (refresh = false) => {
+      cachedReadPendingRef.current = true;
+      beginManagerLoad(refresh);
+    },
+    [beginManagerLoad]
+  );
+  const markLoaded = useCallback(() => {
+    cachedReadPendingRef.current = false;
+    markManagerLoaded();
+  }, [markManagerLoaded]);
+  const markFailed = useCallback(() => {
+    cachedReadPendingRef.current = false;
+    markManagerFailed();
+  }, [markManagerFailed]);
   const selection = useSelectionSet<string>();
   const clearSelection = selection.clear;
 
@@ -502,10 +524,11 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       // A failure on screen stays until this read answers (`applyCachedScan` writes it then), so
       // its Retry keeps the box.
       beginLoad(showNotification);
-      cachedReadRef.current += 1;
+      const read = ++cachedReadRef.current;
       const requestEpoch = resultEpochRef.current;
       try {
         const cached = await ApiService.getCachedCorruptionDetection(method);
+        if (read !== cachedReadRef.current) return;
         if (requestEpoch !== resultEpochRef.current) {
           markLoaded();
           return;
@@ -542,7 +565,11 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         }
         markLoaded();
       } catch (error: unknown) {
-        if (requestEpoch !== resultEpochRef.current) return;
+        if (read !== cachedReadRef.current) return;
+        if (requestEpoch !== resultEpochRef.current) {
+          markFailed();
+          return;
+        }
         setCachedLoadError(getErrorMessage(error));
         notifyError(t('management.corruption.errors.loadCachedData'), error, {
           silent: true,
@@ -654,10 +681,14 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     (deletedScanId: string) => {
       // Clear the loaded actionable panel only on an exact scan-ID match. Deleting
       // the other method's current snapshot leaves this panel (and the selector)
-      // untouched; clearLoadedResults also bumps the epoch so late loads discard.
-      if (scanId === deletedScanId) clearLoadedResults();
+      // untouched; clearLoadedResults bumps the epoch so late loads discard, and
+      // reloading keeps a newer scan that completed before the delete from being lost.
+      if (scanId === deletedScanId) {
+        clearLoadedResults();
+        void loadCachedData();
+      }
     },
-    [clearLoadedResults, scanId]
+    [clearLoadedResults, loadCachedData, scanId]
   );
 
   // The loaded rows belong to the selected method (changing it clears them), so the removal's
@@ -739,19 +770,27 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
 
       scanRequestInFlightRef.current = true;
       setStartingScanAction(action);
-      resultEpochRef.current += 1;
-      // A failed saved-scan read stays on screen until the start answers: a refused start leaves
-      // it there, so the card never claims there is no saved scan when it only failed to load.
+      const hadInFlightRead = cachedReadPendingRef.current;
+      if (hadInFlightRead) {
+        resultEpochRef.current += 1;
+        setLoadingDetailsServices(new Set());
+        setExpandedService((current) => (current && !corruptionDetails[current] ? null : current));
+      }
+      // A failed saved-scan read stays on screen until a scan of this start runs: a refused or
+      // waiting start leaves it there, so the card never claims there is no saved scan when it only
+      // failed to load.
       const readsAtClick = cachedReadRef.current;
+      let started = false;
       try {
         // The server's run row opens the card; the starting state ends once that run is listed.
-        await ApiService.startCorruptionDetection(
+        const response = await ApiService.startCorruptionDetection(
           detectionMethod,
           missThreshold,
           lookbackDays,
           detectionMethod === 'structural' ? scanMode : undefined
         );
-        if (cachedReadRef.current === readsAtClick) setCachedLoadError(null);
+        started = response.status === 'running';
+        if (started && cachedReadRef.current === readsAtClick) setCachedLoadError(null);
       } catch (error: unknown) {
         // This route answers the same 400 for a refused scan and for a fleet with unusable
         // cache-key evidence, so neither can be softened without hiding the other.
@@ -761,8 +800,24 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         setStartingScanAction(null);
         scanRequestInFlightRef.current = false;
       }
+      // Only a scan this start ran sends the completion event that reads the saved scan again. A
+      // refused start, or one waiting behind another operation that may be canceled or declined
+      // without running, replaces the read it retired, and only when no newer read has started
+      // since, so an idle refusal keeps selection and open details.
+      if (!started && hadInFlightRead && cachedReadRef.current === readsAtClick) {
+        void loadCachedData();
+      }
     },
-    [detectionMethod, lookbackDays, missThreshold, notifyError, scanBlocked, t]
+    [
+      corruptionDetails,
+      detectionMethod,
+      loadCachedData,
+      lookbackDays,
+      missThreshold,
+      notifyError,
+      scanBlocked,
+      t
+    ]
   );
 
   useEffect(() => {
@@ -780,14 +835,16 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       // The backend preserves the prior authoritative result when a scan fails or is canceled.
       // Reload on every same-method terminal event so the displayed result stays authoritative.
       beginLoad(true);
-      cachedReadRef.current += 1;
+      const read = ++cachedReadRef.current;
       const requestEpoch = resultEpochRef.current;
       void (async () => {
         try {
           const result = await ApiService.getCachedCorruptionDetection(detectionMethod);
+          if (read !== cachedReadRef.current) return;
           if (requestEpoch !== resultEpochRef.current) return;
           applyCachedScan(result, detectionMethod);
         } catch (error: unknown) {
+          if (read !== cachedReadRef.current) return;
           if (requestEpoch !== resultEpochRef.current) return;
           setCachedLoadError(getErrorMessage(error));
           notifyError(t('management.corruption.errors.loadCachedData'), error, {
@@ -795,7 +852,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
             logLabel: '[CorruptionManager] Failed to load completed scan'
           });
         } finally {
-          markLoaded();
+          if (read === cachedReadRef.current) {
+            markLoaded();
+          }
         }
       })();
     };
@@ -827,14 +886,16 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       // that differs (removal started elsewhere) updates history alone.
       if (event.detectionMethod && event.detectionMethod !== detectionMethod) return;
       beginLoad(true);
-      cachedReadRef.current += 1;
+      const read = ++cachedReadRef.current;
       const requestEpoch = resultEpochRef.current;
       void (async () => {
         try {
           const result = await ApiService.getCachedCorruptionDetection(detectionMethod);
+          if (read !== cachedReadRef.current) return;
           if (requestEpoch !== resultEpochRef.current) return;
           applyCachedScan(result, detectionMethod);
         } catch (error: unknown) {
+          if (read !== cachedReadRef.current) return;
           if (requestEpoch !== resultEpochRef.current) return;
           setCachedLoadError(getErrorMessage(error));
           notifyError(t('management.corruption.errors.loadCachedData'), error, {
@@ -842,7 +903,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
             logLabel: '[CorruptionManager] Failed to reload after removal'
           });
         } finally {
-          markLoaded();
+          if (read === cachedReadRef.current) {
+            markLoaded();
+          }
         }
       })();
     };

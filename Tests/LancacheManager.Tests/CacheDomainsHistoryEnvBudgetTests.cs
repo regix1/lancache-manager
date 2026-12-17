@@ -30,7 +30,7 @@ public sealed class CacheDomainsHistoryEnvBudgetTests : IDisposable
         var service = environment.NewService(_rootDirectory, new NoGitHub(), new CapturingLogger<CacheDomainsService>());
 
         using var stop = new CancellationTokenSource();
-        var lookup = service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], ["lancache.steamcontent.com"], stop.Token);
+        Task<Dictionary<string, DateTime>> lookup = service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], ["lancache.steamcontent.com"], service.GetCurrentSource(), stop.Token);
         try
         {
             var ended = await Task.WhenAny(lookup, Task.Delay(Bound)) == lookup;

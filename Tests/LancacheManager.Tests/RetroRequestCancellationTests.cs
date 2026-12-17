@@ -168,7 +168,7 @@ public sealed class RetroRequestCancellationTests
     private static DownloadsController Controller(
         AppDbContext context,
         ILogger<DownloadsController> logger,
-        CancellationToken requestAborted)
+        CancellationToken cancellationToken)
     {
         var state = DispatchProxy.Create<IStateService, TestStateProxy>();
         var controller = new DownloadsController(
@@ -179,7 +179,7 @@ public sealed class RetroRequestCancellationTests
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
-        controller.HttpContext.RequestAborted = requestAborted;
+        controller.HttpContext.RequestAborted = cancellationToken;
         return controller;
     }
 

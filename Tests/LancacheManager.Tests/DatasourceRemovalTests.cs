@@ -195,14 +195,15 @@ public sealed class DatasourceRemovalTests
             {
                 var result = await harness.Manager.RemoveServiceFromCacheAsync(
                     "steam",
-                    cancellationToken,
                     (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(
                         percent,
                         stage,
                         context,
                         files,
                         bytes)),
-                    operationId);
+                    operationId,
+                    removalMode: null,
+                    cancellationToken);
                 return (result.CacheFilesDeleted, checked((long)result.TotalBytesFreed));
             });
 
@@ -326,14 +327,15 @@ public sealed class DatasourceRemovalTests
             {
                 var result = await harness.Manager.RemoveServiceFromCacheAsync(
                     "steam",
-                    cancellationToken,
                     (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(
                         percent,
                         stage,
                         context,
                         files,
                         bytes)),
-                    operationId);
+                    operationId,
+                    removalMode: null,
+                    cancellationToken);
                 return (result.CacheFilesDeleted, checked((long)result.TotalBytesFreed));
             });
 
@@ -460,14 +462,10 @@ public sealed class DatasourceRemovalTests
             CancellationToken.None);
     }
 
-    [Fact]
+    [PostgresSchemaRun("DS_IMPL_POSTGRES_SCHEMA")]
     public async Task ProductionCleanup_Postgres_PreservesUnselectedRowsAsync()
     {
-        var schema = Environment.GetEnvironmentVariable("DS_IMPL_POSTGRES_SCHEMA");
-        if (string.IsNullOrWhiteSpace(schema))
-        {
-            return;
-        }
+        string schema = Environment.GetEnvironmentVariable("DS_IMPL_POSTGRES_SCHEMA")!;
 
         await using var context = CreatePostgresContext(schema, "ds-impl-a-removal");
         var selection = new RemovalSelection(
@@ -488,14 +486,10 @@ public sealed class DatasourceRemovalTests
         Assert.Equal(1, await context.LogEntries.CountAsync(row => row.Datasource.ToLower() == "beta"));
     }
 
-    [Fact]
+    [PostgresSchemaRun("DS_IMPL_POSTGRES_DENIAL_SCHEMA")]
     public async Task ProductionCleanup_Postgres_RejectsMismatchedChildAsync()
     {
-        var schema = Environment.GetEnvironmentVariable("DS_IMPL_POSTGRES_DENIAL_SCHEMA");
-        if (string.IsNullOrWhiteSpace(schema))
-        {
-            return;
-        }
+        string schema = Environment.GetEnvironmentVariable("DS_IMPL_POSTGRES_DENIAL_SCHEMA")!;
 
         await using var context = CreatePostgresContext(schema, "ds-impl-a-denial");
         var selection = new RemovalSelection(
@@ -514,14 +508,10 @@ public sealed class DatasourceRemovalTests
         Assert.Equal(2, await context.LogEntries.CountAsync(row => row.DownloadId != null));
     }
 
-    [Fact]
+    [PostgresSchemaRun("DS_IMPL_POSTGRES_ROLLBACK_SCHEMA")]
     public async Task ProductionCleanup_Postgres_RollsBackWhenParentDeleteFailsAsync()
     {
-        var schema = Environment.GetEnvironmentVariable("DS_IMPL_POSTGRES_ROLLBACK_SCHEMA");
-        if (string.IsNullOrWhiteSpace(schema))
-        {
-            return;
-        }
+        string schema = Environment.GetEnvironmentVariable("DS_IMPL_POSTGRES_ROLLBACK_SCHEMA")!;
 
         await using var context = CreatePostgresContext(schema, "ds-impl-a-rollback");
         await context.Database.ExecuteSqlRawAsync(
@@ -554,14 +544,10 @@ public sealed class DatasourceRemovalTests
         Assert.Equal(2, await context.LogEntries.CountAsync(row => row.DownloadId != null));
     }
 
-    [Fact]
+    [PostgresSchemaRun("DS_IMPL_POSTGRES_RESET_SCHEMA")]
     public async Task ProductionResetAndCleanup_Postgres_CompleteWithoutDeadlockAsync()
     {
-        var schema = Environment.GetEnvironmentVariable("DS_IMPL_POSTGRES_RESET_SCHEMA");
-        if (string.IsNullOrWhiteSpace(schema))
-        {
-            return;
-        }
+        string schema = Environment.GetEnvironmentVariable("DS_IMPL_POSTGRES_RESET_SCHEMA")!;
 
         var resetOptions = CreatePostgresOptions(schema, "ds-impl-a-reset");
         var removalOptions = CreatePostgresOptions(schema, "ds-impl-a-reset-removal");
@@ -650,11 +636,14 @@ public sealed class DatasourceRemovalTests
         Directory.Delete(resetRoot, recursive: true);
     }
 
-    [CacheClearRun]
+    private const string SchemaVariable = "DS_IMPL_CACHE_CLEAR_SCHEMA";
+    private const string BinaryVariable = "DS_IMPL_CACHE_CLEAR_BINARY";
+
+    [PostgresSchemaRun(SchemaVariable, BinaryVariable)]
     public async Task CacheClear_PartialChildFailure_ReconcilesOnlyCompletedDatasourceAsync()
     {
-        var schema = Environment.GetEnvironmentVariable(CacheClearRun.SchemaVariable)!;
-        var binary = Environment.GetEnvironmentVariable(CacheClearRun.BinaryVariable)!;
+        string schema = Environment.GetEnvironmentVariable(SchemaVariable)!;
+        string binary = Environment.GetEnvironmentVariable(BinaryVariable)!;
 
         var root =Path.Combine(Path.GetTempPath(), "ds-impl-a-cache-clear-" + Guid.NewGuid().ToString("N"));
         var alphaCache = Path.Combine(root, "alpha", "cache");
@@ -878,18 +867,14 @@ public sealed class DatasourceRemovalTests
         CreatedAt = DateTime.UtcNow
     };
 
-    /// <summary>Runs only against the schema and the cache_clear binary its two variables name.</summary>
-    public sealed class CacheClearRun : FactAttribute
+    /// <summary>Runs only when every environment variable it names is set.</summary>
+    public sealed class PostgresSchemaRun : FactAttribute
     {
-        public const string SchemaVariable = "DS_IMPL_CACHE_CLEAR_SCHEMA";
-        public const string BinaryVariable = "DS_IMPL_CACHE_CLEAR_BINARY";
-
-        public CacheClearRun()
+        public PostgresSchemaRun(params string[] variables)
         {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SchemaVariable))
-                || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(BinaryVariable)))
+            if (variables.Any(variable => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(variable))))
             {
-                Skip = $"Set {SchemaVariable} and {BinaryVariable} to run.";
+                Skip = $"Set {string.Join(" and ", variables)} to run.";
             }
         }
     }
@@ -943,9 +928,9 @@ public sealed class DatasourceRemovalTests
 
         public override async Task ReconcileRepairAsync(
             OperationRepair repair,
-            CancellationToken stoppingToken)
+            CancellationToken cancellationToken)
         {
-            await using var context = await _contexts.CreateDbContextAsync(stoppingToken);
+            await using AppDbContext context = await _contexts.CreateDbContextAsync(cancellationToken);
             foreach (var source in repair.Sources.Where(source =>
                          source.NativeLaunchAuthorized && source.ReconcileCache))
             {
@@ -964,7 +949,7 @@ public sealed class DatasourceRemovalTests
                     .Where(download => download.Datasource.ToLower() == source.Datasource.ToLower())
                     .ExecuteUpdateAsync(
                         updates => updates.SetProperty(download => download.IsEvicted, true),
-                        stoppingToken);
+                        cancellationToken);
             }
         }
     }
@@ -1001,9 +986,9 @@ public sealed class DatasourceRemovalTests
         public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo process,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             ExecutionCount++;
             if (ExecutionCount == 2)
@@ -1013,9 +998,9 @@ public sealed class DatasourceRemovalTests
             return base.ExecuteTrackedProcessWithProgressEventsAsync(
                 process,
                 operationId,
-                cancellationToken,
                 onProgressEvent,
-                processLabel);
+                processLabel,
+                cancellationToken);
         }
     }
 

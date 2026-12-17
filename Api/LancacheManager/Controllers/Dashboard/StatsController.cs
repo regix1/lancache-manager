@@ -217,7 +217,7 @@ public class StatsController : ControllerBase
         [FromQuery] int? limit = null,
         [FromQuery] long? eventId = null,
         [FromQuery] bool includeExcluded = false,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         // Get configuration
         var maxLimit = _apiOptions.Value.MaxClientsPerRequest;
@@ -232,7 +232,7 @@ public class StatsController : ControllerBase
         // a clear signal that the id is gone.
         if (eventId.HasValue)
         {
-            await _eventsService.GetByIdOrThrowAsync(eventId.Value, "Event", ct);
+            await _eventsService.GetByIdOrThrowAsync(eventId.Value, "Event", cancellationToken);
         }
 
         // Build base query with time filtering
@@ -255,15 +255,15 @@ public class StatsController : ControllerBase
 
         // The GROUP BY and its client-side duration fold are shared with the dashboard batch, so
         // the two surfaces cannot drift at the step above the shared ranking helper.
-        var ipAggregates = await ClientStatsAggregationHelper.QueryIpAggregatesAsync(query, ct);
+        List<ClientIpAggregate> ipAggregates = await ClientStatsAggregationHelper.QueryIpAggregatesAsync(query, cancellationToken);
 
-        var ipToGroupMapping = await _clientGroupsRepository.GetIpMappingAsync(ct);
+        Dictionary<string, ClientGroupAssignment> ipToGroupMapping = await _clientGroupsRepository.GetIpMappingAsync(cancellationToken);
 
         // Empty unless the hostname lookup is on, in which case a row with no nickname is labeled
         // with the machine's own name instead of its address. Only the addresses that will be
         // displayed are resolved, so the busiest clients are the ones that get names.
         var ipToHostname = (await _clientHostnameService.ResolveAsync(
-            ClientStatsAggregationHelper.TopClientIpsByTraffic(ipAggregates, effectiveLimit), ct)).Hostnames;
+            ClientStatsAggregationHelper.TopClientIpsByTraffic(ipAggregates, effectiveLimit), cancellationToken)).Hostnames;
 
         // Group members are folded before the limit is applied, so a nickname spread over
         // several IPs ranks on its combined traffic. IMPROVEMENT #4: configurable limit.
@@ -285,26 +285,23 @@ public class StatsController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(StatsExclusionsResponse), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
-    public async Task<ActionResult<StatsExclusionsResponse>> GetExcludedClients(CancellationToken ct = default)
+    public async Task<ActionResult<StatsExclusionsResponse>> GetExcludedClients(CancellationToken cancellationToken = default)
     {
         // A run is named only once every enabled datasource's last full ingest pass began after it
         // ended: had its tagged request reached a log this manager reads, that pass would have read it.
         // A datasource with no full pass yet has no cursor, so nothing can be named.
-        // The capabilities list every datasource's sources on the log mount, which a stalled mount never answers.
-        var enabledCapabilities = await LogMount.AskAsync(
-            _capabilityService.GetAllCapabilities, _capabilityService.EnabledLogPaths(), ct);
-        var cursors = enabledCapabilities
-            .Select(capabilities => _stateRepository.GetPrefillMarkingCursorUtc(capabilities.DatasourceName))
+        List<DateTime?> cursors = _capabilityService.GetEnabledDatasourceNames()
+            .Select(name => _stateRepository.GetPrefillMarkingCursorUtc(name))
             .ToList();
         var readPast = cursors.Contains(null) ? null : cursors.Min();
         // Every read below sees one snapshot: the ingest commits a run's address and drops its probe together, so
         // runs read before that commit and probes read after it would name a service whose run is measured.
         var execution = _context.Database.CreateExecutionStrategy();
-        return await execution.ExecuteAsync(async attemptToken =>
+        return await execution.ExecuteAsync(async _ =>
         {
             await using var transaction = await _context.Database.BeginTransactionAsync(
                 System.Data.IsolationLevel.RepeatableRead,
-                attemptToken);
+                cancellationToken);
             var unmeasured = new List<(Guid Id, PrefillPlatform Platform)>();
             if (readPast is DateTime readPastUtc)
             {
@@ -313,7 +310,7 @@ public class StatsController : ControllerBase
                     .Where(run => run.CompletedAtUtc != null)
                     .OrderByDescending(run => run.CompletedAtUtc)
                     .Select(run => new { run.Id, run.SnapshotJson, run.ClientAddressesJson, run.CompletedAtUtc, run.Session!.Platform })
-                    .ToListAsync(attemptToken);
+                    .ToListAsync(cancellationToken);
                 var decided = new HashSet<PrefillPlatform>();
                 foreach (var run in runs.Where(run => !decided.Contains(run.Platform)))
                 {
@@ -334,14 +331,14 @@ public class StatsController : ControllerBase
                 .AsNoTracking()
                 .Where(probe => unmeasuredIds.Contains(probe.Token))
                 .Select(probe => probe.Token)
-                .ToListAsync(attemptToken);
+                .ToListAsync(cancellationToken);
 
             // Every run written since this install's update stores an address list, so a run with none
             // was recorded before the install began recording run addresses.
             var lastRunBeforeAddresses = await _context.PrefillRuns
                 .AsNoTracking()
                 .Where(run => run.ClientAddressesJson == null)
-                .MaxAsync(run => (DateTime?)run.StartedAtUtc, attemptToken);
+                .MaxAsync(run => (DateTime?)run.StartedAtUtc, cancellationToken);
 
             var rules = _stateRepository.GetExcludedClientRules();
             return Ok(new StatsExclusionsResponse
@@ -356,7 +353,7 @@ public class StatsController : ControllerBase
                 LastRunBeforeAddressesUtc = lastRunBeforeAddresses,
                 Version = ExclusionsVersion(rules)
             });
-        }, ct);
+        }, cancellationToken);
     }
 
     /// <summary>
@@ -499,10 +496,9 @@ public class StatsController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(OrphanedDownloadsRemovedResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<OrphanedDownloadsRemovedResponse>> RemoveOrphanedDownloadsAsync(
-        [FromBody] RemoveOrphanedDownloadsRequest request,
-        CancellationToken cancellationToken)
+        [FromBody] RemoveOrphanedDownloadsRequest request)
     {
-        var removed = await _reconciliationService.RemoveOrphanedDownloadsAsync(_context, request.DownloadIds, cancellationToken);
+        var removed = await _reconciliationService.RemoveOrphanedDownloadsAsync(_context, request.DownloadIds, CancellationToken.None);
         if (removed > 0)
         {
             await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
@@ -550,7 +546,7 @@ public class StatsController : ControllerBase
             }
         }
 
-        await _evictionSettingsWriteLock.WaitAsync();
+        await _evictionSettingsWriteLock.WaitAsync(cancellationToken);
         try
         {
             if (!string.IsNullOrEmpty(request.EvictedDataMode))
@@ -584,7 +580,7 @@ public class StatsController : ControllerBase
 
             var outcome = await _operationQueue.EnqueueAsync(
                 OperationType.EvictionRemoval, ConflictScope.Bulk(), "Evicted Data Removal (all)",
-                StartBulkRemovalAsync, HttpContext.RequestAborted, OperationRequestKey.Plain);
+                StartBulkRemovalAsync, OperationRequestKey.Plain, reportRefusal: false, notice: null, target: null, cancellationToken);
             return Accepted(new
             {
                 evictedDataMode = _stateRepository.GetEvictedDataMode(),
@@ -610,11 +606,11 @@ public class StatsController : ControllerBase
     [HttpPost("eviction/reconcile")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(EvictionScanStartedResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<EvictionScanStartedResponse>> ReconcileAsync(CancellationToken cancellationToken)
+    public async Task<ActionResult<EvictionScanStartedResponse>> ReconcileAsync()
     {
         // The eviction scan requires one unambiguous key scheme across every datasource;
         // reject mixed or unknown evidence before the scan, which also revalidates.
-        var capabilityDenial = await CacheRouteGuards.DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
+        var capabilityDenial = await CacheRouteGuards.DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
         if (capabilityDenial != null)
         {
             return capabilityDenial;
@@ -626,7 +622,7 @@ public class StatsController : ControllerBase
         Task<Guid?> StartManualScanAsync() => Task.FromResult(_reconciliationService.RunManualAsync(notice));
         var result = await _operationQueue.EnqueueAsync(
             OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            StartManualScanAsync, cancellationToken, OperationRequestKey.Plain, notice: notice);
+            StartManualScanAsync, OperationRequestKey.Plain, reportRefusal: false, notice: notice, target: null);
         if (result.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(result);
@@ -647,11 +643,11 @@ public class StatsController : ControllerBase
     [HttpPost("eviction/reset")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(EvictionResetResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<EvictionResetResponse>> ResetEvictionsAsync(CancellationToken ct)
+    public async Task<ActionResult<EvictionResetResponse>> ResetEvictionsAsync()
     {
         // Clearing the flags while an eviction step reads them, or before a repair rewrites them,
         // leaves rows and log lines that disagree.
-        await _operationStateService.WaitForRecoveryOwnershipAsync(ct);
+        await _operationStateService.WaitForRecoveryOwnershipAsync(CancellationToken.None);
         if (_operationStateService.GetBlockingRepair() is not null
             || _operationTracker.GetActiveOperations(null).Any(operation =>
                 operation.Type is OperationType.EvictionScan or OperationType.EvictionRemoval))
@@ -661,7 +657,7 @@ public class StatsController : ControllerBase
 
         var resetCount = await _context.Downloads
             .Where(d => d.IsEvicted)
-            .ExecuteUpdateAsync(s => s.SetProperty(d => d.IsEvicted, false), ct);
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.IsEvicted, false));
 
         await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
         await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
@@ -729,7 +725,7 @@ public class StatsController : ControllerBase
     /// </remarks>
     [HttpGet("services")]
     [ProducesResponseType(typeof(List<ServiceStats>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<ServiceStats>>> GetServicesAsync([FromQuery] string? since = null, [FromQuery] long? startTime = null, [FromQuery] long? endTime = null, [FromQuery] long? eventId = null, CancellationToken ct = default)
+    public async Task<ActionResult<List<ServiceStats>>> GetServicesAsync([FromQuery] string? since = null, [FromQuery] long? startTime = null, [FromQuery] long? endTime = null, [FromQuery] long? eventId = null, CancellationToken cancellationToken = default)
     {
         // Parse event IDs
         var eventIdList = ParseEventId(eventId);
@@ -739,7 +735,7 @@ public class StatsController : ControllerBase
         // a clear signal that the id is gone.
         if (eventId.HasValue)
         {
-            await _eventsService.GetByIdOrThrowAsync(eventId.Value, "Event", ct);
+            await _eventsService.GetByIdOrThrowAsync(eventId.Value, "Event", cancellationToken);
         }
 
         // ALWAYS query Downloads table directly to ensure consistency with dashboard stats
@@ -771,7 +767,7 @@ public class StatsController : ControllerBase
             .ApplyClientFilters([], statsExcludedOnlyIps, _stateRepository.GetPrefillRules());
         var serviceStats = await DashboardBatchService
             .ServiceStatsQuery(serviceStatsQuery)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return Ok(serviceStats.WithUtcMarking());
     }
@@ -790,7 +786,7 @@ public class StatsController : ControllerBase
         [FromQuery] long? startTime = null,
         [FromQuery] long? endTime = null,
         [FromQuery] long? eventId = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         // Parse event IDs
         var eventIdList = ParseEventId(eventId);
@@ -800,7 +796,7 @@ public class StatsController : ControllerBase
         // a clear signal that the id is gone.
         if (eventId.HasValue)
         {
-            await _eventsService.GetByIdOrThrowAsync(eventId.Value, "Event", ct);
+            await _eventsService.GetByIdOrThrowAsync(eventId.Value, "Event", cancellationToken);
         }
 
         var hiddenClientIps = _stateRepository.GetHiddenClientIps();
@@ -844,25 +840,25 @@ public class StatsController : ControllerBase
         var allTimeQuery = BaseDownloadsQuery(hiddenClientIps, evictedMode);
         var allTimeServedQuery = allTimeQuery.ApplyClientFilters([], [], prefillRules);
         var totalHitBytes = await AggregateExcludingAsync(allTimeServedQuery, statsExcludedOnlyIps,
-            q => q.SumAsync(d => d.CacheHitBytes));
+            q => q.SumAsync(d => d.CacheHitBytes, cancellationToken));
         var totalMissBytes = await AggregateExcludingAsync(allTimeServedQuery, statsExcludedOnlyIps,
-            q => q.SumAsync(d => d.CacheMissBytes));
+            q => q.SumAsync(d => d.CacheMissBytes, cancellationToken));
         var totalAddedToCache = prefillRules.Count > 0
             ? await AggregateExcludingAsync(allTimeQuery, statsExcludedOnlyIps,
-                q => q.SumAsync(d => d.CacheMissBytes))
+                q => q.SumAsync(d => d.CacheMissBytes, cancellationToken))
             : totalMissBytes;
 
         // Calculate PERIOD-specific metrics (exclude stats-excluded IPs from calculations)
         var periodServedQuery = downloadsQuery.ApplyClientFilters([], [], prefillRules);
         var periodHitBytes = await AggregateExcludingAsync(periodServedQuery, statsExcludedOnlyIps,
-            q => q.SumAsync(d => d.CacheHitBytes));
+            q => q.SumAsync(d => d.CacheHitBytes, cancellationToken));
         var periodMissBytes = await AggregateExcludingAsync(periodServedQuery, statsExcludedOnlyIps,
-            q => q.SumAsync(d => d.CacheMissBytes));
+            q => q.SumAsync(d => d.CacheMissBytes, cancellationToken));
         var periodDownloadCount = await AggregateExcludingAsync(periodServedQuery, statsExcludedOnlyIps,
-            q => q.CountAsync());
+            q => q.CountAsync(cancellationToken));
         var periodAddedToCache = prefillRules.Count > 0
             ? await AggregateExcludingAsync(downloadsQuery, statsExcludedOnlyIps,
-                q => q.SumAsync(d => d.CacheMissBytes))
+                q => q.SumAsync(d => d.CacheMissBytes, cancellationToken))
             : periodMissBytes;
         var periodTotal = periodHitBytes + periodMissBytes;
 
@@ -875,7 +871,7 @@ public class StatsController : ControllerBase
         // so the shares add up to 100%.
         var filteredQuery = periodServedQuery.ApplyClientFilters([], statsExcludedOnlyIps, []);
         var serviceBreakdown = await ServiceBreakdownMerger.QueryMergedAsync(
-            filteredQuery, periodTotal, HttpContext.RequestAborted);
+            filteredQuery, periodTotal, cancellationToken);
         var topServiceName = serviceBreakdown.FirstOrDefault()?.Service ?? "N/A";
 
         // Unique clients: count distinct IPs, excluding stats-excluded IPs
@@ -883,7 +879,7 @@ public class StatsController : ControllerBase
         if (cutoffTime.HasValue || endDateTime.HasValue)
         {
             // For period queries, count distinct IPs excluding stats-excluded
-            var allIps = await periodServedQuery.Select(d => d.ClientIp).Distinct().ToListAsync();
+            List<string> allIps = await periodServedQuery.Select(d => d.ClientIp).Distinct().ToListAsync(cancellationToken);
             var excludedCount = statsExcludedOnlyIps.Count > 0 
                 ? allIps.Count(ip => statsExcludedOnlyIps.Contains(ip))
                 : 0;
@@ -895,7 +891,7 @@ public class StatsController : ControllerBase
             var allIps = await allTimeServedQuery
                 .Select(d => d.ClientIp)
                 .Distinct()
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
             var excludedCount = statsExcludedOnlyIps.Count > 0 
                 ? allIps.Count(ip => statsExcludedOnlyIps.Contains(ip))
                 : 0;

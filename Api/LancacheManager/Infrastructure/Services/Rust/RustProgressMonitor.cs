@@ -24,19 +24,19 @@ public class RustProgressMonitor<T> where T : class
     /// </summary>
     /// <param name="progressFilePath">Path to the JSON progress file written by Rust</param>
     /// <param name="sendProgress">Async callback invoked with each deserialized progress update</param>
-    /// <param name="ct">Cancellation token to stop monitoring</param>
+    /// <param name="cancellationToken">Cancellation token to stop monitoring</param>
     /// <param name="pollIntervalMs">Polling interval in milliseconds (default 500ms)</param>
     public async Task MonitorAsync(
         string progressFilePath,
         Func<T, Task> sendProgress,
-        CancellationToken ct,
+        CancellationToken cancellationToken,
         int pollIntervalMs = 500)
     {
         try
         {
-            while (!ct.IsCancellationRequested)
+            while (!cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(pollIntervalMs, ct);
+                await Task.Delay(pollIntervalMs, cancellationToken);
 
                 var progress = await _rustProcessHelper.ReadProgressFileAsync<T>(progressFilePath);
                 if (progress != null)
@@ -45,7 +45,7 @@ public class RustProgressMonitor<T> where T : class
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Expected when cancellation is requested
         }

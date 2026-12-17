@@ -51,9 +51,9 @@ public sealed class EpicAndNamedGameRemovalBesidePrefillRunTests : IDisposable
             ? ConflictScope.EpicGame("cat-fortnite")
             : ConflictScope.NamedGame("blizzard", "fenris");
         var outcome = await Record.ExceptionAsync(() => platform == PrefillPlatform.Epic
-            ? controller.RemoveEpicGameFromCacheAsync("Fortnite", CancellationToken.None, CacheRemovalScope.CacheFiles,
+            ? controller.RemoveEpicGameFromCacheAsync("Fortnite", CacheRemovalScope.CacheFiles,
                 epicAppId: "cat-fortnite")
-            : controller.RemoveNamedGameFromCacheAsync("blizzard", "Diablo IV", CancellationToken.None,
+            : controller.RemoveNamedGameFromCacheAsync("blizzard", "Diablo IV",
                 CacheRemovalScope.CacheFiles, gameKey: "fenris"));
 
         Assert.True(outcome is OperationBlockedException blocked && blocked.Scope == expectedScope

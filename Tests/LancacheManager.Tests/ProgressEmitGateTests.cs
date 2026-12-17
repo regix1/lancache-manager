@@ -126,10 +126,12 @@ public class ProgressEmitGateTests
         };
         daemon.InjectSession(session);
         daemon.AddSubscriber(session.Id, "blocked-client");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
             var first = await daemon.PrefillAsync(session.Id, appIds: ["10"], cancellationToken: timeout.Token);
+            // TaskCompletionSource.Task takes no token
             await blocked.SendStarted.Task.WaitAsync(timeout.Token);
             var second = await daemon.PrefillAsync(session.Id, appIds: ["20"], cancellationToken: timeout.Token)
                 .WaitAsync(TimeSpan.FromSeconds(1));
@@ -138,7 +140,8 @@ public class ProgressEmitGateTests
             recorder.Set(run, "completed", 100, "completed");
             await session.RecoveryWork.WaitAsync(timeout.Token);
             session.RecoveryWork.Release();
-            await daemon.RefreshRunsAsync(session.Id, timeout.Token);
+            await daemon.RefreshRunsAsync(session.Id, cancellationToken: timeout.Token);
+            // TaskCompletionSource.Task takes no token
             Assert.Equal("completed", (await run.Completion.Task.WaitAsync(timeout.Token)).Snapshot.State);
             Assert.Empty(session.SubscribedConnections);
             Assert.False(daemon.GetRun(session.Id, second.RunId!.Value)!.Completion.Task.IsCompleted);

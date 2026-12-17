@@ -47,7 +47,7 @@ public sealed class GeoIpService
         _logger = logger;
     }
 
-    public async Task<GeoIpLookup?> LookupAsync(string? ipAddress, CancellationToken ct = default)
+    public async Task<GeoIpLookup?> LookupAsync(string? ipAddress, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(ipAddress))
         {
@@ -74,7 +74,7 @@ public sealed class GeoIpService
 
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(_requestTimeout);
 
             var client = _httpClientFactory.CreateClient();
@@ -117,17 +117,16 @@ public sealed class GeoIpService
             _cache.Set(cacheKey, result, entryOptions);
             return result;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _logger.LogDebug("GeoIP lookup for {Ip} was canceled", parsed);
-            return null;
+            throw;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogDebug("GeoIP lookup for {Ip} timed out", parsed);
             return null;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "GeoIP lookup for {Ip} failed", parsed);
             return null;

@@ -8,8 +8,10 @@
          - CA1859: concrete type where the abstraction is never needed
          - CA2215: Dispose override must call base.Dispose()
          - IDE1006: private field naming convention (_camelCase)
+         - CA1068: CancellationToken is the last parameter
+         - CA2016: forward the CancellationToken to calls that take one
          A warning here only ever reaches CI as an annotation nobody reads, so anything
          worth acting on has to fail the build instead. -->
-    <WarningsAsErrors>$(WarningsAsErrors);CA1870;CA1859;CA2215;IDE1006</WarningsAsErrors>
+    <WarningsAsErrors>$(WarningsAsErrors);CA1870;CA1859;CA2215;IDE1006;CA1068;CA2016</WarningsAsErrors>
   </PropertyGroup>
 </Project>

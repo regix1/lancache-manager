@@ -15,7 +15,7 @@ import ApiService from '@services/api.service';
 import authService from '@services/auth.service';
 import { usesOidc } from '@utils/accountMode';
 import { API_BASE } from '@utils/constants';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import type { LoginService } from '@utils/loginService';
 import MetricsAccessRow from './MetricsAccessRow';
@@ -74,6 +74,8 @@ const SignInPane: React.FC = () => {
       setRemoveError(null);
       await refreshAuth();
     } catch (error: unknown) {
+      // The server keeps going after the browser stops waiting, so it may have removed it.
+      if (isTimeoutError(error)) await refreshAuth();
       setRemoveError(failedAttempt(getErrorMessage(error)));
     } finally {
       setRemoveBusy(false);

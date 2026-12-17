@@ -222,7 +222,7 @@ public sealed class RustLogProcessorRefreshContractTests
 
         // Riot: a full card during an interactive run; nothing unless it fails during live ingest.
         Assert.Contains(
-            "processingToken,liveIngest?newRunNotice(NotificationMode.Hidden,RunTrigger.Scheduled):newRunNotice(NotificationMode.All,RunTrigger.Manual),",
+            "newRiotMappingRunReporter(_notifications,_operationTracker,_logger,liveIngest?newRunNotice(NotificationMode.Hidden,RunTrigger.Scheduled):newRunNotice(NotificationMode.All,RunTrigger.Manual),cancelOwner:()=>{if(ownerOperationId.HasValue){_operationTracker.CancelOperation(ownerOperationId.Value);}},processingToken);",
             processor, StringComparison.Ordinal);
         // Battle.net: a background row during an interactive run; nothing unless it fails otherwise.
         Assert.Contains(

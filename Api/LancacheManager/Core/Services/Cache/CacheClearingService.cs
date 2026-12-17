@@ -26,6 +26,7 @@ public class CacheClearingService : ScheduledBackgroundService
     private string _cachePath = null!;
     private CacheDeleteMode _deleteMode;
     private Guid? _currentTrackerOperationId;
+    private volatile bool _rsyncAvailable;
 
     protected override string ServiceName => "CacheClearingService";
     protected override TimeSpan Interval => TimeSpan.FromMinutes(5);
@@ -63,7 +64,7 @@ public class CacheClearingService : ScheduledBackgroundService
         LoadOperations();
     }
 
-    protected override Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override Task OnStartupAsync(CancellationToken cancellationToken)
     {
         // Resolve cache path at startup instead of in the constructor to avoid
         // blocking DI when datasource resolution depends on external resources
@@ -82,7 +83,7 @@ public class CacheClearingService : ScheduledBackgroundService
         return Task.CompletedTask;
     }
 
-    protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         return Task.CompletedTask;
     }
@@ -202,6 +203,7 @@ public class CacheClearingService : ScheduledBackgroundService
         string? firstUndeleted = null;
         // Linked cache folders whose disk could not be reached; their files stay there, and every ending names them.
         var skippedFolders = new List<string>();
+        CancellationToken cancellationToken = _operationTracker.GetOperation(operationId)?.CancellationTokenSource?.Token ?? CancellationToken.None;
         try
         {
             _logger.LogInformation($"Executing cache clear operation {operationId}");
@@ -216,13 +218,7 @@ public class CacheClearingService : ScheduledBackgroundService
             _operationTracker.UpdateProgress(operationId, 0, "signalr.cacheClear.initializing");
             await ReportProgressAsync(operationId);
 
-            // Re-reading every datasource's folders waits no longer than the log mount answers.
-            await LogMount.AskAsync(() =>
-            {
-                _datasourceService.RefreshPermissions();
-                return true;
-            }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), CancellationToken.None);
-            var allDatasources = _datasourceService.GetDatasources()
+            List<ResolvedDatasource> allDatasources = _datasourceService.GetDatasources()
                 .Where(ds => ds.Enabled && !string.IsNullOrEmpty(ds.CachePath))
                 .ToList();
 
@@ -266,8 +262,24 @@ public class CacheClearingService : ScheduledBackgroundService
                 return;
             }
 
-            var blockedDatasource = datasources.FirstOrDefault(datasource =>
-                !Directory.Exists(datasource.CachePath) || !datasource.CacheFilesRemovable);
+            // Re-reading only the target datasources' folders waits no longer than each mount answers
+            // and ensures an unrelated datasource's stalled mount does not refuse this clear.
+            await _datasourceService.RefreshPermissionsAsync(datasources, CancellationToken.None);
+
+            ResolvedDatasource? blockedDatasource = null;
+            foreach (ResolvedDatasource datasource in datasources)
+            {
+                bool cacheExists = await LogMount.AskAsync(
+                    () => Directory.Exists(datasource.CachePath),
+                    datasource.CachePath,
+                    MountKind.Cache,
+                    CancellationToken.None);
+                if (!cacheExists || !datasource.CacheFilesRemovable)
+                {
+                    blockedDatasource = datasource;
+                    break;
+                }
+            }
             if (blockedDatasource is not null)
             {
                 _operationTracker.CompleteOperation(operationId, success: false,
@@ -285,7 +297,12 @@ public class CacheClearingService : ScheduledBackgroundService
             var validCachePaths = new List<(string Name, string Path, int DirCount)>();
             foreach (var ds in datasources)
             {
-                if (!Directory.Exists(ds.CachePath))
+                bool cacheDirectoryExists = await LogMount.AskAsync(
+                    () => Directory.Exists(ds.CachePath),
+                    ds.CachePath,
+                    MountKind.Cache,
+                    CancellationToken.None);
+                if (!cacheDirectoryExists)
                 {
                     _logger.LogWarning($"Cache path does not exist for datasource {ds.Name}: {ds.CachePath}");
                     continue;
@@ -293,11 +310,15 @@ public class CacheClearingService : ScheduledBackgroundService
 
                 // A 2-hex folder linked to a disk that is not mounted is a link whose target is gone, which
                 // Directory.GetDirectories leaves out; counted here, the native clear runs and names it.
-                var cacheSubdirs = new DirectoryInfo(ds.CachePath).EnumerateFileSystemInfos()
-                    .Where(entry => (entry is DirectoryInfo || entry.LinkTarget is not null)
-                        && entry.Name.Length == 2
-                        && IsHex(entry.Name))
-                    .ToList();
+                List<FileSystemInfo> cacheSubdirs = await LogMount.AskAsync(
+                    () => new DirectoryInfo(ds.CachePath).EnumerateFileSystemInfos()
+                        .Where(entry => (entry is DirectoryInfo || entry.LinkTarget is not null)
+                            && entry.Name.Length == 2
+                            && IsHex(entry.Name))
+                        .ToList(),
+                    ds.CachePath,
+                    MountKind.Cache,
+                    CancellationToken.None);
 
                 if (cacheSubdirs.Any())
                 {
@@ -371,6 +392,29 @@ public class CacheClearingService : ScheduledBackgroundService
                 .ToList();
             var trackedOperation = _operationTracker.GetOperation(operationId)
                 ?? throw new InvalidOperationException($"Cache clear {operationId} is not tracked.");
+            CancellationToken repairToken = trackedOperation.CancellationTokenSource?.Token ?? CancellationToken.None;
+            OperationRepairSource[] repairSources = await Task.WhenAll(clearSources.Select(async source =>
+            {
+                // A clear empties the whole root without a key recipe, so a datasource
+                // whose logs give none is still cleared; it records no scheme and no scan reads it.
+                DatasourceCapabilities capabilities = await _capabilityService.GetCapabilitiesAsync(source, repairToken);
+                return new OperationRepairSource
+                {
+                    Datasource = source.Name,
+                    LogRoot = source.LogPath,
+                    CacheRoot = source.CachePath,
+                    KeyScheme = capabilities.CanMapLogicalObjects
+                        ? DatasourceCapabilityService.GetSchemeWireValue(capabilities)
+                        : null,
+                    ReceiptPath = Path.Combine(
+                        source.CachePath,
+                        $".lancache-repair-{operationId:N}.json"),
+                    RefreshDownloads = true,
+                    ReconcileCache = true,
+                    RefreshDetection = true,
+                    InvalidateCorruption = true
+                };
+            }));
             await _operationStateService.PrepareRepairAsync(
                 new OperationRepair
                 {
@@ -379,31 +423,14 @@ public class CacheClearingService : ScheduledBackgroundService
                     Name = trackedOperation.Name,
                     StartedAt = trackedOperation.StartedAt,
                     Notice = trackedOperation.Notice,
-                    Sources = clearSources.Select(source => new OperationRepairSource
-                    {
-                        Datasource = source.Name,
-                        LogRoot = source.LogPath,
-                        CacheRoot = source.CachePath,
-                        // A clear empties the whole root without a key recipe, so a datasource
-                        // whose logs give none is still cleared; it records no scheme and no scan reads it.
-                        KeyScheme = _capabilityService.GetCapabilities(source) is { CanMapLogicalObjects: true } capabilities
-                            ? DatasourceCapabilityService.GetSchemeWireValue(capabilities)
-                            : null,
-                        ReceiptPath = Path.Combine(
-                            source.CachePath,
-                            $".lancache-repair-{operationId:N}.json"),
-                        RefreshDownloads = true,
-                        ReconcileCache = true,
-                        RefreshDetection = true,
-                        InvalidateCorruption = true
-                    }).ToList(),
+                    Sources = repairSources.ToList(),
                     CacheClearing = new CacheClearingRepair
                     {
                         EntityKey = datasourceName ?? "all",
                         DatasourceName = datasourceName
                     }
                 },
-                trackedOperation.CancellationTokenSource?.Token ?? CancellationToken.None);
+                repairToken);
             repairPrepared = true;
 
             _operationTracker.UpdateProgress(operationId, 0, "signalr.cacheClear.starting");
@@ -416,9 +443,7 @@ public class CacheClearingService : ScheduledBackgroundService
             var totalDirsProcessed = 0;
             var dirsProcessedBefore = 0;
 
-            // Get operation for CancellationToken access
-            var operation = _operationTracker.GetOperation(operationId);
-            var cancellationToken = operation?.CancellationTokenSource?.Token ?? CancellationToken.None;
+            OperationInfo? operation;
 
             // Process each datasource cache path sequentially
             for (var dsIndex = 0; dsIndex < validCachePaths.Count; dsIndex++)
@@ -477,7 +502,6 @@ public class CacheClearingService : ScheduledBackgroundService
                 var result = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
                     startInfo,
                     operationId,
-                    cancellationToken,
                     async _ =>
                     {
                         // cache_clear.rs's live stdout event only carries processed/totalDirs/
@@ -552,7 +576,8 @@ public class CacheClearingService : ScheduledBackgroundService
                             SaveOperationToState(operationId);
                         }
                     },
-                    "cache_cleaner");
+                    "cache_cleaner",
+                    cancellationToken);
 
                 try
                 {
@@ -742,7 +767,7 @@ public class CacheClearingService : ScheduledBackgroundService
 
             SaveOperationToState(operationId);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Handle cancellation gracefully - this is expected when user cancels
             _logger.LogInformation("Cache clear operation {OperationId} was canceled", operationId);
@@ -796,14 +821,16 @@ public class CacheClearingService : ScheduledBackgroundService
         {
             _logger.LogError(ex, "Error in cache clear operation {OperationId}", operationId);
 
-            var failureReason = clearedDatasourceNames.Count > 0
+            RunWarning failureReason = clearedDatasourceNames.Count > 0
                 ? new RunWarning("signalr.cacheClear.failedAfterClearing", new Dictionary<string, object?>
                 {
                     ["datasources"] = string.Join(", ", clearedDatasourceNames),
                     ["errorDetail"] = ex.Message
                 })
-                : new RunWarning("signalr.cacheClear.error.fatal",
-                    new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
+                : RefusalReason(ex) is { } refusalReason
+                    ? refusalReason
+                    : new RunWarning("signalr.cacheClear.error.fatal",
+                        new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
 
             if (undeletedFiles > 0)
             {
@@ -967,9 +994,9 @@ public class CacheClearingService : ScheduledBackgroundService
             cancellationToken);
     }
 
-    public Task RestoreRepairAsync(OperationRepair repair, CancellationToken stoppingToken)
+    public Task RestoreRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
     {
-        stoppingToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         if (repair.Type != OperationType.CacheClearing)
         {
             throw new InvalidOperationException(
@@ -1024,7 +1051,7 @@ public class CacheClearingService : ScheduledBackgroundService
 
     public Task ResumeRepairAsync(
         OperationRepair repair,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         if (repair.Type != OperationType.CacheClearing)
         {
@@ -1032,7 +1059,7 @@ public class CacheClearingService : ScheduledBackgroundService
                 $"Operation type {repair.Type} is not owned by cache clearing.");
         }
 
-        stoppingToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         _ = repair.CacheClearing
             ?? throw new InvalidDataException(
                 $"Cache clearing repair {repair.Id} has no metrics.");
@@ -1403,7 +1430,7 @@ public class CacheClearingService : ScheduledBackgroundService
         return _deleteMode.ToDisplayName();
     }
 
-    public async Task<bool> IsRsyncAvailableAsync()
+    public async Task<bool> IsRsyncAvailableAsync(CancellationToken cancellationToken = default)
     {
         // Rsync only available on Linux
         if (!OperatingSystemDetector.IsLinux)
@@ -1411,12 +1438,27 @@ public class CacheClearingService : ScheduledBackgroundService
             return false;
         }
 
+        if (_rsyncAvailable)
+        {
+            return true;
+        }
+
         try
         {
             // Check if rsync command exists
             var startInfo = _rustProcessHelper.CreateProcessStartInfo("which", "rsync");
-            var result = await _rustProcessHelper.ExecuteProcessAsync(startInfo, CancellationToken.None);
-            return result.ExitCode == 0;
+            ProcessExecutionResult result = await _rustProcessHelper.ExecuteProcessAsync(startInfo, cancellationToken);
+            if (result.ExitCode == 0)
+            {
+                _rsyncAvailable = true;
+                return true;
+            }
+
+            return false;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {

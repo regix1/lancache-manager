@@ -31,10 +31,28 @@ public sealed class CachedScanInvalidationTests : IDisposable
         Assert.False(File.Exists(scanFile));
     }
 
-    private static string LargeScanJson()
+    [Fact]
+    public async Task ASavedScanHoldingLegacyRootEntries_StillLoadsItsScanResultAsync()
+    {
+        var paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
+        CacheManagementService service = CacheFileCountContractTests.NewServiceForCountState(pathResolver: paths);
+        string scanFile = Path.Combine(paths.GetStateDirectory(), "cached_cache_scan.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(scanFile)!);
+        await File.WriteAllTextAsync(scanFile, LargeScanJson(entryCount: 3));
+
+        CacheSizeResponse? loaded = await service.GetStaleCachedSizeResultAsync();
+
+        Assert.NotNull(loaded);
+        Assert.Equal(1234, loaded.TotalBytes);
+        Assert.Equal(5, loaded.TotalFiles);
+        Assert.Equal("1 KB", loaded.FormattedSize);
+        Assert.True(loaded.IsCached);
+    }
+
+    private static string LargeScanJson(int entryCount = 60_000)
     {
         var roots = new Dictionary<string, CacheSizeResponse>();
-        for (var index = 0; index < 60_000; index++)
+        for (int index = 0; index < entryCount; index++)
         {
             roots[$"/cache/root-{index:D6}"] = new CacheSizeResponse
             {
@@ -45,12 +63,14 @@ public sealed class CachedScanInvalidationTests : IDisposable
             };
         }
 
-        var scan = new CacheManagementService.CachedCacheScan
+        // Write the older on-disk shape with the removed "rootResults" key to keep the file large
+        // for the overlap test and verify persisted scans still load cleanly.
+        var scan = new Dictionary<string, object>
         {
-            ScanResult = new CacheSizeResponse { TotalBytes = 1234, TotalFiles = 5, FormattedSize = "1 KB" },
-            UsedCacheSizeAtScan = 1234,
-            RootResults = roots,
-            ScannedAtUtc = DateTime.UtcNow
+            ["scanResult"] = new CacheSizeResponse { TotalBytes = 1234, TotalFiles = 5, FormattedSize = "1 KB" },
+            ["usedCacheSizeAtScan"] = 1234L,
+            ["rootResults"] = roots,
+            ["scannedAtUtc"] = DateTime.UtcNow
         };
         return JsonSerializer.Serialize(scan, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
     }

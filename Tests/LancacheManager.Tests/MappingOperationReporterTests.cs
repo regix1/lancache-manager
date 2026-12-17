@@ -125,12 +125,12 @@ public class MappingOperationReporterTests
         Assert.Contains("var notice = CurrentRunNotice;", source, StringComparison.Ordinal);
         Assert.Contains("var trigger = CurrentRunTrigger;", source, StringComparison.Ordinal);
         Assert.Contains(
-            "ImportFromGitHubAsync(runToken, trigger, notice, started: registered)",
+            "ImportFromGitHubAsync(trigger, notice, started: registered, cancellationToken: cancellationToken)",
             source,
             StringComparison.Ordinal);
         // The crawl's notice carries the run's trigger into TryStartRebuild.
         Assert.Contains(
-            "StartRebuildThroughQueueAsync(incremental, CurrentRunNotice, stoppingToken)",
+            "StartRebuildThroughQueueAsync(incremental, CurrentRunNotice, cancellationToken)",
             source,
             StringComparison.Ordinal);
         Assert.DoesNotContain("RunTrigger.Scheduled)", source, StringComparison.Ordinal);
@@ -319,8 +319,8 @@ public class MappingOperationReporterTests
             tracker,
             definition,
             new RunNotice(NotificationMode.All, RunTrigger.Manual),
-            CancellationToken.None,
-            NullLogger.Instance);
+            NullLogger.Instance,
+            cancellationToken: CancellationToken.None);
 
     private static UnifiedOperationTracker CreateTracker()
     {

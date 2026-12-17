@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
-import { elementsIn, inert, passThrough, withStubs } from './component-tree.mjs';
-import { compileTree, make, ordersOf } from './transpile-module.mjs';
+import { elementsIn } from './component-tree.mjs';
+import { mountHistory, scanRow } from './removal-managers.mjs';
+import { ordersOf } from './transpile-module.mjs';
 
 /**
  * Switching `CorruptionScanHistory` into `mockMode` must clear any earlier `listError` and retire
@@ -11,103 +10,8 @@ import { compileTree, make, ordersOf } from './transpile-module.mjs';
  * scan response appears under mock mode.
  */
 
-const HISTORY = 'src/components/features/management/cache/CorruptionScanHistory.tsx';
-
-const [validation, projection] = await Promise.all([
-  import(
-    await compileTree('../src/components/features/management/cache/corruptionHistoryValidation.ts')
-  ),
-  import(
-    await compileTree('../src/components/features/management/cache/corruptionCountProjection.ts')
-  )
-]);
-
 const SERVER_SCAN = {
-  scans: [
-    {
-      scanId: '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b',
-      detectionMethod: 'structural',
-      isCurrent: true,
-      completedAtUtc: '2026-10-04T20:00:00Z',
-      settings: { minStableAgeSeconds: 600, maxPrefixBytes: 65_535 },
-      contractVersion: 4,
-      corruptionCounts: { steam: 1 },
-      detectionCounts: { structural: 1 },
-      coverage: {
-        filesSeen: 100,
-        filesChecked: 100,
-        consistent: 99,
-        bytesRead: 65_535,
-        sparseFiles: 0,
-        skippedByReason: {},
-        ioErrors: 0
-      },
-      totalServicesWithCorruption: 1,
-      totalCorruptedChunks: 1,
-      scanMode: 'full'
-    }
-  ]
-};
-
-const mountHistory = () => {
-  const store = hookStore();
-  const reads = [];
-  const ErrorBlock = inert('ErrorBlock');
-  const EmptyState = inert('EmptyState');
-  const AccordionSection = ({ badge, children }) => React.createElement('div', { badge }, children);
-  const translate = (key) => key;
-  const notifyError = () => undefined;
-  const notifySuccess = () => undefined;
-  const Component = make(HISTORY, 'CorruptionScanHistory', {
-    ...withStubs(HISTORY, {}),
-    React: { ...React, ...store.hooks },
-    ...store.hooks,
-    useTranslation: () => ({ t: translate }),
-    useErrorHandler: () => ({ notifyError }),
-    useNotifySuccess: () => ({ notifySuccess }),
-    useFormattedDateTime: (value) => value,
-    useAccordionGroupItem: () => undefined,
-    formatServiceLabel: (service) => service,
-    getErrorMessage: (error) => error.message,
-    formatCount: (count) => String(count),
-    validateCorruptionScanHistory: validation.validateCorruptionScanHistory,
-    validateCorruptionHistoryDetails: validation.validateCorruptionHistoryDetails,
-    projectCorruptionCounts: projection.projectCorruptionCounts,
-    AccordionSection,
-    CollapsibleRegion: passThrough,
-    ErrorBlock,
-    EmptyState,
-    ApiService: {
-      getCorruptionScanHistory: () =>
-        new Promise((resolve, reject) => {
-          reads.push({ resolve, reject });
-        })
-    }
-  });
-
-  const props = {
-    authMode: 'authenticated',
-    mockMode: false,
-    refreshKey: 0,
-    deletionLocked: false,
-    onCurrentSnapshotDeleted: () => undefined
-  };
-  const draw = () => store.draw(() => Component(props));
-  const settle = async () => {
-    for (let step = 0; step < 6; step += 1) {
-      await turn();
-      draw();
-    }
-  };
-  return {
-    props,
-    reads,
-    draw,
-    settle,
-    unmount: store.unmount,
-    ErrorBlock,
-    EmptyState
-  };
+  scans: [scanRow('6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b', '2026-10-04T20:00:00Z', true)]
 };
 
 test('mockMode clears an earlier scan-history error and drops in-flight real reads whether they succeed or fail', async () => {

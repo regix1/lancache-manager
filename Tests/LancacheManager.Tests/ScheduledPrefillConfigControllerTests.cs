@@ -313,8 +313,8 @@ public sealed class ScheduledPrefillConfigControllerTests
         test.Tracker.BeforeRegister = () => registrations++;
         var method = typeof(ScheduledPrefillService).GetMethod("RunDueServicesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         await (Task)method.Invoke(test.Runtime, [new List<ScheduledPrefillServiceConfigDto> { schedule }, stale,
-            CancellationToken.None, new RunNotice(NotificationMode.All, RunTrigger.Scheduled),
-            new Dictionary<PrefillPlatform, Task<DaemonSession?>>()])!;
+            new RunNotice(NotificationMode.All, RunTrigger.Scheduled),
+            new Dictionary<PrefillPlatform, Task<DaemonSession?>>(), CancellationToken.None])!;
         Assert.Equal(0, registrations);
     }
 
@@ -362,7 +362,8 @@ public sealed class ScheduledPrefillConfigControllerTests
         Assert.Throws<ConflictException>(() => runtime.UpdateConfig(config => WithRemoved(config, id)));
         Assert.NotNull(tracker.GetOperation(run.PrefillRunId));
         capture.Release.TrySetResult();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         await runtime.StopAsync(timeout.Token);
     }
 

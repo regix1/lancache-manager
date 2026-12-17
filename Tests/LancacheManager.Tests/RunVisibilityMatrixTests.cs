@@ -50,7 +50,7 @@ public sealed class RunVisibilityMatrixTests
             ("Infrastructure/Services/System/DatabaseService.cs", "private Guid StartResetAsync(List<string> tableNames, bool fullReset)"),
             ("Controllers/System/DataMigrationController.cs", "> StartImportAsync("),
             ("Infrastructure/Services/Rust/RustLogRemovalService.cs", "private async Task<bool> StartRemovalForDatasourceAsync(string service, string datasourceName)"),
-            ("Core/Services/Cache/CacheReconciliationService.cs", "public async Task RemoveEvictedRecordsForEntityAsync("),
+            ("Core/Services/Cache/CacheReconciliationService.cs", "public async Task<Guid> StartScopedEvictionRemovalAsync("),
         };
 
         var withNotice = sites

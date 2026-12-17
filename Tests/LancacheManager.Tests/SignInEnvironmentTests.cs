@@ -562,6 +562,35 @@ public sealed class SignInEnvironmentTests : IDisposable
     }
 
     [Fact]
+    public async Task ASecretFileThatCannotBeReadLeavesTheLoginIncompleteInsteadOfUsingTheStoredSecretAsync()
+    {
+        // The failed read is a secret file that is a link to itself; creating one needs no privilege off Windows.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        await using var database = await TestDatabase.CreateAsync();
+        var state = CreateStateService(_root);
+        StoredLogin(state, Configuration(), database.Factory);
+        var secretFile = Path.Combine(_root, "client-secret");
+        File.CreateSymbolicLink(secretFile, secretFile);
+
+        var access = new AccessService(
+            state,
+            Configuration(
+                ("Security:Oidc:Authority", Authority),
+                ("Security:Oidc:ClientId", "environment-client"),
+                ("Security:Oidc:ClientSecretFile", secretFile)),
+            database.Factory);
+
+        Assert.True(!access.GetLoginServices().Any(),
+            "the secret file could not be read, and the sign-in service runs on the secret stored by the setup "
+            + "screen instead of the one the environment names");
+        Assert.Contains(EnvironmentField.ClientSecret, Assert.Single(access.GetIncompleteLoginServices()).EnvironmentFields);
+    }
+
+    [Fact]
     public void EnvironmentLoginSignInSurvivesAnUnrelatedSave()
     {
         var access = new AccessService(

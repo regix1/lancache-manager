@@ -18,7 +18,26 @@ public static class LogMount
     /// </summary>
     private static readonly Dictionary<string, HashSet<Task>> _unanswered = new(StringComparer.Ordinal);
 
+    private static readonly HashSet<string> _stalledPaths = new(StringComparer.Ordinal);
+
     private static readonly object _unansweredLock = new();
+
+    private static long _stallTransitionCount;
+
+    /// <summary>
+    /// Count of mount stall entries and exits across the process lifetime, read by background monitors to
+    /// announce when a stalled mount begins answering again.
+    /// </summary>
+    public static long StallTransitionCount
+    {
+        get
+        {
+            lock (_unansweredLock)
+            {
+                return _stallTransitionCount;
+            }
+        }
+    }
 
     /// <summary>
     /// Runs <paramref name="read"/> on another thread and waits at most <see cref="AnswerLimit"/>
@@ -28,30 +47,59 @@ public static class LogMount
     /// same 503 at once. A canceled request leaves its read behind the same way.
     /// </summary>
     public static Task<T> AskAsync<T>(Func<T> read, string path, CancellationToken cancellationToken) =>
-        AwaitAsync(() => Task.FromResult(read()), path, cancellationToken);
+        AskAsync(read, path, MountKind.Logs, cancellationToken);
+
+    /// <summary>
+    /// Runs <paramref name="read"/> on another thread with the <see cref="AnswerLimit"/> wait,
+    /// reporting a stall under <paramref name="kind"/>'s folder label and stage key.
+    /// </summary>
+    public static Task<T> AskAsync<T>(Func<T> read, string path, MountKind kind, CancellationToken cancellationToken) =>
+        AwaitAsync(() => Task.FromResult(read()), path, kind, cancellationToken);
 
     /// <summary>
     /// <see cref="AskAsync{T}(Func{T}, string, CancellationToken)"/> for a caller that cannot await: it blocks the
     /// calling thread for at most <see cref="AnswerLimit"/>.
     /// </summary>
     public static T Ask<T>(Func<T> read, string path) =>
-        AskAsync(read, path, CancellationToken.None).GetAwaiter().GetResult();
+        Ask(read, path, MountKind.Logs);
+
+    /// <summary>
+    /// <see cref="AskAsync{T}(Func{T}, string, MountKind, CancellationToken)"/> for a caller that cannot await: it
+    /// blocks the calling thread for at most <see cref="AnswerLimit"/>.
+    /// </summary>
+    public static T Ask<T>(Func<T> read, string path, MountKind kind) =>
+        AskAsync(read, path, kind, CancellationToken.None).GetAwaiter().GetResult();
 
     /// <summary>
     /// The wait <see cref="AskAsync{T}(Func{T}, string, CancellationToken)"/> gives, for a read that is itself
     /// asynchronous. It starts on another thread, so a mount call it makes before its first await cannot hold the
     /// caller either.
     /// </summary>
-    public static async Task<T> AwaitAsync<T>(Func<Task<T>> read, string path, CancellationToken cancellationToken)
+    public static Task<T> AwaitAsync<T>(Func<Task<T>> read, string path, CancellationToken cancellationToken) =>
+        AwaitAsync(read, path, MountKind.Logs, cancellationToken);
+
+    /// <summary>
+    /// The wait <see cref="AskAsync{T}(Func{T}, string, MountKind, CancellationToken)"/> gives, for a read that is
+    /// itself asynchronous, reporting a stall under <paramref name="kind"/>'s folder label and stage key.
+    /// </summary>
+    public static async Task<T> AwaitAsync<T>(Func<Task<T>> read, string path, MountKind kind, CancellationToken cancellationToken)
     {
         // A path no resolver named has no record to keep: its read is only bounded.
         if (path is not null)
         {
             lock (_unansweredLock)
             {
-                if (_unanswered.TryGetValue(path, out var earlier) && earlier.Any(blocked => !blocked.IsCompleted))
+                foreach (KeyValuePair<string, HashSet<Task>> entry in _unanswered)
                 {
-                    throw NotAnswering(path);
+                    if (IsSameOrHttpChildPath(entry.Key, path) && entry.Value.Any(blocked => !blocked.IsCompleted))
+                    {
+                        if (_stalledPaths.Add(entry.Key))
+                        {
+                            _stallTransitionCount++;
+                        }
+
+                        throw NotAnswering(path, kind);
+                    }
                 }
             }
         }
@@ -62,21 +110,22 @@ public static class LogMount
         var answer = Task.Run(read);
         try
         {
+            // The read delegate runs on the mount and takes no token.
             return await answer.WaitAsync(AnswerLimit, cancellationToken);
         }
         catch (TimeoutException) when (path is null)
         {
-            throw NotAnswering(path);
+            throw NotAnswering(path, kind);
         }
         catch (TimeoutException) when (path is not null)
         {
-            RecordUnanswered(path, answer);
-            throw NotAnswering(path);
+            RecordUnanswered(path, answer, stalled: true);
+            throw NotAnswering(path, kind);
         }
         catch (OperationCanceledException) when (path is not null)
         {
             // The request ended first, but its read still holds a thread on the mount until it answers.
-            RecordUnanswered(path, answer);
+            RecordUnanswered(path, answer, stalled: false);
             throw;
         }
     }
@@ -84,17 +133,29 @@ public static class LogMount
     /// <summary>
     /// Keeps <paramref name="path"/> refused while <paramref name="answer"/> runs. The path is released only when its
     /// last recorded read ends, whatever order the reads end in. A read that already ended is removed at once by its
-    /// continuation.
+    /// continuation. Only a timed-out read or a path that refused a later caller advances
+    /// <see cref="StallTransitionCount"/>.
     /// </summary>
-    private static void RecordUnanswered(string path, Task answer)
+    private static void RecordUnanswered(string path, Task answer, bool stalled)
     {
+        if (!stalled && answer.IsCompleted)
+        {
+            return;
+        }
+
         lock (_unansweredLock)
         {
-            if (!_unanswered.TryGetValue(path, out var reads))
+            if (!_unanswered.TryGetValue(path, out HashSet<Task>? reads))
             {
                 reads = [];
                 _unanswered[path] = reads;
             }
+
+            if (stalled && _stalledPaths.Add(path))
+            {
+                _stallTransitionCount++;
+            }
+
             reads.Add(answer);
         }
 
@@ -103,9 +164,13 @@ public static class LogMount
             {
                 lock (_unansweredLock)
                 {
-                    if (_unanswered.TryGetValue(path, out var stillBlocked) && stillBlocked.Remove(ended) && stillBlocked.Count == 0)
+                    if (_unanswered.TryGetValue(path, out HashSet<Task>? stillBlocked) && stillBlocked.Remove(ended) && stillBlocked.Count == 0)
                     {
                         _unanswered.Remove(path);
+                        if (_stalledPaths.Remove(path))
+                        {
+                            _stallTransitionCount++;
+                        }
                     }
                 }
             },
@@ -114,10 +179,41 @@ public static class LogMount
             TaskScheduler.Default);
     }
 
-    private static ServiceUnavailableException NotAnswering(string? path) =>
-        new($"The log directory {path} did not answer within {AnswerLimit.TotalSeconds:0} s. Check the log mount, then try again.")
+    /// <summary>
+    /// Matches equal mount paths (ignoring trailing separators) or a bare-metal <c>http</c> child moved by
+    /// <c>RefreshLogSources</c>, while never matching empty strings, bare roots, or unrelated nested paths.
+    /// </summary>
+    private static bool IsSameOrHttpChildPath(string left, string right)
+    {
+        string trimmedLeft = left.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string trimmedRight = right.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (trimmedLeft.Length == 0 || (trimmedLeft.Length == 2 && trimmedLeft[1] == ':')
+            || trimmedRight.Length == 0 || (trimmedRight.Length == 2 && trimmedRight[1] == ':'))
         {
-            StageKey = "errors.logs.mountNotAnswering",
-            Context = new Dictionary<string, object?> { ["path"] = path }
-        };
+            return false;
+        }
+
+        if (string.Equals(trimmedLeft, trimmedRight, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return string.Equals(trimmedRight, Path.Combine(trimmedLeft, "http"), StringComparison.Ordinal)
+            || string.Equals(trimmedRight, trimmedLeft + Path.AltDirectorySeparatorChar + "http", StringComparison.Ordinal)
+            || string.Equals(trimmedLeft, Path.Combine(trimmedRight, "http"), StringComparison.Ordinal)
+            || string.Equals(trimmedLeft, trimmedRight + Path.AltDirectorySeparatorChar + "http", StringComparison.Ordinal);
+    }
+
+    private static ServiceUnavailableException NotAnswering(string? path, MountKind kind) =>
+        kind == MountKind.Cache
+            ? new($"The cache directory {path} did not answer within {AnswerLimit.TotalSeconds:0} s. Check the cache mount, then try again.")
+            {
+                StageKey = "errors.cache.mountNotAnswering",
+                Context = new Dictionary<string, object?> { ["path"] = path }
+            }
+            : new($"The log directory {path} did not answer within {AnswerLimit.TotalSeconds:0} s. Check the log mount, then try again.")
+            {
+                StageKey = "errors.logs.mountNotAnswering",
+                Context = new Dictionary<string, object?> { ["path"] = path }
+            };
 }

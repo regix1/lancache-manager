@@ -126,7 +126,7 @@ const openWindow = async (options) => {
 const refusalSteps = (opened, server, member, stored) => {
   let readAnswer = null;
   return {
-    'this save is refused': () => opened.saves[0].resolve(false),
+    'this save is refused': () => opened.saves[0].resolve('failed'),
     'the server answers the theme service read': () => {
       assert.ok(opened.rereads[0], `${member.key}: the refused save read nothing again`);
       readAnswer = { ...server };

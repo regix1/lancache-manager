@@ -78,10 +78,10 @@ public sealed class ScopedUnmappedRemovalEndingsTests
                     Task.FromResult(new ProcessExecutionResult { ExitCode = 1, Error = "boom" });
                 break;
             case "canceled":
-                fixture.Rust.OnRun = async (_, operationId, token, _) =>
+                fixture.Rust.OnRun = async (_, operationId, cancellationToken, _) =>
                 {
                     fixture.Repairs.Tracker.CancelOperation(operationId!.Value);
-                    await Task.Delay(TimeSpan.FromSeconds(10), token);
+                    await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
                     return new ProcessExecutionResult { ExitCode = 0 };
                 };
                 break;
@@ -148,14 +148,14 @@ public sealed class ScopedUnmappedRemovalEndingsTests
     {
         await using var fixture = await ScopedRunFixture.CreateAsync();
         await SeedServiceDetectionAndPrefillAsync(fixture.Contexts, Service, addPrefill: true);
-        fixture.Rust.OnRun = async (process, _, token, _) =>
+        fixture.Rust.OnRun = async (process, _, cancellationToken, _) =>
         {
             await File.WriteAllTextAsync(
                 Run.QuotedArgument(process, 2),
                 """{"status":"running","stageKey":"signalr.unmappedRemove.running","percentComplete":92}""",
-                CancellationToken.None);
+                cancellationToken);
             CacheScanGateHarness.MakeBusy(fixture.Snapshot);
-            await Task.Delay(TimeSpan.FromSeconds(10), token);
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 

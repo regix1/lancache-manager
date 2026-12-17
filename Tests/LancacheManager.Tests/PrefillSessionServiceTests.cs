@@ -590,6 +590,7 @@ public sealed class PrefillSessionServiceTests
             StatusHandler = async cancellationToken =>
             {
                 entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
                 return null;
             }

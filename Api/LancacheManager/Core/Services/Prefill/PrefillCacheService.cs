@@ -44,26 +44,26 @@ public class PrefillCacheService
         AppDbContext context, long appId, long depotId, string? appName, CancellationToken cancellationToken = default)
     {
         var execution = context.Database.CreateExecutionStrategy();
-        return await execution.ExecuteAsync(async attemptToken =>
+        return await execution.ExecuteAsync(async _ =>
         {
             // A retried attempt must not save an entity a failed attempt left in the Added state.
             context.ChangeTracker.Clear();
             var relational = context.Database.IsRelational();
             // A restore inside a GitHub import runs in the import's transaction, so its rows commit with it.
             await using var transaction = relational && context.Database.CurrentTransaction == null
-                ? await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, attemptToken)
+                ? await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
                 : null;
             if (relational)
             {
                 // The PICS import takes this key too before it reads or writes any mapping row, so a
                 // prefill insert queues behind the import instead of deadlocking on its row locks.
                 await context.Database.TakeAdvisoryLockAsync(
-                    $"SELECT pg_advisory_xact_lock({DepotOwnerLockKey})", attemptToken);
+                    $"SELECT pg_advisory_xact_lock({DepotOwnerLockKey})", cancellationToken);
             }
 
             var depotMappings = await context.SteamDepotMappings
                 .Where(m => m.DepotId == depotId)
-                .ToListAsync(attemptToken);
+                .ToListAsync(cancellationToken);
             var existingMapping = depotMappings.FirstOrDefault(m => m.AppId == appId);
 
             if (existingMapping != null)
@@ -101,10 +101,10 @@ public class PrefillCacheService
 
                 if (changed)
                 {
-                    await context.SaveChangesAsync(attemptToken);
+                    await context.SaveChangesAsync(cancellationToken);
                     _logger.LogDebug("Updated depot mapping for {DepotId} -> {AppName}", depotId, appName);
                 }
-                if (transaction != null) await transaction.CommitAsync(attemptToken);
+                if (transaction != null) await transaction.CommitAsync(cancellationToken);
                 return promoted;
             }
 
@@ -120,8 +120,8 @@ public class PrefillCacheService
             };
 
             context.SteamDepotMappings.Add(mapping);
-            await context.SaveChangesAsync(attemptToken);
-            if (transaction != null) await transaction.CommitAsync(attemptToken);
+            await context.SaveChangesAsync(cancellationToken);
+            if (transaction != null) await transaction.CommitAsync(cancellationToken);
             _logger.LogInformation("Created depot mapping from prefill: depot {DepotId} -> app {AppId} ({AppName})",
                 depotId, appId, appName);
             return true;
@@ -183,12 +183,12 @@ public class PrefillCacheService
         var requestedText = requested.Select(appId => appId.ToString()).ToArray();
         await using var retryContext = await _contextFactory.CreateDbContextAsync(cancellationToken);
         var execution = retryContext.Database.CreateExecutionStrategy();
-        return await execution.ExecuteAsync(async attemptToken =>
+        return await execution.ExecuteAsync(async _ =>
         {
-            await using var context = await _contextFactory.CreateDbContextAsync(attemptToken);
+            await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
             await using var transaction = await context.Database.BeginTransactionAsync(
                 IsolationLevel.RepeatableRead,
-                attemptToken);
+                cancellationToken);
             var receipts = await context.PrefillCachedApps
                 .AsNoTracking()
                 .Where(app => app.Platform == PrefillPlatform.Steam && requestedText.Contains(app.AppId))
@@ -197,7 +197,7 @@ public class PrefillCacheService
                     app => app.AppId,
                     app => app.CacheRevision,
                     StringComparer.Ordinal,
-                    attemptToken);
+                    cancellationToken);
             var evictedDepots = EvictedCachedDepots(context);
             var depots = await context.PrefillCachedDepots
                 .AsNoTracking()
@@ -210,8 +210,8 @@ public class PrefillCacheService
                     DepotId = depot.DepotId,
                     ManifestId = depot.ManifestId
                 })
-                .ToListAsync(attemptToken);
-            await transaction.CommitAsync(attemptToken);
+                .ToListAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
 
             return new PrefillCacheSnapshot
             {
@@ -267,28 +267,28 @@ public class PrefillCacheService
         var now = DateTime.UtcNow;
         await using var retryContext = await _contextFactory.CreateDbContextAsync(cancellationToken);
         var execution = retryContext.Database.CreateExecutionStrategy();
-        var changed = await execution.ExecuteAsync(async attemptToken =>
+        bool changed = await execution.ExecuteAsync(async _ =>
         {
-            await using var context = await _contextFactory.CreateDbContextAsync(attemptToken);
+            await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
             var relational = context.Database.IsRelational();
             await using var transaction = relational
-                ? await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, attemptToken)
+                ? await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
                 : null;
             if (relational)
             {
                 var cacheLock = unchecked((long)0x4C434D0000000000UL | (uint)appId);
                 await context.Database.TakeAdvisoryLockAsync(
                     $"SELECT pg_advisory_xact_lock({cacheLock})",
-                    attemptToken);
+                    cancellationToken);
             }
 
             var existingApp = await context.PrefillCachedApps
                 .SingleOrDefaultAsync(app => app.Platform == PrefillPlatform.Steam && app.AppId == appIdText,
-                    attemptToken);
+                    cancellationToken);
             var depotIds = accepted.Select(depot => depot.DepotId).ToArray();
             var existingDepots = await context.PrefillCachedDepots
                 .Where(depot => depotIds.Contains(depot.DepotId))
-                .ToListAsync(attemptToken);
+                .ToListAsync(cancellationToken);
             var cacheChanged = existingApp?.CacheRevision != SteamCacheReceipt
                 || accepted.Any(depot => !existingDepots.Any(existing =>
                     existing.DepotId == depot.DepotId && existing.ManifestId == depot.ManifestId))
@@ -333,7 +333,7 @@ public class PrefillCacheService
                         existing.CachedBy = cachedBy;
                     }
                 }
-                await context.SaveChangesAsync(attemptToken);
+                await context.SaveChangesAsync(cancellationToken);
                 return cacheChanged;
             }
 
@@ -347,14 +347,14 @@ public class PrefillCacheService
                     "CachedBy" = COALESCE(EXCLUDED."CachedBy", "PrefillCachedApps"."CachedBy"),
                     "TotalBytes" = EXCLUDED."TotalBytes",
                     "CacheRevision" = EXCLUDED."CacheRevision"
-                """, attemptToken);
+                """, cancellationToken);
             foreach (var depot in accepted)
             {
                 var manifestId = (decimal)depot.ManifestId;
                 await context.Database.ExecuteSqlInterpolatedAsync($"""
                     DELETE FROM "PrefillCachedDepots"
                     WHERE "DepotId" = {depot.DepotId} AND "ManifestId" <> {manifestId}
-                    """, attemptToken);
+                    """, cancellationToken);
                 await context.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO "PrefillCachedDepots"
                         ("AppId", "DepotId", "ManifestId", "AppName", "CachedAtUtc", "CachedBy", "TotalBytes")
@@ -362,15 +362,15 @@ public class PrefillCacheService
                     ON CONFLICT ("DepotId", "ManifestId") DO UPDATE SET
                         "CachedAtUtc" = EXCLUDED."CachedAtUtc",
                         "CachedBy" = EXCLUDED."CachedBy"
-                    """, attemptToken);
+                    """, cancellationToken);
             }
-            await transaction!.CommitAsync(attemptToken);
+            await transaction!.CommitAsync(cancellationToken);
             return cacheChanged;
         }, cancellationToken);
 
         // The mapping write can wait for a whole depot import on the owner-row lock, and the caller
         // publishes run progress, so it must not hold the run up.
-        _ = Task.Run(() => RecordDepotMappingsAsync(appId, appName, accepted));
+        _ = Task.Run(() => RecordDepotMappingsAsync(appId, appName, accepted), CancellationToken.None);
         return changed;
     }
 
@@ -583,10 +583,23 @@ public class PrefillCacheService
     /// </returns>
     public async Task<(int RemovedApps, int RemovedDepots)> ClearAppCacheAsync(PrefillPlatform platform, string appId)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
 
-        var apps = await context.PrefillCachedApps.Where(a => a.Platform == platform && a.AppId == appId).ToListAsync();
-        var entries = platform == PrefillPlatform.Steam && long.TryParse(appId, out var numericAppId)
+        if (context.Database.IsRelational())
+        {
+            int removedApps = await context.PrefillCachedApps
+                .Where(a => a.Platform == platform && a.AppId == appId)
+                .ExecuteDeleteAsync();
+            int removedDepots = platform == PrefillPlatform.Steam && long.TryParse(appId, out long parsedAppId)
+                ? await context.PrefillCachedDepots
+                    .Where(d => d.AppId == parsedAppId)
+                    .ExecuteDeleteAsync()
+                : 0;
+            return (removedApps, removedDepots);
+        }
+
+        List<PrefillCachedApp> apps = await context.PrefillCachedApps.Where(a => a.Platform == platform && a.AppId == appId).ToListAsync();
+        List<PrefillCachedDepot> entries = platform == PrefillPlatform.Steam && long.TryParse(appId, out long numericAppId)
             ? await context.PrefillCachedDepots.Where(d => d.AppId == numericAppId).ToListAsync()
             : [];
         context.PrefillCachedApps.RemoveRange(apps);
@@ -600,14 +613,15 @@ public class PrefillCacheService
     /// </summary>
     public async Task<(int RemovedApps, int RemovedDepots)> ClearAllCacheAsync(PrefillPlatform platform)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync();
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
 
-        var apps = await context.PrefillCachedApps.Where(a => a.Platform == platform).ToListAsync();
-        var depots = platform == PrefillPlatform.Steam ? await context.PrefillCachedDepots.ToListAsync() : [];
-        context.PrefillCachedApps.RemoveRange(apps);
-        context.PrefillCachedDepots.RemoveRange(depots);
-        await context.SaveChangesAsync();
-        return (apps.Count, depots.Count);
+        int apps = await context.PrefillCachedApps
+            .Where(a => a.Platform == platform)
+            .ExecuteDeleteAsync();
+        int depots = platform == PrefillPlatform.Steam
+            ? await context.PrefillCachedDepots.ExecuteDeleteAsync()
+            : 0;
+        return (apps, depots);
     }
 
     /// <summary>

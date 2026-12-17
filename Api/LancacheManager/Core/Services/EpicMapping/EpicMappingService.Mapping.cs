@@ -1,6 +1,7 @@
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Core.Services.EpicMapping;
@@ -14,7 +15,7 @@ public partial class EpicMappingService
     /// Matches download URLs against stored EpicCdnPatterns.
     /// Called after log processing to identify Epic game downloads.
     /// </summary>
-    public async Task<int> ResolveDownloadsAsync(CancellationToken ct = default)
+    public async Task<int> ResolveDownloadsAsync(CancellationToken cancellationToken = default)
     {
         using var db = _dbContextFactory.CreateDbContext();
         const string epicServicePattern = "%epic%";
@@ -43,7 +44,7 @@ public partial class EpicMappingService
                 IdSum = g.Sum(d => d.Id),
                 MaxInactiveEnd = g.Max(d => d.IsActive ? (DateTime?)null : d.EndTimeUtc)
             })
-            .SingleOrDefaultAsync(ct);
+            .SingleOrDefaultAsync(cancellationToken);
 
         var unresolvedCount = candidates?.Count ?? 0;
 
@@ -54,10 +55,10 @@ public partial class EpicMappingService
         }
 
         var catalog = await db.EpicCdnPatterns
-            .CountAsync(p => !string.IsNullOrEmpty(p.AppId), ct);
+            .CountAsync(p => !string.IsNullOrEmpty(p.AppId), cancellationToken);
         var catalogSeenUtc = await db.EpicCdnPatterns
             .Where(p => !string.IsNullOrEmpty(p.AppId))
-            .MaxAsync(p => (DateTime?)p.LastSeenAtUtc, ct);
+            .MaxAsync(p => (DateTime?)p.LastSeenAtUtc, cancellationToken);
         var scan = new UnmatchedResolveScan(
             unresolvedCount,
             candidates!.InactiveCount,
@@ -74,11 +75,11 @@ public partial class EpicMappingService
 
         // Seed well-known non-game patterns (Epic Games Launcher etc.) so launcher chunks
         // get labeled instead of falling through as Unknown. Idempotent.
-        await EnsureWellKnownPatternsAsync(ct);
+        await EnsureWellKnownPatternsAsync(cancellationToken);
 
         var unresolvedDownloads = await db.Downloads
             .Where(d => EF.Functions.Like(d.Service, epicServicePattern) && (string.IsNullOrEmpty(d.EpicAppId) || d.GameName == null) && d.LastUrl != null)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (unresolvedDownloads.Count == 0)
         {
@@ -89,9 +90,9 @@ public partial class EpicMappingService
         // An id without a name is counted as unresolved below, so keep it out of this number or the
         // two buckets in the same log line describe the same rows.
         var alreadyMapped = await db.Downloads
-            .CountAsync(d => EF.Functions.Like(d.Service, epicServicePattern) && !string.IsNullOrEmpty(d.EpicAppId) && d.GameName != null, ct);
+            .CountAsync(d => EF.Functions.Like(d.Service, epicServicePattern) && !string.IsNullOrEmpty(d.EpicAppId) && d.GameName != null, cancellationToken);
         var nullUrls = await db.Downloads
-            .CountAsync(d => EF.Functions.Like(d.Service, epicServicePattern) && d.LastUrl == null, ct);
+            .CountAsync(d => EF.Functions.Like(d.Service, epicServicePattern) && d.LastUrl == null, cancellationToken);
 
         _logger.LogInformation(
             "Epic downloads diagnostic: AlreadyMapped={Mapped}, NullUrl={NullUrl}, Unresolved={Unresolved}",
@@ -110,7 +111,7 @@ public partial class EpicMappingService
         var patterns = await db.EpicCdnPatterns
             .Where(p => !string.IsNullOrEmpty(p.AppId))
             .OrderByDescending(p => p.ChunkBaseUrl.Length)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
         scan = scan with
         {
             Catalog = patterns.Count,
@@ -133,7 +134,7 @@ public partial class EpicMappingService
             _logger.LogInformation("Sample CDN pattern: ChunkBaseUrl='{Url}', AppId='{AppId}'",
                 samplePattern.ChunkBaseUrl, samplePattern.AppId);
 
-        var gameMappings = await db.EpicGameMappings.ToDictionaryAsync(m => m.AppId, ct);
+        Dictionary<string, EpicGameMapping> gameMappings = await db.EpicGameMappings.ToDictionaryAsync(m => m.AppId, cancellationToken);
 
         _logger.LogDebug("Loaded {PatternCount} CDN patterns and {MappingCount} game mappings for resolution", patterns.Count, gameMappings.Count);
 
@@ -172,7 +173,7 @@ public partial class EpicMappingService
             {
                 try
                 {
-                    await db.SaveChangesAsync(ct);
+                    await db.SaveChangesAsync(cancellationToken);
                     break;
                 }
                 catch (DbUpdateConcurrencyException ex)

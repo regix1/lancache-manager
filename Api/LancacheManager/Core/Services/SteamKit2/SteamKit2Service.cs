@@ -231,7 +231,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         try
         {
             // Load existing depot mappings from database first
-            await LoadDepotMappingsAsync();
+            await LoadDepotMappingsAsync(cancellationToken: cancellationToken);
 
             // Initialize session tracking to current count (so session shows 0 when idle)
             _sessionStartDepotCount = _depotToAppMappings.Count;
@@ -264,6 +264,10 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
                 _currentStatus = depotState.Status;
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "SteamKit2Service failed to load state from database - will retry on next scheduled tick");
@@ -278,7 +282,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         _initialized = true;
 
         // Start callback handling loop
-        _ = Task.Run(() => HandleCallbacksAsync(_cancellationTokenSource.Token), CancellationToken.None);
+        _ = Task.Run(() => HandleCallbacksAsync(_cancellationTokenSource.Token), _cancellationTokenSource.Token);
 
         if (ConfiguredInterval.TotalHours > 0)
         {
@@ -476,12 +480,12 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     /// Returns the list of product info callbacks for the caller to process.
     /// </summary>
     private async Task<IReadOnlyList<SteamApps.PICSProductInfoCallback>> FetchProductInfoBatchAsync(
-        uint[] appIds, CancellationToken ct)
+        uint[] appIds, CancellationToken cancellationToken)
     {
         return await RunPicsWithRecoveryAsync(async () =>
         {
             var tokensJob = _steamApps!.PICSGetAccessTokens(appIds, Enumerable.Empty<uint>());
-            var tokens = await WaitForCallbackAsync(tokensJob, ct);
+            SteamApps.PICSTokensCallback tokens = await WaitForCallbackAsync(tokensJob, cancellationToken);
 
             var appRequests = new List<SteamApps.PICSRequest>(appIds.Length);
             foreach (var appId in appIds)
@@ -493,8 +497,8 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
             }
 
             var productJob = _steamApps.PICSGetProductInfo(appRequests, Enumerable.Empty<SteamApps.PICSRequest>());
-            return await WaitForProductInfoAsync(productJob, ct);
-        }, "PICS batch", ct);
+            return await WaitForProductInfoAsync(productJob, cancellationToken);
+        }, "PICS batch", cancellationToken);
     }
 
     /// <summary>
@@ -505,19 +509,19 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     /// established by another session transition. A rejected re-logon
     /// (SteamLogonException) is not retried here - it propagates as session-fatal.
     /// </summary>
-    private async Task<T> RunPicsWithRecoveryAsync<T>(Func<Task<T>> operation, string operationName, CancellationToken ct)
+    private async Task<T> RunPicsWithRecoveryAsync<T>(Func<Task<T>> operation, string operationName, CancellationToken cancellationToken)
     {
         for (var attempt = 1; ; attempt++)
         {
-            ct.ThrowIfCancellationRequested();
-            var sessionVersion = await EnsureSessionAsync(ct);
+            cancellationToken.ThrowIfCancellationRequested();
+            long sessionVersion = await EnsureSessionAsync(cancellationToken);
             try
             {
                 return await operation();
             }
             catch (Exception ex) when (ex is SteamConnectionLostException or AsyncJobFailedException)
             {
-                ct.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 // A Steam sign-in replaces the session this request shares at each of its steps (a new client for each
                 // credentials poll, a fresh logon after it), so a connection it dropped is not this request's failure
                 // and spends none of its attempts; the retries it causes end when the sign-in does.
@@ -544,7 +548,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
                         reconnectAttempt: attempt);
                 }
 
-                await EnsureSessionAsync(ct, forceReconnect: !sessionChanged, expectedVersion: sessionVersion);
+                await EnsureSessionAsync(cancellationToken, forceReconnect: !sessionChanged, expectedVersion: sessionVersion);
                 if (signInActive)
                 {
                     attempt--;
@@ -557,14 +561,14 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     /// Gets the current PICS change number from Steam.
     /// Requires an active connection (_steamApps must be non-null).
     /// </summary>
-    private async Task<uint> GetPicsChangeNumberAsync(CancellationToken ct)
+    private async Task<uint> GetPicsChangeNumberAsync(CancellationToken cancellationToken)
     {
         return await RunPicsWithRecoveryAsync(async () =>
         {
             var job = _steamApps!.PICSGetChangesSince(0, false, false);
-            var changes = await WaitForCallbackAsync(job, ct);
+            SteamApps.PICSChangesCallback changes = await WaitForCallbackAsync(job, cancellationToken);
             return changes.CurrentChangeNumber;
-        }, "PICS change number check", ct);
+        }, "PICS change number check", cancellationToken);
     }
 
     /// <summary>
@@ -754,13 +758,18 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     /// <summary>
     /// Get current depot mapping count (always from database for accuracy)
     /// </summary>
-    public async Task<int> GetDepotMappingCountAsync()
+    public async Task<int> GetDepotMappingCountAsync(CancellationToken cancellationToken = default)
     {
         try
         {
             using var scopedDb = _scopeFactory.CreateScopedDbContext();
 
-            return await scopedDb.DbContext.SteamDepotMappings.CountAsync();
+            return await scopedDb.DbContext.SteamDepotMappings.CountAsync(cancellationToken);
+        }
+        // A canceled caller is not a failed count: answering 0 here would show an empty depot table.
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

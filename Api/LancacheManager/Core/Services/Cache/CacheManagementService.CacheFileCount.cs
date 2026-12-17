@@ -68,14 +68,15 @@ public partial class CacheManagementService
 
             _logger.LogInformation("{LogPrefix} Counting cache files for '{Entity}'", logPrefix, entityToken);
 
-            var executionPlan = PrepareRemovalExecutionPlan(
+            RemovalExecutionPlan executionPlan = await PrepareRemovalExecutionPlan(
                 logPrefix,
                 rustBinaryPath,
                 binaryDescription,
                 outputPrefix,
                 progressPrefix,
                 entityToken,
-                requireWritableLogs);
+                requireWritableLogs,
+                cancellationToken);
 
             for (var attempt = 0; attempt <= MaxStaleCountRetries; attempt++)
             {
@@ -130,7 +131,6 @@ public partial class CacheManagementService
                             return launch;
                         },
                         "cache_file_counter",
-                        cancellationToken,
                         operationId,
                         async progress =>
                         {
@@ -150,7 +150,9 @@ public partial class CacheManagementService
                         },
                         result => _rustProcessHelper.ReadOutputJsonAsync<CacheFileCountReport>(
                             result.OutputJsonPath,
-                            "CacheFileCount"));
+                            "CacheFileCount",
+                            cancellationToken),
+                        cancellationToken);
 
                     cacheFilesFound += dsCount.CacheFilesFound;
                     bytesFound += dsCount.BytesFound;

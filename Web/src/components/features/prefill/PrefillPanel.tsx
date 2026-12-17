@@ -35,8 +35,9 @@ import {
   type DatabaseResetTableId
 } from '@contexts/SignalRContext/types';
 import { API_BASE } from '@utils/constants';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { parseUtcDate } from '@utils/timezone';
+import type { SaveAnswer } from '@services/preferences.service';
 
 import { ScrollText, Timer, LogIn } from 'lucide-react';
 
@@ -150,6 +151,7 @@ function ServicePrefillPanel({
   const gamesRequestRef = useRef<AbortController | null>(null);
   const gamesEpochRef = useRef(0);
   const gamesKeyRef = useRef('');
+  const saveSelectionRequestRef = useRef(0);
   const gameAuthRef = useRef<{ key: string; authenticated: boolean } | null>(null);
 
   // Use context for log entries (persists across tab switches)
@@ -214,11 +216,23 @@ function ServicePrefillPanel({
   // A pick the server has not stored: a guest or user-role pick, or an admin pick whose save is
   // still in flight. A read that lands meanwhile caps it instead of replacing it. Each pick carries
   // its save, which starts only after the save of the pick before it answered, and answers whether
-  // the server kept it.
-  const localPickRef = useRef<{ value: string; save: Promise<boolean> } | null>(null);
+  // the server kept it. A pick whose save got no answer is `unanswered` and holds until a read answers.
+  const localPickRef = useRef<{
+    value: string;
+    save: Promise<SaveAnswer>;
+    unanswered: boolean;
+  } | null>(null);
   // The same hold and save chain for the platform list and for the download mode.
-  const localOsPickRef = useRef<{ value: string[]; save: Promise<boolean> } | null>(null);
-  const localModePickRef = useRef<{ value: string; save: Promise<boolean> } | null>(null);
+  const localOsPickRef = useRef<{
+    value: string[];
+    save: Promise<SaveAnswer>;
+    unanswered: boolean;
+  } | null>(null);
+  const localModePickRef = useRef<{
+    value: string;
+    save: Promise<SaveAnswer>;
+    unanswered: boolean;
+  } | null>(null);
 
   // Load prefill defaults from server (reusable for initial load + SignalR refresh)
   const loadPrefillDefaults = useCallback(async () => {
@@ -226,6 +240,10 @@ function ServicePrefillPanel({
     try {
       const defaults = await ApiService.getPrefillDefaults(serviceId);
       if (request !== defaultsRequestRef.current) return;
+      // This answer says what the server kept of a pick whose save got no answer.
+      if (localOsPickRef.current?.unanswered) localOsPickRef.current = null;
+      if (localPickRef.current?.unanswered) localPickRef.current = null;
+      if (localModePickRef.current?.unanswered) localModePickRef.current = null;
       if (defaults.operatingSystems && Array.isArray(defaults.operatingSystems)) {
         setSelectedOS(localOsPickRef.current?.value ?? defaults.operatingSystems);
       }
@@ -281,10 +299,11 @@ function ServicePrefillPanel({
 
   // Save prefill defaults to API. The endpoint refuses guests and user-role accounts, so their
   // choice stays local and still applies to this session's runs. A failed admin save shows an
-  // error and answers false, and the pick's hold reads the stored value back onto the control at once.
+  // error, and the pick's hold reads the stored value back onto the control at once. A save that
+  // ran out of time is not a refusal: the server takes no request token, so it may still store it.
   const savePrefillDefaults = useCallback(
-    async (os?: string[], concurrency?: string, downloadMode?: string): Promise<boolean> => {
-      if (!isAdmin || sessionType === 'user') return true;
+    async (os?: string[], concurrency?: string, downloadMode?: string): Promise<SaveAnswer> => {
+      if (!isAdmin || sessionType === 'user') return 'saved';
       try {
         const body: Record<string, unknown> = {};
         if (os !== undefined) body.operatingSystems = os;
@@ -292,10 +311,14 @@ function ServicePrefillPanel({
         if (downloadMode !== undefined) body.mode = downloadMode;
 
         await ApiService.updatePrefillDefaults(body);
-        return true;
+        return 'saved';
       } catch (err) {
+        if (isTimeoutError(err)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+          return 'noAnswer';
+        }
         notifyError(t('prefill.errors.saveSettingsFailed'), err);
-        return false;
+        return 'failed';
       }
     },
     [isAdmin, sessionType, notifyError, t]
@@ -305,19 +328,26 @@ function ServicePrefillPanel({
   // another, so the server stores the last pick last.
   const holdPick = useCallback(
     <T,>(
-      ref: { current: { value: T; save: Promise<boolean> } | null },
+      ref: { current: { value: T; save: Promise<SaveAnswer>; unanswered: boolean } | null },
       value: T,
-      save: (value: T) => Promise<boolean>
+      save: (value: T) => Promise<SaveAnswer>
     ) => {
-      const previousSave = ref.current?.save ?? Promise.resolve(true);
-      const pick = { value, save: previousSave.then(() => save(value)) };
+      const previousSave = ref.current?.save ?? Promise.resolve<SaveAnswer>('saved');
+      const pick = { value, save: previousSave.then(() => save(value)), unanswered: false };
       ref.current = pick;
-      void pick.save.then((stored) => {
-        if (stored) {
+      void pick.save.then((answer) => {
+        if (answer === 'saved') {
           // The PrefillDefaultsChanged read after a stored save carries the new value. A guest's
           // or user's pick is never stored, so it keeps its place. A newer pick still holds its
           // place until its own save answers.
           if (isAdmin && sessionType !== 'user' && ref.current === pick) ref.current = null;
+          return;
+        }
+        // A save with no answer may still be stored, so the pick keeps its place until the read
+        // started here, or any later one, answers with what the server kept.
+        if (answer === 'noAnswer') {
+          pick.unanswered = true;
+          void loadPrefillDefaults();
           return;
         }
         // A refused save sends no PrefillDefaultsChanged, and the next run uses the stored value,
@@ -580,6 +610,7 @@ function ServicePrefillPanel({
     setOwnedGames([]);
     setShowGameSelection(false);
     setIsLoadingGames(false);
+    setIsClearingAllCache(false);
     return () => {
       gamesRequestRef.current?.abort();
       gamesEpochRef.current += 1;
@@ -596,6 +627,7 @@ function ServicePrefillPanel({
       if (!signalR.session) return;
       const key = `${serviceId}:${signalR.session.id}`;
       if (gamesKeyRef.current !== key) return;
+      if (force) gamesCacheRef.current = null;
       gamesRequestRef.current?.abort();
       const controller = new AbortController();
       gamesRequestRef.current = controller;
@@ -890,12 +922,11 @@ function ServicePrefillPanel({
   }, [signalR.isConnecting, signalR.isInitializing, signalR.hubConnectFailed, retryConnection]);
 
   const handleClearAllFromCache = useCallback(async () => {
-    const epoch = gamesEpochRef.current;
     const key = gamesKeyRef.current;
     setIsClearingAllCache(true);
     try {
       await ApiService.clearAllPrefillCache(serviceId);
-      if (gamesEpochRef.current !== epoch || gamesKeyRef.current !== key) return;
+      if (gamesKeyRef.current !== key) return;
       gamesRequestRef.current?.abort();
       gamesCacheRef.current = null;
       setCachedAppIds([]);
@@ -909,13 +940,14 @@ function ServicePrefillPanel({
       // the ref holding the pre-clear snapshot, and the next unforced loadGames restores each badge.
       await reloadGamesOnce();
     } catch (err) {
-      if (gamesEpochRef.current !== epoch || gamesKeyRef.current !== key) return;
+      if (gamesKeyRef.current !== key) return;
       notifyError(t('prefill.errors.clearAllFromCacheFailed'), err, {
         logLabel: 'Failed to clear the prefill cache'
       });
     } finally {
-      if (gamesEpochRef.current === epoch && gamesKeyRef.current === key)
+      if (gamesKeyRef.current === key) {
         setIsClearingAllCache(false);
+      }
     }
   }, [reloadGamesOnce, notifyError, t, addLog, serviceId]);
 
@@ -1125,6 +1157,7 @@ function ServicePrefillPanel({
       if (!signalR.session) return;
       const epoch = gamesEpochRef.current;
       const key = gamesKeyRef.current;
+      const saveId = ++saveSelectionRequestRef.current;
       const normalizedAppIds = appIds.map((id) => String(id));
 
       try {
@@ -1133,12 +1166,12 @@ function ServicePrefillPanel({
           ApiService.getJsonFetchOptions({ appIds: normalizedAppIds }, { method: 'POST' })
         );
         await assertOk(response);
-        if (gamesEpochRef.current !== epoch || gamesKeyRef.current !== key) return;
+        if (gamesKeyRef.current !== key || saveSelectionRequestRef.current !== saveId) return;
         setSelectedAppIds(normalizedAppIds);
-        setShowGameSelection(false);
+        if (gamesEpochRef.current === epoch) setShowGameSelection(false);
         addLog('success', t('prefill.log.selectedGames', { count: normalizedAppIds.length }));
       } catch (err) {
-        if (gamesEpochRef.current !== epoch || gamesKeyRef.current !== key) return;
+        if (gamesKeyRef.current !== key || saveSelectionRequestRef.current !== saveId) return;
         addLog('error', t('prefill.log.failedSaveSelection'));
         throw err;
       }

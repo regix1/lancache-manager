@@ -86,10 +86,11 @@ public class PrefillAdminController : ControllerBase
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
         [FromQuery] string? status = null,
-        [FromQuery] string? platform = null)
+        [FromQuery] string? platform = null,
+        CancellationToken cancellationToken = default)
     {
         var caller = HttpContext.GetUserSession();
-        var (sessions, totalCount) = await _sessionService.GetSessionsAsync(caller, page, pageSize, status, platform);
+        var (sessions, totalCount) = await _sessionService.GetSessionsAsync(caller, page, pageSize, status, platform, cancellationToken);
 
         // Also get in-memory sessions for live data from all services
         var steamSessions = _steamDaemonService.GetAllSessions(includeTerminating: true);
@@ -151,7 +152,7 @@ public class PrefillAdminController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("sessions/active")]
     [ProducesResponseType(typeof(List<DaemonSessionDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<DaemonSessionDto>>> GetActiveSessionsAsync()
+    public async Task<ActionResult<List<DaemonSessionDto>>> GetActiveSessionsAsync(CancellationToken cancellationToken = default)
     {
         var caller = HttpContext.GetUserSession();
         var sessions = GetDaemons().SelectMany(daemon => daemon.GetAllSessions(includeTerminating: true))
@@ -160,7 +161,7 @@ public class PrefillAdminController : ControllerBase
         var visible = new List<DaemonSessionDto>();
         foreach (var session in sessions)
         {
-            if (await _sessionService.CallerMaySeeSessionAsync(caller, session.Id))
+            if (await _sessionService.CallerMaySeeSessionAsync(caller, session.Id, cancellationToken))
             {
                 visible.Add(DaemonSessionDto.FromSession(session));
             }
@@ -176,14 +177,14 @@ public class PrefillAdminController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("sessions/{sessionId}/history")]
     [ProducesResponseType(typeof(List<PrefillHistoryEntryDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<PrefillHistoryEntryDto>>> GetSessionHistoryAsync(string sessionId)
+    public async Task<ActionResult<List<PrefillHistoryEntryDto>>> GetSessionHistoryAsync(string sessionId, CancellationToken cancellationToken = default)
     {
-        if (!await _sessionService.CallerMaySeeSessionAsync(HttpContext.GetUserSession(), sessionId))
+        if (!await _sessionService.CallerMaySeeSessionAsync(HttpContext.GetUserSession(), sessionId, cancellationToken))
         {
             return NotFound(ApiResponse.NotFound("Session"));
         }
 
-        var history = await _sessionService.GetHistoryAsync(sessionId);
+        var history = await _sessionService.GetHistoryAsync(sessionId, cancellationToken);
 
         return Ok(history.Select(h => new PrefillHistoryEntryDto
         {
@@ -352,13 +353,13 @@ public class PrefillAdminController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("bans")]
     [ProducesResponseType(typeof(List<BannedPrefillUserDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<BannedPrefillUserDto>>> GetBansAsync([FromQuery] bool includeLifted = false)
+    public async Task<ActionResult<List<BannedPrefillUserDto>>> GetBansAsync([FromQuery] bool includeLifted = false, CancellationToken cancellationToken = default)
     {
         var bans = includeLifted
-            ? await _sessionService.GetAllBansAsync()
-            : await _sessionService.GetActiveBansAsync();
+            ? await _sessionService.GetAllBansAsync(cancellationToken)
+            : await _sessionService.GetActiveBansAsync(cancellationToken);
 
-        var hiddenSessionIds = await _sessionService.HiddenSessionIdsAsync(HttpContext.GetUserSession());
+        var hiddenSessionIds = await _sessionService.HiddenSessionIdsAsync(HttpContext.GetUserSession(), cancellationToken);
 
         return Ok(bans.Select(b => new BannedPrefillUserDto
         {
@@ -498,13 +499,13 @@ public class PrefillAdminController : ControllerBase
     [Authorize(Policy = "AnyPrefillAccess")]
     [HttpGet("cache")]
     [ProducesResponseType(typeof(List<CachedAppDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<CachedAppDto>>> GetCachedAppsAsync([FromQuery] PrefillPlatform? service)
+    public async Task<ActionResult<List<CachedAppDto>>> GetCachedAppsAsync([FromQuery] PrefillPlatform? service, CancellationToken cancellationToken = default)
     {
         if (!service.HasValue || !Enum.IsDefined(service.Value))
         {
             return BadRequest(ApiResponse.Error("A valid prefill service is required"));
         }
-        var apps = await _cacheService.GetCachedAppsAsync(service.Value, HttpContext.RequestAborted);
+        List<CachedAppInfo> apps = await _cacheService.GetCachedAppsAsync(service.Value, cancellationToken);
 
         return Ok(apps.Select(a => new CachedAppDto
         {

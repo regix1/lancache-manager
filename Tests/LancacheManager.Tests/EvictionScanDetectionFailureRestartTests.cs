@@ -66,7 +66,7 @@ public sealed class EvictionScanDetectionFailureRestartTests
         var scanId = (Guid)PhaseContextType.GetMethod("RegisterScan")!.Invoke(ctx, [notice])!;
         var run = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(scan, [context, scanId, CancellationToken.None, notice])!;
+            .Invoke(scan, [context, scanId, notice, CancellationToken.None])!;
 
         // The detection ends the way a failed one ends: on its key, with the error text when it threw.
         var detection = await tracker.WaitForOperationAsync(OperationType.GameDetection);

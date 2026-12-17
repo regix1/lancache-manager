@@ -146,7 +146,7 @@ public sealed class GameImageFetchFollowUpPassTests
                 Interlocked.Increment(ref starts);
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None, new GameImageFetchRequestKey(RefreshEpicImageUrls: false));
+            new GameImageFetchRequestKey(RefreshEpicImageUrls: false));
 
         Assert.Equal(OperationStartStatus.Queued, answer.Status);
         Assert.NotEqual(pass, answer.OperationId);
@@ -179,7 +179,7 @@ public sealed class GameImageFetchFollowUpPassTests
                 Interlocked.Increment(ref starts);
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None, new GameImageFetchRequestKey(RefreshEpicImageUrls: false));
+            new GameImageFetchRequestKey(RefreshEpicImageUrls: false));
         Assert.Equal(OperationStartStatus.Queued, parked.Status);
         var passName = ScheduleTitles.ByServiceKey["gameImageFetch"];
         var pass = tracker.RegisterOperation(OperationType.GameImageFetch, passName, new CancellationTokenSource());
@@ -646,7 +646,7 @@ public sealed class GameImageFetchFollowUpPassTests
         Assert.True(await count.WaitUntilHeldAsync(Arrival), "the tick never counted downloads");
 
         var otherStart = services.GetRequiredService<IOperationWaitlist>().StartUnlessBusyAsync(
-            OperationType.CacheClearing, ConflictScope.Bulk(), () => Task.FromResult<Guid?>(null), CancellationToken.None, OperationRequestKey.Plain);
+            OperationType.CacheClearing, ConflictScope.Bulk(), () => Task.FromResult<Guid?>(null), OperationRequestKey.Plain, CancellationToken.None);
         var answered = await Task.WhenAny(otherStart, Task.Delay(Quiet)) == otherStart;
 
         count.Release();
@@ -880,11 +880,11 @@ public sealed class GameImageFetchFollowUpPassTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             Type = type;
             Scope = scope;
@@ -897,10 +897,10 @@ public sealed class GameImageFetchFollowUpPassTests
         }
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
-            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
+            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, OperationRequestKey requestKey, CancellationToken cancellationToken)
             => Task.FromResult<OperationConflictResponse?>(ClearConflict());
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
     }
 
     /// <summary>
@@ -925,19 +925,19 @@ public sealed class GameImageFetchFollowUpPassTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
-            => queue.EnqueueAsync(type, scope, displayName, start, ct, requestKey, reportRefusal, notice, target);
+            string? target = null,
+            CancellationToken cancellationToken = default)
+            => queue.EnqueueAsync(type, scope, displayName, start, requestKey, reportRefusal, notice, target, cancellationToken);
 
         public Task<OperationConflictResponse?> StartUnlessBusyAsync(
-            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
+            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, OperationRequestKey requestKey, CancellationToken cancellationToken)
             => Task.FromResult<OperationConflictResponse?>(ClearConflict());
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct)
-            => queue.RunLockedAsync(section, ct);
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken)
+            => queue.RunLockedAsync(section, cancellationToken);
     }
 
     /// <summary>

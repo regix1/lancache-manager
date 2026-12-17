@@ -28,8 +28,9 @@ public sealed class SteamGuardCodeAfterDroppedSessionTests : IDisposable
             "steam-user", "password", twoFactorCode: "ABCDE", allowMobileConfirmation: false, caller: caller, attemptId: attemptId);
 
         // The live session reads the code and Steam takes it, as the session's code sender does.
-        using (var read = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        using (CancellationTokenSource read = new())
         {
+            read.CancelAfter(TimeSpan.FromSeconds(10));
             var code = await service.PhoneApprovalCodes!.ReadAsync(read.Token);
             code.Accepted.TrySetResult(true);
         }

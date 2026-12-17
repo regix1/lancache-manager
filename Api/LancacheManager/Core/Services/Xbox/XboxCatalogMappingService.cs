@@ -123,7 +123,7 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
                     await Task.Delay(TimeSpan.FromSeconds(3), _shutdownCts.Token);
                     await TryAutoReconnectAsync();
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (_shutdownCts.IsCancellationRequested)
                 {
                     // Host shutting down - nothing to do.
                 }
@@ -219,7 +219,7 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
             {
                 // A login the user just completed is a user action, so this pass carries the manual
                 // trigger rather than whatever the last scheduled tick happened to leave behind.
-                await RefreshNowAsync(token, RunTrigger.Manual);
+                await RefreshNowAsync(RunTrigger.Manual, notice: null, token);
             }
             catch (OperationCanceledException)
             {

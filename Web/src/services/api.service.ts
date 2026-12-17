@@ -28,7 +28,6 @@ import {
   type ProcessingStatus,
   type ClearCacheResponse,
   type LogFileDeleteResponse,
-  type Config,
   type DashboardStats,
   type CachedCorruptionDetectionResponse,
   type CorruptionDetectionMethod,
@@ -1156,17 +1155,6 @@ class ApiService {
     }
   }
 
-  // Get configuration info
-  static async getConfig(): Promise<Config> {
-    const res = await fetch(
-      `${API_BASE}/system/config`,
-      this.getFetchOptions({
-        // No timeout - can take time for large log file scanning
-      })
-    );
-    return await this.handleResponse<Config>(res);
-  }
-
   // Set or clear a datasource's manual cache-size limit. A blank/null size clears the
   // override so the size falls back to auto-detect (docker/.env) and then the full disk.
   static async setDatasourceCacheSize(
@@ -1449,7 +1437,6 @@ class ApiService {
   // reads the persisted result and may report an active scan or the expected
   // not-yet-calculated empty state.
   static async getCacheSize(
-    datasource?: string,
     force?: boolean,
     signal?: AbortSignal
   ): Promise<
@@ -1457,7 +1444,6 @@ class ApiService {
   > {
     try {
       const params = new URLSearchParams();
-      if (datasource) params.set('datasource', datasource);
       if (force) params.set('force', 'true');
       const queryString = params.toString();
       const url = queryString ? `${API_BASE}/cache/size?${queryString}` : `${API_BASE}/cache/size`;
@@ -3334,7 +3320,8 @@ class ApiService {
   static async updatePrefillDefaults(body: Record<string, unknown>): Promise<void> {
     const response = await fetch(
       `${API_BASE}/system/prefill-defaults`,
-      this.getJsonFetchOptions(body, { method: 'PATCH' })
+      // Later picks on the same control wait behind this save, so it cannot be left unanswered.
+      this.getJsonFetchOptions(body, { method: 'PATCH', signal: AbortSignal.timeout(10000) })
     );
     await ApiService.handleResponse(response);
   }
@@ -4551,6 +4538,7 @@ export interface StatusCheckDomainGroup {
 
 interface StatusCheckDomainsResponse {
   services: StatusCheckDomainGroup[];
+  domainsSource: StatusCheckDomainsSource;
 }
 
 export interface NetworkDiagnostics {

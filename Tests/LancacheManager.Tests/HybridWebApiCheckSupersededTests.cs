@@ -35,7 +35,7 @@ public sealed class HybridWebApiCheckSupersededTests
         var requested = new ConcurrentQueue<OperationRequestKey>();
         var queue = CacheScanGateHarness.CreateProxy<IOperationWaitlist>((method, args) =>
         {
-            if (method.Name == nameof(IOperationWaitlist.StartUnlessBusyAsync)) requested.Enqueue((OperationRequestKey)args![4]!);
+            if (method.Name == nameof(IOperationWaitlist.StartUnlessBusyAsync)) requested.Enqueue((OperationRequestKey)args![3]!);
             return Task.FromResult<OperationConflictResponse?>(null);
         });
         using var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
@@ -89,7 +89,7 @@ public sealed class HybridWebApiCheckSupersededTests
         var requested = new ConcurrentQueue<OperationRequestKey>();
         var queue = CacheScanGateHarness.CreateProxy<IOperationWaitlist>((method, args) =>
         {
-            if (method.Name == nameof(IOperationWaitlist.StartUnlessBusyAsync)) requested.Enqueue((OperationRequestKey)args![4]!);
+            if (method.Name == nameof(IOperationWaitlist.StartUnlessBusyAsync)) requested.Enqueue((OperationRequestKey)args![3]!);
             return Task.FromResult<OperationConflictResponse?>(null);
         });
         using var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);

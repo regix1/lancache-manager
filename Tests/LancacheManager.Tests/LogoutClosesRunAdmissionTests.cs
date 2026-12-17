@@ -86,6 +86,7 @@ public sealed class LogoutClosesRunAdmissionTests
         private async Task<LogoutOutcome> RunLogoutAsync(CancellationToken cancellationToken)
         {
             LogoutEntered.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await ReleaseLogout.Task.WaitAsync(cancellationToken);
             return new LogoutOutcome(LogoutSucceeds, false);
         }

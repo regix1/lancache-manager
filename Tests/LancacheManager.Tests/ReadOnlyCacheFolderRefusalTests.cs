@@ -27,9 +27,9 @@ public sealed class ReadOnlyCacheFolderRefusalTests
     private static readonly Member[] Members =
     [
         new("CacheController.cs", "Clear All Cache",
-            async scene => Refused(await scene.Controller().ClearAllCacheAsync(CancellationToken.None))),
+            async scene => Refused(await scene.Controller().ClearAllCacheAsync())),
         new("CacheController.cs", "the datasource cache clear",
-            async scene => Refused(await scene.Controller().ClearDatasourceCacheAsync(DatasourceName, CancellationToken.None))),
+            async scene => Refused(await scene.Controller().ClearDatasourceCacheAsync(DatasourceName))),
         new("CacheRouteGuards.cs", "the cache removal routes' folder check",
             async scene => Refused(await CacheRouteGuards.EnsureDirectoriesWritable(
                 scene.Paths, NullLogger.Instance, "remove service cache", "[Test]", CancellationToken.None))),

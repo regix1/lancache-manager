@@ -137,7 +137,7 @@ public sealed class PrefillCacheStatusTests
         var response = await controller.GetCacheStatusAsync(session.Id, new PrefillCacheStatusRequest
         {
             AppIds = ["current", "outdated", "unknown"]
-        });
+        }, cancellation.Token);
 
         var body = Assert.IsType<PrefillCacheStatusResponse>(
             Assert.IsType<OkObjectResult>(response.Result).Value);
@@ -163,7 +163,8 @@ public sealed class PrefillCacheStatusTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.GetCacheStatusAsync(
             session.Id,
-            new PrefillCacheStatusRequest { AppIds = ["one"] }));
+            new PrefillCacheStatusRequest { AppIds = ["one"] },
+            cancellation.Token));
     }
 
     // Pins the ownership check on the run-cancel route a guest's browser can call.
@@ -181,12 +182,12 @@ public sealed class PrefillCacheStatusTests
 
         var runId = Guid.NewGuid();
         Assert.IsType<ForbidResult>(
-            await stranger.CancelPrefillRunAsync(session.Id, runId, CancellationToken.None));
+            await stranger.CancelPrefillRunAsync(session.Id, runId));
 
         // The owner passes the ownership check, so the cancel reaches the service, which has no such run.
         var owner = CreateController(daemon, session, CancellationToken.None);
         var missing = await Assert.ThrowsAsync<DaemonCommandException>(
-            () => owner.CancelPrefillRunAsync(session.Id, runId, CancellationToken.None));
+            () => owner.CancelPrefillRunAsync(session.Id, runId));
         Assert.Equal("operation-not-found", missing.ErrorCode);
     }
 
@@ -218,7 +219,7 @@ public sealed class PrefillCacheStatusTests
             .UseInMemoryDatabase($"cache_status_route_{Guid.NewGuid():N}")
             .Options;
 
-    private sealed class GuestCacheStatusController(TestableSteamDaemonService daemon)
+    internal sealed class GuestCacheStatusController(TestableSteamDaemonService daemon)
         : DaemonControllerBase<TestableSteamDaemonService>(
             daemon,
             NullLogger<GuestCacheStatusController>.Instance,

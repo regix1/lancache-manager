@@ -26,10 +26,12 @@ const DomainSourceFooter: React.FC<DomainSourceFooterProps> = ({
 
   const parts = source
     ? [
-        t(`${keys}.footerSource`, {
-          repo: formatRepoShortName(source.repoUrl),
-          branch: source.branch
-        }),
+        source.repoUrl && source.branch
+          ? t(`${keys}.footerSource`, {
+              repo: formatRepoShortName(source.repoUrl),
+              branch: source.branch
+            })
+          : t(`${keys}.footerSourceUnknown`),
         source.fetchedAtUtc && source.fromCache
           ? t(`${keys}.footerCachedCopy`, { time: formatRelativeTime(source.fetchedAtUtc) })
           : source.fetchedAtUtc

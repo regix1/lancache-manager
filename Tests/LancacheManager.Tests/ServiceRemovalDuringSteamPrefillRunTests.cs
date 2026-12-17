@@ -72,7 +72,7 @@ public sealed class ServiceRemovalDuringSteamPrefillRunTests
                 HttpContext = new DefaultHttpContext { RequestServices = requestServices }
             };
 
-            var answer = await controller.ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+            var answer = await controller.ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
             OperationInfo? terminal = null;
             if (answer is AcceptedResult { Value: CacheOperationResponse { OperationId: { } operationId } })
                 terminal = await harness.WaitForTerminalAsync(operationId);

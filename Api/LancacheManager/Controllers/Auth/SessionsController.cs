@@ -49,7 +49,7 @@ public class SessionsController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpGet]
     [ProducesResponseType(typeof(SessionListResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<SessionListResponse>> GetAllAsync([FromQuery] int page = 1, [FromQuery] int pageSize = 20)
+    public async Task<ActionResult<SessionListResponse>> GetAllAsync([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken cancellationToken = default)
     {
         if (page < 1) page = 1;
         if (pageSize < 1) pageSize = 20;
@@ -62,11 +62,11 @@ public class SessionsController : ControllerBase
         // Active sessions (paginated). The caller is passed through so the owner's sessions are
         // withheld from everyone else the same way the account list withholds that row.
         var (activeSessions, activeCount) = await _sessionService.GetActiveSessionsPagedAsync(
-            page, pageSize, currentSession);
+            page, pageSize, currentSession, cancellationToken);
         var totalPages = (int)Math.Ceiling((double)activeCount / pageSize);
 
         // History sessions (revoked/expired) - unpaginated
-        var historySessions = await _sessionService.GetSessionHistoryAsync(currentSession);
+        var historySessions = await _sessionService.GetSessionHistoryAsync(currentSession, cancellationToken);
 
         var accountIds = activeSessions
             .Concat(historySessions)
@@ -79,12 +79,12 @@ public class SessionsController : ControllerBase
         {
             using var scope = _scopeFactory.CreateScope();
             var contexts = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-            await using var context = await contexts.CreateDbContextAsync();
+            await using AppDbContext context = await contexts.CreateDbContextAsync(cancellationToken);
             usernames = await context.UserAccounts
                 .AsNoTracking()
                 .Where(account => accountIds.Contains(account.Id))
                 .Select(account => new { account.Id, account.Username })
-                .ToDictionaryAsync(account => account.Id, account => account.Username);
+                .ToDictionaryAsync(account => account.Id, account => account.Username, cancellationToken);
         }
 
         var sharedSessionInUse = !_sessionService.IsAuthenticationEnabled();
@@ -521,8 +521,7 @@ public class SessionsController : ControllerBase
     public async Task<ActionResult<SessionClientInfoResponse>> UpdateClientInfoAsync(
         [FromBody] ClientInfoRequest request,
         [FromServices] GeoIpService geoIpService,
-        [FromServices] PublicIpLookupService publicIpLookupService,
-        CancellationToken ct = default)
+        [FromServices] PublicIpLookupService publicIpLookupService)
     {
         var session = HttpContext.GetUserSession();
         if (session == null)
@@ -544,13 +543,13 @@ public class SessionsController : ControllerBase
         // deployment the server shares the LAN with the client, so the two match.
         if (publicIp == null)
         {
-            publicIp = await publicIpLookupService.ResolveAsync(ct);
+            publicIp = await publicIpLookupService.ResolveAsync();
         }
 
         GeoIpLookup? geo = null;
         if (publicIp != null)
         {
-            geo = await geoIpService.LookupAsync(publicIp, ct);
+            geo = await geoIpService.LookupAsync(publicIp);
         }
 
         // Browser-reported timezone wins over GeoIP timezone when both are

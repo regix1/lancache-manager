@@ -64,13 +64,13 @@ public sealed class ScheduledRunReporter : IAsyncDisposable
 
     /// <summary>
     /// Creates a run reporter for one scheduled service run. The run's cancellation source is created
-    /// here (linked to <paramref name="stoppingToken"/>) and handed to the tracker when the run starts.
+    /// here (linked to <paramref name="cancellationToken"/>) and handed to the tracker when the run starts.
     /// </summary>
     /// <param name="completeStageKey">i18n stage key carried by the terminal event on every outcome
     /// (success / failure / cancellation); the frontend renders the outcome from Success + Error.</param>
     /// <param name="notice">The run's notice, registered with its operation; it alone decides how the
     /// run is drawn.</param>
-    /// <param name="stoppingToken">The service's stopping token; the run's CTS is linked to it.</param>
+    /// <param name="cancellationToken">The service's stopping token; the run's CTS is linked to it.</param>
     public ScheduledRunReporter(
         ISignalRNotificationService notifications,
         IUnifiedOperationTracker tracker,
@@ -79,7 +79,7 @@ public sealed class ScheduledRunReporter : IAsyncDisposable
         ScheduledRunEventNames events,
         string completeStageKey,
         RunNotice notice,
-        CancellationToken stoppingToken,
+        CancellationToken cancellationToken,
         ScheduledRunPayloadFactories? payloadFactories = null,
         Action? onTerminalCleanup = null,
         ILogger? logger = null,
@@ -93,7 +93,7 @@ public sealed class ScheduledRunReporter : IAsyncDisposable
         _completeStageKey = completeStageKey;
         _terminalStageKey = completeStageKey;
         _notice = notice;
-        _cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _token = _cts.Token;
         _payloadFactories = payloadFactories;
         _onTerminalCleanup = onTerminalCleanup;
@@ -125,6 +125,8 @@ public sealed class ScheduledRunReporter : IAsyncDisposable
     /// </summary>
     public async Task StartAsync(string stageKey, Dictionary<string, object?>? context = null, IntegrationLogin? login = null)
     {
+        // A run canceled before it started still registers its row, so the cancel ends a row as Canceled
+        // instead of leaving no row and no end at all.
         await _sendGate.WaitAsync(CancellationToken.None);
         try
         {

@@ -128,14 +128,14 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
             {
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(3), CancellationToken.None);
+                    await Task.Delay(TimeSpan.FromSeconds(3), _cancellationTokenSource.Token);
                     await TryAutoReconnectAsync(_cancellationTokenSource.Token);
                 }
                 finally
                 {
                     _startupAutoReconnectCompleted.TrySetResult(true);
                 }
-            }, CancellationToken.None);
+            }, _cancellationTokenSource.Token);
         }
         else
         {

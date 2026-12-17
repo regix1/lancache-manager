@@ -5,6 +5,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace LancacheManager.Infrastructure.Services;
@@ -83,7 +84,7 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
     {
         _stoppingToken = stoppingToken;
         _operationTracker.OperationTerminal += OnOperationTerminal;
-        StartupRequest = Task.Run(RequestRunAsync);
+        StartupRequest = Task.Run(RequestRunAsync, stoppingToken);
 
         return Task.CompletedTask;
     }
@@ -103,6 +104,7 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
 
         try
         {
+            // _startupCleanupFinished is a shared startup task that takes no token.
             await _startupCleanupFinished.WaitAsync(_stoppingToken);
             if (Volatile.Read(ref _replanRequested) == 0
                 && !await NeedsWorkAsync(_stoppingToken))
@@ -122,8 +124,11 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
                 ConflictScope.Bulk(),
                 OperationName,
                 StartUpgradeAsync,
-                _stoppingToken,
-                OperationRequestKey.Plain);
+                OperationRequestKey.Plain,
+                reportRefusal: false,
+                notice: null,
+                target: null,
+                _stoppingToken);
         }
         catch (OperationCanceledException) when (_stoppingToken.IsCancellationRequested)
         {
@@ -159,15 +164,15 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
         return Task.FromResult<Guid?>(operationId);
     }
 
-    private async Task RunUpgradeAsync(Guid operationId, bool replan, IDisposable hold, CancellationToken ct)
+    private async Task RunUpgradeAsync(Guid operationId, bool replan, IDisposable hold, CancellationToken cancellationToken)
     {
         try
         {
-            await RunAsync(operationId, DownloadHistoryUpgradeSql.BatchSize, replan, ct);
+            await RunAsync(operationId, DownloadHistoryUpgradeSql.BatchSize, replan, cancellationToken);
             _operationTracker.CompleteOperation(operationId, success: true);
             CloseLastFailure();
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _operationTracker.CompleteOperation(operationId, success: false, canceled: true);
             _logger.LogInformation(
@@ -198,21 +203,21 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
         Guid operationId,
         int batchSize,
         bool replan,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        await using var context = await _contexts.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _contexts.CreateDbContextAsync(cancellationToken);
         _operationTracker.UpdateProgress(operationId, 0, IndexingStageKey);
         _operationTracker.RefreshRun(operationId);
 
         var indexState = await context.Database
             .SqlQueryRaw<string>(DownloadHistoryUpgradeSql.DuplicateCheckIndexState)
-            .SingleAsync(ct);
+            .SingleAsync(cancellationToken);
         if (indexState == "rebuild")
         {
             context.Database.SetCommandTimeout(0);
             var terminated = await context.Database
                 .SqlQueryRaw<int>(DownloadHistoryUpgradeSql.TerminateOrphanIndexBuilds)
-                .SingleAsync(ct);
+                .SingleAsync(cancellationToken);
             if (terminated > 0)
             {
                 _logger.LogWarning(
@@ -223,20 +228,20 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
             var stopwatch = Stopwatch.StartNew();
             await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
-                await using var transaction = await context.Database.BeginTransactionAsync(ct);
+                await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
                 await context.Database.ExecuteSqlRawAsync(
                     DownloadHistoryUpgradeSql.DropMd5IndexIfExists,
-                    ct);
+                    cancellationToken);
                 await context.Database.ExecuteSqlRawAsync(
                     DownloadHistoryUpgradeSql.CreateMd5Index,
-                    ct);
+                    cancellationToken);
                 await context.Database.ExecuteSqlRawAsync(
                     DownloadHistoryUpgradeSql.DropOldIndexIfExists,
-                    ct);
+                    cancellationToken);
                 await context.Database.ExecuteSqlRawAsync(
                     DownloadHistoryUpgradeSql.RenameMd5Index,
-                    ct);
-                await transaction.CommitAsync(ct);
+                    cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
             });
             stopwatch.Stop();
 
@@ -252,6 +257,7 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
 
         var batches = 0;
         var mergeCommitAttempted = false;
+        bool logLockHeld = false;
         try
         {
             var replanned = replan;
@@ -259,32 +265,32 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
             {
                 await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
                 {
-                    await using var transaction = await context.Database.BeginTransactionAsync(ct);
-                    await context.Database.ExecuteSqlRawAsync(DownloadHistoryUpgradeSql.DropPlan, ct);
-                    await transaction.CommitAsync(ct);
+                    await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+                    await context.Database.ExecuteSqlRawAsync(DownloadHistoryUpgradeSql.DropPlan, cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
                 });
             }
 
             while (true)
             {
-                if (!await PlanExistsAsync(context, ct))
+                if (!await PlanExistsAsync(context, cancellationToken))
                 {
                     await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
                     {
-                        await using var transaction = await context.Database.BeginTransactionAsync(ct);
-                        if (!await PlanExistsAsync(context, ct))
+                        await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+                        if (!await PlanExistsAsync(context, cancellationToken))
                         {
                             await context.Database.ExecuteSqlRawAsync(
                                 DownloadHistoryUpgradeSql.CreatePlan,
-                                ct);
+                                cancellationToken);
                         }
-                        await transaction.CommitAsync(ct);
+                        await transaction.CommitAsync(cancellationToken);
                     });
                 }
 
                 var total = await context.Database
                     .SqlQueryRaw<long>(DownloadHistoryUpgradeSql.RemainingPlanRows)
-                    .SingleAsync(ct);
+                    .SingleAsync(cancellationToken);
                 _logger.LogInformation(
                     "Download history upgrade planned {Count} rows for merging",
                     total);
@@ -293,7 +299,7 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
                 var planBatches = 0;
                 while (!await context.Database
                     .SqlQueryRaw<bool>(DownloadHistoryUpgradeSql.PlanIsEmpty)
-                    .SingleAsync(ct))
+                    .SingleAsync(cancellationToken))
                 {
                     long batchSkipped = 0;
                     // One batch at a time pauses the log import, so the dashboard catches up between
@@ -303,34 +309,35 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
                         operationId,
                         OperationType.DownloadHistoryUpgrade,
                         LogFileLockKind.Rows,
-                        ct))
+                        cancellationToken))
                     {
+                        logLockHeld = true;
                         await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
                         {
                             batchSkipped = 0;
-                            await using var transaction = await context.Database.BeginTransactionAsync(ct);
+                            await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
 
                             // The global slot excludes waiting writers. Stale-row cleanup, scheduled resolvers,
                             // PICS apply, orphan removal, eviction reset, and a live
                             // pass admitted immediately before registration still need the ordered locks.
                             await context.Database.ExecuteSqlRawAsync(
                                 "LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE",
-                                ct);
+                                cancellationToken);
                             await context.Database.ExecuteSqlRawAsync(
                                 "LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE",
-                                ct);
+                                cancellationToken);
                             await context.Database.ExecuteSqlRawAsync(
                                 DownloadHistoryUpgradeSql.PrepareBatch,
                                 new[] { new NpgsqlParameter("batchSize", batchSize) },
-                                ct);
+                                cancellationToken);
                             batchSkipped = await context.Database
                                 .SqlQueryRaw<long>(DownloadHistoryUpgradeSql.SkippedInBatch)
-                                .SingleAsync(ct);
+                                .SingleAsync(cancellationToken);
                             await context.Database.ExecuteSqlRawAsync(
                                 DownloadHistoryUpgradeSql.FoldBatch,
-                                ct);
+                                cancellationToken);
                             mergeCommitAttempted = true;
-                            await transaction.CommitAsync(ct);
+                            await transaction.CommitAsync(cancellationToken);
                         });
                     }
 
@@ -370,16 +377,16 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
 
                 await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
                 {
-                    await using var transaction = await context.Database.BeginTransactionAsync(ct);
+                    await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
                     if (await context.Database
                         .SqlQueryRaw<bool>(DownloadHistoryUpgradeSql.PlanIsEmpty)
-                        .SingleAsync(ct))
+                        .SingleAsync(cancellationToken))
                     {
                         await context.Database.ExecuteSqlRawAsync(
                             DownloadHistoryUpgradeSql.DropPlan,
-                            ct);
+                            cancellationToken);
                     }
-                    await transaction.CommitAsync(ct);
+                    await transaction.CommitAsync(cancellationToken);
                 });
                 replanned = true;
             }
@@ -395,31 +402,35 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
                     SignalREvents.DownloadHistoryMergeComplete,
                     new { batches });
             }
+            if (logLockHeld)
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+            }
         }
 
         return batches;
     }
 
-    private async Task<bool> NeedsWorkAsync(CancellationToken ct)
+    private async Task<bool> NeedsWorkAsync(CancellationToken cancellationToken)
     {
-        await using var context = await _contexts.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _contexts.CreateDbContextAsync(cancellationToken);
         var indexState = await context.Database
             .SqlQueryRaw<string>(DownloadHistoryUpgradeSql.DuplicateCheckIndexState)
-            .SingleAsync(ct);
-        if (indexState == "rebuild" || !await PlanExistsAsync(context, ct))
+            .SingleAsync(cancellationToken);
+        if (indexState == "rebuild" || !await PlanExistsAsync(context, cancellationToken))
         {
             return true;
         }
 
         return !await context.Database
             .SqlQueryRaw<bool>(DownloadHistoryUpgradeSql.PlanIsEmpty)
-            .SingleAsync(ct);
+            .SingleAsync(cancellationToken);
     }
 
-    private static Task<bool> PlanExistsAsync(AppDbContext context, CancellationToken ct) =>
+    private static Task<bool> PlanExistsAsync(AppDbContext context, CancellationToken cancellationToken) =>
         context.Database
             .SqlQueryRaw<bool>(DownloadHistoryUpgradeSql.PlanExists)
-            .SingleAsync(ct);
+            .SingleAsync(cancellationToken);
 
     // The failure's key words the sentence; its values are the bare error and, when known, the rows still waiting.
     private async Task<RunWarning> FailureMessageAsync(Exception exception)

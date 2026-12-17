@@ -81,7 +81,7 @@ test('a switch flipped twice with both saves refused shows the value the server 
         await turns(2);
         for (let index = 0; index < 2; index += 1) {
           assert.ok(saves[index], `${member.key}: save ${index + 1} was never sent`);
-          saves[index].save.resolve(false);
+          saves[index].save.resolve('failed');
           await turns(4);
         }
         await Promise.all(clicks);

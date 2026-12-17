@@ -52,12 +52,12 @@ public abstract class CrudControllerBase<TEntity, TDto, TCreateRequest, TUpdateR
     /// <summary>
     /// Validate create request. Throw ValidationException if invalid.
     /// </summary>
-    protected abstract Task ValidateCreateAsync(TCreateRequest request, CancellationToken ct);
+    protected abstract Task ValidateCreateAsync(TCreateRequest request);
 
     /// <summary>
     /// Validate update request. Throw ValidationException if invalid.
     /// </summary>
-    protected abstract Task ValidateUpdateAsync(TKey id, TUpdateRequest request, TEntity existingEntity, CancellationToken ct);
+    protected abstract Task ValidateUpdateAsync(TKey id, TUpdateRequest request, TEntity existingEntity);
 
     // ===== Virtual Methods - Override for custom SignalR notifications =====
 
@@ -75,39 +75,39 @@ public abstract class CrudControllerBase<TEntity, TDto, TCreateRequest, TUpdateR
     /// Override to perform additional operations after creation.
     /// Returns the entity (possibly refreshed from DB).
     /// </summary>
-    protected virtual Task<TEntity> PostCreateAsync(TEntity entity, TCreateRequest request, CancellationToken ct)
+    protected virtual Task<TEntity> PostCreateAsync(TEntity entity, TCreateRequest request)
         => Task.FromResult(entity);
 
     // ===== Standard CRUD Operations =====
 
     /// <summary>Get all entities</summary>
     [HttpGet]
-    public virtual async Task<IActionResult> GetAllAsync(CancellationToken ct = default)
+    public virtual async Task<IActionResult> GetAllAsync(CancellationToken cancellationToken = default)
     {
-        var entities = await _repository.GetAllAsync(ct);
+        List<TEntity> entities = await _repository.GetAllAsync(cancellationToken);
         var dtos = entities.Select(ToDto).ToList();
         return Ok(dtos);
     }
 
     /// <summary>Get entity by ID</summary>
     [HttpGet("{id}")]
-    public virtual async Task<IActionResult> GetByIdAsync(TKey id, CancellationToken ct = default)
+    public virtual async Task<IActionResult> GetByIdAsync(TKey id, CancellationToken cancellationToken = default)
     {
-        var entity = await _repository.GetByIdOrThrowAsync(id, ResourceName, ct);
+        TEntity entity = await _repository.GetByIdOrThrowAsync(id, ResourceName, cancellationToken);
         return Ok(ToDto(entity));
     }
 
     /// <summary>Create new entity</summary>
     [HttpPost]
-    public virtual async Task<IActionResult> CreateAsync([FromBody] TCreateRequest request, CancellationToken ct = default)
+    public virtual async Task<IActionResult> CreateAsync([FromBody] TCreateRequest request)
     {
-        await ValidateCreateAsync(request, ct);
+        await ValidateCreateAsync(request);
 
         var entity = FromCreateRequest(request);
-        var created = await _repository.CreateAsync(entity, ct);
-        
+        TEntity created = await _repository.CreateAsync(entity);
+
         // Allow subclasses to perform post-creation operations
-        created = await PostCreateAsync(created, request, ct);
+        created = await PostCreateAsync(created, request);
 
         var dto = ToDto(created);
         await OnCreatedAsync(created, dto);
@@ -118,14 +118,14 @@ public abstract class CrudControllerBase<TEntity, TDto, TCreateRequest, TUpdateR
 
     /// <summary>Update existing entity</summary>
     [HttpPut("{id}")]
-    public virtual async Task<IActionResult> UpdateAsync(TKey id, [FromBody] TUpdateRequest request, CancellationToken ct = default)
+    public virtual async Task<IActionResult> UpdateAsync(TKey id, [FromBody] TUpdateRequest request)
     {
-        var entity = await _repository.GetByIdOrThrowAsync(id, ResourceName, ct);
+        TEntity entity = await _repository.GetByIdOrThrowAsync(id, ResourceName);
 
-        await ValidateUpdateAsync(id, request, entity, ct);
+        await ValidateUpdateAsync(id, request, entity);
 
         ApplyUpdate(entity, request);
-        var updated = await _repository.UpdateAsync(entity, ct);
+        TEntity updated = await _repository.UpdateAsync(entity);
         var dto = ToDto(updated);
 
         await OnUpdatedAsync(updated, dto);
@@ -136,11 +136,11 @@ public abstract class CrudControllerBase<TEntity, TDto, TCreateRequest, TUpdateR
 
     /// <summary>Delete entity by ID</summary>
     [HttpDelete("{id}")]
-    public virtual async Task<IActionResult> DeleteAsync(TKey id, CancellationToken ct = default)
+    public virtual async Task<IActionResult> DeleteAsync(TKey id)
     {
-        var entity = await _repository.GetByIdOrThrowAsync(id, ResourceName, ct);
+        TEntity entity = await _repository.GetByIdOrThrowAsync(id, ResourceName);
 
-        await _repository.DeleteAsync(entity, ct);
+        await _repository.DeleteAsync(entity);
         await OnDeletedAsync(id);
 
         _logger.LogInformation("Deleted {Resource}: {Id}", ResourceName, id);

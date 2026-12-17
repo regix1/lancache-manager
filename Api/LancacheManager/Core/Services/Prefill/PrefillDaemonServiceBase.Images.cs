@@ -357,9 +357,9 @@ public abstract partial class PrefillDaemonServiceBase
         var client = session.Client;
         try
         {
-            loginLease = session.LoginLock.Wait(0);
+            loginLease = session.LoginLock.Wait(0, cancellationToken);
             if (!loginLease) return;
-            recoveryLease = session.RecoveryWork.Wait(0);
+            recoveryLease = session.RecoveryWork.Wait(0, cancellationToken);
             if (!recoveryLease) return;
 
             lock (session.PrefillLock)

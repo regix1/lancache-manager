@@ -719,7 +719,7 @@ public class ScheduleControllerNotificationModeTests
 
         public bool HasAnyServiceEnabled() => false;
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     // Log Rotation as a default install has it: its enabling key is false, so its loop stops at start.
@@ -735,7 +735,7 @@ public class ScheduleControllerNotificationModeTests
         protected override string ServiceName => serviceKey;
         protected override string? EnabledConfigKey => "Probe:Enabled";
         protected override TimeSpan Interval => TimeSpan.FromHours(1);
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class FakeScheduleRegistry : IServiceScheduleRegistry

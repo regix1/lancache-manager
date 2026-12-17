@@ -11,12 +11,12 @@ internal sealed class SecondCallerBarrier(IOperationConflictChecker checker) : I
     private readonly TaskCompletionSource _secondAsked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _calls;
 
-    public async Task<OperationConflictResponse?> CheckAsync(OperationType newType, ConflictScope newScope, CancellationToken ct)
+    public async Task<OperationConflictResponse?> CheckAsync(OperationType newType, ConflictScope newScope, CancellationToken cancellationToken)
     {
-        var conflict = await checker.CheckAsync(newType, newScope, ct);
+        OperationConflictResponse? conflict = await checker.CheckAsync(newType, newScope, cancellationToken);
         if (Interlocked.Increment(ref _calls) == 1)
         {
-            await Task.WhenAny(_secondAsked.Task, Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None));
+            await Task.WhenAny(_secondAsked.Task, Task.Delay(TimeSpan.FromSeconds(2), cancellationToken));
         }
         else
         {
@@ -26,7 +26,7 @@ internal sealed class SecondCallerBarrier(IOperationConflictChecker checker) : I
         return conflict;
     }
 
-    public Task<OperationConflictResponse?> CheckForLogPassAsync(CancellationToken ct) => checker.CheckForLogPassAsync(ct);
+    public Task<OperationConflictResponse?> CheckForLogPassAsync(CancellationToken cancellationToken) => checker.CheckForLogPassAsync(cancellationToken);
 
     public IDisposable HoldRun(OperationType type, IReadOnlyList<ConflictScope> scopes, Func<Guid> currentOperationId) =>
         checker.HoldRun(type, scopes, currentOperationId);

@@ -41,7 +41,7 @@ public class SteamAuthController : ControllerBase
     [HttpGet("status")]
     [ProducesResponseType(typeof(SteamAuthStatusResponse), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
-    public async Task<ActionResult<SteamAuthStatusResponse>> GetStatus([FromQuery] Guid? attemptId = null)
+    public async Task<ActionResult<SteamAuthStatusResponse>> GetStatus([FromQuery] Guid? attemptId = null, CancellationToken cancellationToken = default)
     {
         var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
         var access = _steamKit2Service.GetIntegrationAccess(caller);

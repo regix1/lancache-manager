@@ -198,6 +198,7 @@ const rateSwitchRows = async (locale, pick) => {
     },
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
+    isTimeoutError: () => false,
     formatTimestamp: (value) => String(value ?? ''),
     authService: { authMode: 'authenticated' },
     assertOk: async () => undefined,

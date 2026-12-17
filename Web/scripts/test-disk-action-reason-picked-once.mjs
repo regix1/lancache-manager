@@ -4,8 +4,9 @@ import { make } from './transpile-module.mjs';
 
 /**
  * Every disabled disk-object action (game, service, corruption and eviction removal) shows the text
- * the capability hook picks: the server's reason for the datasource that cannot map objects, or the
- * unavailable sentence when no datasource is enabled, so there is no datasource to name.
+ * the capability hook picks: the server's reason for the datasource that cannot map objects, the
+ * unavailable sentence when no datasource is enabled so there is no datasource to name, or, for a
+ * datasource whose log folder does not answer, the not-answering sentence.
  */
 
 const translation = { t: (key) => `translated ${key}` };

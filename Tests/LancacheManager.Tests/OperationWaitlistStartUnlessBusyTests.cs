@@ -38,7 +38,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
                 starts++;
                 return Task.FromResult<Guid?>(null);
             },
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain, CancellationToken.None);
 
         Assert.NotNull(conflict);
         Assert.Equal(clearId, conflict!.ActiveOperationId);
@@ -60,7 +60,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
                 starts++;
                 return Task.FromResult<Guid?>(null);
             },
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain, CancellationToken.None);
 
         Assert.Null(conflict);
         Assert.Equal(1, starts);
@@ -83,7 +83,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
                 registered.TrySetResult();
                 return releaseStart.Task.ContinueWith(_ => (Guid?)logId, TaskScheduler.Default);
             },
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain, CancellationToken.None);
         await registered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var clear = _queue.EnqueueAsync(
@@ -95,7 +95,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
                 clearStarts++;
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain);
         Assert.False(clear.IsCompleted);
         releaseStart.TrySetResult();
 
@@ -121,7 +121,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
                 crawlId = _tracker.RegisterOperation(OperationType.DepotMapping, "Depot Mapping", new CancellationTokenSource());
                 return Task.FromResult<Guid?>(crawlId);
             },
-            CancellationToken.None, DepotMappingRequestKey.Crawl(incrementalOnly: false));
+            DepotMappingRequestKey.Crawl(incrementalOnly: false), CancellationToken.None);
         Assert.Null(conflict);
         _tracker.CompleteOperation(crawlId, success: true);
 
@@ -130,7 +130,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
             ConflictScope.Bulk(),
             "Depot Mapping",
             () => Task.FromResult<Guid?>(null),
-            CancellationToken.None, DepotMappingRequestKey.Crawl(incrementalOnly: false));
+            DepotMappingRequestKey.Crawl(incrementalOnly: false));
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(waitingRun.OperationId, Assert.Single(_tracker.GetWaitingOperations()).Id);
@@ -159,7 +159,7 @@ public sealed class OperationWaitlistStartUnlessBusyTests
                 return Task.FromResult<Guid?>(
                     _tracker.RegisterOperation(OperationType.LogProcessing, "Log Processing", new CancellationTokenSource()));
             },
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain);
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         Assert.Equal(0, starts);
@@ -198,7 +198,6 @@ public sealed class OperationWaitlistStartUnlessBusyTests
                 detectionStarted.TrySetResult(id);
                 return Task.FromResult<Guid?>(id);
             },
-            CancellationToken.None,
             new GameDetectionRequestKey(DetectionScanType.Full));
         Assert.Equal(OperationStartStatus.Queued, queuedDetection.Status);
 
@@ -217,7 +216,6 @@ public sealed class OperationWaitlistStartUnlessBusyTests
                 removalBStarted.TrySetResult(id);
                 return Task.FromResult<Guid?>(id);
             },
-            CancellationToken.None,
             OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.Queued, removalB.Status);
 

@@ -39,7 +39,7 @@ public class ScheduledPrefillAnonymousRunPathTests
         var operationId = tracker.RegisterOperation(
             OperationType.ScheduledPrefill, "Scheduled Prefill", new CancellationTokenSource(), state);
         var serviceRun = new ScheduledPrefillServiceRun(
-            serviceConfig, operationId, operationId.ToString(), "run-1", state, CancellationToken.None);
+            serviceConfig, operationId, operationId.ToString(), "run-1", state) { Token = CancellationToken.None };
         state.Warning = new RunWarning(
             "signalr.scheduledPrefill.failedApps",
             new Dictionary<string, object?> { ["failed"] = 1, ["total"] = 3 });
@@ -127,7 +127,7 @@ public class ScheduledPrefillAnonymousRunPathTests
             schedulerServices.GetRequiredService<IServiceScopeFactory>(), state);
         var method = typeof(ScheduledPrefillService).GetMethod("RunAndStampServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var result = await (Task<ScheduledPrefillServiceRunResult>)method.Invoke(scheduler,
-            new object?[] { serviceRun, tracker, daemons, notifications, config, serviceRun.Token, true, null })!;
+            new object?[] { serviceRun, tracker, daemons, notifications, config, true, null, serviceRun.Token })!;
         var completed = Assert.Single(((RecordingNotificationsProxy)(object)notifications).Calls,
             c => c.Args.Length > 1 && c.Args[0] as string == SignalREvents.ScheduledPrefillCompleted);
         return (result, (string?)completed.Args[1]!.GetType().GetProperty("stageKey")!.GetValue(completed.Args[1]));
@@ -148,8 +148,8 @@ public class ScheduledPrefillAnonymousRunPathTests
                 serviceConfig.ServiceId,
                 serviceConfig.ScheduleId,
                 serviceConfig.ScheduleName,
-                new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled)),
-            CancellationToken.None);
+                new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled)))
+        { Token = CancellationToken.None };
 
     private static ServiceProvider BuildProviderWithDaemon(PrefillPlatform platform, PrefillDaemonServiceBase daemon)
     {

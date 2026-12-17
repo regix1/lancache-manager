@@ -455,7 +455,7 @@ public class ScheduledServiceStartupTests
 
         protected override Task ExecuteWorkAsync(
             IServiceProvider scopedServices,
-            CancellationToken stoppingToken)
+            CancellationToken cancellationToken)
         {
             _calls.Add("fetch");
             return Task.CompletedTask;

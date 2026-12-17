@@ -163,12 +163,12 @@ public class SteamKit2ViabilityTests
     {
         public CancellationTokenSource Run { get; set; } = null!;
 
-        public Task RunOnceAsync(CancellationToken stoppingToken) => ExecuteWorkAsync(stoppingToken);
+        public Task RunOnceAsync(CancellationToken cancellationToken) => ExecuteWorkAsync(cancellationToken);
 
-        internal override Task<(uint CurrentChangeNumber, bool RequiresFullScan)> CheckChangesAsync(uint changeNumberToCheck, CancellationToken ct)
+        internal override Task<(uint CurrentChangeNumber, bool RequiresFullScan)> CheckChangesAsync(uint changeNumberToCheck, CancellationToken cancellationToken)
         {
             Run.Cancel();
-            return Task.FromCanceled<(uint CurrentChangeNumber, bool RequiresFullScan)>(ct);
+            return Task.FromCanceled<(uint CurrentChangeNumber, bool RequiresFullScan)>(cancellationToken);
         }
     }
 

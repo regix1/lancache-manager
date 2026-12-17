@@ -163,7 +163,7 @@ public sealed class PicsDataServiceCacheTests : IDisposable
         Assert.Contains("\"lastChangeNumber\": 42", File.ReadAllText(_mappingFile));
     }
 
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
+    internal sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
     {
         private DateTimeOffset _now = now;
         public Action? BeforeRead { get; set; }

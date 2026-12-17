@@ -198,7 +198,7 @@ public abstract class ConfigurableScheduledService : ScheduledServiceBase
                 var (shuttingDown, runFailed) = await RunScheduledWorkAsync(
                     ServiceName,
                     runTrigger,
-                    async runToken =>
+                    async cancellationToken =>
                     {
                         // Broadcast the start so the Schedules status dot lights up for the whole run.
                         // Poll-style services (see BroadcastRunStart) opt out to avoid a per-tick flash
@@ -209,7 +209,7 @@ public abstract class ConfigurableScheduledService : ScheduledServiceBase
                         }
                         try
                         {
-                            await ExecuteWorkAsync(runToken);
+                            await ExecuteWorkAsync(cancellationToken);
                         }
                         finally
                         {
@@ -222,11 +222,11 @@ public abstract class ConfigurableScheduledService : ScheduledServiceBase
                             NextRunUtc = ComputeNextRun(ConfiguredCustomSchedule, ConfiguredInterval);
                         }
                     },
-                    stoppingToken,
                     "{ServiceName} error in scheduled work",
                     () => ServiceExecutionStateChanged?.Invoke(ServiceName),
                     manualPending ? manualNotice : deferredNotice,
-                    workIsDue);
+                    workIsDue,
+                    stoppingToken);
 
                 if (shuttingDown)
                 {
@@ -303,19 +303,19 @@ public abstract class ConfigurableScheduledService : ScheduledServiceBase
     /// The main work to execute on each scheduled interval.
     /// Only called when the configured interval is greater than zero (service is enabled).
     /// </summary>
-    protected abstract Task ExecuteWorkAsync(CancellationToken stoppingToken);
+    protected abstract Task ExecuteWorkAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Override to run initialization before the scheduling loop starts.
     /// Called from StartAsync before base.StartAsync kicks off the loop.
     /// </summary>
-    protected virtual Task InitializeAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+    protected virtual Task InitializeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     /// <summary>
     /// Override to run cleanup when the service is stopping.
     /// Called from StopAsync after base.StopAsync cancels the loop.
     /// </summary>
-    protected virtual Task CleanupAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+    protected virtual Task CleanupAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {

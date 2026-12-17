@@ -9,7 +9,7 @@ public partial class SteamKit2Service
     /// Check if incremental scan is viable or if change gap is too large (will trigger full scan)
     /// Uses cached result from state.json if available and recent (< 1 hour old) to avoid repeated Steam API calls
     /// </summary>
-    public async Task<IncrementalViabilityCheck> CheckViabilityAsync(CancellationToken ct)
+    public async Task<IncrementalViabilityCheck> CheckViabilityAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -18,7 +18,7 @@ public partial class SteamKit2Service
             var baseline = await GetDepotBaselineAsync();
             bool superseded;
             lock (_baselineLock) superseded = version != _baselineVersion;
-            if (superseded) return await CheckViabilityAsync(ct);
+            if (superseded) return await CheckViabilityAsync(cancellationToken);
             // Check for a cached viability result in state (prevents repeated Steam API calls).
             var state = _stateService.GetState();
             var cachedAge = state.LastViabilityCheck.HasValue
@@ -59,7 +59,7 @@ public partial class SteamKit2Service
                 {
                     if (version == _baselineVersion) return ReuseCachedResult();
                 }
-                return await CheckViabilityAsync(ct);
+                return await CheckViabilityAsync(cancellationToken);
             }
 
             // A fresh install (or a reset that wiped depot data) has no baseline to run an
@@ -92,12 +92,12 @@ public partial class SteamKit2Service
                 _logger.LogInformation("Viability check will use change number {ChangeNumber} from JSON file", changeNumberToCheck);
             }
 
-            var (currentChangeNumber, willRequireFullScan) = await CheckChangesAsync(changeNumberToCheck, ct);
+            (uint currentChangeNumber, bool willRequireFullScan) = await CheckChangesAsync(changeNumberToCheck, cancellationToken);
             var currentBaseline = await GetDepotBaselineAsync();
-            if (baseline != currentBaseline) return await CheckViabilityAsync(ct);
+            if (baseline != currentBaseline) return await CheckViabilityAsync(cancellationToken);
             uint changeGap = currentChangeNumber - Math.Min(changeNumberToCheck, currentChangeNumber);
             if (!CacheViabilityResult(willRequireFullScan, changeNumberToCheck, changeGap, version))
-                return await CheckViabilityAsync(ct);
+                return await CheckViabilityAsync(cancellationToken);
 
             return new IncrementalViabilityCheck
             {
@@ -110,7 +110,7 @@ public partial class SteamKit2Service
                 EstimatedAppsToScan = willRequireFullScan ? 270000 : (int)Math.Min((long)changeGap * 2, 50000)
             };
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -178,16 +178,16 @@ public partial class SteamKit2Service
             committed == null || committed == lastChangeNumber, committed.HasValue);
     }
 
-    internal virtual async Task<(uint CurrentChangeNumber, bool RequiresFullScan)> CheckChangesAsync(uint changeNumberToCheck, CancellationToken ct)
+    internal virtual async Task<(uint CurrentChangeNumber, bool RequiresFullScan)> CheckChangesAsync(uint changeNumberToCheck, CancellationToken cancellationToken)
     {
         bool wasConnected = _isLoggedOn && _steamClient?.IsConnected == true;
-        if (!wasConnected) await EnsureSessionAsync(ct);
-        var currentChangeNumber = await GetPicsChangeNumberAsync(ct);
+        if (!wasConnected) await EnsureSessionAsync(cancellationToken);
+        uint currentChangeNumber = await GetPicsChangeNumberAsync(cancellationToken);
         var incrementalChanges = await RunPicsWithRecoveryAsync(async () =>
         {
             var incrementalJob = _steamApps!.PICSGetChangesSince(changeNumberToCheck, true, true);
-            return await WaitForCallbackAsync(incrementalJob, ct);
-        }, "PICS viability check", ct);
+            return await WaitForCallbackAsync(incrementalJob, cancellationToken);
+        }, "PICS viability check", cancellationToken);
         _logger.LogInformation("Steam RequiresFullUpdate: {Full}, RequiresFullAppUpdate: {App}",
             incrementalChanges.RequiresFullUpdate, incrementalChanges.RequiresFullAppUpdate);
         // RequiresFullAppUpdate alone means Steam still knows the number but will not list that many
@@ -195,12 +195,12 @@ public partial class SteamKit2Service
         return (currentChangeNumber, incrementalChanges.RequiresFullUpdate);
     }
 
-    private async Task PinBaselineAsync(CancellationToken ct)
+    private async Task PinBaselineAsync(CancellationToken cancellationToken)
     {
         if (_stateService.GetState().LastPicsChangeNumber.HasValue) return;
         var baseline = await GetDepotBaselineAsync();
         // The read is limited by the database command timeout, not the token; a run stopped meanwhile pins nothing.
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_baselineLock)
         {
             _stateService.UpdateState(state => state.LastPicsChangeNumber ??= baseline.HasUsableBaseline ? baseline.LastChangeNumber : 0);

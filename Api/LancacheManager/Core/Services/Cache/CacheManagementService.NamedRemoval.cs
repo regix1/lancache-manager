@@ -21,9 +21,9 @@ public partial class CacheManagementService
         string service,
         string gameName,
         string gameKey,
-        CancellationToken cancellationToken = default,
-        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null,
-        Guid? operationId = null)
+        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress,
+        Guid operationId,
+        CancellationToken cancellationToken = default)
     {
         RequireUnambiguousKeyScheme();
 
@@ -67,11 +67,6 @@ public partial class CacheManagementService
             if (!aggregatedReport.EntityKept)
             {
                 await DeleteDetectionAfterRemovalAsync(planArgs.LogTag, () => DeleteNamedGameDetectionAsync(service, gameKey, appIds));
-            }
-
-            if (!operationId.HasValue)
-            {
-                await FinalizeGameRemovalAsync(cancellationToken);
             }
 
             return aggregatedReport;

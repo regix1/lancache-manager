@@ -29,13 +29,15 @@ export function useDiskObjectCapability(): DiskObjectCapability {
 
     return {
       available,
-      // With no enabled datasource there is no datasource to name. Otherwise the server sends a
-      // reason with every datasource that cannot map objects, and none when all can, in which case
-      // the actions are available and no message is shown.
+      // With no enabled datasource there is no datasource to name. Otherwise a datasource whose
+      // log folder did not answer uses the not-answering message, and any other datasource that
+      // cannot map objects carries the server's reason; when all can, no message is shown.
       denialMessage:
         enabled.length === 0
           ? t('management.capability.diskObjectsUnavailable')
-          : (blockedDatasource?.capabilityDenialReason ?? '')
+          : blockedDatasource?.logsNotAnswering
+            ? t('management.datasources.logsNotAnswering', { datasource: blockedDatasource.name })
+            : (blockedDatasource?.capabilityDenialReason ?? '')
     };
   }, [config.dataSources, t]);
 }

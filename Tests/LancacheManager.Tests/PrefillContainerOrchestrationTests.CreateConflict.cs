@@ -28,7 +28,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             NullLogger<PersistentPrefillController>.Instance);
         var middleware = new GlobalExceptionMiddleware(
             async _ => await controller.StartAsync(
-                new StartPersistentSessionRequest { Service = PrefillPlatform.Steam }, CancellationToken.None),
+                new StartPersistentSessionRequest { Service = PrefillPlatform.Steam }),
             NullLogger<GlobalExceptionMiddleware>.Instance,
             DispatchProxy.Create<IHostEnvironment, NullReturningProxy>());
         var context = new DefaultHttpContext();

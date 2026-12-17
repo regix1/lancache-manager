@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Threading.Channels;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
@@ -25,9 +26,9 @@ public sealed class StalledLogMountBackgroundReadsTests
     private const string MountNotAnswering = "errors.logs.mountNotAnswering";
 
     /// <summary>
-    /// Two datasources; the first loses write access to its cache while the second's logs folder stops answering,
-    /// either at the run's own check of it or at the permission refresh after it. The run must end with the mount's
-    /// reason, and once the mount answers, the next run must still send the change and store it.
+    /// Two datasources; the first loses write access to its cache while the second's logs folder stops answering
+    /// at the run's own check of it. The run must end with the mount's reason, and once the mount answers, the
+    /// next run must still send the stall-end event and keep the stored change.
     /// </summary>
     [Fact]
     public async Task APermissionRunOnAStalledLogMountEndsAndTheNextRunStillSendsTheChangeAsync()
@@ -54,8 +55,7 @@ public sealed class StalledLogMountBackgroundReadsTests
 
         var stallPoints = new (int Read, string Where)[]
         {
-            (1, "at the run's write check of the logs folder"),
-            (2, "at the permission refresh after the checks")
+            (1, "at the run's write check of the logs folder")
         };
         foreach (var (read, where) in stallPoints)
         {
@@ -83,13 +83,14 @@ public sealed class StalledLogMountBackgroundReadsTests
                     EndedWithMountReason(stalledRun),
                     $"with the logs folder stalled {where}, the permission run {Outcome(stalledRun)}, so the"
                     + " monitor shows running for as long as the mount stays stalled");
-                // A run that ended on the mount has not refreshed the flags, so a push from it would send the
-                // pages to reload flags that did not change.
-                var sentByStalledRun = PermissionChangesSince(sentBefore);
+                // The healthy datasource's change is stored and sent immediately while the stalled datasource's
+                // flags stay untouched until its mount answers.
+                int sentByStalledRun = PermissionChangesSince(sentBefore);
                 Assert.True(
-                    sentByStalledRun == 0,
-                    $"with the logs folder stalled {where}, the permission run that ended on the mount sent"
-                    + $" {sentByStalledRun} permission changes");
+                    sentByStalledRun == 1 && !scene.Datasources.IsCacheWritable("alpha") && scene.Datasources.IsLogsWritable("beta"),
+                    $"with the logs folder stalled {where}, the permission run sent {sentByStalledRun} permission"
+                    + $" changes, stored alpha's lost cache write access: {!scene.Datasources.IsCacheWritable("alpha")},"
+                    + $" and kept beta's logs writable: {scene.Datasources.IsLogsWritable("beta")}");
 
                 scene.MountAnswers();
                 // The mount refuses a path at once while its timed-out read still runs, so the next run starts
@@ -97,12 +98,13 @@ public sealed class StalledLogMountBackgroundReadsTests
                 await scene.UnansweredReadsEndAsync().WaitAsync(AnswerWindow);
                 nextRun = Task.Run(monitor.RunAsync);
                 await Task.WhenAny(nextRun, Task.Delay(AnswerWindow));
-                var sent = PermissionChangesSince(sentBefore);
+                int sent = PermissionChangesSince(sentBefore);
                 Assert.True(
-                    nextRun.IsCompletedSuccessfully && sent == 1 && !scene.Datasources.IsCacheWritable("alpha"),
+                    nextRun.IsCompletedSuccessfully && sent == 2 && !scene.Datasources.IsCacheWritable("alpha"),
                     $"with the logs folder stalled {where}, the run after the mount answered {Outcome(nextRun)},"
-                    + $" sent {sent} permission changes where one is due, and stored the lost cache write access: "
-                    + $"{!scene.Datasources.IsCacheWritable("alpha")}, so the page keeps showing the cache as writable");
+                    + $" sent {sent} permission changes where two are due (one from the stalled run and one for the stall's end),"
+                    + $" and stored the lost cache write access: {!scene.Datasources.IsCacheWritable("alpha")},"
+                    + " so the page keeps showing stale state");
             }
             finally
             {
@@ -296,6 +298,12 @@ public sealed class StalledLogMountBackgroundReadsTests
         private bool _stallsEveryLaterRead;
         private int _logsReads;
         private int _waitingReads;
+        private readonly TaskCompletionSource _cacheAnswerRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _cacheAnswerReleased = new();
+        private string? _heldCacheAnswer;
+        private string? _heldWriteChecks;
+        private readonly Channel<TaskCompletionSource<bool>> _waitingWriteChecks = Channel.CreateUnbounded<TaskCompletionSource<bool>>();
+        private readonly List<TaskCompletionSource<bool>> _unansweredWriteChecks = [];
 
         public MountScene(params string[] names)
         {
@@ -321,6 +329,28 @@ public sealed class StalledLogMountBackgroundReadsTests
             {
                 if (method.Name == nameof(IPathResolver.IsDirectoryWritable) && args?[0] is string folder)
                 {
+                    if (_heldWriteChecks is { } heldFolder && folder.StartsWith(heldFolder, StringComparison.Ordinal))
+                    {
+                        var check = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        lock (_unansweredWriteChecks)
+                        {
+                            _unansweredWriteChecks.Add(check);
+                        }
+
+                        _waitingWriteChecks.Writer.TryWrite(check);
+                        return check.Task.GetAwaiter().GetResult();
+                    }
+
+                    if (_heldCacheAnswer is { } held
+                        && folder.StartsWith(CachePath(held), StringComparison.Ordinal)
+                        && Interlocked.CompareExchange(ref _heldCacheAnswer, null, held) == held)
+                    {
+                        bool writable = !_cacheWriteLost.Contains(held) && (bool)method.Invoke(folders, args)!;
+                        _cacheAnswerRead.TrySetResult();
+                        _cacheAnswerReleased.Wait();
+                        return writable;
+                    }
+
                     if (_cacheWriteLost.Any(name => folder.StartsWith(CachePath(name), StringComparison.Ordinal)))
                     {
                         return false;
@@ -357,6 +387,28 @@ public sealed class StalledLogMountBackgroundReadsTests
 
         public void LoseCacheWriteAccess(string name) => _cacheWriteLost.Add(name);
 
+        public void RegainCacheWriteAccess(string name) => _cacheWriteLost.Remove(name);
+
+        /// <summary>
+        /// The next write check of the cache folder of <paramref name="name"/> reads the folder, then keeps its answer
+        /// until <see cref="ReleaseCacheAnswer"/> or <see cref="MountAnswers"/>. <see cref="CacheAnswerRead"/> ends once
+        /// that check has read the folder.
+        /// </summary>
+        public void HoldNextCacheAnswer(string name) => _heldCacheAnswer = name;
+
+        public Task CacheAnswerRead => _cacheAnswerRead.Task;
+
+        public void ReleaseCacheAnswer() => _cacheAnswerReleased.Set();
+
+        /// <summary>
+        /// Every write check of <paramref name="folder"/> from now waits before it reads the folder. Each one arrives on
+        /// <see cref="WaitingWriteChecks"/> in the order it started and reads the folder as writable or not when the test
+        /// sets its answer; <see cref="MountAnswers"/> answers every one still waiting as writable.
+        /// </summary>
+        public void HoldWriteChecks(string folder) => _heldWriteChecks = folder;
+
+        public ChannelReader<TaskCompletionSource<bool>> WaitingWriteChecks => _waitingWriteChecks.Reader;
+
         /// <summary>
         /// The <paramref name="read"/>th write check of the logs folder of <paramref name="name"/> from now never answers,
         /// and with <paramref name="andEveryLater"/> neither does any check after it.
@@ -378,9 +430,37 @@ public sealed class StalledLogMountBackgroundReadsTests
         public void MountAnswers()
         {
             _mountAnswers.Set();
+            _cacheAnswerReleased.Set();
+            lock (_unansweredWriteChecks)
+            {
+                _unansweredWriteChecks.ForEach(check => check.TrySetResult(true));
+            }
+
             foreach (var listing in _stuckListings)
             {
                 listing.Join();
+            }
+        }
+
+        private static (Dictionary<string, HashSet<Task>> Records, object Gate) UnansweredState() =>
+            (
+                (Dictionary<string, HashSet<Task>>)typeof(LogMount)
+                    .GetField("_unanswered", BindingFlags.NonPublic | BindingFlags.Static)!
+                    .GetValue(null)!,
+                typeof(LogMount)
+                    .GetField("_unansweredLock", BindingFlags.NonPublic | BindingFlags.Static)!
+                    .GetValue(null)!
+            );
+
+        /// <summary>
+        /// Reports whether <see cref="LogMount"/> currently records an active unanswered read under <paramref name="path"/>.
+        /// </summary>
+        internal static bool IsUnanswered(string path)
+        {
+            (Dictionary<string, HashSet<Task>> unanswered, object unansweredLock) = UnansweredState();
+            lock (unansweredLock)
+            {
+                return unanswered.ContainsKey(path);
             }
         }
 
@@ -388,19 +468,20 @@ public sealed class StalledLogMountBackgroundReadsTests
         /// Ends once every read of this scene's folders that <see cref="LogMount"/> recorded as unanswered has
         /// returned and its record is gone, so a later ask of that path reads again instead of failing at once.
         /// </summary>
-        public Task UnansweredReadsEndAsync()
+        public Task UnansweredReadsEndAsync() => UnansweredReadsEndAsync(_root);
+
+        /// <summary>
+        /// Ends once every read under <paramref name="root"/> that <see cref="LogMount"/> recorded as unanswered
+        /// has returned and its record is gone, so a later ask of that path reads again instead of failing at once.
+        /// </summary>
+        public static Task UnansweredReadsEndAsync(string root)
         {
-            var unanswered = (Dictionary<string, HashSet<Task>>)typeof(LogMount)
-                .GetField("_unanswered", BindingFlags.NonPublic | BindingFlags.Static)!
-                .GetValue(null)!;
-            var unansweredLock = typeof(LogMount)
-                .GetField("_unansweredLock", BindingFlags.NonPublic | BindingFlags.Static)!
-                .GetValue(null)!;
+            (Dictionary<string, HashSet<Task>> unanswered, object unansweredLock) = UnansweredState();
             List<Task> reads;
             lock (unansweredLock)
             {
                 reads = unanswered
-                    .Where(record => record.Key.StartsWith(_root, StringComparison.Ordinal))
+                    .Where(record => record.Key.StartsWith(root, StringComparison.Ordinal))
                     .SelectMany(record => record.Value)
                     .ToList();
             }
@@ -434,6 +515,7 @@ public sealed class StalledLogMountBackgroundReadsTests
         {
             MountAnswers();
             _mountAnswers.Dispose();
+            _cacheAnswerReleased.Dispose();
             if (Directory.Exists(_root))
             {
                 Directory.Delete(_root, recursive: true);

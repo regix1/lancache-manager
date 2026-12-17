@@ -200,6 +200,8 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
         onSuccess?.(t('management.auth.notifications.authenticated'));
       } else {
         setAuthError(failedAttempt(result.message));
+        // No answer: the server may have started the session anyway.
+        if (!result.refused) await refreshAuth();
       }
     } catch (error: unknown) {
       console.error('Authentication error:', error);

@@ -188,7 +188,7 @@ public class ScheduledPrefillServiceTests
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await watch.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
-    private static ScheduledPrefillServiceRun NewServiceRun(DaemonRun daemonRun, CancellationToken token)
+    private static ScheduledPrefillServiceRun NewServiceRun(DaemonRun daemonRun, CancellationToken cancellationToken)
     {
         var scheduleId = Guid.NewGuid();
         var config = new ScheduledPrefillServiceConfigDto
@@ -209,8 +209,8 @@ public class ScheduledPrefillServiceTests
         return new ScheduledPrefillServiceRun(config, daemonRun.PrefillRunId, daemonRun.PrefillRunId.ToString(),
             daemonRun.PrefillRunId.ToString(),
             new ScheduledPrefillServiceRunState(PrefillPlatform.Steam, scheduleId, "Nightly",
-                new RunNotice(NotificationMode.All, RunTrigger.Manual)),
-            token);
+                new RunNotice(NotificationMode.All, RunTrigger.Manual)))
+            { Token = cancellationToken };
     }
 
     /// <summary>
@@ -1116,8 +1116,8 @@ public class ScheduledPrefillServiceTests
             },
             operationId, operationId.ToString(), operationId.ToString(),
             new ScheduledPrefillServiceRunState(PrefillPlatform.Steam, scheduleId, "Nightly",
-                new RunNotice(NotificationMode.All, RunTrigger.Manual)),
-            CancellationToken.None);
+                new RunNotice(NotificationMode.All, RunTrigger.Manual)))
+            { Token = CancellationToken.None };
 
         var result = await (Task<ScheduledPrefillServiceRunResult>)typeof(ScheduledPrefillService)
             .GetMethod("RunServiceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -1499,8 +1499,8 @@ public class ScheduledPrefillServiceTests
             Guid.NewGuid(),
             "op-1",
             "run-1",
-            state,
-            CancellationToken.None);
+            state)
+            { Token = CancellationToken.None };
 
         var completeServiceRun = typeof(ScheduledPrefillService)
             .GetMethod("CompleteServiceRunAsync", BindingFlags.Static | BindingFlags.NonPublic)!;

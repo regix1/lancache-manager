@@ -28,7 +28,7 @@ public sealed class DetectionShutdownDuringEnqueueTests
         async Task<OperationStartResponse> EnqueueAsync(object?[] args)
         {
             entered.TrySetResult();
-            await Task.Delay(System.Threading.Timeout.Infinite, (CancellationToken)args[4]!);
+            await Task.Delay(System.Threading.Timeout.Infinite, (CancellationToken)args[8]!);
             return new OperationStartResponse { OperationId = Guid.NewGuid(), Status = OperationStartStatus.Started };
         }
 

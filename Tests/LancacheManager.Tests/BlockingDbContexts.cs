@@ -37,6 +37,7 @@ internal sealed class BlockingDbContexts : IDbContextFactory<AppDbContext>
         if (Interlocked.Increment(ref _asyncCreateCount) == 1)
         {
             FirstCreateStarted.TrySetResult(true);
+            // TaskCompletionSource.Task takes no token
             await ReleaseFirstCreate.Task.WaitAsync(cancellationToken);
         }
 

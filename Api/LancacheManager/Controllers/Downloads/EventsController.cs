@@ -62,10 +62,10 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
         entity.ColorIndex = Math.Clamp(request.ColorIndex ?? entity.ColorIndex, 1, 8);
     }
 
-    protected override Task ValidateCreateAsync(CreateEventRequest request, CancellationToken ct)
+    protected override Task ValidateCreateAsync(CreateEventRequest request)
         => Task.CompletedTask;
 
-    protected override Task ValidateUpdateAsync(long id, UpdateEventRequest request, Event existingEntity, CancellationToken ct)
+    protected override Task ValidateUpdateAsync(long id, UpdateEventRequest request, Event existingEntity)
         => Task.CompletedTask;
 
     // ===== SignalR Notifications =====
@@ -92,17 +92,17 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(List<Event>), StatusCodes.Status200OK)]
-    public override Task<IActionResult> GetAllAsync(CancellationToken ct = default)
-        => base.GetAllAsync(ct);
+    public override Task<IActionResult> GetAllAsync(CancellationToken cancellationToken = default)
+        => base.GetAllAsync(cancellationToken);
 
     /// <summary>
     /// Get currently active events
     /// </summary>
     [HttpGet("active")]
     [ProducesResponseType(typeof(List<Event>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<Event>>> GetActiveAsync()
+    public async Task<ActionResult<List<Event>>> GetActiveAsync(CancellationToken cancellationToken = default)
     {
-        var events = await _eventsService.GetActiveEventsAsync();
+        List<Event> events = await _eventsService.GetActiveEventsAsync(cancellationToken);
         return Ok(events);
     }
 
@@ -111,12 +111,15 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     /// </summary>
     [HttpGet("calendar")]
     [ProducesResponseType(typeof(List<Event>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<Event>>> GetCalendarEventsAsync([FromQuery] long start, [FromQuery] long end)
+    public async Task<ActionResult<List<Event>>> GetCalendarEventsAsync(
+        [FromQuery] long start,
+        [FromQuery] long end,
+        CancellationToken cancellationToken = default)
     {
-        var startUtc = start.FromUnixSeconds();
-        var endUtc = end.FromUnixSeconds();
+        DateTime startUtc = start.FromUnixSeconds();
+        DateTime endUtc = end.FromUnixSeconds();
 
-        var events = await _eventsService.GetByDateRangeAsync(startUtc, endUtc);
+        List<Event> events = await _eventsService.GetByDateRangeAsync(startUtc, endUtc, cancellationToken);
         return Ok(events);
     }
 
@@ -125,8 +128,8 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     /// </summary>
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(Event), StatusCodes.Status200OK)]
-    public override Task<IActionResult> GetByIdAsync(long id, CancellationToken ct = default)
-        => base.GetByIdAsync(id, ct);
+    public override Task<IActionResult> GetByIdAsync(long id, CancellationToken cancellationToken = default)
+        => base.GetByIdAsync(id, cancellationToken);
 
     /// <summary>
     /// Create a new event
@@ -137,8 +140,8 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     [HttpPost]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(Event), StatusCodes.Status201Created)]
-    public override Task<IActionResult> CreateAsync([FromBody] CreateEventRequest request, CancellationToken ct = default)
-        => base.CreateAsync(request, ct);
+    public override Task<IActionResult> CreateAsync([FromBody] CreateEventRequest request)
+        => base.CreateAsync(request);
 
     /// <summary>
     /// Update an existing event
@@ -149,8 +152,8 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     [HttpPut("{id:long}")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(Event), StatusCodes.Status200OK)]
-    public override Task<IActionResult> UpdateAsync(long id, [FromBody] UpdateEventRequest request, CancellationToken ct = default)
-        => base.UpdateAsync(id, request, ct);
+    public override Task<IActionResult> UpdateAsync(long id, [FromBody] UpdateEventRequest request)
+        => base.UpdateAsync(id, request);
 
     /// <summary>
     /// Delete an event
@@ -158,19 +161,19 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     [HttpDelete("{id:long}")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public override Task<IActionResult> DeleteAsync(long id, CancellationToken ct = default)
-        => base.DeleteAsync(id, ct);
+    public override Task<IActionResult> DeleteAsync(long id)
+        => base.DeleteAsync(id);
 
     /// <summary>
     /// Get downloads for an event
     /// </summary>
     [HttpGet("{id:long}/downloads")]
     [ProducesResponseType(typeof(List<Download>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<Download>>> GetDownloadsAsync(long id)
+    public async Task<ActionResult<List<Download>>> GetDownloadsAsync(long id, CancellationToken cancellationToken = default)
     {
-        await _eventsService.GetByIdOrThrowAsync(id, "Event");
+        await _eventsService.GetByIdOrThrowAsync(id, "Event", cancellationToken);
 
-        var downloads = await _eventsService.GetEventDownloadsAsync(id);
+        List<Download> downloads = await _eventsService.GetEventDownloadsAsync(id, cancellationToken);
         return Ok(downloads);
     }
 }

@@ -52,7 +52,7 @@ public sealed class CacheClearBesideSteamPrefillRunTests
                 {
                     clearGoesOn.TrySetResult();
                     var run = await prefill.StartAsync("10");
-                    var answer = await controller.ClearAllCacheAsync(CancellationToken.None);
+                    var answer = await controller.ClearAllCacheAsync();
                     if (answer is not AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Queued, OperationId: var waitingId } })
                     {
                         wrong.Add($"{order}: Clear All Cache asked for while a Steam prefill run ran answered {Describe(answer)} "
@@ -64,14 +64,19 @@ public sealed class CacheClearBesideSteamPrefillRunTests
                     prefill.Client.Set(run, "completed", 100, "completed");
                     await prefill.RefreshAsync();
                     var promoted = await WaitToLeaveWaitingAsync(harness, waitingId);
-                    if (promoted?.Status == OperationStatus.Queued)
+                    if (promoted is null || promoted.Status == OperationStatus.Queued)
                         wrong.Add($"{order}: the clear that waited for the Steam prefill run was still waiting after the run ended");
-                    await RemovalBesideSteamPrefillRunTests.WaitForTerminalAsync(harness, waitingId);
+                    OperationInfo? ended = await RemovalBesideSteamPrefillRunTests.WaitForTerminalAsync(harness, waitingId);
+                    // The clear's paths hold no cache_cleaner binary, so a clear that ran stops at that check; a
+                    // Canceled or any other ending means the promoted clear never ran.
+                    if (ended?.Status != OperationStatus.Failed || ended.Message != "signalr.cacheClear.cleanerMissing")
+                        wrong.Add($"{order}: the clear that waited for the Steam prefill run ended {Ending(ended)} "
+                            + $"({ended?.Message}) instead of running to the missing cleaner");
                     break;
                 }
                 default:
                 {
-                    var answer = await controller.ClearAllCacheAsync(CancellationToken.None);
+                    var answer = await controller.ClearAllCacheAsync();
                     if (answer is not AcceptedResult { Value: CacheOperationResponse { OperationId: Guid clearId } })
                     {
                         wrong.Add($"{order}: Clear All Cache with nothing else running answered {Describe(answer)}, so this case proves nothing");
@@ -119,7 +124,7 @@ public sealed class CacheClearBesideSteamPrefillRunTests
         var controller = ClearController(harness, root, requestServices, clearGoesOn);
 
         var run = await prefill.StartAsync("10");
-        var answer = await controller.ClearDatasourceCacheAsync("alpha", CancellationToken.None);
+        var answer = await controller.ClearDatasourceCacheAsync("alpha");
         Assert.True(
             answer is AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Queued } },
             $"Clearing datasource alpha while a Steam prefill run ran answered {Describe(answer)} instead of waiting, so "
@@ -136,7 +141,12 @@ public sealed class CacheClearBesideSteamPrefillRunTests
             "the datasource clear that waited for the Steam prefill run did not start after the run ended "
             + $"(operation {Ending(promoted)})");
         // The clear writes under the harness's folder until it ends, so the test waits for that before the folder goes.
-        await RemovalBesideSteamPrefillRunTests.WaitForTerminalAsync(harness, waitingId);
+        OperationInfo? ended = await RemovalBesideSteamPrefillRunTests.WaitForTerminalAsync(harness, waitingId);
+        // The clear's paths hold no cache_cleaner binary, so a clear that ran stops at that check; a Canceled or any
+        // other ending means the promoted clear never ran.
+        Assert.True(ended?.Status == OperationStatus.Failed && ended.Message == "signalr.cacheClear.cleanerMissing",
+            $"the datasource clear that waited for the Steam prefill run ended {Ending(ended)} ({ended?.Message}) "
+            + "instead of running to the missing cleaner");
     }
 
     /// <summary>

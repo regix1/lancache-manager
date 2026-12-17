@@ -11,9 +11,9 @@ public partial class CacheManagementService
     /// </summary>
     public async Task<GameCacheRemovalReport> RemoveGameFromCacheAsync(
         long steamAppId,
-        CancellationToken cancellationToken = default,
-        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null,
-        Guid? operationId = null)
+        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress,
+        Guid operationId,
+        CancellationToken cancellationToken = default)
     {
         RequireUnambiguousKeyScheme();
 
@@ -61,11 +61,6 @@ public partial class CacheManagementService
             if (!aggregatedReport.EntityKept)
             {
                 await DeleteDetectionAfterRemovalAsync(planArgs.LogTag, () => DeleteSteamGameDetectionAsync(steamAppId));
-            }
-
-            if (!operationId.HasValue)
-            {
-                await FinalizeGameRemovalAsync(cancellationToken);
             }
 
             return aggregatedReport;

@@ -23,14 +23,14 @@ public partial class EpicMappingService
     /// </summary>
     private const string EpicResolvedWithoutSignInStageKey = "signalr.epicMapping.resolvedWithoutSignIn";
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         if (_cancellationTokenSource.Token.IsCancellationRequested || Volatile.Read(ref _isRunning) == 0)
         {
             return;
         }
 
-        await WaitForAutoReconnectAsync(stoppingToken);
+        await WaitForAutoReconnectAsync(cancellationToken);
         // A saved login that failed to renew at startup or after a network drop gets one more try before the run
         // settles for the signed-out path.
         if ((!_isAuthenticated || _currentTokens is null) && _processingLogin is null)
@@ -38,33 +38,33 @@ public partial class EpicMappingService
             try
             {
                 // A cancel of this run, as well as a shutdown, stops the renew.
-                using var renew = CancellationTokenSource.CreateLinkedTokenSource(_cancellationTokenSource.Token, stoppingToken);
+                using CancellationTokenSource renew = CancellationTokenSource.CreateLinkedTokenSource(_cancellationTokenSource.Token, cancellationToken);
                 await TryAutoReconnectAsync(renew.Token);
             }
             // A token request that hits the client timeout surfaces as a canceled task that is not a shutdown; the run
             // still ends with the signed-out result instead of failing.
-            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Epic saved login could not be renewed before the scheduled run");
             }
         }
         if (!_isAuthenticated || _currentTokens is null)
         {
-            await RunWithoutSignInAsync(stoppingToken, CurrentRunNotice);
+            await RunWithoutSignInAsync(cancellationToken, CurrentRunNotice);
             return;
         }
 
         _logger.LogInformation("Starting scheduled Epic catalog refresh");
-        if (TryStartRefresh(stoppingToken, CurrentRunTrigger, CurrentRunNotice) && _currentRefreshTask is not null)
+        if (TryStartRefresh(CurrentRunTrigger, CurrentRunNotice, cancellationToken) && _currentRefreshTask is not null)
         {
             await _currentRefreshTask;
         }
     }
 
     public bool TryStartRefresh(
-        CancellationToken cancellationToken = default,
         RunTrigger trigger = RunTrigger.Manual,
-        RunNotice? notice = null)
+        RunNotice? notice = null,
+        CancellationToken cancellationToken = default)
     {
         if (Interlocked.CompareExchange(ref _isProcessingInt, 1, 0) != 0)
         {
@@ -97,7 +97,7 @@ public partial class EpicMappingService
 
         _currentRefreshTask = Task.Run(async () =>
         {
-            await using var reporter = CreateEpicMappingReporter(runCts.Token, runNotice);
+            await using MappingOperationReporter reporter = CreateEpicMappingReporter(runNotice, runCts.Token);
             // Disposed after the finally below frees the flag, so a request waiting on this run starts once its code ends.
             using var hold = HoldEpicRun(reporter);
             _currentMappingReporter = reporter;
@@ -127,10 +127,27 @@ public partial class EpicMappingService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Epic catalog refresh failed");
-                await reporter.CompleteAsync(
-                    success: false,
-                    error: ex.Message,
-                    context: CreateEpicContext(ex.Message));
+                RunWarning? refusal = RefusalReason(ex);
+                if (refusal is not null)
+                {
+                    Dictionary<string, object?> context = CreateEpicContext();
+                    foreach (KeyValuePair<string, object?> pair in refusal.Context)
+                    {
+                        context[pair.Key] = pair.Value;
+                    }
+                    await reporter.CompleteAsync(
+                        success: false,
+                        error: refusal.StageKey,
+                        stageKey: refusal.StageKey,
+                        context: context);
+                }
+                else
+                {
+                    await reporter.CompleteAsync(
+                        success: false,
+                        error: ex.Message,
+                        context: CreateEpicContext(ex.Message));
+                }
             }
             finally
             {
@@ -157,7 +174,7 @@ public partial class EpicMappingService
     /// and goes through the same reporter and terminal stage-key override as every other outcome, so
     /// the notification mode still decides whether it is shown.
     /// </summary>
-    private async Task RunWithoutSignInAsync(CancellationToken stoppingToken, RunNotice? notice = null)
+    private async Task RunWithoutSignInAsync(CancellationToken cancellationToken, RunNotice? notice = null)
     {
         _logger.LogInformation(
             "Epic catalog refresh: no Epic account is signed in, so no new catalog is collected - resolving downloads against the stored patterns instead");
@@ -166,7 +183,7 @@ public partial class EpicMappingService
         // reason; without this the terminal carries the previous run's numbers.
         _lastNewGames = 0;
         _lastUpdatedGames = 0;
-        await using var reporter = CreateEpicMappingReporter(stoppingToken, notice ?? CurrentRunNotice);
+        await using MappingOperationReporter reporter = CreateEpicMappingReporter(notice ?? CurrentRunNotice, cancellationToken);
         // This pass may finish having changed nothing, so it stays quiet either way rather than
         // claiming progress it might then report as skipped.
         reporter.SuppressProgress();
@@ -194,15 +211,15 @@ public partial class EpicMappingService
     }
 
     private MappingOperationReporter CreateEpicMappingReporter(
-        CancellationToken token,
-        RunNotice notice) =>
+        RunNotice notice,
+        CancellationToken cancellationToken) =>
         new(
             _notifications,
             _operationTracker,
             MappingOperations.Epic,
             notice,
-            token,
-            _logger);
+            _logger,
+            cancellationToken: cancellationToken);
 
     /// <summary>
     /// Keeps an Epic mapping run visible to every conflict check until the run's own code ends. A force stop ends the
@@ -228,12 +245,13 @@ public partial class EpicMappingService
     private Func<int, int, Task> ProgressReport(MappingOperationReporter reporter, string stageKey, double fromPercent, double toPercent) =>
         reporter.ProgressReport(stageKey, fromPercent, toPercent, () => CreateEpicContext());
 
-    private async Task WaitForAutoReconnectAsync(CancellationToken stoppingToken)
+    private async Task WaitForAutoReconnectAsync(CancellationToken cancellationToken)
     {
         if (!_startupAutoReconnectCompleted.Task.IsCompleted)
         {
             _logger.LogInformation("Waiting for Epic startup auto-reconnect to finish before scheduled refresh");
-            await _startupAutoReconnectCompleted.Task.WaitAsync(stoppingToken);
+            // TaskCompletionSource.Task takes no token
+            await _startupAutoReconnectCompleted.Task.WaitAsync(cancellationToken);
         }
     }
 
@@ -373,6 +391,10 @@ public partial class EpicMappingService
                     _gamesDiscovered = 0;
                     _currentTokens = null;
                 });
+                if (ex.StageKey is not null)
+                {
+                    throw;
+                }
                 throw new InvalidOperationException("Epic access token refresh failed", ex);
             }
         }

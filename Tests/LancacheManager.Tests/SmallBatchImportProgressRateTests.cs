@@ -69,8 +69,7 @@ public sealed class SmallBatchImportProgressRateTests
 
         var importing = Stopwatch.StartNew();
         await controller.ImportLancacheManagerAsync(
-            new DataMigrationImportRequest { ConnectionString = sourceConnection.ConnectionString, BatchSize = 1 },
-            CancellationToken.None);
+            new DataMigrationImportRequest { ConnectionString = sourceConnection.ConnectionString, BatchSize = 1 });
         await notifications.WhenEventAsync(SignalREvents.DataImportComplete).WaitAsync(TimeSpan.FromSeconds(30));
         importing.Stop();
 

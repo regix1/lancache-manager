@@ -158,6 +158,18 @@ internal static class CacheScanGateHarness
             StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Makes <paramref name="tracker"/>'s current run one that reads the log folders of <paramref name="datasources"/>,
+    /// as a started tracker child does, and returns that run's id.
+    /// </summary>
+    internal static Guid StartRun(RustSpeedTrackerService tracker, DatasourceService datasources)
+    {
+        Guid runId = Guid.NewGuid();
+        SetField(tracker, "_currentRunId", runId);
+        SetField(tracker, "_runSources", new Dictionary<Guid, Dictionary<string, string>> { [runId] = CaptureRoots(datasources) });
+        return runId;
+    }
+
+    /// <summary>
     /// Hides no client and rewrites no evicted data, so a snapshot survives the client-visible
     /// projection exactly as it was written.
     /// </summary>

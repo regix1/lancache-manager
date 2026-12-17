@@ -431,7 +431,7 @@ public sealed class MainAdminSessionProtectionTests
             .BuildServiceProvider();
     }
 
-    private static UserPreferencesController NewPreferencesController(TestDatabase database, UserSession caller)
+    internal static UserPreferencesController NewPreferencesController(TestDatabase database, UserSession caller)
     {
         var controller = new UserPreferencesController(
             NullLogger<UserPreferencesController>.Instance,

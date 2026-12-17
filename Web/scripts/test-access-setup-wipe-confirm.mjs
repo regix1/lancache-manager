@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bindLifted, liftConstArrow } from './transpile-module.mjs';
 import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { ApiError, CONFIRM_KEY, saveHarness } from './lifted-handlers.mjs';
 
 /**
  * Turning sign-in off deletes every account, so the server refuses the first save with a request
@@ -9,72 +10,6 @@ import { failedAttempt, shownText } from './failure-attempt.mjs';
  * answer: the refusal opens the confirm instead of an error, Confirm sends the confirmation, and a
  * Confirm that fails keeps its message inside the dialog.
  */
-
-/** The stage key the server answers an unconfirmed switch with. */
-const CONFIRM_KEY = 'accessSetup.wipeConfirm.required';
-
-/** Stands in for the client's API error: `save` reads only its `body`. */
-class ApiError extends Error {
-  constructor(body) {
-    super(body.error);
-    this.body = body;
-  }
-}
-
-/**
- * Save on the access settings with sign-in being turned off, its request answered by `answer`.
- * `bindings` replaces any name the save reads, for a case that walks another path of it.
- */
-const saveHarness = (answer, bindings = {}) => {
-  const calls = { requests: [], errors: [], wipeErrors: [], wipeCounts: [], closed: 0 };
-  const values = { mode: 'unauthenticated', apiKey: 'key' };
-  const save = bindLifted(liftConstArrow('src/components/initialization/AccessSetup.tsx', 'save'), {
-    busy: false,
-    modeBlocked: false,
-    apiKey: 'key',
-    setError: (update) => calls.errors.push(shownText(update)),
-    failedAttempt,
-    setWipeError: (update) => calls.wipeErrors.push(shownText(update)),
-    setWipeCount: (count) => calls.wipeCounts.push(count),
-    ApiError,
-    ACCOUNT_WIPE_CONFIRM_KEY: CONFIRM_KEY,
-    t: (key) => key,
-    needsLocalPassword: false,
-    needsSignIn: false,
-    setBusy: () => undefined,
-    authService: {
-      configureAccess: async (request) => {
-        calls.requests.push(request);
-        return answer(request);
-      }
-    },
-    authenticationSetupRequired: false,
-    signInModeFromEnvironment: false,
-    oidc: false,
-    credentialsNeeded: false,
-    selectedConnected: undefined,
-    allowedSubjects: '',
-    mode: 'unauthenticated',
-    acknowledged: true,
-    setPassword: () => undefined,
-    setClientSecret: () => undefined,
-    setPrivateKey: () => undefined,
-    setApiKey: () => undefined,
-    refreshAuth: async () => undefined,
-    refreshSetupStatus: async () => undefined,
-    changeStep: () => undefined,
-    startTest: async () => undefined,
-    pendingLoginKind: null,
-    onClose: () => {
-      calls.closed += 1;
-    },
-    getErrorMessage: (error) => error.message,
-    formValues: values,
-    formValuesRef: { current: values },
-    ...bindings
-  });
-  return { save, calls };
-};
 
 test('an unconfirmed switch opens the confirm with the count the server gives, and no error', async () => {
   const { save, calls } = saveHarness(() => {

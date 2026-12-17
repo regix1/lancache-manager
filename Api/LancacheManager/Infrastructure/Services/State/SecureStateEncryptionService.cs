@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
 
@@ -109,6 +111,13 @@ public class SecureStateEncryptionService
                 var encryptedData = ciphertext.Substring(EncryptedPrefixV2.Length);
                 return protector.Unprotect(encryptedData);
             }
+            catch (CryptographicException ex) when (ex.InnerException is IOException or UnauthorizedAccessException)
+            {
+                // Data Protection wraps a key file it could not read in one CryptographicException. That is a
+                // refused read, not a value that cannot be decrypted, so it goes back to the caller as the read
+                // failure it is instead of null, which callers treat as "clear the stored secret".
+                ExceptionDispatchInfo.Throw(ex.InnerException);
+            }
             catch (Exception ex)
             {
                 // Expected after API key regeneration - silently clear data, user will re-authenticate
@@ -128,6 +137,11 @@ public class SecureStateEncryptionService
 
                 _logger.LogDebug("Migrating v1 encrypted data to v2 format with API key protection");
                 return plaintext;
+            }
+            catch (CryptographicException ex) when (ex.InnerException is IOException or UnauthorizedAccessException)
+            {
+                // A key file that could not be read, as above.
+                ExceptionDispatchInfo.Throw(ex.InnerException);
             }
             catch (Exception ex)
             {

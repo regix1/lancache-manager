@@ -81,11 +81,11 @@ public sealed class ServiceCountsClosedPageTests
     }
 
     // Calls the action the way ASP.NET does, with the request's abort token for any token parameter it declares.
-    private static Task CallWithRequestToken(LogsController controller, CancellationToken requestAborted)
+    private static Task CallWithRequestToken(LogsController controller, CancellationToken cancellationToken)
     {
         var action = typeof(LogsController).GetMethod(nameof(LogsController.GetServiceCountsByDatasourceAsync))!;
         var arguments = action.GetParameters()
-            .Select(parameter => parameter.ParameterType == typeof(CancellationToken) ? (object)requestAborted : null)
+            .Select(parameter => parameter.ParameterType == typeof(CancellationToken) ? (object)cancellationToken : null)
             .ToArray();
         return (Task)action.Invoke(controller, arguments)!;
     }

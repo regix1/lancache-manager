@@ -647,6 +647,7 @@ test('log positions, log counts and themes keep their boxes through Retry', asyn
       bindings: (read) => ({
         themesRequestRef: { current: 0 },
         setLoading: noop,
+        markLoaded: noop,
         themeService: { loadThemes: () => read.promise },
         setThemes: noop,
         getErrorMessage: (error) => error.message
@@ -973,12 +974,14 @@ test('Corruption results: Start scan keeps the saved-scan failure until the star
       scanBlocked: false,
       scanRequestInFlightRef: { current: false },
       setStartingScanAction: noop,
+      cachedReadPendingRef: { current: false },
       resultEpochRef: { current: 0 },
       cachedReadRef,
       setCachedLoadError: cachedErrors.set,
       ApiService: { startCorruptionDetection: () => start.promise },
       missThreshold: 3,
       lookbackDays: 30,
+      loadCachedData: noop,
       notifyError: noop,
       t: (key) => key
     })();
@@ -988,7 +991,7 @@ test('Corruption results: Start scan keeps the saved-scan failure until the star
   const acceptedStart = run(answered, accepted, { current: 0 });
   await flush();
   assert.deepEqual(answered.values, [], 'the box is not cleared before the start answers');
-  accepted.resolve({});
+  accepted.resolve({ status: 'running' });
   await acceptedStart;
   assert.equal(answered.current(), null, 'an accepted start clears the box');
 
@@ -1027,7 +1030,7 @@ test('Corruption results: Start scan keeps the saved-scan failure until the star
   )();
   read.reject(new Error('the read failed again'));
   await readRun;
-  start.resolve({});
+  start.resolve({ status: 'running' });
   await startRun;
   assert.equal(shared.current(), 'the read failed again', 'the newer read failure stays');
 });
@@ -1056,12 +1059,14 @@ for (const [ending, handler, event] of [
         scanBlocked: false,
         scanRequestInFlightRef: { current: false },
         setStartingScanAction: noop,
+        cachedReadPendingRef: { current: false },
         resultEpochRef: resultGeneration,
         cachedReadRef,
         setCachedLoadError: shown.set,
         ApiService: { startCorruptionDetection: () => start.promise },
         missThreshold: 3,
         lookbackDays: 30,
+        loadCachedData: noop,
         notifyError: noop,
         t: (key) => key
       }
@@ -1087,7 +1092,7 @@ for (const [ending, handler, event] of [
     reload.reject(new Error('the reload failed'));
     await flush();
     assert.equal(shown.current(), 'the reload failed', 'the reload failure is shown');
-    start.resolve({});
+    start.resolve({ status: 'running' });
     await startRun;
     assert.equal(
       shown.current(),

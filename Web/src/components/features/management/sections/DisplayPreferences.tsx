@@ -4,7 +4,7 @@ import { Brush, Bell, Database } from 'lucide-react';
 import { SettingRow } from '@components/ui/SettingRow';
 import { SettingSection } from '@components/ui/SettingSection';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
-import preferencesService from '@services/preferences.service';
+import preferencesService, { type SaveAnswer } from '@services/preferences.service';
 import themeService from '@services/theme.service';
 import { useSessionPreferences } from '@contexts/useSessionPreferences';
 import { useErrorHandler } from '@hooks/useErrorHandler';
@@ -21,7 +21,7 @@ interface DisplayPreferenceWrite {
   key: OptimisticToggleKey;
   previous: boolean;
   setLocal: (value: boolean) => void;
-  save: (value: boolean) => Promise<boolean>;
+  save: (value: boolean) => Promise<SaveAnswer>;
 }
 
 const DisplayPreferences: React.FC = () => {
@@ -113,8 +113,17 @@ const DisplayPreferences: React.FC = () => {
       const click = setPendingPreference(write.key, checked);
 
       try {
-        if (await write.save(checked)) {
+        const answer = await write.save(checked);
+        if (answer === 'saved') {
           confirmed.value = checked;
+          return;
+        }
+
+        // A save with no answer may still be stored, so the switch keeps the pick and the card reads
+        // the server row, which settles it either way.
+        if (answer === 'noAnswer') {
+          if (dropPendingPreference(write.key, click)) void resyncPreferences();
+          notifyError(t('common.errors.changeNoAnswer'));
           return;
         }
 

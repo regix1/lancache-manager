@@ -14,10 +14,10 @@ public class CorruptionProgressRelayTests
         var entered = false;
 
         await CorruptionDetectionService.StartDetectionWorker(
-            token =>
+            cancellationToken =>
             {
                 entered = true;
-                Assert.True(token.IsCancellationRequested);
+                Assert.True(cancellationToken.IsCancellationRequested);
                 return Task.CompletedTask;
             },
             cancellation.Token);

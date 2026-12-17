@@ -39,7 +39,7 @@ public sealed class PersistentSessionExpiryService : ScheduledBackgroundService
 
     public override string ServiceKey => "persistentSessionExpiry";
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         using var scope = _serviceScopeFactory.CreateScope();
         var provider = scope.ServiceProvider;
@@ -52,7 +52,7 @@ public sealed class PersistentSessionExpiryService : ScheduledBackgroundService
         // slow teardown on one platform (Docker stop/remove + DB writes) no longer delays the
         // others in the same tick.
         var platformTasks = Enum.GetValues<PrefillPlatform>()
-            .Select(platform => ProcessPlatformExpiryAsync(provider, platform, nowUtc, stoppingToken))
+            .Select(platform => ProcessPlatformExpiryAsync(provider, platform, nowUtc, cancellationToken))
             .ToList();
 
         await Task.WhenAll(platformTasks);
@@ -62,9 +62,9 @@ public sealed class PersistentSessionExpiryService : ScheduledBackgroundService
         IServiceProvider provider,
         PrefillPlatform platform,
         DateTime nowUtc,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
-        stoppingToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         try
         {
@@ -79,7 +79,7 @@ public sealed class PersistentSessionExpiryService : ScheduledBackgroundService
                 return;
             }
 
-            var result = await daemon.ProcessSessionExpiryAsync(nowUtc, stoppingToken);
+            PrefillSessionExpiryResult result = await daemon.ProcessSessionExpiryAsync(nowUtc, cancellationToken);
 
             if (result.FlaggedNeedsRelogin > 0 || result.Terminated > 0 || result.StalledFailed > 0 || result.AbandonedLoginsCanceled > 0)
             {

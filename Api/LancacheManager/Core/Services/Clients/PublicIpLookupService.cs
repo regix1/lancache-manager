@@ -47,7 +47,7 @@ public sealed class PublicIpLookupService
         _logger = logger;
     }
 
-    public async Task<string?> ResolveAsync(CancellationToken ct = default)
+    public async Task<string?> ResolveAsync(CancellationToken cancellationToken = default)
     {
         if (_cache.TryGetValue<string>(CacheKey, out var cached) && !string.IsNullOrEmpty(cached))
         {
@@ -58,7 +58,7 @@ public sealed class PublicIpLookupService
         foreach (var (url, isJson) in _providers)
         {
             attempted.Add(url);
-            var ip = await TryProviderAsync(url, isJson, ct);
+            string? ip = await TryProviderAsync(url, isJson, cancellationToken);
             if (!string.IsNullOrEmpty(ip))
             {
                 _logger.LogDebug("Public-IP resolved via {Provider}: {Ip}", url, ip);
@@ -83,11 +83,11 @@ public sealed class PublicIpLookupService
         return null;
     }
 
-    private async Task<string?> TryProviderAsync(string url, bool isJson, CancellationToken ct)
+    private async Task<string?> TryProviderAsync(string url, bool isJson, CancellationToken cancellationToken)
     {
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(_requestTimeout);
 
             var client = _httpClientFactory.CreateClient();
@@ -121,11 +121,11 @@ public sealed class PublicIpLookupService
 
             return IPAddress.TryParse(candidate, out var parsedIp) ? parsedIp.ToString() : null;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return null;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogDebug(ex, "Public-IP provider {Url} failed", url);
             return null;

@@ -39,11 +39,11 @@ public sealed class DockerPrefillContainerGateway : IPrefillContainerGateway
         VersionResponse version;
         try
         {
-            version = await WithinLimitAsync(limitedToken => client.System.GetVersionAsync(limitedToken), cancellationToken);
+            version = await WithinLimitAsync(cancellationToken => client.System.GetVersionAsync(cancellationToken), cancellationToken);
             // Read before the client is kept, so no caller sees the gateway available with the engine kind unset.
             try
             {
-                var system = await WithinLimitAsync(limitedToken => client.System.GetSystemInfoAsync(limitedToken), cancellationToken);
+                SystemInfoResponse system = await WithinLimitAsync(cancellationToken => client.System.GetSystemInfoAsync(cancellationToken), cancellationToken);
                 IsDockerDesktop = system.OperatingSystem?.StartsWith("Docker Desktop", StringComparison.Ordinal) == true;
             }
             catch (Exception ex) when (ex is DockerApiException or DockerTimeoutException)
@@ -65,7 +65,7 @@ public sealed class DockerPrefillContainerGateway : IPrefillContainerGateway
         _engine = new HttpClient(new SocketsHttpHandler
         {
             UseProxy = false,
-            ConnectCallback = (_, connectToken) => OpenEngineStreamAsync(dockerUri, connectToken)
+            ConnectCallback = (_, cancellationToken) => OpenEngineStreamAsync(dockerUri, cancellationToken)
         })
         {
             BaseAddress = new Uri("http://localhost")
@@ -151,37 +151,37 @@ public sealed class DockerPrefillContainerGateway : IPrefillContainerGateway
     }
 
     public Task<IList<ContainerListResponse>> ListContainersAsync(ContainersListParameters parameters, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Containers.ListContainersAsync(parameters, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Containers.ListContainersAsync(parameters, cancellationToken), cancellationToken);
 
     public Task<IList<NetworkResponse>> ListNetworksAsync(CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Networks.ListNetworksAsync(new NetworksListParameters(), limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Networks.ListNetworksAsync(new NetworksListParameters(), cancellationToken), cancellationToken);
 
     public Task<CreateContainerResponse> CreateContainerAsync(CreateContainerParameters parameters, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Containers.CreateContainerAsync(parameters, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Containers.CreateContainerAsync(parameters, cancellationToken), cancellationToken);
 
     public Task<bool> StartContainerAsync(string id, ContainerStartParameters? parameters, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Containers.StartContainerAsync(id, parameters, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Containers.StartContainerAsync(id, parameters, cancellationToken), cancellationToken);
 
     public Task<bool> StopContainerAsync(string id, ContainerStopParameters parameters, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Containers.StopContainerAsync(id, parameters, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Containers.StopContainerAsync(id, parameters, cancellationToken), cancellationToken);
 
     public Task KillContainerAsync(string id, ContainerKillParameters parameters, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Containers.KillContainerAsync(id, parameters, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Containers.KillContainerAsync(id, parameters, cancellationToken), cancellationToken);
 
     public Task RemoveContainerAsync(string id, ContainerRemoveParameters parameters, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Containers.RemoveContainerAsync(id, parameters, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Containers.RemoveContainerAsync(id, parameters, cancellationToken), cancellationToken);
 
     public Task<ContainerInspectResponse> InspectContainerAsync(string id, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Containers.InspectContainerAsync(id, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Containers.InspectContainerAsync(id, cancellationToken), cancellationToken);
 
     public Task<MultiplexedStream> GetContainerLogsAsync(string id, bool tty, ContainerLogsParameters parameters, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Containers.GetContainerLogsAsync(id, tty, parameters, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Containers.GetContainerLogsAsync(id, tty, parameters, cancellationToken), cancellationToken);
 
     public Task RemoveVolumeAsync(string name, bool force, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Volumes.RemoveAsync(name, force, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Volumes.RemoveAsync(name, force, cancellationToken), cancellationToken);
 
     public Task<VolumeResponse> InspectVolumeAsync(string name, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Volumes.InspectAsync(name, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Volumes.InspectAsync(name, cancellationToken), cancellationToken);
 
     public async Task CreateImageAsync(ImagesCreateParameters parameters, AuthConfig? authConfig, IProgress<JSONMessage> progress, CancellationToken cancellationToken)
     {
@@ -209,7 +209,7 @@ public sealed class DockerPrefillContainerGateway : IPrefillContainerGateway
     }
 
     public Task<ImageInspectResponse> InspectImageAsync(string name, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Images.InspectImageAsync(name, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Images.InspectImageAsync(name, cancellationToken), cancellationToken);
 
     public async Task<string> GetDistributionDigestAsync(string name, CancellationToken cancellationToken)
     {
@@ -240,13 +240,13 @@ public sealed class DockerPrefillContainerGateway : IPrefillContainerGateway
     }
 
     public Task<ContainerExecCreateResponse> ExecCreateContainerAsync(string id, ContainerExecCreateParameters parameters, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Exec.ExecCreateContainerAsync(id, parameters, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Exec.ExecCreateContainerAsync(id, parameters, cancellationToken), cancellationToken);
 
     public Task<MultiplexedStream> StartAndAttachContainerExecAsync(string execId, bool tty, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Exec.StartAndAttachContainerExecAsync(execId, tty, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Exec.StartAndAttachContainerExecAsync(execId, tty, cancellationToken), cancellationToken);
 
     public Task<ContainerExecInspectResponse> InspectContainerExecAsync(string execId, CancellationToken cancellationToken)
-        => WithinLimitAsync(limitedToken => Client.Exec.InspectContainerExecAsync(execId, limitedToken), cancellationToken);
+        => WithinLimitAsync(cancellationToken => Client.Exec.InspectContainerExecAsync(execId, cancellationToken), cancellationToken);
 
     public void Dispose()
     {

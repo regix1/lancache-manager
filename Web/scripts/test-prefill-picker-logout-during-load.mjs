@@ -1,23 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deferred } from './login-hook-drivers.mjs';
-import { mountPanel } from './prefill-panel.mjs';
+import { abortableHold, mountPanel } from './prefill-panel.mjs';
 
 const LIBRARY = [
   { appId: '10', name: 'Portal 2' },
   { appId: '20', name: 'Half-Life 2' }
 ];
-
-const abortableHold = (signal) => {
-  const gate = deferred();
-  const rejectAborted = () => gate.reject(new DOMException('aborted', 'AbortError'));
-  if (signal?.aborted) {
-    rejectAborted();
-  } else {
-    signal?.addEventListener('abort', rejectAborted, { once: true });
-  }
-  return gate;
-};
 
 test('logout while the first game-picker load waits for cached ids or cache status never leaves an open empty picker', async () => {
   for (const waitStage of ['cached-ids', 'cache-status']) {

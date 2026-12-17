@@ -542,6 +542,7 @@ public sealed class LogFileLockTests : IDisposable
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var harness = await OperationRepairTests.RepairHarness.CreateAsync(
             _root,
+            // TaskCompletionSource.Task takes no token
             apply: (_, cancellationToken) => release.Task.WaitAsync(cancellationToken));
         var repair = new OperationRepair
         {

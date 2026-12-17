@@ -167,6 +167,7 @@ public class DownloadCleanupServiceTests
                 if (IsCleanupSelect(command) && Interlocked.Exchange(ref held, 1) == 0)
                 {
                     selected.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
                     await release.Task.WaitAsync(cancellationToken);
                 }
             }
@@ -226,6 +227,7 @@ public class DownloadCleanupServiceTests
                 if (IsCleanupSelect(command) && Interlocked.Exchange(ref held, 1) == 0)
                 {
                     selected.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
                     await release.Task.WaitAsync(cancellationToken);
                 }
             }
@@ -300,6 +302,7 @@ public class DownloadCleanupServiceTests
                     if (Interlocked.Increment(ref lockAttempts) == 2)
                     {
                         secondLock.TrySetResult();
+                        // TaskCompletionSource.Task takes no token
                         await release.Task.WaitAsync(cancellationToken);
                     }
                 }
@@ -567,7 +570,7 @@ public class DownloadCleanupServiceTests
             {
                 await cleanupTask;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
             {
             }
         }
@@ -600,6 +603,7 @@ public class DownloadCleanupServiceTests
                 if (IsCleanupSelect(command) && Interlocked.Increment(ref selections) == 2)
                 {
                     selected.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
                     await release.Task.WaitAsync(cancellationToken);
                 }
             }
@@ -623,7 +627,7 @@ public class DownloadCleanupServiceTests
             {
                 await cleanupTask;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
             {
             }
         }
@@ -702,6 +706,7 @@ public class DownloadCleanupServiceTests
                 if (IsCleanupSelect(command) && Interlocked.Exchange(ref held, 1) == 0)
                 {
                     selected.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
                     await release.Task.WaitAsync(cancellationToken);
                 }
             }
@@ -1543,7 +1548,8 @@ public class DownloadCleanupServiceTests
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource watchdog = new();
+        watchdog.CancelAfter(TimeSpan.FromSeconds(10));
         await LockDownloadsAsync(connection, transaction, watchdog.Token);
         await transaction.RollbackAsync(CancellationToken.None);
     }

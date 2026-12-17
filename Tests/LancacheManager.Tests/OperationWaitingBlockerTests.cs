@@ -334,7 +334,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             NullLogger<OperationWaitlistService>.Instance);
         var starts = 0;
         var accepted = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => { starts++; return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
+            () => { starts++; return Task.FromResult<Guid?>(Guid.NewGuid()); }, OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.AlreadyRunning, accepted.Status);
         Assert.NotEqual(OperationStartStatus.Queued, accepted.Status);
         Assert.Equal(parent, accepted.OperationId);
@@ -342,7 +342,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         Assert.Equal(0, starts);
         // A schedule's request joins its running scan whatever name either carries.
         var renamed = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Other Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.AlreadyRunning, renamed.Status);
         Assert.Equal(parent, renamed.OperationId);
 
@@ -353,7 +353,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             OperationConflictTestServices.Create(removals, NullLogger<OperationConflictChecker>.Instance),
             NullLogger<OperationWaitlistService>.Instance);
         var removal = await removalQueue.EnqueueAsync(OperationType.GameRemoval, ConflictScope.Bulk(), "Remove Game",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.Queued, removal.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, removal.Status);
     }
@@ -367,9 +367,9 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var blocker = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
 
         var first = await queue.EnqueueAsync(OperationType.CacheFileCount, ConflictScope.Bulk(), "Count",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
         var second = await queue.EnqueueAsync(OperationType.CacheFileCount, ConflictScope.Bulk(), "Count",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
 
         // Each dialog owns its count, so closing one cannot end the count another dialog reads.
         Assert.NotEqual(first.OperationId, second.OperationId);
@@ -390,9 +390,9 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var blocker = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var starts = 0;
         var waitingRun = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => { starts++; return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
+            () => { starts++; return Task.FromResult<Guid?>(Guid.NewGuid()); }, OperationRequestKey.Plain);
         var renamed = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Scan (renamed)",
-            () => { starts++; return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
+            () => { starts++; return Task.FromResult<Guid?>(Guid.NewGuid()); }, OperationRequestKey.Plain);
         Assert.Equal(waitingRun.OperationId, renamed.OperationId);
         Assert.Equal(OperationStartStatus.Queued, renamed.Status);
         var gate = Assert.IsType<SemaphoreSlim>(typeof(OperationWaitlistService).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(queue));
@@ -434,7 +434,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         notice.Attach(tracker, card);
 
         var joined = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: notice);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, notice: notice);
 
         Assert.Equal(OperationStartStatus.AlreadyRunning, joined.Status);
         Assert.Equal(scan, joined.OperationId);
@@ -463,7 +463,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         notice.Attach(tracker, card);
 
         var parked = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: notice);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, notice: notice);
 
         Assert.Equal(OperationStartStatus.Queued, parked.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, parked.Status);
@@ -485,12 +485,12 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var waiterNotice = new RunNotice(NotificationMode.All, RunTrigger.Manual);
         var first = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, notice: waiterNotice);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, notice: waiterNotice);
         Assert.Equal(OperationStartStatus.Queued, first.Status);
         waiterNotice.Cancel(null, Guid.Empty);
 
         var second = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain,
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain,
             notice: new RunNotice(NotificationMode.All, RunTrigger.Manual));
 
         Assert.Equal(OperationStartStatus.Queued, second.Status);
@@ -513,7 +513,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var blocker = tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var starts = 0;
         var waitingRun = await queue.EnqueueAsync(OperationType.EvictionScan, ConflictScope.Bulk(), "Eviction Scan",
-            () => { Interlocked.Increment(ref starts); return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
+            () => { Interlocked.Increment(ref starts); return Task.FromResult<Guid?>(Guid.NewGuid()); }, OperationRequestKey.Plain);
         var gate = Assert.IsType<SemaphoreSlim>(typeof(OperationWaitlistService).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(queue));
         await gate.WaitAsync();
         try
@@ -547,11 +547,11 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.RegisterOperation(OperationType.DatabaseReset, "Database Reset", new CancellationTokenSource());
 
         var all = await queue.EnqueueAsync(OperationType.CacheClearing, ConflictScope.Bulk(), "Cache Clear (All)",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
         var one = await queue.EnqueueAsync(OperationType.CacheClearing, ConflictScope.Bulk(), "Cache Clear (steam)",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, target: "steam");
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, target: "steam");
         var repeat = await queue.EnqueueAsync(OperationType.CacheClearing, ConflictScope.Bulk(), "Cache Clear (renamed)",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
 
         Assert.Equal(OperationStartStatus.Queued, all.Status);
         Assert.Equal(OperationStartStatus.Queued, one.Status);
@@ -570,12 +570,12 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.RegisterOperation(OperationType.DatabaseReset, "Database Reset", new CancellationTokenSource());
 
         var one = await queue.EnqueueAsync(OperationType.CorruptionRemoval, ConflictScope.Service("steam"),
-            "Corruption Removal (steam)", () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss),
+            "Corruption Removal (steam)", () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss),
             target: "steam");
         var all = await queue.EnqueueAsync(OperationType.CorruptionRemoval, ConflictScope.Service("steam"),
-            "Corruption Removal (all services)", () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
+            "Corruption Removal (all services)", () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
         var repeat = await queue.EnqueueAsync(OperationType.CorruptionRemoval, ConflictScope.Service("steam"),
-            "renamed", () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss), target: "steam");
+            "renamed", () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss), target: "steam");
 
         Assert.Equal(OperationStartStatus.Queued, one.Status);
         Assert.Equal(OperationStartStatus.Queued, all.Status);
@@ -595,11 +595,11 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.RegisterOperation(OperationType.LogProcessing, "Log Pass", new CancellationTokenSource());
 
         var all = await queue.EnqueueAsync(OperationType.LogProcessing, ConflictScope.Bulk(), "Log Processing",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
         var one = await queue.EnqueueAsync(OperationType.LogProcessing, ConflictScope.Bulk(), "Log Processing (cache2)",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain, target: "cache2");
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain, target: "cache2");
         var repeat = await queue.EnqueueAsync(OperationType.LogProcessing, ConflictScope.Bulk(), "Log Processing (renamed)",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, OperationRequestKey.Plain);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), OperationRequestKey.Plain);
 
         Assert.Equal(OperationStartStatus.Queued, all.Status);
         Assert.Equal(OperationStartStatus.Queued, one.Status);
@@ -619,11 +619,11 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             scanMode: StructuralScanMode.Full, scanThreshold: 3, scanLookbackDays: 30);
 
         var incremental = await queue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(StructuralScanMode.Incremental, 3, 30));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionDetectionRequestKey(StructuralScanMode.Incremental, 3, 30));
         var sameAsRunning = await queue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Other",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(StructuralScanMode.Full, 3, 30));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionDetectionRequestKey(StructuralScanMode.Full, 3, 30));
         var sameAsWaiting = await queue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Other",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(StructuralScanMode.Incremental, 3, 30));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionDetectionRequestKey(StructuralScanMode.Incremental, 3, 30));
 
         Assert.Equal(OperationStartStatus.Queued, incremental.Status);
         Assert.Equal(OperationStartStatus.AlreadyRunning, sameAsRunning.Status);
@@ -640,13 +640,13 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             scanThreshold: 3, scanLookbackDays: 30);
 
         var higherThreshold = await missQueue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(null, 5, 30));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionDetectionRequestKey(null, 5, 30));
         var shorterLookback = await missQueue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(null, 3, 7));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionDetectionRequestKey(null, 3, 7));
         var higherThresholdAgain = await missQueue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(null, 5, 30));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionDetectionRequestKey(null, 5, 30));
         var sameAsMissRun = await missQueue.EnqueueAsync(OperationType.CorruptionDetection, ConflictScope.Bulk(), "Scan",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new CorruptionDetectionRequestKey(null, 3, 30));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new CorruptionDetectionRequestKey(null, 3, 30));
 
         Assert.Equal(OperationStartStatus.Queued, higherThreshold.Status);
         Assert.Equal(OperationStartStatus.Queued, shorterLookback.Status);
@@ -674,9 +674,9 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             detectionScanType: DetectionScanType.Incremental);
 
         var full = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new GameDetectionRequestKey(DetectionScanType.Full));
         var incremental = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Incremental));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new GameDetectionRequestKey(DetectionScanType.Incremental));
 
         Assert.Equal(OperationStartStatus.Queued, full.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, full.Status);
@@ -695,11 +695,11 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var scheduled = new RunNotice(NotificationMode.All, RunTrigger.Scheduled);
         var waiting = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full), notice: scheduled);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new GameDetectionRequestKey(DetectionScanType.Full), notice: scheduled);
         var actor = new ScheduleActor(ScheduleActorKind.Account, Guid.NewGuid(), "run-now-user");
 
         var joined = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full),
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new GameDetectionRequestKey(DetectionScanType.Full),
             notice: new RunNotice(NotificationMode.All, RunTrigger.Manual, actor));
 
         Assert.Equal(waiting.OperationId, joined.OperationId);
@@ -719,7 +719,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             new CacheClearingRepair { FullRepair = true });
 
         var waitingRun = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new GameDetectionRequestKey(DetectionScanType.Full));
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         var row = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId);
@@ -739,7 +739,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var starts = 0;
 
         var request = await queue.EnqueueAsync(OperationType.LogProcessing, ConflictScope.Bulk(), "Log Processing",
-            () => { Interlocked.Increment(ref starts); return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
+            () => { Interlocked.Increment(ref starts); return Task.FromResult<Guid?>(Guid.NewGuid()); }, OperationRequestKey.Plain);
 
         Assert.Equal(OperationStartStatus.Queued, request.Status);
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, request.Status);
@@ -883,9 +883,9 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.RegisterOperation(OperationType.CacheSizeScan, "Cache File Scan", new CancellationTokenSource());
         var notice = new RunNotice(mode, trigger);
         var waitingRun = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full), notice: notice);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new GameDetectionRequestKey(DetectionScanType.Full), notice: notice);
         var duplicate = await queue.EnqueueAsync(OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(Guid.NewGuid()), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full), notice: notice);
+            () => Task.FromResult<Guid?>(Guid.NewGuid()), new GameDetectionRequestKey(DetectionScanType.Full), notice: notice);
         Assert.Equal(waitingRun.OperationId, duplicate.OperationId);
         // The notice already holds that waiting card, so asking again parks no second waiter.
         Assert.Equal(waitingRun.OperationId, Assert.Single(tracker.GetWaitingOperations()).Id);
@@ -911,7 +911,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             ConflictScope.Bulk(),
             "Game Detection",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            new GameDetectionRequestKey(DetectionScanType.Full));
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         var row = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == waitingRun.OperationId);
@@ -948,7 +948,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
                 Interlocked.Increment(ref startCalls);
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            new GameDetectionRequestKey(DetectionScanType.Full));
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         // A second conflicting operation is already active when the first blocker finishes, so
@@ -995,7 +995,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
                 Interlocked.Increment(ref startCalls);
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full),
+            new GameDetectionRequestKey(DetectionScanType.Full),
             notice: new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled));
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
@@ -1031,13 +1031,13 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             ConflictScope.Bulk(),
             "Game Detection",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            new GameDetectionRequestKey(DetectionScanType.Full));
         var silent = await queue.EnqueueAsync(
             OperationType.EvictionScan,
             ConflictScope.Bulk(),
             "Eviction Scan",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            CancellationToken.None, OperationRequestKey.Plain,
+            OperationRequestKey.Plain,
             notice: new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled));
 
         Assert.Equal(OperationStartStatus.Queued, announced.Status);
@@ -1090,7 +1090,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             ConflictScope.Bulk(),
             "Game Detection",
             () => throw new InvalidOperationException("datasource evidence is ambiguous"),
-            CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            new GameDetectionRequestKey(DetectionScanType.Full));
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         tracker.CompleteOperation(blockerId, success: true);
@@ -1179,6 +1179,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             apply: async (_, cancellationToken) =>
             {
                 entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
             });
         var queue = new OperationWaitlistService(
@@ -1199,7 +1200,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             {
                 started.TrySetResult(Volatile.Read(ref terminals));
                 return Task.FromResult<Guid?>(Guid.NewGuid());
-            }, CancellationToken.None, OperationRequestKey.Plain);
+            }, OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
 
         release.TrySetResult();
@@ -1216,6 +1217,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var harness = await OperationRepairTests.RepairHarness.CreateAsync(
             _root,
+            // TaskCompletionSource.Task takes no token
             apply: async (_, cancellationToken) => await release.Task.WaitAsync(cancellationToken));
         var cancellation = new OperationCancellationService(harness.Tracker,
             new ProcessManager(NullLogger<ProcessManager>.Instance), harness.Owner,
@@ -1751,6 +1753,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         await using var harness = await OperationRepairTests.RepairHarness.CreateAsync(
             _root,
             stateService: state,
+            // TaskCompletionSource.Task takes no token
             apply: async (_, cancellationToken) => await repairBlocked.Task.WaitAsync(cancellationToken));
         try
         {
@@ -1936,7 +1939,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         protected override TimeSpan StartupDelay => TimeSpan.Zero;
         public override bool DefaultRunOnStartup => false;
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
             => Task.CompletedTask;
     }
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LancacheManager.Infrastructure.Utilities;
 
 namespace LancacheManager.Models;
 
@@ -138,7 +139,7 @@ public static class OperationTypeExtensions
 
         var normalized = value.Trim().Replace("_", string.Empty).Replace("-", string.Empty);
 
-        if (Enum.TryParse<OperationType>(normalized, ignoreCase: true, out var parsed))
+        if (EnumNames.TryParse<OperationType>(normalized, out var parsed))
         {
             return parsed;
         }

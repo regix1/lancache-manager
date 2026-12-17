@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Utilities;
@@ -143,7 +144,7 @@ public partial class GameCacheDetectionService : IDisposable
             throw downloadRefusal;
         }
 
-        var capabilityDenial = _capabilityService.CheckAllCanMapLogicalObjects();
+        string? capabilityDenial = await _capabilityService.CheckAllCanMapLogicalObjectsAsync();
         if (capabilityDenial != null)
         {
             throw new ValidationException(capabilityDenial) { StageKey = "errors.corruption.keySchemeUnavailable" };
@@ -479,7 +480,7 @@ public partial class GameCacheDetectionService : IDisposable
 
             // Queue promotion and worker scheduling can delay execution after the start-time
             // check, so refresh the evidence before any cache-key-dependent processing launches.
-            var executionDenial = _capabilityService.CheckAllCanMapLogicalObjects();
+            string? executionDenial = await _capabilityService.CheckAllCanMapLogicalObjectsAsync(cancellationToken);
             if (executionDenial != null)
             {
                 throw new ValidationException(executionDenial) { StageKey = "errors.corruption.keySchemeUnavailable" };
@@ -648,7 +649,6 @@ public partial class GameCacheDetectionService : IDisposable
                 var result = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
                     startInfo,
                     operationId,
-                    cancellationToken,
                     async _ =>
                     {
                         var progress = await _rustProcessHelper.ReadProgressFileAsync<GameDetectionProgressData>(progressFilePath);
@@ -713,7 +713,8 @@ public partial class GameCacheDetectionService : IDisposable
                             totalGames = progress.TotalGames
                         });
                     },
-                    "cache_game_detect");
+                    "cache_game_detect",
+                    cancellationToken);
 
                 // Log diagnostic output from stderr (contains scan progress and stats)
                 if (!string.IsNullOrWhiteSpace(result.Error))
@@ -1099,13 +1100,27 @@ public partial class GameCacheDetectionService : IDisposable
         {
             _logger.LogError(ex, "[GameDetection] Operation {OperationId} failed", operationId);
 
-            // A refusal names its reason by key, which every reader shows in its own language and which
-            // carries no server text to guest connections; any other error keeps its text as the detail.
-            var keyed = ex is ApiException { StageKey: not null };
-            var failure = ex is ApiException { StageKey: { } refusalKey } ? refusalKey : ex.Message;
+            // A refusal names its reason by key and context, which every reader shows in its own language and
+            // which carries no server text to guest connections; any other error keeps its text as the detail.
+            RunWarning? refusal = ScheduledServiceBase.RefusalReason(ex);
+            string failureStageKey;
+            Dictionary<string, object?> failureContext;
+            if (refusal is not null)
+            {
+                failureStageKey = refusal.StageKey;
+                failureContext = new Dictionary<string, object?>(refusal.Context)
+                {
+                    ["errorDetail"] = refusal.StageKey
+                };
+            }
+            else
+            {
+                failureStageKey = "signalr.generic.failed";
+                failureContext = new Dictionary<string, object?> { ["errorDetail"] = ex.Message };
+            }
             await FinalizeDetectionAsync(operationId, success: false,
-                status: OperationStatus.Failed, stageKey: keyed ? failure : "signalr.generic.failed", canceled: false,
-                context: new Dictionary<string, object?> { ["errorDetail"] = failure });
+                status: OperationStatus.Failed, stageKey: failureStageKey, canceled: false,
+                context: failureContext);
         }
         finally
         {
@@ -1177,6 +1192,11 @@ public partial class GameCacheDetectionService : IDisposable
             }
         }
 
+        RunWarning? failureReason = !finalSuccess && !finalCanceled && !terminalWon
+            && completionContext is not null && stageKey == finalError
+            ? new RunWarning(stageKey, new Dictionary<string, object?>(completionContext))
+            : null;
+
         // One save carries the metrics and the outcome, so a failed save is retried in the
         // background instead of throwing past the terminal below.
         await _operationStateService.FinishRepairAsync(
@@ -1184,12 +1204,33 @@ public partial class GameCacheDetectionService : IDisposable
             finalSuccess,
             finalCanceled,
             finalError,
-            finalMetrics is null ? null : repair => repair.GameDetection = finalMetrics);
+            finalMetrics is null && failureReason is null
+                ? null
+                : repair =>
+                {
+                    if (finalMetrics is not null)
+                    {
+                        repair.GameDetection = finalMetrics;
+                    }
+                    if (failureReason is not null)
+                    {
+                        repair.FailureReason = failureReason;
+                    }
+                });
 
         _operationTracker.CompleteOperation(operationId, success: finalSuccess, error: finalError,
             canceled: finalCanceled, onCompleting: completed =>
             {
-                if (terminalWon || finalMetrics is null)
+                if (terminalWon)
+                {
+                    return;
+                }
+
+                if (failureReason is not null)
+                {
+                    completed.FailureReason = failureReason;
+                }
+                if (finalMetrics is null)
                 {
                     return;
                 }
@@ -1339,14 +1380,29 @@ public partial class GameCacheDetectionService : IDisposable
         // and the only thing a scan could rebuild it from. The GameName == "" term is therefore what
         // keeps this from deleting every named game on every boot, and it matches the scheduled pass
         // in DownloadCleanupService that drops the same nameless rows.
-        var legacyZeroEntries = await dbContext.CachedGameDetections
-            .Where(g => g.SteamAppId == 0 && g.EpicAppId == null && g.GameName == "")
-            .ToListAsync();
-        if (legacyZeroEntries.Count > 0)
+        int removedLegacyZeroCount;
+        if (dbContext.Database.IsRelational())
         {
-            dbContext.CachedGameDetections.RemoveRange(legacyZeroEntries);
-            await dbContext.SaveChangesAsync();
-            _logger.LogInformation("[GameDetection] Cleaned up {Count} legacy SteamAppId=0 entries from cache on startup", legacyZeroEntries.Count);
+            removedLegacyZeroCount = await dbContext.CachedGameDetections
+                .Where(g => g.SteamAppId == 0 && g.EpicAppId == null && g.GameName == "")
+                .ExecuteDeleteAsync();
+        }
+        else
+        {
+            List<CachedGameDetection> legacyZeroEntries = await dbContext.CachedGameDetections
+                .Where(g => g.SteamAppId == 0 && g.EpicAppId == null && g.GameName == "")
+                .ToListAsync();
+            removedLegacyZeroCount = legacyZeroEntries.Count;
+            if (removedLegacyZeroCount > 0)
+            {
+                dbContext.CachedGameDetections.RemoveRange(legacyZeroEntries);
+                await dbContext.SaveChangesAsync();
+            }
+        }
+
+        if (removedLegacyZeroCount > 0)
+        {
+            _logger.LogInformation("[GameDetection] Cleaned up {Count} legacy SteamAppId=0 entries from cache on startup", removedLegacyZeroCount);
         }
 
         await _detectionDataService.RefreshDiskSummaryAsync();

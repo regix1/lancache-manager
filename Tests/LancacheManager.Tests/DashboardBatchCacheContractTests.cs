@@ -328,16 +328,16 @@ public sealed class DashboardBatchCacheContractTests
         var source = BatchServiceSource();
 
         Assert.True(
-            source.Contains("await stored.Build.Value.WaitAsync(ct)", StringComparison.Ordinal),
+            source.Contains("await stored.Build.Value.WaitAsync(cancellationToken)", StringComparison.Ordinal),
             "every caller must wait on its own token via WaitAsync instead of awaiting the shared flight directly");
         Assert.DoesNotContain("await stored.Build.Value;", source, StringComparison.Ordinal);
 
         Assert.Contains(
-            "catch (OperationCanceledException) when (ct.IsCancellationRequested)",
+            "catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)",
             source,
             StringComparison.Ordinal);
 
-        var attachedWait = source.LastIndexOf("await stored.Build.Value.WaitAsync(ct)", StringComparison.Ordinal);
+        int attachedWait = source.LastIndexOf("await stored.Build.Value.WaitAsync(cancellationToken)", StringComparison.Ordinal);
         var ifMine = source.IndexOf("if (mine)", attachedWait, StringComparison.Ordinal);
         Assert.True(ifMine > attachedWait, "the attached-reader failure branch must distinguish whether this caller owns the failed flight");
 
@@ -587,7 +587,7 @@ public sealed class DashboardBatchCacheContractTests
             source.Contains("catch (OperationCanceledException)", StringComparison.Ordinal),
             "SafeExecuteAsync must rethrow direct cancellations");
         Assert.True(
-            source.Contains("when (IsCancellation(ex, ct))", StringComparison.Ordinal),
+            source.Contains("when (IsCancellation(ex, cancellationToken))", StringComparison.Ordinal),
             "SafeExecuteAsync must rethrow wrapped cancellations instead of soft-nulling them");
         Assert.False(
             source.Contains(".ContinueWith(t => t.Result", StringComparison.Ordinal),
@@ -600,7 +600,7 @@ public sealed class DashboardBatchCacheContractTests
         var source = BatchServiceSource();
         Assert.True(
             source.Contains(
-                "await BuildRecentGroupedQuery(ApplyIdentityFilter(query, listedIdentities)).ToListAsync(ct);",
+                "await BuildRecentGroupedQuery(ApplyIdentityFilter(query, listedIdentities)).ToListAsync(cancellationToken);",
                 StringComparison.Ordinal),
             "the aggregate behind the recent section must observe the request token, and it must "
             + "run over the reader's own query so its totals cover the range that was asked for");
@@ -686,11 +686,11 @@ public sealed class DashboardBatchCacheContractTests
         var source = BatchServiceSource();
 
         var declaration = source.IndexOf(
-            "private static async Task<DownloadTotals> QueryDownloadTotalsAsync(IQueryable<Download> query, CancellationToken ct)",
+            "private static async Task<DownloadTotals> QueryDownloadTotalsAsync(IQueryable<Download> query, CancellationToken cancellationToken)",
             StringComparison.Ordinal);
         var grouping = source.IndexOf(".GroupBy(d => 1)", declaration, StringComparison.Ordinal);
         var count = source.IndexOf("Count = g.Count()", grouping, StringComparison.Ordinal);
-        var materialize = source.IndexOf(".FirstOrDefaultAsync(ct)", grouping, StringComparison.Ordinal);
+        int materialize = source.IndexOf(".FirstOrDefaultAsync(cancellationToken)", grouping, StringComparison.Ordinal);
 
         Assert.True(declaration >= 0, "both totals passes must share one projection");
         Assert.True(grouping > declaration, "the totals must come from a single grouping");
@@ -803,13 +803,13 @@ public sealed class DashboardBatchCacheContractTests
         // sweep below (named arguments, custom helpers, or overloads with other parameters).
         string[] requiredCallSites =
         [
-            "await GameNameResolver.ResolveAsync(context, [.. groupRows, .. rows], ct);",
+            "await GameNameResolver.ResolveAsync(context, [.. groupRows, .. rows], cancellationToken);",
             ".Where(m => m.IsOwner && depotIds.Contains(m.DepotId))",
-            ".ToListAsync(ct)",
-            ".ToDictionaryAsync(m => m.AppId, m => m.Name, ct)",
-            ".ToDictionaryAsync(m => m.ProductId, m => m.Title, ct)",
-            "await _cacheSnapshotService.GetSnapshotSummaryAsync(startUtc, endUtc, ct)",
-            "await ClientStatsAggregationHelper.QueryIpAggregatesAsync(query, ct)"
+            ".ToListAsync(cancellationToken)",
+            ".ToDictionaryAsync(m => m.AppId, m => m.Name, cancellationToken)",
+            ".ToDictionaryAsync(m => m.ProductId, m => m.Title, cancellationToken)",
+            "await _cacheSnapshotService.GetSnapshotSummaryAsync(startUtc, endUtc, cancellationToken)",
+            "await ClientStatsAggregationHelper.QueryIpAggregatesAsync(query, cancellationToken)"
         ];
         foreach (var callSite in requiredCallSites)
         {
@@ -863,8 +863,8 @@ public sealed class DashboardBatchCacheContractTests
         var batchSource = BatchServiceSource();
         var detectionSource = ReadSource("Core", "Services", "Detection", "GameCacheDetectionService.cs");
 
-        Assert.Contains("GetCachedDetectionAsync(usedCacheSize, ct)", batchSource, StringComparison.Ordinal);
-        Assert.Contains("_gameCacheDetectionService.GetCachedDetectionAsync(ct)", batchSource, StringComparison.Ordinal);
+        Assert.Contains("GetCachedDetectionAsync(usedCacheSize, cancellationToken)", batchSource, StringComparison.Ordinal);
+        Assert.Contains("_gameCacheDetectionService.GetCachedDetectionAsync(cancellationToken)", batchSource, StringComparison.Ordinal);
         Assert.Contains("_detectionCacheLock.WaitAsync(cancellationToken)", detectionSource, StringComparison.Ordinal);
         Assert.Contains(
             "_detectionDataService.LoadDetectionAsync(cancellationToken)",
@@ -1018,7 +1018,7 @@ public sealed class DashboardBatchCacheContractTests
             .SetValue(controller, EmptyActivity);
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
 
-        var controllerResult = await controller.DashboardStatsAsync(startTime: null, endTime: null, eventId: null, ct: CancellationToken.None);
+        ActionResult<DashboardStatsResponse> controllerResult = await controller.DashboardStatsAsync(startTime: null, endTime: null, eventId: null, cancellationToken: CancellationToken.None);
         var controllerResponse = Assert.IsType<DashboardStatsResponse>(
             Assert.IsType<OkObjectResult>(controllerResult.Result).Value);
 
@@ -1069,7 +1069,7 @@ public sealed class DashboardBatchCacheContractTests
             .SetValue(controller, EmptyActivity);
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
 
-        var controllerResult = await controller.DashboardStatsAsync(startTime: null, endTime: null, eventId: null, ct: CancellationToken.None);
+        ActionResult<DashboardStatsResponse> controllerResult = await controller.DashboardStatsAsync(startTime: null, endTime: null, eventId: null, cancellationToken: CancellationToken.None);
         var controllerResponse = Assert.IsType<DashboardStatsResponse>(
             Assert.IsType<OkObjectResult>(controllerResult.Result).Value);
 
@@ -1414,15 +1414,15 @@ public sealed class DashboardBatchCacheContractTests
         var source = BatchServiceSource();
 
         Assert.Contains(
-            "var liveCacheEviction = Volatile.Read(ref _liveCacheEviction).Token;",
+            "var liveCacheEviction = new CancellationChangeToken(Volatile.Read(ref _liveCacheEviction).Token);",
             source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "var detectionCacheEviction = Volatile.Read(ref _detectionCacheEviction).Token;",
+            "var detectionCacheEviction = new CancellationChangeToken(Volatile.Read(ref _detectionCacheEviction).Token);",
             source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "CancellationToken liveCacheEviction, CancellationToken detectionCacheEviction,",
+            "IChangeToken liveCacheEviction, IChangeToken detectionCacheEviction,",
             source,
             StringComparison.Ordinal);
         Assert.DoesNotContain("CancellationChangeToken(liveCacheEviction.Token)", source, StringComparison.Ordinal);

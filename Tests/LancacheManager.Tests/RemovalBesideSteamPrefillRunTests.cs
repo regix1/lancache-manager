@@ -73,7 +73,7 @@ public sealed class RemovalBesideSteamPrefillRunTests
             // detection scan does not hold back a prefill start, so the prefill run below can start while it waits.
             var blocker = harness.Tracker.RegisterOperation(OperationType.GameDetection, "Game Detection",
                 new CancellationTokenSource());
-            var answer = await controller.ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+            var answer = await controller.ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
             if (answer is not AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Queued, OperationId: var waitingId } })
             {
                 wrong.Add($"{order}: the service removal did not wait behind the detection scan ({Describe(answer)}), so this case proves nothing");
@@ -307,7 +307,7 @@ public sealed class RemovalBesideSteamPrefillRunTests
             }
 
             var controller = harness.CreateCacheController();
-            var answer = await controller.ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+            var answer = await controller.ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
             var operationId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(answer).Value).OperationId!.Value;
             var terminal = await harness.WaitForTerminalAsync(operationId);
 
@@ -334,7 +334,7 @@ public sealed class RemovalBesideSteamPrefillRunTests
             harness.Rust.BetaSucceeds = true;
             await SeedLoggedServiceUrlAsync(harness.Rust.Contexts, "steam");
             var answer = await harness.CreateCacheController()
-                .ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+                .ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
             var operationId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(answer).Value).OperationId!.Value;
             var terminal = await harness.WaitForTerminalAsync(operationId);
             Assert.Equal(OperationStatus.Completed, terminal.Status);
@@ -381,7 +381,7 @@ public sealed class RemovalBesideSteamPrefillRunTests
             {
                 var blocker = harness.Tracker.RegisterOperation(
                     OperationType.GameDetection, "Game Detection", new CancellationTokenSource());
-                var parkedAnswer = await controller.ClearServiceCacheAsync(serviceName, CancellationToken.None, CacheRemovalScope.CacheFiles);
+                var parkedAnswer = await controller.ClearServiceCacheAsync(serviceName, CacheRemovalScope.CacheFiles);
                 var parked = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(parkedAnswer).Value);
                 Assert.Equal(OperationStartStatus.Queued, parked.Status);
                 harness.Tracker.CompleteOperation(blocker, success: true);
@@ -389,7 +389,7 @@ public sealed class RemovalBesideSteamPrefillRunTests
             }
             else
             {
-                var directAnswer = await controller.ClearServiceCacheAsync(serviceName, CancellationToken.None, CacheRemovalScope.CacheFiles);
+                var directAnswer = await controller.ClearServiceCacheAsync(serviceName, CacheRemovalScope.CacheFiles);
                 operationId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(directAnswer).Value).OperationId!.Value;
             }
 
@@ -468,7 +468,7 @@ public sealed class RemovalBesideSteamPrefillRunTests
             };
 
             var scopedAnswer = await controller.ClearServiceCacheAsync(
-                "steam", CancellationToken.None, CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 4096);
+                "steam", CacheRemovalScope.CacheFiles, maxFiles: 2, maxBytes: 4096);
             var parked = Assert.IsType<OperationStartResponse>(Assert.IsType<AcceptedResult>(scopedAnswer).Value);
             Assert.Equal(OperationStartStatus.Queued, parked.Status);
             Assert.False(removalStarted.Task.IsCompleted);
@@ -512,7 +512,7 @@ public sealed class RemovalBesideSteamPrefillRunTests
             };
 
             var unscopedAnswer = await controller.RemoveUnmappedFilesAsync(
-                2, 4096, CancellationToken.None, CacheRemovalScope.CacheFiles);
+                2, 4096, CacheRemovalScope.CacheFiles);
             var started = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(unscopedAnswer).Value);
             Assert.Equal(OperationStatus.Running, started.Status);
             var ended = await harness.WaitForEndAsync(started.OperationId!.Value);
@@ -582,7 +582,7 @@ public sealed class RemovalBesideSteamPrefillRunTests
     {
         try
         {
-            var answer = await controller.RemoveGameFromCacheAsync(SteamAppId, CancellationToken.None, CacheRemovalScope.CacheFiles);
+            var answer = await controller.RemoveGameFromCacheAsync(SteamAppId, CacheRemovalScope.CacheFiles);
             switch (answer)
             {
                 case AcceptedResult { Value: OperationStartResponse waiting }:

@@ -17,9 +17,9 @@ public partial class CacheManagementService
     public async Task<GameCacheRemovalReport> RemoveEpicGameFromCacheAsync(
         string gameName,
         string epicAppId,
-        CancellationToken cancellationToken = default,
-        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress = null,
-        Guid? operationId = null)
+        Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress,
+        Guid operationId,
+        CancellationToken cancellationToken = default)
     {
         RequireUnambiguousKeyScheme();
 
@@ -55,11 +55,6 @@ public partial class CacheManagementService
             if (!aggregatedReport.EntityKept)
             {
                 await DeleteDetectionAfterRemovalAsync(planArgs.LogTag, () => DeleteEpicGameDetectionAsync(epicAppId, appIds));
-            }
-
-            if (!operationId.HasValue)
-            {
-                await FinalizeGameRemovalAsync(cancellationToken);
             }
 
             return aggregatedReport;

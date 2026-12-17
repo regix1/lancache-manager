@@ -114,11 +114,12 @@ public sealed class SignInRaceTests : IDisposable
     {
         var (scene, accounts) = await AccountsAsync(5);
         await using var _ = scene;
-        var (access, loads) = LoadWatchingAccess(scene, async load =>
+        (IDbContextFactory<AppDbContext> contexts, Func<int> loads) = scene.WatchAccountLoads(async load =>
         {
             if (load <= 2)
-                await DeleteElsewhereAsync(scene, accounts[load - 1].Id);
+                await scene.DeleteElsewhereAsync(accounts[load - 1].Id);
         });
+        var access = new AccessService(scene.State, new ConfigurationBuilder().Build(), contexts);
 
         var deleted = (await access.DeleteEveryAccountAsync(null, null, scene.App)).Deleted;
 
@@ -136,15 +137,16 @@ public sealed class SignInRaceTests : IDisposable
         var (scene, accounts) = await AccountsAsync(2);
         await using var _ = scene;
         var added = SignInModeScene.Account(Guid.NewGuid(), "added", SessionType.User, mainAdmin: false);
-        var (access, _) = LoadWatchingAccess(scene, async load =>
+        IDbContextFactory<AppDbContext> contexts = scene.WatchAccountLoads(async load =>
         {
             if (load != 1)
                 return;
-            await DeleteElsewhereAsync(scene, accounts[0].Id);
+            await scene.DeleteElsewhereAsync(accounts[0].Id);
             await scene.SeedAsync(added);
             scene.Logins.Storage.SaveSavedLogin(added.Id, scene.Logins.Credentials());
             Assert.True(File.Exists(scene.Logins.SavedPath(added.Id)), "the added account's saved login was not written");
-        });
+        }).Contexts;
+        var access = new AccessService(scene.State, new ConfigurationBuilder().Build(), contexts);
 
         await access.DeleteEveryAccountAsync(null, null, scene.App);
 
@@ -158,7 +160,9 @@ public sealed class SignInRaceTests : IDisposable
     {
         var (scene, accounts) = await AccountsAsync(5);
         await using var _ = scene;
-        var (access, loads) = LoadWatchingAccess(scene, load => DeleteElsewhereAsync(scene, accounts[load - 1].Id));
+        (IDbContextFactory<AppDbContext> contexts, Func<int> loads) = scene.WatchAccountLoads(
+            load => scene.DeleteElsewhereAsync(accounts[load - 1].Id));
+        var access = new AccessService(scene.State, new ConfigurationBuilder().Build(), contexts);
 
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => access.DeleteEveryAccountAsync(null, null, scene.App));
 
@@ -242,36 +246,6 @@ public sealed class SignInRaceTests : IDisposable
             .ToList();
         await scene.SeedAsync([.. accounts]);
         return (scene, accounts);
-    }
-
-    /// <summary>
-    /// An access service on the scene's database that runs <paramref name="loaded"/> after each account
-    /// load is sent, with the load's number, before its rows are read; <c>Loads</c> reads how many loads ran.
-    /// </summary>
-    private static (AccessService Access, Func<int> Loads) LoadWatchingAccess(SignInModeScene scene, Func<int, Task> loaded)
-    {
-        var count = 0;
-        var gate = new CleanupCommandGate
-        {
-            ReaderFinished = async (command, _) =>
-            {
-                if (command.CommandText.TrimStart().StartsWith("SELECT", StringComparison.Ordinal)
-                    && command.CommandText.Contains("FROM \"UserAccounts\"", StringComparison.Ordinal))
-                    await loaded(++count);
-            }
-        };
-        var access = new AccessService(
-            scene.State,
-            new ConfigurationBuilder().Build(),
-            new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(scene.Database.Options).AddInterceptors(gate).Options));
-        return (access, () => count);
-    }
-
-    /// <summary>Another request deletes the account.</summary>
-    private static async Task DeleteElsewhereAsync(SignInModeScene scene, Guid accountId)
-    {
-        await using var other = await scene.Database.Factory.CreateDbContextAsync();
-        await other.UserAccounts.Where(account => account.Id == accountId).ExecuteDeleteAsync();
     }
 
     /// <summary>The account each account-deleted audit row names, one entry per row.</summary>

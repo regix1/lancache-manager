@@ -35,7 +35,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         client.AbortCancelFor = caller;
 
         var thrown = await Record.ExceptionAsync(
-            () => fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, true, caller.Token));
+            () => fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, true, cancellationToken: caller.Token));
 
         Assert.True(caller.IsCancellationRequested, "the caller never left during the send, so this case proves nothing");
         // The cancel reached the daemon on this send; only the caller's own wait for the run's next state ended.

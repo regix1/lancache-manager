@@ -1,6 +1,6 @@
 import i18n from '@/i18n';
 import { assertOk, type ApiErrorData } from './apiError';
-import { isAbortError } from '@utils/error';
+import { isAbortError, isTimeoutError } from '@utils/error';
 import { antiforgeryHeaders } from '@utils/antiforgery';
 import { getApiUrl } from '@utils/constants';
 import { hasRecentUserInteraction } from '@utils/userInteractionTracker';
@@ -130,10 +130,17 @@ interface LoginResponse {
   expiresAt: string;
 }
 
-export type SignInResult = { success: true } | { success: false; message: string };
+/**
+ * `refused` is true only when the server answered and turned the attempt down. False means no
+ * answer came, so the server may still have started the session.
+ */
+export type SignInResult =
+  | { success: true }
+  | { success: false; message: string; refused: boolean };
 
 const API_URL = getApiUrl();
-const AUTH_CHECK_TIMEOUT_MS = 10000;
+// Every auth call waits for the one before it, so each request ends by this deadline.
+const AUTH_TIMEOUT_MS = 10000;
 
 class AuthService {
   private authQueue: Promise<void> = Promise.resolve();
@@ -172,7 +179,7 @@ class AuthService {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
       controller.abort();
-    }, AUTH_CHECK_TIMEOUT_MS);
+    }, AUTH_TIMEOUT_MS);
 
     try {
       // Reachable from a SignalR-reconnect effect with no user action involved (a network blip or
@@ -210,7 +217,7 @@ class AuthService {
     } catch (error: unknown) {
       const aborted = isAbortError(error);
       if (aborted) {
-        console.warn(`[AuthService] checkAuth timed out after ${AUTH_CHECK_TIMEOUT_MS}ms`);
+        console.warn(`[AuthService] checkAuth timed out after ${AUTH_TIMEOUT_MS}ms`);
       }
       console.error('[AuthService] checkAuth error:', error);
       // The route answers a dead or missing session with a 200 "not signed in", so a call that
@@ -278,7 +285,8 @@ class AuthService {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...antiforgeryHeaders() },
           credentials: 'include',
-          body: JSON.stringify({ apiKey, username, password })
+          body: JSON.stringify({ apiKey, username, password }),
+          signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
         });
 
         if (!response.ok) {
@@ -290,7 +298,8 @@ class AuthService {
             success: false,
             message: data.stageKey
               ? i18n.t(data.stageKey, data.context ?? undefined)
-              : i18n.t('auth.errors.loginFailedStatus', { status: response.status })
+              : i18n.t('auth.errors.loginFailedStatus', { status: response.status }),
+            refused: true
           };
         }
 
@@ -304,7 +313,13 @@ class AuthService {
         return { success: true };
       } catch (error: unknown) {
         console.error('[AuthService] login error:', error);
-        return { success: false, message: i18n.t('auth.errors.networkDuringLogin') };
+        return {
+          success: false,
+          message: isTimeoutError(error)
+            ? i18n.t('errors.http.timeout')
+            : i18n.t('auth.errors.networkDuringLogin'),
+          refused: false
+        };
       }
     });
   }
@@ -316,7 +331,8 @@ class AuthService {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', ...antiforgeryHeaders() },
-        body: JSON.stringify(request)
+        body: JSON.stringify(request),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
       });
       await assertOk(response);
       return response.json();
@@ -330,7 +346,8 @@ class AuthService {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', ...antiforgeryHeaders() },
-        body: JSON.stringify({ apiKey, setup, owner })
+        body: JSON.stringify({ apiKey, setup, owner }),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
       });
       await assertOk(response);
       return response.json();
@@ -354,7 +371,8 @@ class AuthService {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', ...antiforgeryHeaders() },
-        body: JSON.stringify({ loginId, apiKey, setup, owner })
+        body: JSON.stringify({ loginId, apiKey, setup, owner }),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
       });
       await assertOk(response);
       return response.json();
@@ -373,7 +391,8 @@ class AuthService {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', ...antiforgeryHeaders() },
-        body: JSON.stringify({ apiKey, username, password })
+        body: JSON.stringify({ apiKey, username, password }),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
       });
       await assertOk(response);
     });
@@ -387,7 +406,8 @@ class AuthService {
         method: 'DELETE',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', ...antiforgeryHeaders() },
-        body: JSON.stringify({ apiKey })
+        body: JSON.stringify({ apiKey }),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
       });
       await assertOk(response);
     });
@@ -403,7 +423,8 @@ class AuthService {
         const response = await fetch(`${API_URL}/api/auth/guest`, {
           method: 'POST',
           headers: antiforgeryHeaders(),
-          credentials: 'include'
+          credentials: 'include',
+          signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
         });
 
         if (!response.ok) {
@@ -413,7 +434,8 @@ class AuthService {
             success: false,
             message: data.stageKey
               ? i18n.t(data.stageKey, data.context ?? undefined)
-              : i18n.t('auth.errors.guestSessionFailed')
+              : i18n.t('auth.errors.guestSessionFailed'),
+            refused: true
           };
         }
 
@@ -424,7 +446,13 @@ class AuthService {
         return { success: true };
       } catch (error: unknown) {
         console.error('[AuthService] startGuestSession error:', error);
-        return { success: false, message: i18n.t('auth.errors.network') };
+        return {
+          success: false,
+          message: isTimeoutError(error)
+            ? i18n.t('errors.http.timeout')
+            : i18n.t('auth.errors.network'),
+          refused: false
+        };
       }
     });
   }
@@ -439,7 +467,8 @@ class AuthService {
         const response = await fetch(`${API_URL}/api/auth/logout`, {
           method: 'POST',
           headers: antiforgeryHeaders(),
-          credentials: 'include'
+          credentials: 'include',
+          signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
         });
         status = response.status;
         if (response.ok) {

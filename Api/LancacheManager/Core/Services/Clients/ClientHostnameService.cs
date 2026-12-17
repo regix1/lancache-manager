@@ -62,7 +62,7 @@ public sealed class ClientHostnameService : IClientHostnameService
     private readonly IStateService _stateService;
     private readonly ISignalRNotificationService _notifications;
     private readonly ILancacheServerLocator? _locator;
-    private readonly Func<IPAddress, CancellationToken, Task<string?>> _reverseLookup;
+    private readonly Func<IPAddress, CancellationToken, Task<HostnameLookupResult>> _reverseLookup;
     private readonly Func<string, IPAddress, CancellationToken, Task<string?>>? _queryOnResolver;
     private readonly Func<IReadOnlyList<string>> _nameservers;
     private readonly Func<IReadOnlyList<string>> _gateways;
@@ -70,6 +70,7 @@ public sealed class ClientHostnameService : IClientHostnameService
 
     private readonly SemaphoreSlim _resolverLock = new(1, 1);
     private CachedResolver? _cachedResolver;
+    private long _resolverGeneration;
     private string? _promotedResolverIp;
 
     public ClientHostnameService(
@@ -102,7 +103,15 @@ public sealed class ClientHostnameService : IClientHostnameService
         _notifications = notifications;
         _locator = locator;
         _queryOnResolver = queryOnResolver;
-        _reverseLookup = reverseLookup ?? QueryReverseAsync;
+        _reverseLookup = reverseLookup != null
+            ? async (address, cancellationToken) =>
+            {
+                string? hostname = SanitizeReverseName(await reverseLookup(address, cancellationToken));
+                return new HostnameLookupResult(
+                    string.IsNullOrWhiteSpace(hostname) ? null : hostname,
+                    Answered: true);
+            }
+            : QueryReverseAsync;
         _nameservers = nameservers ?? ReadLocalNameservers;
         _gateways = gateways ?? ReadLocalGatewayIps;
         _cache = new ClientHostnameCache(LookupAsync, _hostnameTtl, _failedResultsCacheDuration, MaxConcurrency);
@@ -169,6 +178,7 @@ public sealed class ClientHostnameService : IClientHostnameService
     /// <summary>Drops every remembered name and the resolver chain, so the next request rebuilds both.</summary>
     private void Forget()
     {
+        Interlocked.Increment(ref _resolverGeneration);
         _cache.Clear();
         Volatile.Write(ref _cachedResolver, null);
         Volatile.Write(ref _promotedResolverIp, null);
@@ -210,8 +220,8 @@ public sealed class ClientHostnameService : IClientHostnameService
         // arriving on a rebuild partway through. An empty chain is an expected, explainable outcome;
         // failures while reading the host's network configuration are not swallowed here and flow to
         // the application's global exception handler.
-        var resolvers = await GetLookupClientsAsync(candidates[0], cancellationToken);
-        if (resolvers.Count == 0)
+        CachedResolver chain = await GetLookupClientsAsync(candidates[0], cancellationToken);
+        if (chain.Resolvers.Count == 0)
         {
             return new ClientHostnameLookupOutcome(resolved, ClientHostnamesReason.NoResolver);
         }
@@ -473,12 +483,9 @@ public sealed class ClientHostnameService : IClientHostnameService
             // time bounds sit with the work they bound, inside QueryReverseAsync.
             //
             // Reverse answers arrive fully qualified and dot-terminated. The trailing dot is
-            // stripped here, outside the transport, so every path through the service returns the
+            // stripped outside the transport, so every path through the service returns the
             // same shape whatever answered.
-            var hostname = SanitizeReverseName(await _reverseLookup(address, CancellationToken.None));
-            return new HostnameLookupResult(
-                string.IsNullOrWhiteSpace(hostname) ? null : hostname,
-                Answered: true);
+            return await _reverseLookup(address, CancellationToken.None);
         }
         catch (OperationCanceledException)
         {
@@ -494,37 +501,35 @@ public sealed class ClientHostnameService : IClientHostnameService
         }
     }
 
-    private async Task<string?> QueryReverseAsync(IPAddress address, CancellationToken cancellationToken)
+    private async Task<HostnameLookupResult> QueryReverseAsync(IPAddress address, CancellationToken cancellationToken)
     {
-        var resolvers = await GetLookupClientsAsync(address.ToString(), cancellationToken);
-        if (resolvers.Count == 0)
+        CachedResolver chain = await GetLookupClientsAsync(address.ToString(), cancellationToken);
+        if (chain.Resolvers.Count == 0)
         {
             throw new NoResolverException();
         }
 
         Exception? lastFailure = null;
-        var anyAnswered = false;
 
-        foreach (var resolver in resolvers)
+        foreach (HostnameResolver resolver in chain.Resolvers)
         {
             try
             {
-                var raw = _queryOnResolver != null
+                string? raw = _queryOnResolver != null
                     ? await _queryOnResolver(resolver.Address, address, cancellationToken)
                     : await QueryReverseOnAsync(resolver.Client, address, cancellationToken);
-                anyAnswered = true;
-                var name = SanitizeReverseName(raw);
+                string? name = SanitizeReverseName(raw);
                 if (!string.IsNullOrWhiteSpace(name))
                 {
                     Promote(resolver.Address);
-                    return name;
+                    return new HostnameLookupResult(name, Answered: true);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
-            catch (OperationCanceledException ex)
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
             {
                 lastFailure = ex;
             }
@@ -534,16 +539,16 @@ public sealed class ClientHostnameService : IClientHostnameService
             }
         }
 
-        // One resolver saying the name does not exist settles nothing while others are still to be
-        // asked, so silence only counts as unanswered when every resolver failed. Every failing hop
-        // records why, and that is raised so the address lands on the short failure window instead
-        // of being remembered as a machine the network has no name for.
-        if (!anyAnswered)
+        // A "no name" result stands for the full name window only when every resolver in a full
+        // chain answered. If any resolver failed and none returned a name, or if the chain was
+        // built without Docker resolvers while Docker lookup is on, the address lands on the short
+        // failure window so it is retried promptly instead of standing unnamed for half an hour.
+        if (lastFailure != null)
         {
-            throw lastFailure!;
+            throw lastFailure;
         }
 
-        return null;
+        return new HostnameLookupResult(null, Answered: true, ShortLifetime: chain.Lifetime < _resolverTtl);
     }
 
     private async Task<string?> QueryReverseOnAsync(
@@ -585,8 +590,8 @@ public sealed class ClientHostnameService : IClientHostnameService
     /// </summary>
     internal async Task<HostnameResolver?> GetLookupClientAsync(CancellationToken cancellationToken)
     {
-        var resolvers = await GetLookupClientsAsync(null, cancellationToken);
-        return resolvers.Count == 0 ? null : resolvers[0];
+        CachedResolver chain = await GetLookupClientsAsync(null, cancellationToken);
+        return chain.Resolvers.Count == 0 ? null : chain.Resolvers[0];
     }
 
     /// <summary>
@@ -596,16 +601,16 @@ public sealed class ClientHostnameService : IClientHostnameService
     /// for one subnet is rebuilt when a client from another turns up. Pass null when the caller has
     /// no particular address in mind. Public and non-IPv4 addresses are dropped rather than queried.
     /// </summary>
-    internal async Task<IReadOnlyList<HostnameResolver>> GetLookupClientsAsync(
+    internal async Task<CachedResolver> GetLookupClientsAsync(
         string? clientIp,
         CancellationToken cancellationToken)
     {
-        var prefix = SubnetPrefix(clientIp);
+        string? prefix = SubnetPrefix(clientIp);
 
-        var cached = Volatile.Read(ref _cachedResolver);
+        CachedResolver? cached = Volatile.Read(ref _cachedResolver);
         if (IsUsable(cached, prefix))
         {
-            return OrderResolvers(cached!.Resolvers);
+            return OrderResolvers(cached!);
         }
 
         await _resolverLock.WaitAsync(cancellationToken);
@@ -614,8 +619,10 @@ public sealed class ClientHostnameService : IClientHostnameService
             cached = _cachedResolver;
             if (IsUsable(cached, prefix))
             {
-                return OrderResolvers(cached!.Resolvers);
+                return OrderResolvers(cached!);
             }
+
+            long generation = Interlocked.Read(ref _resolverGeneration);
 
             // Subnets carry over from the chain being replaced. A client list that arrives one
             // address at a time would otherwise rebuild on every new subnet and drop the routers
@@ -631,16 +638,18 @@ public sealed class ClientHostnameService : IClientHostnameService
             // costs no Docker call and contributes no address that a later step has to remove.
             IReadOnlyList<string> dockerResolvers = Array.Empty<string>();
             IReadOnlyList<string> dockerHost = Array.Empty<string>();
+            bool dockerLookupEnabled = false;
             if (_locator != null && _stateService.GetClientHostnameDockerLookup())
             {
-                using var detectionTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                dockerLookupEnabled = true;
+                using CancellationTokenSource detectionTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 detectionTimeout.CancelAfter(_resolverDetectionTimeout);
                 try
                 {
-                    dockerResolvers = await _locator.DetectLanResolverIpsAsync(detectionTimeout.Token)
-                        .WaitAsync(detectionTimeout.Token);
-                    dockerHost = await _locator.DetectHostDockerInternalIpsAsync(detectionTimeout.Token)
-                        .WaitAsync(detectionTimeout.Token);
+                    // DetectLanResolverIpsAsync runs the Docker container list call, which may ignore its token when the daemon hangs.
+                    dockerResolvers = await _locator.DetectLanResolverIpsAsync(detectionTimeout.Token).WaitAsync(detectionTimeout.Token);
+                    // DetectHostDockerInternalIpsAsync calls Dns.GetHostAddressesAsync, which may ignore its token on a stalled lookup.
+                    dockerHost = await _locator.DetectHostDockerInternalIpsAsync(detectionTimeout.Token).WaitAsync(detectionTimeout.Token);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -658,7 +667,7 @@ public sealed class ClientHostnameService : IClientHostnameService
                 ? SubnetRouters(prefixes)
                 : Array.Empty<string>();
 
-            var resolverIps = CollectHostnameResolverIps(
+            List<string> resolverIps = CollectHostnameResolverIps(
                 _stateService.GetClientHostnameResolver(),
                 _nameservers(),
                 _gateways(),
@@ -667,9 +676,9 @@ public sealed class ClientHostnameService : IClientHostnameService
                 subnetRouters);
 
             var resolvers = new List<HostnameResolver>(resolverIps.Count);
-            foreach (var resolverIp in resolverIps)
+            foreach (string resolverIp in resolverIps)
             {
-                if (IPAddress.TryParse(resolverIp, out var address))
+                if (IPAddress.TryParse(resolverIp, out IPAddress? address))
                 {
                     resolvers.Add(new HostnameResolver(
                         new LookupClient(BoundedOptions(new LookupClientOptions(address))), resolverIp));
@@ -699,8 +708,16 @@ public sealed class ClientHostnameService : IClientHostnameService
                 _logger.LogInformation("No safe IPv4 DNS server is configured for reverse lookups");
             }
 
-            Volatile.Write(ref _cachedResolver, new CachedResolver(resolvers, DateTime.UtcNow, prefixes));
-            return OrderResolvers(resolvers);
+            TimeSpan lifetime = dockerLookupEnabled && dockerResolvers.Count == 0
+                ? _failedResultsCacheDuration
+                : _resolverTtl;
+            CachedResolver built = new(resolvers, DateTime.UtcNow + lifetime, prefixes, lifetime);
+            if (Interlocked.Read(ref _resolverGeneration) == generation)
+            {
+                Volatile.Write(ref _cachedResolver, built);
+            }
+
+            return OrderResolvers(built);
         }
         finally
         {
@@ -716,7 +733,7 @@ public sealed class ClientHostnameService : IClientHostnameService
     private static bool IsUsable(CachedResolver? cached, string? prefix)
     {
         return cached != null
-            && DateTime.UtcNow - cached.CreatedAtUtc < _resolverTtl
+            && DateTime.UtcNow < cached.ExpiresAtUtc
             && (prefix == null || cached.SubnetPrefixes.Contains(prefix));
     }
 
@@ -834,16 +851,17 @@ public sealed class ClientHostnameService : IClientHostnameService
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    private IReadOnlyList<HostnameResolver> OrderResolvers(IReadOnlyList<HostnameResolver> resolvers)
+    private CachedResolver OrderResolvers(CachedResolver cached)
     {
-        var promoted = Volatile.Read(ref _promotedResolverIp);
+        IReadOnlyList<HostnameResolver> resolvers = cached.Resolvers;
+        string? promoted = Volatile.Read(ref _promotedResolverIp);
         if (string.IsNullOrEmpty(promoted) || resolvers.Count < 2)
         {
-            return resolvers;
+            return cached;
         }
 
-        var promotedIndex = -1;
-        for (var index = 0; index < resolvers.Count; index++)
+        int promotedIndex = -1;
+        for (int index = 0; index < resolvers.Count; index++)
         {
             if (string.Equals(resolvers[index].Address, promoted, StringComparison.OrdinalIgnoreCase))
             {
@@ -854,11 +872,11 @@ public sealed class ClientHostnameService : IClientHostnameService
 
         if (promotedIndex <= 0)
         {
-            return resolvers;
+            return cached;
         }
 
         var ordered = new List<HostnameResolver>(resolvers.Count) { resolvers[promotedIndex] };
-        for (var index = 0; index < resolvers.Count; index++)
+        for (int index = 0; index < resolvers.Count; index++)
         {
             if (index != promotedIndex)
             {
@@ -866,7 +884,7 @@ public sealed class ClientHostnameService : IClientHostnameService
             }
         }
 
-        return ordered;
+        return cached with { Resolvers = ordered };
     }
 
     private void Promote(string resolverIp)
@@ -980,6 +998,7 @@ internal sealed class ClientHostnameCache
 
             try
             {
+                // entry.Lookup.Value is a shared cached lookup task that takes no caller token
                 return await entry.Lookup.Value.WaitAsync(cancellationToken);
             }
             catch when (entry.Lookup.Value.IsFaulted)
@@ -1002,9 +1021,9 @@ internal sealed class ClientHostnameCache
     }
 
     /// <summary>
-    /// How long an entry may stand: the full window for an answer, whether or not it carried a
-    /// name, and only the failure window for a query that never got one. An entry still in flight
-    /// keeps the full window until it settles.
+    /// How long an entry may stand: the full window for an answer on a full chain, whether or not
+    /// it carried a name, and only the failure window for a query that never got one or a result
+    /// marked for the short window. An entry still in flight keeps the full window until it settles.
     /// </summary>
     private TimeSpan LifetimeOf(CacheEntry entry)
     {
@@ -1012,6 +1031,11 @@ internal sealed class ClientHostnameCache
         if (!lookup.IsValueCreated || !lookup.Value.IsCompletedSuccessfully)
         {
             return _ttl;
+        }
+
+        if (lookup.Value.Result.ShortLifetime)
+        {
+            return _failureTtl;
         }
 
         return lookup.Value.Result.Answered ? _ttl : _failureTtl;

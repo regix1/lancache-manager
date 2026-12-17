@@ -343,8 +343,8 @@ public class GameImagesController : ControllerBase
         var conflict = await _operationQueue.StartUnlessBusyAsync(
             OperationType.GameImageFetch, ConflictScope.Bulk(),
             async () => operationId = await StartImageFetchAsync(),
-            CancellationToken.None,
-            new GameImageFetchRequestKey(RefreshEpicImageUrls: true));
+            new GameImageFetchRequestKey(RefreshEpicImageUrls: true),
+            CancellationToken.None);
 
         // Every conflict parks the re-fetch on the wait queue, a running image fetch pass included: the
         // queue never answers an image fetch with a pass already running, because that pass read its
@@ -355,10 +355,13 @@ public class GameImagesController : ControllerBase
             // The waiting click is drawn in the image fetch schedule's mode, as the run it starts is.
             return Accepted(await _operationQueue.EnqueueAsync(
                 OperationType.GameImageFetch, ConflictScope.Bulk(), "Game Image Fetch",
-                StartImageFetchAsync, CancellationToken.None,
+                StartImageFetchAsync,
                 // A waiting scheduled pass skips the Epic URL refresh this re-fetch needs, so it never joins one.
                 new GameImageFetchRequestKey(RefreshEpicImageUrls: true),
-                notice: new RunNotice(_gameImageFetchService.EffectiveNotificationMode, RunTrigger.Manual)));
+                reportRefusal: false,
+                notice: new RunNotice(_gameImageFetchService.EffectiveNotificationMode, RunTrigger.Manual),
+                target: null,
+                CancellationToken.None));
         }
 
         if (operationId == null)

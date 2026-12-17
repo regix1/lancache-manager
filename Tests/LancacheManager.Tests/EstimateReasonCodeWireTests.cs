@@ -14,7 +14,8 @@ public sealed class EstimateReasonCodeWireTests
     {
         using var endpoint = DaemonClientConnectionLifecycleTests.LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var daemon = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);

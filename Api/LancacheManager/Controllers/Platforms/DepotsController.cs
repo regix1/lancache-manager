@@ -54,10 +54,10 @@ public class DepotsController : ControllerBase
     [HttpGet("status")]
     [Authorize]
     [ProducesResponseType(typeof(DepotFullStatusResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<DepotFullStatusResponse>> GetDepotStatusAsync()
+    public async Task<ActionResult<DepotFullStatusResponse>> GetDepotStatusAsync(CancellationToken cancellationToken = default)
     {
         var picsData = await _picsDataService.LoadFromJsonAsync();
-        var dbMappingCount = await _steamKit2Service.GetDepotMappingCountAsync();
+        var dbMappingCount = await _steamKit2Service.GetDepotMappingCountAsync(cancellationToken);
 
         return Ok(new DepotFullStatusResponse
         {
@@ -95,7 +95,7 @@ public class DepotsController : ControllerBase
     [HttpPost("rebuild")]
     [ProducesResponseType(typeof(DepotRebuildViabilityResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(DepotRebuildStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> StartDepotRebuildAsync(CancellationToken cancellationToken, [FromQuery] bool incremental = false)
+    public async Task<IActionResult> StartDepotRebuildAsync([FromQuery] bool incremental = false)
     {
         // Without this a rebuild already running answers every repeat click with another 202, so a
         // caller that isn't reading RebuildInProgress off the body can't tell a duplicate click from
@@ -103,7 +103,7 @@ public class DepotsController : ControllerBase
         var conflict = await _conflictChecker.CheckAsync(
             OperationType.DepotMapping,
             ConflictScope.Bulk(),
-            cancellationToken);
+            CancellationToken.None);
         if (conflict != null)
         {
             return Conflict(conflict);
@@ -113,7 +113,7 @@ public class DepotsController : ControllerBase
         if (incremental)
         {
             _logger.LogInformation("Incremental scan requested - checking viability first");
-            var viability = await _steamKit2Service.CheckViabilityAsync(cancellationToken);
+            var viability = await _steamKit2Service.CheckViabilityAsync(CancellationToken.None);
             _logger.LogInformation("Viability check returned: {Viability}", System.Text.Json.JsonSerializer.Serialize(viability));
 
             if (viability.WillTriggerFullScan)
@@ -141,27 +141,21 @@ public class DepotsController : ControllerBase
         // until the run registers, not for the crawl.
         // The notice carries the Hidden flag, so a Hidden schedule draws nothing for this run either.
         var started = false;
-        var registered = new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var startConflict = await _operationQueue.StartUnlessBusyAsync(
             OperationType.DepotMapping, ConflictScope.Bulk(),
             async () =>
             {
                 // The crawl outlives this request (it answers 202), so the request's token does not cancel it.
-                if (!_steamKit2Service.TryStartRebuild(CancellationToken.None, incremental,
-                    notice: new RunNotice(_steamKit2Service.EffectiveNotificationMode, RunTrigger.Manual),
-                    started: registered))
-                {
-                    return null;
-                }
-
-                // A run that failed before it registered resolves null and did no work.
-                var operationId = await registered.Task;
+                Guid? operationId = await _steamKit2Service.StartRebuildAsync(
+                    incremental,
+                    new RunNotice(_steamKit2Service.EffectiveNotificationMode, RunTrigger.Manual),
+                    CancellationToken.None);
                 started = operationId is not null;
                 return operationId;
             },
-            cancellationToken,
             // A crawl joins only a crawl of the same mode, as the sign-in and schedule starts ask.
-            DepotMappingRequestKey.Crawl(incremental));
+            DepotMappingRequestKey.Crawl(incremental),
+            CancellationToken.None);
         if (startConflict != null)
         {
             return Conflict(startConflict);
@@ -249,7 +243,7 @@ public class DepotsController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpPost("import")]
     [ProducesResponseType(typeof(DepotImportResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<DepotImportResponse>> ImportDepotMappingsAsync([FromQuery] string source, CancellationToken cancellationToken)
+    public async Task<ActionResult<DepotImportResponse>> ImportDepotMappingsAsync([FromQuery] string source)
     {
         if (source == "github" || source == "local")
         {
@@ -258,7 +252,7 @@ public class DepotsController : ControllerBase
             var conflict = await _conflictChecker.CheckAsync(
                 OperationType.DepotMapping,
                 ConflictScope.Bulk(),
-                cancellationToken);
+                CancellationToken.None);
             if (conflict != null)
             {
                 return Conflict(conflict);
@@ -289,14 +283,15 @@ public class DepotsController : ControllerBase
                     async () =>
                     {
                         // Once started, the import runs to its end: only its own stop cancels it, not this request ending.
-                        localImport = _steamKit2Service.ImportFromLocalFileAsync(CancellationToken.None,
+                        localImport = _steamKit2Service.ImportFromLocalFileAsync(
                             new RunNotice(_steamKit2Service.EffectiveNotificationMode, RunTrigger.Manual),
-                            localRegistered);
+                            localRegistered,
+                            CancellationToken.None);
                         await Task.WhenAny(localRegistered.Task, localImport);
                         return localRegistered.Task.IsCompleted ? await localRegistered.Task : null;
                     },
-                    cancellationToken,
-                    new DepotMappingRequestKey(DepotMappingWork.LocalImport));
+                    new DepotMappingRequestKey(DepotMappingWork.LocalImport),
+                    CancellationToken.None);
                 if (localConflict != null)
                 {
                     return Conflict(localConflict);
@@ -318,21 +313,21 @@ public class DepotsController : ControllerBase
             // The queue holds its lock until the import registers, not for the import, which this
             // request still waits out below.
             Task<bool>? importTask = null;
-            var registered = new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously);
             var startConflict = await _operationQueue.StartUnlessBusyAsync(
                 OperationType.DepotMapping, ConflictScope.Bulk(),
                 async () =>
                 {
                     // Once started, the import runs to its end: only its own stop cancels it, not this request ending.
-                    importTask = _steamKit2Service.ImportFromGitHubAsync(CancellationToken.None,
-                        notice: new RunNotice(_steamKit2Service.EffectiveNotificationMode, RunTrigger.Manual),
-                        started: registered);
-                    await Task.WhenAny(registered.Task, importTask);
-                    return registered.Task.IsCompleted ? await registered.Task : null;
+                    (Guid? operationId, Task<bool> startedImport) = await _steamKit2Service.StartGitHubImportAsync(
+                        RunTrigger.Manual,
+                        new RunNotice(_steamKit2Service.EffectiveNotificationMode, RunTrigger.Manual),
+                        CancellationToken.None);
+                    importTask = startedImport;
+                    return operationId;
                 },
-                cancellationToken,
                 // The import never joins a crawl, nor a crawl the import, as the schedule's import asks.
-                new DepotMappingRequestKey(DepotMappingWork.GitHubImport));
+                new DepotMappingRequestKey(DepotMappingWork.GitHubImport),
+                CancellationToken.None);
             if (startConflict != null)
             {
                 return Conflict(startConflict);
@@ -383,7 +378,7 @@ public class DepotsController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpPatch]
     [ProducesResponseType(typeof(DepotMappingApplyResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<DepotMappingApplyResponse>> ApplyDepotMappingsAsync(CancellationToken cancellationToken)
+    public async Task<ActionResult<DepotMappingApplyResponse>> ApplyDepotMappingsAsync()
     {
         _logger.LogInformation("Starting manual depot mapping application");
 

@@ -132,9 +132,19 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
             await context.SaveChangesAsync();
         }
 
+        // The removal runs as the controller runs it, with a repair owner and the tracker that owns its card.
+        await using var repairs = await OperationRepairTests.RepairHarness.CreateAsync(Path.Combine(_root, "state"));
+        typeof(CacheManagementService)
+            .GetField("_operationStateService", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(_service, repairs.Owner);
+        typeof(CacheManagementService)
+            .GetField("_operationTracker", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(_service, repairs.Tracker);
+
         // The placeholder binary cannot run, so removal always throws. The arguments are built and
         // logged before the launch, which is the whole of what this test reads.
-        await Assert.ThrowsAnyAsync<Exception>(() => _service.RemoveGameFromCacheAsync(SteamAppId));
+        await Assert.ThrowsAnyAsync<Exception>(() => RemovalRepairHarness.RemoveSteamGameTrackedAsync(
+            _service, repairs.Tracker, DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(), SteamAppId));
 
         var launch = Assert.Single(
             _logger.Entries.Select(entry => entry.Message),
@@ -433,14 +443,14 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
             {
                 var result = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(
                         percent,
                         stage,
                         context,
                         files,
                         bytes)),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (result.CacheFilesDeleted, checked((long)result.TotalBytesFreed));
             });
 
@@ -531,7 +541,47 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         }
     }
 
-    [Theory]
+    [Fact]
+    public void ManagerCore_InvocationArgumentsMatchRunGameRemovalAcrossDatasourcesSignature()
+    {
+        MethodInfo? method = typeof(CacheManagementService).GetMethod(
+            "RunGameRemovalAcrossDatasourcesAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+
+        ParameterInfo[] parameters = method.GetParameters();
+        object?[] arguments = BuildManagerCoreInvocationArguments(
+            "cache_steam_remove.exe",
+            "570",
+            RemovalKind.Steam,
+            570L,
+            null,
+            "steam",
+            Guid.NewGuid(),
+            null,
+            null);
+
+        Assert.Equal(parameters.Length, arguments.Length);
+        for (int index = 0; index < parameters.Length; index++)
+        {
+            Type parameterType = parameters[index].ParameterType;
+            object? value = arguments[index];
+            if (value is null)
+            {
+                Assert.True(
+                    !parameterType.IsValueType || Nullable.GetUnderlyingType(parameterType) is not null,
+                    $"Parameter {index} ({parameters[index].Name}) does not accept null.");
+            }
+            else
+            {
+                Assert.True(
+                    parameterType.IsInstanceOfType(value),
+                    $"Parameter {index} ({parameters[index].Name}) expects {parameterType.Name}, got {value.GetType().Name}.");
+            }
+        }
+    }
+
+    [ManagerCoreRun]
     [InlineData("cache_steam_remove.exe", "Steam", "steam", "570", 570L, null, null)]
     [InlineData("cache_epic_remove.exe", "Epic", "epicgames", "epic-game", null, "epic-game", "epic-game")]
     [InlineData("cache_riot_remove.exe", "Named", "riot", "Shared title", null, null, "Shared title")]
@@ -548,17 +598,10 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         string? gameName)
     {
         var removalKind = Enum.Parse<RemovalKind>(removalKindName);
-        var binaryDirectory = Environment.GetEnvironmentVariable("DS_IMPL_RUST_BIN_DIR");
-        var connection = Environment.GetEnvironmentVariable("DS_IMPL_MANAGER_CONNECTION");
-        var schema = Environment.GetEnvironmentVariable("DS_IMPL_MANAGER_SCHEMA");
-        var connectionUrl = Environment.GetEnvironmentVariable("DS_IMPL_MANAGER_DATABASE_URL");
-        if (string.IsNullOrWhiteSpace(binaryDirectory) ||
-            string.IsNullOrWhiteSpace(connection) ||
-            string.IsNullOrWhiteSpace(schema) ||
-            string.IsNullOrWhiteSpace(connectionUrl))
-        {
-            return;
-        }
+        string binaryDirectory = Environment.GetEnvironmentVariable(ManagerCoreRun.BinaryDirectoryVariable)!;
+        string connection = Environment.GetEnvironmentVariable(ManagerCoreRun.ConnectionVariable)!;
+        string schema = Environment.GetEnvironmentVariable(ManagerCoreRun.SchemaVariable)!;
+        string connectionUrl = Environment.GetEnvironmentVariable(ManagerCoreRun.DatabaseUrlVariable)!;
 
         var binary = Path.Combine(binaryDirectory, binaryName);
         Assert.True(File.Exists(binary));
@@ -649,8 +692,10 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         pathState.SteamBinary = binary;
         var sources = new DatasourceService(configuration, pathResolver, NullLogger<DatasourceService>.Instance);
         Assert.Equal(2, sources.GetDatasources().Count);
-        var tracker = DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>();
         var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
+        await using var repairs = await OperationRepairTests.RepairHarness.CreateAsync(
+            Path.Combine(runRoot, "state"), processManager: processes);
+        UnifiedOperationTracker tracker = repairs.Tracker;
         var rust = new RustProcessHelper(
             NullLogger<RustProcessHelper>.Instance,
             processes,
@@ -680,10 +725,16 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
             DispatchProxy.Create<IOperationConflictChecker, NullReturningProxy>(),
             new DatasourceCapabilityService(sources),
             CacheScanGateHarness.Idle(),
-            (OperationStateService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
-                typeof(OperationStateService)),
-            null!);
+            repairs.Owner,
+            new UnmappedFileRemovalTests.ScriptedImporter());
         var manager = CreateManager(rotation);
+        CacheRepairTarget repairTarget = removalKind switch
+        {
+            RemovalKind.Steam => new CacheRepairTarget { SteamAppId = checked((uint)steamAppId!.Value) },
+            RemovalKind.Epic => new CacheRepairTarget { EpicGame = target, GameKey = epicAppId },
+            RemovalKind.Named => new CacheRepairTarget { GameName = gameName, Service = service, GameKey = target },
+            _ => new CacheRepairTarget { Service = service }
+        };
         var method = typeof(CacheManagementService).GetMethod(
             "RunGameRemovalAcrossDatasourcesAsync",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -698,25 +749,34 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
                 throw new InvalidOperationException("Injected failure after the first datasource completed");
             }
         }
-        Task<CacheManagementService.GameCacheRemovalReport> RunAsync(
+        // Each run is a removal of its own, with the repair the controller prepares before the work starts.
+        async Task<CacheManagementService.GameCacheRemovalReport> RunAsync(
             CacheManagementService selectedManager,
             Action<CacheManagementService.GameCacheRemovalReport, CacheManagementService.GameCacheRemovalReport>? aggregate = null,
-            Func<double, string, Dictionary<string, object?>?, int, long, Task>? progress = null) =>
-            (Task<CacheManagementService.GameCacheRemovalReport>)method.Invoke(
-            selectedManager,
-            [
-                "[GameRemoval]", binary, "Game cache remover", "game_removal",
-                target, target, "game_cache_remover", "GameRemoval",
-                new RemovalSelection(
-                    Array.Empty<string>(),
+            Func<double, string, Dictionary<string, object?>?, int, long, Task>? progress = null)
+        {
+            Guid operationId = Guid.NewGuid();
+            await selectedManager.PrepareRepairAsync(
+                selectedManager.BuildRemovalRepair(
+                    operationId,
+                    removalKind == RemovalKind.Service ? OperationType.ServiceRemoval : OperationType.GameRemoval,
+                    target,
+                    new RemovalMetrics { EntityKey = target, EntityName = target, EntityKind = removalKindName.ToLowerInvariant() },
+                    repairTarget),
+                CancellationToken.None);
+            return await (Task<CacheManagementService.GameCacheRemovalReport>)method.Invoke(
+                selectedManager,
+                BuildManagerCoreInvocationArguments(
+                    binary,
+                    target,
                     removalKind,
                     steamAppId,
-                gameName,
-                service),
-                new CacheManagementService.GameCacheRemovalReport { SteamAppId = steamAppId ?? 0 }, CancellationToken.None,
-                progress, null,
-                aggregate
-            ])!;
+                    gameName,
+                    service,
+                    operationId,
+                    progress,
+                    aggregate))!;
+        }
         var priorUrl = Environment.GetEnvironmentVariable("DATABASE_URL");
         Environment.SetEnvironmentVariable("DATABASE_URL", connectionUrl);
         try
@@ -794,6 +854,58 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         finally
         {
             Environment.SetEnvironmentVariable("DATABASE_URL", priorUrl);
+        }
+    }
+
+    private static object?[] BuildManagerCoreInvocationArguments(
+        string binary,
+        string target,
+        RemovalKind removalKind,
+        long? steamAppId,
+        string? gameName,
+        string service,
+        Guid operationId,
+        Func<double, string, Dictionary<string, object?>?, int, long, Task>? progress,
+        Action<CacheManagementService.GameCacheRemovalReport, CacheManagementService.GameCacheRemovalReport>? aggregate) =>
+        [
+            "[GameRemoval]",
+            binary,
+            "Game cache remover",
+            "game_removal",
+            "game_removal_progress",
+            target,
+            target,
+            "game_cache_remover",
+            "GameRemoval",
+            new RemovalSelection(
+                Array.Empty<string>(),
+                removalKind,
+                steamAppId,
+                gameName,
+                service),
+            new CacheManagementService.GameCacheRemovalReport { SteamAppId = steamAppId ?? 0 },
+            progress,
+            operationId,
+            aggregate,
+            CancellationToken.None
+        ];
+
+    public sealed class ManagerCoreRun : TheoryAttribute
+    {
+        public const string BinaryDirectoryVariable = "DS_IMPL_RUST_BIN_DIR";
+        public const string ConnectionVariable = "DS_IMPL_MANAGER_CONNECTION";
+        public const string SchemaVariable = "DS_IMPL_MANAGER_SCHEMA";
+        public const string DatabaseUrlVariable = "DS_IMPL_MANAGER_DATABASE_URL";
+
+        public ManagerCoreRun()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(BinaryDirectoryVariable))
+                || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConnectionVariable))
+                || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SchemaVariable))
+                || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(DatabaseUrlVariable)))
+            {
+                Skip = $"Set {BinaryDirectoryVariable}, {ConnectionVariable}, {SchemaVariable}, and {DatabaseUrlVariable} to run.";
+            }
         }
     }
 
@@ -890,7 +1002,9 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
                 return Task.FromResult(new ProcessCommandResult
                 {
                     ExitCode = 0,
-                    Output = $"CONTAINER: /alpha\n{_alphaLogs}|/logs\nCONTAINER: /beta\n{_betaLogs}|/logs\n"
+                    Output = NginxLogRotationServiceTests.InspectOutput(
+                        ("alpha", [(_alphaLogs, "/logs")]),
+                        ("beta", [(_betaLogs, "/logs")]))
                 });
             }
             if (label == "docker nginx writer identity")
@@ -898,7 +1012,17 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
                 return Task.FromResult(new ProcessCommandResult
                 {
                     ExitCode = 0,
-                    Output = writer == "beta" ? "2|200\n" : "1|100\n"
+                    Output = writer == "beta"
+                        ? "2|200\nnginx-master-scan-ok\n"
+                        : "1|100\nnginx-master-scan-ok\n"
+                });
+            }
+            if (label == "docker nginx writer ownership")
+            {
+                return Task.FromResult(new ProcessCommandResult
+                {
+                    ExitCode = 0,
+                    Output = "nginx-pid-owned\n"
                 });
             }
             if (label == "docker nginx verified reopen")

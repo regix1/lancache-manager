@@ -18,13 +18,13 @@ public interface IOperationConflictChecker
     /// if the new op is allowed to proceed; otherwise returns a canonical 409 body
     /// describing the blocking active operation.
     /// </summary>
-    Task<OperationConflictResponse?> CheckAsync(OperationType newType, ConflictScope newScope, CancellationToken ct);
+    Task<OperationConflictResponse?> CheckAsync(OperationType newType, ConflictScope newScope, CancellationToken cancellationToken);
 
     /// <summary>
     /// Checks only for another log processing run. For the live ingest and the log position reset, which
     /// never wait behind any other job.
     /// </summary>
-    Task<OperationConflictResponse?> CheckForLogPassAsync(CancellationToken ct);
+    Task<OperationConflictResponse?> CheckForLogPassAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Keeps a run that registers one operation per step in the check as one operation over all of

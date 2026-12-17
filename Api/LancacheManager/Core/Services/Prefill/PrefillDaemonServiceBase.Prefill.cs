@@ -17,7 +17,7 @@ public abstract partial class PrefillDaemonServiceBase
         var active = session.Runs.Values.Where(run => run.IsActive).ToArray();
         if (active.Length > 1) throw new DaemonCommandException("ambiguous-operation");
         if (active.Length == 1)
-            await CancelPrefillRunAsync(sessionId, active[0].PrefillRunId, false, cancellationToken);
+            await CancelPrefillRunAsync(sessionId, active[0].PrefillRunId, false, cancellationToken: cancellationToken);
     }
 
     /// <summary>
@@ -140,8 +140,8 @@ public abstract partial class PrefillDaemonServiceBase
                     scope,
                     expiresAtUtc,
                     operatingSystems,
-                    cancellationToken,
-                    cacheGeneration: cacheGeneration);
+                    cacheGeneration: cacheGeneration,
+                    cancellationToken: cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -333,10 +333,10 @@ public abstract partial class PrefillDaemonServiceBase
         bool force = false,
         List<string>? operatingSystems = null,
         int? maxConcurrency = null,
-        CancellationToken cancellationToken = default,
         Guid? scheduleId = null, List<string>? appIds = null, Guid? operationId = null,
         string? scheduleName = null, string? notificationMode = null, Guid? parentOperationId = null,
-        int? autoConcurrencyCap = null, string? mode = null)
+        int? autoConcurrencyCap = null, string? mode = null,
+        CancellationToken cancellationToken = default)
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
             throw new KeyNotFoundException($"Session not found: {sessionId}");
@@ -401,8 +401,9 @@ public abstract partial class PrefillDaemonServiceBase
                 PieceBytes = Platform == PrefillPlatform.Riot ? RiotPieceBytes() : null
             };
             return await StartRunAsync(session, options, operationId ?? Guid.NewGuid(), scheduleId,
-                scheduleName, notificationMode, parentOperationId, cancellationToken,
-                autoCap: maxConcurrency is null ? ceiling : null);
+                scheduleName, notificationMode, parentOperationId,
+                autoCap: maxConcurrency is null ? ceiling : null,
+                cancellationToken: cancellationToken);
         }
         throw new DaemonCommandException("daemon-outdated");
     }
@@ -676,7 +677,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// <summary>Records a cancel on the run and sends it to the daemon.</summary>
     /// <returns>True when the daemon answered the cancel; false when none was sent or its answer was lost.</returns>
     public async Task<bool> CancelPrefillRunAsync(string sessionId, Guid runId, bool waitForReconcile,
-        CancellationToken cancellationToken = default, string? reason = null)
+        string? reason = null, CancellationToken cancellationToken = default)
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
         {
@@ -718,7 +719,7 @@ public abstract partial class PrefillDaemonServiceBase
             // turn that cancel into a failure.
             if (!run.CancelRequested)
             {
-                await _sessionService.SetRunCancellationAsync(runId, CancellationToken.None, reason);
+                await RecordRunCancellationAsync(runId, reason);
                 run.CancelReason = reason;
                 run.CancelDeadlineUtc = CacheStatusClock.GetUtcNow().UtcDateTime + GetRunStallTimeout(run);
             }
@@ -767,13 +768,27 @@ public abstract partial class PrefillDaemonServiceBase
         return sent;
     }
 
+    // A cancel whose record fails must still stop the run: the caller marks it in memory, which the overdue pass and
+    // the recovery pass both read, and sends it.
+    private async Task RecordRunCancellationAsync(Guid runId, string? reason)
+    {
+        try
+        {
+            await _sessionService.SetRunCancellationAsync(runId, CancellationToken.None, reason);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not record the cancel of prefill {RunId}; canceling it anyway", runId);
+        }
+    }
+
     // Only the Steam text names its service; the others tell the person to log in again
     private string SignInLostStageKey => Platform == PrefillPlatform.Steam
         ? "errors.steam.signInLost" : "errors.prefill.loginRequired";
 
     private async Task<PrefillResult> StartRunAsync(DaemonSession session, DaemonRunOptions options, Guid runId,
         Guid? scheduleId, string? scheduleName, string? notificationMode, Guid? parentOperationId,
-        CancellationToken cancellationToken, int? autoCap)
+        int? autoCap, CancellationToken cancellationToken)
     {
         if (notificationMode is not null and not "visible" and not "silent" and not "hidden")
             throw new ArgumentException("Notification mode must be visible, silent, or hidden.", nameof(notificationMode));
@@ -956,7 +971,7 @@ public abstract partial class PrefillDaemonServiceBase
             DaemonSessionDto? ended = null;
             // The same send lock NotifyHubAsync takes, held from before the last update of a Start that ends before
             // saving its run is built until it is sent, so no update built after it is sent before it.
-            if (!persisted) await session.SessionUpdateSend.WaitAsync();
+            if (!persisted) await session.SessionUpdateSend.WaitAsync(CancellationToken.None);
             lock (session.PrefillLock)
             {
                 run.AdmissionPending = false;
@@ -993,31 +1008,9 @@ public abstract partial class PrefillDaemonServiceBase
                 {
                     // A session already torn down ended its runs; there is nothing left to cancel.
                     if (!_sessions.ContainsKey(session.Id)) return;
-                    try
-                    {
-                        await CancelPrefillRunAsync(session.Id, runId, false, CancellationToken.None, run.CancelReason);
-                    }
-                    catch (Exception ex) when (ex is not DaemonCommandException)
-                    {
-                        // The user's Cancel was answered when it arrived during admission, so a failed record must
-                        // still stop the run: mark it in memory, which the overdue pass and the recovery pass both
-                        // read, and send it.
-                        _logger.LogWarning(ex, "Could not record the cancel of prefill {RunId}; sending it anyway", runId);
-                        await run.PrefillWork.WaitAsync();
-                        try
-                        {
-                            if (run.TerminalCompletedFlag != 0 || run.CancelRequested) return;
-                            run.CancelRequested = true;
-                            run.CancelDeadlineUtc = CacheStatusClock.GetUtcNow().UtcDateTime + GetRunStallTimeout(run);
-                            if (!session.Recovering)
-                                await session.Client.CancelPrefillAsync(runId, run.DaemonInstanceId, CancellationToken.None);
-                        }
-                        finally
-                        {
-                            run.PrefillWork.Release();
-                            ReconcileIfRequested(session, run);
-                        }
-                    }
+                    // The user's Cancel was answered when it arrived during admission; a failed record still marks
+                    // the run and sends the cancel (RecordRunCancellationAsync).
+                    await CancelPrefillRunAsync(session.Id, runId, false, run.CancelReason, CancellationToken.None);
                 }, nameof(CancelPrefillRunAsync));
             }
             if (ended is not null)

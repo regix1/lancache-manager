@@ -30,7 +30,7 @@ const mountManager = async () => {
     preferencesService: {
       setPreference: async (key, value) => {
         if (key === 'selectedTheme') page.stored = value;
-        return true;
+        return 'saved';
       }
     },
     useNotifications: () => ({

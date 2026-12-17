@@ -63,10 +63,11 @@ public sealed class SteamPrefillStartDuringServiceRemovalTests
                 {
                     var service = await harness.Manager.RemoveServiceFromCacheAsync(
                         "steam",
-                        cancellationToken,
                         (percent, stage, context, files, bytes) =>
                             report(new RemovalProgressUpdate(percent, stage, context, files, bytes)),
-                        operationId);
+                        operationId,
+                        removalMode: null,
+                        cancellationToken);
                     return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
                 });
             var operationId = await TrackedRemovalOperationRunner.StartAsync(

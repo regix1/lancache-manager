@@ -82,7 +82,7 @@ public sealed class KeySchemeLaunchFreshnessContractTests
         var scan = source.IndexOf("private async Task<EvictionScanRunOutcome> ReconcileCacheFilesAsync", StringComparison.Ordinal);
         var wait = source.IndexOf("datasource: null", scan, StringComparison.Ordinal);
         var scheme = source.IndexOf("keyScheme = _capabilityService.GetKeySchemeWireValue(ds)", scan, StringComparison.Ordinal);
-        var authorize = source.IndexOf("await repairOwner.StartWorkAsync(operationId, source.Datasource, stoppingToken);", scan, StringComparison.Ordinal);
+        int authorize = source.IndexOf("await repairOwner.StartWorkAsync(operationId, source.Datasource, cancellationToken);", scan, StringComparison.Ordinal);
         var launch = source.IndexOf("_rustProcessHelper.RunEvictionScanAsync(", scan, StringComparison.Ordinal);
 
         Assert.True(scan >= 0, "eviction scan runner is missing");

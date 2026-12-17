@@ -27,7 +27,7 @@ public sealed class ContentPathCheckService : IContentPathCheckService
         : this(
             datasourceService.GetDatasources,
             new RustContentPathScanner(
-                (directory, token) => rustProcessHelper.ScanContentSamplesAsync(directory, cancellationToken: token)).ScanAsync,
+                (directory, cancellationToken) => rustProcessHelper.ScanContentSamplesAsync(directory, cancellationToken: cancellationToken)).ScanAsync,
             new PublicDohResolver(httpClientFactory.CreateClient()).ResolveAsync,
             new DirectContentProbe().ProbeEdgeAsync,
             TimeProvider.System,

@@ -116,10 +116,10 @@ public sealed class LogSourceLayoutParityTests
 
         AssertOrderedWithin(
             source,
-            regionStart: "public void RefreshPermissions",
+            regionStart: "public async Task RefreshPermissionsAsync",
             regionEnd: "private void RefreshWriteAccess",
             first: "ds.RefreshLogSources();",
-            second: "RefreshWriteAccess(ds);");
+            second: "ProbeWriteAccess(_pathResolver, ds.LogPath)");
 
         // The shared probe measures the datasource's resolved log folder, never a parent mount.
         AssertOrderedWithin(

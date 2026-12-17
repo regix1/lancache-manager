@@ -97,9 +97,9 @@ public sealed class LogPurgeSilenceStopKeyTests
         public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             return Task.FromException<ProcessExecutionResult>(new ServiceUnavailableException(
                 $"{processLabel} wrote no progress and used no CPU time for 30 minutes, so it was stopped")

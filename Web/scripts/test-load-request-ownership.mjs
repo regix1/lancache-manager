@@ -329,6 +329,7 @@ test('an older theme list read that fails last shows no error box above the list
       setThemes: (value) => state.themes.push(value),
       setLoadError: (value) => state.errors.push(value),
       setLoading: (value) => state.loading.push(value),
+      markLoaded: () => state.loading.push(false),
       getErrorMessage: (error) => error.message
     }
   );

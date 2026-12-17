@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
+import { hookStore, quietConsole, turn, turns } from './component-hooks.mjs';
 import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
@@ -120,7 +120,7 @@ const mountScheduleHistory = () => {
 /** Display preferences under the shipped session preferences provider, and its reconnect read. */
 const mountDisplayPreferences = () => {
   const reads = heldReads();
-  globalThis.fetch = () => reads.start(undefined);
+  globalThis.fetch = (_url, options) => reads.start(options?.signal);
   const block = errorBlockHarness();
   const preferencesStore = hookStore();
   let reconnect = () => undefined;
@@ -133,7 +133,7 @@ const mountDisplayPreferences = () => {
     useReconnectRefetch: (_isConnected, onReconnect) => {
       reconnect = onReconnect;
     },
-    ApiService: { getFetchOptions: () => ({}) },
+    ApiService: { getFetchOptions: (options) => options ?? {} },
     assertOk: async () => undefined,
     getErrorMessage: (error) => error.message,
     SessionPreferencesContext: { Provider: stub('SessionPreferencesContext') }
@@ -228,3 +228,41 @@ for (const [page, { mount, otherReads }] of Object.entries(PAGES)) {
     }
   }
 }
+
+// A Retry, and a read after a change, wait for the read already out, so a read nothing answers
+// would keep Display preferences busy for as long as the tab lives. Its deadline ends it.
+test('on Display preferences, a read nothing answers ends by its deadline and Retry stops showing busy', async (t) => {
+  const deadlines = [];
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  const originalFetch = globalThis.fetch;
+  try {
+    await quietConsole(async () => {
+      const view = mountDisplayPreferences();
+      view.retryButtons();
+      await turn();
+      view.reads.newest().fail(MESSAGE);
+      await turns(2);
+
+      view.retryButtons()[0].onClick();
+      await turns(2);
+      const [running] = view.retryButtons();
+      assert.equal(running?.loading, true, 'Retry does not show busy while its read is out');
+
+      for (const deadline of deadlines)
+        deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+      await turns(3);
+      const [after] = view.retryButtons();
+      assert.ok(after, 'a read that ran out of time draws no Retry button');
+      assert.ok(
+        !after.loading,
+        'Retry on Display preferences still shows busy after its read ran out of time'
+      );
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

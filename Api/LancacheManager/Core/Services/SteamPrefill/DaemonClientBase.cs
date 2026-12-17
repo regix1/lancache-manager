@@ -394,7 +394,7 @@ public abstract class DaemonClientBase : IDaemonClient
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Expected on shutdown
         }
@@ -714,15 +714,31 @@ public abstract class DaemonClientBase : IDaemonClient
                 throw new IOException("The daemon took no command for 10 s.", ex);
             }
 
-            using var timeoutCts = expiresAtUtc.HasValue
-                ? null
-                : new CancellationTokenSource(timeout ?? TimeSpan.FromMinutes(5));
-            using var response = timeoutCts is null
-                ? null
-                : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-            var responseToken = response?.Token ?? operationToken;
-            using var reg = responseToken.Register(
-                () => pending.Completion.TrySetCanceled(responseToken));
+            if (!expiresAtUtc.HasValue)
+            {
+                using CancellationTokenSource response = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                response.CancelAfter(timeout ?? TimeSpan.FromMinutes(5));
+                using CancellationTokenRegistration responseReg = response.Token.Register(
+                    () => pending.Completion.TrySetCanceled(response.Token));
+
+                try
+                {
+                    return await pending.Completion.Task;
+                }
+                // Nobody canceled a reply that ran out its limit: the daemon gave no answer in time. It stays a cancel
+                // for the callers' cancel handling, and carries the TimeoutException that marks a timeout, as an
+                // HttpClient timeout does.
+                catch (OperationCanceledException ex) when (response.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(
+                        $"The daemon did not answer {type} in time.",
+                        new TimeoutException($"The daemon did not answer {type} in time."),
+                        ex.CancellationToken);
+                }
+            }
+
+            using CancellationTokenRegistration reg = operationToken.Register(
+                () => pending.Completion.TrySetCanceled(operationToken));
 
             return await pending.Completion.Task;
         }
@@ -784,13 +800,16 @@ public abstract class DaemonClientBase : IDaemonClient
                 : Timeout.InfiniteTimeSpan;
             if (expiresAtUtc.HasValue && remaining <= TimeSpan.Zero)
                 throw new OperationCanceledException("The cache-status deadline has been reached.");
-            using var deadline = expiresAtUtc.HasValue
-                ? new CancellationTokenSource(remaining, CacheStatusClock)
-                : null;
-            using var operation = deadline is null
-                ? null
-                : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-            await EnsureConnectedAsync(operation?.Token ?? cancellationToken);
+            if (expiresAtUtc.HasValue)
+            {
+                using CancellationTokenSource deadline = new(remaining, CacheStatusClock);
+                using CancellationTokenSource operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+                await EnsureConnectedAsync(operation.Token);
+            }
+            else
+            {
+                await EnsureConnectedAsync(cancellationToken);
+            }
             var generation = _connectionLifecycle.CurrentGeneration;
             var response = await SendCoreAsync(
                 "status",
@@ -937,9 +956,9 @@ public abstract class DaemonClientBase : IDaemonClient
             }
 
             // Wait for credential challenge with timeout
-            using var timeoutCts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(30));
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-            using var reg = linkedCts.Token.Register(() => challengeTcs.TrySetCanceled());
+            using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            linkedCts.CancelAfter(timeout ?? TimeSpan.FromSeconds(30));
+            using CancellationTokenRegistration reg = linkedCts.Token.Register(() => challengeTcs.TrySetCanceled());
 
             return await challengeTcs.Task;
         }
@@ -1269,13 +1288,13 @@ public abstract class DaemonClientBase : IDaemonClient
 
         try
         {
-            using var timeoutCts = new CancellationTokenSource(timeout ?? TimeSpan.FromMinutes(5));
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-            using var reg = linkedCts.Token.Register(() => challengeTcs.TrySetCanceled());
+            using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            linkedCts.CancelAfter(timeout ?? TimeSpan.FromMinutes(5));
+            using CancellationTokenRegistration reg = linkedCts.Token.Register(() => challengeTcs.TrySetCanceled());
 
             return await challengeTcs.Task;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return null;
         }
@@ -1317,7 +1336,7 @@ public abstract class DaemonClientBase : IDaemonClient
             var response = await SendCommandAsync("cancel-login", timeout: TimeSpan.FromSeconds(10), cancellationToken: cancellationToken);
             return response.Success;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             // Unacknowledged: the daemon may still have a login in flight. Callers that need
             // certainty read the false return; best-effort callers ignore it (the historical
@@ -1451,8 +1470,8 @@ public abstract class DaemonClientBase : IDaemonClient
         IReadOnlyList<CacheAppScope> scope,
         DateTimeOffset expiresAtUtc,
         IReadOnlyList<string>? operatingSystems,
-        CancellationToken cancellationToken = default,
-        string? cacheGeneration = null)
+        string? cacheGeneration = null,
+        CancellationToken cancellationToken = default)
     {
         var requested = appIds.Distinct().Select(appId => appId.ToString()).ToList();
         if (requested.Count == 0)

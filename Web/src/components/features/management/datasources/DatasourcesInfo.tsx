@@ -71,7 +71,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
   const [loading, setLoading] = useState(!mockMode);
   const [loadError, setLoadError] = useState<string | null>(null);
   // The first load, Retry, the processing-complete refresh and the reconnect refresh can overlap;
-  // only the newest one writes the positions and the section error.
+  // only the newest read decides the screen.
   const positionsRequestRef = useRef(0);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const { selected: expandedDatasources, toggle: toggleExpanded } = useSelectionSet<string>();
@@ -316,23 +316,29 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
     }
   }, [mockMode]);
 
-  const loadData = useCallback(async () => {
-    const request = ++positionsRequestRef.current;
-    // A failure on screen stays until this read answers, so its Retry keeps the box.
-    setLoading(true);
-    try {
-      const [positionsData] = await Promise.all([fetchLogPositions(), refreshLogResetRunning()]);
-      if (request !== positionsRequestRef.current) return;
-      setLogPositions(positionsData);
-      setLoadError(null);
-    } catch (err) {
-      if (request !== positionsRequestRef.current) return;
-      setLoadError(getErrorMessage(err));
-    } finally {
-      // Only the newest read lowers the skeleton, so the rows never show before its answer.
-      if (request === positionsRequestRef.current) setLoading(false);
-    }
-  }, [refreshLogResetRunning]);
+  const readPositions = useCallback(
+    async (showSkeleton = true) => {
+      const request = ++positionsRequestRef.current;
+      if (showSkeleton) {
+        // A failure on screen stays until this read answers, so its Retry keeps the box.
+        setLoading(true);
+      }
+      try {
+        const [positions] = await Promise.all([fetchLogPositions(), refreshLogResetRunning()]);
+        if (request !== positionsRequestRef.current) return;
+        setLogPositions(positions);
+        setLoadError(null);
+        setLoading(false);
+      } catch (err: unknown) {
+        if (request !== positionsRequestRef.current) return;
+        setLoadError(getErrorMessage(err));
+        setLoading(false);
+      }
+    },
+    [refreshLogResetRunning]
+  );
+
+  const loadData = useCallback(() => readPositions(true), [readPositions]);
 
   // Load log positions
   useEffect(() => {
@@ -346,21 +352,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
 
   // Re-reads positions with the rows kept on screen. It never throws: a failure lands in the
   // section's own box, so an action that calls it reports only its own failure.
-  const refreshPositions = useCallback(async () => {
-    const request = ++positionsRequestRef.current;
-    try {
-      const [positions] = await Promise.all([fetchLogPositions(), refreshLogResetRunning()]);
-      if (request !== positionsRequestRef.current) return;
-      setLogPositions(positions);
-      setLoadError(null);
-    } catch (err) {
-      if (request !== positionsRequestRef.current) return;
-      setLoadError(getErrorMessage(err));
-    } finally {
-      // A refresh never raises the skeleton, but one that replaced the first load lowers it.
-      if (request === positionsRequestRef.current) setLoading(false);
-    }
-  }, [refreshLogResetRunning]);
+  const refreshPositions = useCallback(() => readPositions(false), [readPositions]);
 
   // Listen for processing complete events to refresh positions
   useEffect(() => {
@@ -371,18 +363,21 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
     const handleProcessingComplete = (_result: LogProcessingCompleteEvent) => {
       void refreshPositions();
     };
-    // A log delete, removal or purge moves the positions too, and each of them sends
-    // ServiceCountsChanged.
+    // A log delete, removal, purge, or a log mount answering again after a stall moves the
+    // positions too: log mutations send ServiceCountsChanged and stall changes send
+    // DirectoryPermissionsChanged.
     const handleLogsChanged = () => {
       void refreshPositions();
     };
 
     signalR.on('LogProcessingComplete', handleProcessingComplete);
     signalR.on('ServiceCountsChanged', handleLogsChanged);
+    signalR.on('DirectoryPermissionsChanged', handleLogsChanged);
 
     return () => {
       signalR.off('LogProcessingComplete', handleProcessingComplete);
       signalR.off('ServiceCountsChanged', handleLogsChanged);
+      signalR.off('DirectoryPermissionsChanged', handleLogsChanged);
     };
   }, [mockMode, signalR, refreshPositions]);
 
@@ -487,7 +482,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
   };
 
   const formatPosition = (pos: DatasourceLogPosition | undefined): string => {
-    if (!pos) return t('management.datasources.position.unknown');
+    if (!pos || pos.totalLinesUnknown) return t('management.datasources.position.unknown');
     if (pos.totalLines === 0) {
       // Distinguish "there are no log sources on disk" from "sources exist but haven't
       // produced any lines yet" so the empty state reflects reality instead of implying a
@@ -673,7 +668,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
                 isProcessing ||
                 mockMode ||
                 !isAdmin ||
-                position?.totalLines === 0;
+                (position?.totalLines === 0 && !position.totalLinesUnknown);
 
               return (
                 <DatasourceListItem
@@ -842,7 +837,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
                           reason={
                             (mockMode ? t('management.sections.settings.mockModeActive') : '') ||
                             logsInUseReason ||
-                            (position?.totalLines === 0
+                            (position?.totalLines === 0 && !position.totalLinesUnknown
                               ? t('management.datasources.noLogLines')
                               : '') ||
                             (actionLoading !== null
@@ -877,6 +872,12 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
                         <strong>{t('management.datasources.scheme.unavailable')}:</strong>{' '}
                         {ds.capabilityDenialReason}
                       </p>
+                    </Alert>
+                  )}
+
+                  {ds.logsNotAnswering && (
+                    <Alert color="warning" className="mt-3">
+                      <p>{t('management.datasources.logsNotAnswering', { datasource: ds.name })}</p>
                     </Alert>
                   )}
 

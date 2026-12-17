@@ -85,7 +85,7 @@ public sealed class CacheScanDetectionPhaseTests
             NullLogger<OperationWaitlistService>.Instance);
         var promoted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var waitingRun = await queue.EnqueueAsync(OperationType.CacheSizeScan, ConflictScope.Bulk(), "Cache File Scan",
-            () => { promoted.TrySetResult(); return Task.FromResult<Guid?>(Guid.NewGuid()); }, CancellationToken.None, OperationRequestKey.Plain);
+            () => { promoted.TrySetResult(); return Task.FromResult<Guid?>(Guid.NewGuid()); }, OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
         var terminals = new System.Collections.Concurrent.ConcurrentBag<Guid>();
         var childTerminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -647,7 +647,8 @@ public sealed class CacheScanDetectionPhaseTests
 
         var phase = ctx.RunPhaseAsync(scanId, CancellationToken.None);
 
-        var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
+        OperationInfo detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection)
+            .WaitAsync(TimeSpan.FromSeconds(10));
         var metrics = Assert.IsType<GameDetectionMetrics>(detection.Metadata);
         Assert.Equal(NotificationMode.Hidden, detection.Notice!.Mode);
         Assert.Equal(RunTrigger.Manual, detection.Notice.Trigger);
@@ -656,10 +657,17 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Equal(scanId, metrics.ParentOperationId);
         Assert.NotEqual(scanId, detection.Id);
 
+        // The detection is registered before it saves its repair and sets its percent to 0, and it
+        // announces its start only after that reset. A percent set before the announcement is overwritten.
+        await ctx.Notifications.WaitForAsync(
+            SignalREvents.GameDetectionStarted,
+            sent => sent?.GetType().GetProperty("OperationId")?.GetValue(sent) is Guid started && started == detection.Id)
+            .WaitAsync(TimeSpan.FromSeconds(10));
         ctx.Tracker.SetPercent(detection.Id, 42);
         var forwarded = await ctx.Notifications.WaitForAsync(
             SignalREvents.EvictionScanProgress,
-            payload => payload is EvictionScanProgress { StageKey: "signalr.evictionScan.detectingGames", PercentComplete: 42 });
+            payload => payload is EvictionScanProgress { StageKey: "signalr.evictionScan.detectingGames", PercentComplete: 42 })
+            .WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(scanId, Assert.IsType<EvictionScanProgress>(forwarded).OperationId);
         Assert.False(phase.IsCompleted);
 
@@ -738,7 +746,8 @@ public sealed class CacheScanDetectionPhaseTests
         var beforeGap = SentWithout("900");
         metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(ProgressContext("{}"), 0, 0);
         var sentBeforeGap = Sent();
-        await ctx.Notifications.WaitForAsync(SignalREvents.EvictionScanProgress, _ => Sent() >= sentBeforeGap + 2);
+        await ctx.Notifications.WaitForAsync(SignalREvents.EvictionScanProgress, _ => Sent() >= sentBeforeGap + 2)
+            .WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(beforeGap, SentWithout("900"));
 
         metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(
@@ -839,7 +848,7 @@ public sealed class CacheScanDetectionPhaseTests
                 started.TrySetResult(notice.BlockedByOperationId);
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None, OperationRequestKey.Plain,
+            OperationRequestKey.Plain,
             notice: notice);
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
@@ -872,7 +881,7 @@ public sealed class CacheScanDetectionPhaseTests
                 continued.TrySetResult();
                 return Task.FromResult<Guid?>(parkedId);
             },
-            CancellationToken.None, OperationRequestKey.Plain,
+            OperationRequestKey.Plain,
             notice: notice);
 
         Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
@@ -966,7 +975,7 @@ public sealed class CacheScanDetectionPhaseTests
         public override string ServiceKey => "cacheReconciliation";
         protected override string ServiceName => "cacheReconciliation";
         protected override TimeSpan Interval => TimeSpan.FromHours(1);
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     [Fact]
@@ -1033,11 +1042,11 @@ public sealed class CacheScanDetectionPhaseTests
         var result = await rust.RunEvictionScanAsync(
             Path.Combine(root, "datasources.json"),
             Path.Combine(root, "progress.json"),
-            CancellationToken.None,
             originalId,
             onProgressEvent: null,
             scanId: checkpointId,
-            repairPath: repairPath);
+            repairPath: repairPath,
+            cancellationToken: CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.Equal(originalId, rust.TrackedOperationId);
@@ -1191,7 +1200,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var scan = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(ctx.Scan, [context, scanId, CancellationToken.None, scanNotice])!;
+            .Invoke(ctx.Scan, [context, scanId, scanNotice, CancellationToken.None])!;
         var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
         await ctx.CompleteDetectionAsync(detection.Id);
         await ctx.WaitForRepairAsync(scan, TimeSpan.FromSeconds(10));
@@ -1237,7 +1246,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var saved = await stats.UpdateEvictionSettingsAsync(
             new UpdateEvictionSettingsRequest { EvictedDataMode = EvictedDataMode.Remove.ToWireString() });
-        var scanned = await stats.ReconcileAsync(CancellationToken.None);
+        var scanned = await stats.ReconcileAsync();
         var guarded = await CacheRouteGuards.DenyIfKeyDependentUnavailable(capability, CancellationToken.None);
 
         // The page words a 400 by its stage key, so each answer names the refusal by key beside the English sentence.
@@ -1268,14 +1277,14 @@ public sealed class CacheScanDetectionPhaseTests
 
         var refusals = new[]
         {
-            await Assert.ThrowsAsync<ValidationException>(() => cache.RemoveServiceFromCacheAsync("steam")),
-            await Assert.ThrowsAsync<ValidationException>(() => cache.RemoveGameFromCacheAsync(123)),
+            await Assert.ThrowsAsync<ValidationException>(() => cache.RemoveServiceFromCacheAsync("steam", null, Guid.NewGuid())),
+            await Assert.ThrowsAsync<ValidationException>(() => cache.RemoveGameFromCacheAsync(123, null, Guid.NewGuid())),
             await Assert.ThrowsAsync<ValidationException>(() => cache.CountUnmappedCacheFilesAsync(
                 Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None)),
             await Assert.ThrowsAsync<ValidationException>(() => cache.CountServiceCacheFilesAsync(
                 "steam", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None)),
             await Assert.ThrowsAsync<ValidationException>(() => (Task)launch.Invoke(cache,
-                ["[Test]", null, null, "test remover", CancellationToken.None, null, null, null])!)
+                ["[Test]", null, null, "test remover", null, null, null, CancellationToken.None])!)
         };
 
         // Each card words a keyed refusal by its key (GamesController, CacheController and the count route read it).
@@ -1743,7 +1752,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var scan = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(ctx.Scan, [context, scanId, CancellationToken.None, scanNotice])!;
+            .Invoke(ctx.Scan, [context, scanId, scanNotice, CancellationToken.None])!;
         var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
         await ctx.CompleteDetectionAsync(detection.Id);
         await ctx.WaitForRepairAsync(scan, TimeSpan.FromSeconds(10));
@@ -1801,7 +1810,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var scan = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(ctx.Scan, [context, scanId, stop.Token, scanNotice])!;
+            .Invoke(ctx.Scan, [context, scanId, scanNotice, stop.Token])!;
         var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
         await ctx.CompleteDetectionAsync(detection.Id);
         await ctx.WaitForRepairAsync(scan, TimeSpan.FromSeconds(10));
@@ -1864,7 +1873,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var scan = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(ctx.Scan, [context, scanId, stop.Token, scanNotice])!;
+            .Invoke(ctx.Scan, [context, scanId, scanNotice, stop.Token])!;
         var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
         await ctx.CompleteDetectionAsync(detection.Id);
         await removeStepStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -1929,7 +1938,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var scan = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(ctx.Scan, [context, scanId, stop.Token, scanNotice])!;
+            .Invoke(ctx.Scan, [context, scanId, scanNotice, stop.Token])!;
         var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
         await ctx.CompleteDetectionAsync(detection.Id);
         await removeStepStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -1997,7 +2006,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var scan = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(ctx.Scan, [context, scanId, stop.Token, scanNotice])!;
+            .Invoke(ctx.Scan, [context, scanId, scanNotice, stop.Token])!;
         var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
         await ctx.CompleteDetectionAsync(detection.Id);
         await removeStepStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -2052,7 +2061,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var scan = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(ctx.Scan, [context, scanId, CancellationToken.None, scanNotice])!;
+            .Invoke(ctx.Scan, [context, scanId, scanNotice, CancellationToken.None])!;
         var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
         await ctx.CompleteDetectionAsync(detection.Id);
         await ctx.WaitForRepairAsync(scan, TimeSpan.FromSeconds(10));
@@ -2099,7 +2108,7 @@ public sealed class CacheScanDetectionPhaseTests
 
         var scan = (Task)typeof(CacheReconciliationService)
             .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(ctx.Scan, [context, scanId, CancellationToken.None, scanNotice])!;
+            .Invoke(ctx.Scan, [context, scanId, scanNotice, CancellationToken.None])!;
         var detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
         await ctx.CompleteDetectionAsync(detection.Id);
         await ctx.WaitForRepairAsync(scan, TimeSpan.FromSeconds(10));
@@ -2151,7 +2160,7 @@ public sealed class CacheScanDetectionPhaseTests
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
 
-        var result = await controller.ReconcileAsync(CancellationToken.None);
+        var result = await controller.ReconcileAsync();
 
         Assert.IsType<OkObjectResult>(result.Result);
         Assert.Equal([OperationType.EvictionScan], enqueueCalls);
@@ -2215,7 +2224,7 @@ public sealed class CacheScanDetectionPhaseTests
         async Task<IActionResult> SaveAgainAsync() => (await save.UpdateEvictionSettingsAsync(request)).Result!;
 
         var first = save.UpdateEvictionSettingsAsync(request);
-        var second = secondIsRemoveAll ? removeAll.RemoveAllEvictedAsync(CancellationToken.None) : SaveAgainAsync();
+        var second = secondIsRemoveAll ? removeAll.RemoveAllEvictedAsync() : SaveAgainAsync();
         var firstAccepted = Assert.IsType<AcceptedResult>((await first.WaitAsync(TimeSpan.FromSeconds(10))).Result);
         var secondAccepted = Assert.IsType<AcceptedResult>(await second.WaitAsync(TimeSpan.FromSeconds(10)));
 
@@ -4411,9 +4420,9 @@ public sealed class CacheScanDetectionPhaseTests
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Assert.Equal("cache_purge_log_entries", processLabel);
@@ -4538,13 +4547,17 @@ public sealed class CacheScanDetectionPhaseTests
                     result = new ProcessCommandResult { ExitCode = 0, Output = "writer\n" };
                     break;
                 case "docker nginx mount inspection":
-                    result = new ProcessCommandResult { ExitCode = 0, Output = $"CONTAINER: /writer\n{_logs}|/logs\n" };
+                    result = new ProcessCommandResult
+                    {
+                        ExitCode = 0,
+                        Output = NginxLogRotationServiceTests.InspectOutput(("writer", [(_logs, "/logs")]))
+                    };
                     break;
                 case "docker nginx writer identity":
-                    result = new ProcessCommandResult { ExitCode = 0, Output = "4242|saved\n" };
+                    result = new ProcessCommandResult { ExitCode = 0, Output = "4242|saved\nnginx-master-scan-ok\n" };
                     break;
                 case "docker nginx writer ownership":
-                    result = new ProcessCommandResult { ExitCode = 0 };
+                    result = new ProcessCommandResult { ExitCode = 0, Output = "nginx-pid-owned\n" };
                     break;
                 case "docker nginx verified reopen":
                     SignalCalls++;
@@ -4557,6 +4570,7 @@ public sealed class CacheScanDetectionPhaseTests
                     if (SignalCalls == 2)
                     {
                         SecondReopenReached.SetResult();
+                        // TaskCompletionSource.Task takes no token
                         await ReleaseSecondReopen.Task.WaitAsync(cancellationToken);
                     }
                     result = _reopenAnswers.Dequeue();
@@ -4601,9 +4615,9 @@ public sealed class CacheScanDetectionPhaseTests
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             if (processLabel == "cache_cleaner")
             {
@@ -5022,7 +5036,7 @@ public sealed class CacheScanDetectionPhaseTests
     /// its missing database and reports that to the tracker stand-in, which ignores it: the phase
     /// must see the detection as running until the test ends it.
     /// </summary>
-    private sealed class PhaseContext : IDisposable
+    internal sealed class PhaseContext : IDisposable
     {
         private readonly string _root;
         private readonly CacheReconciliationService _scan;
@@ -5203,11 +5217,11 @@ public sealed class CacheScanDetectionPhaseTests
             .GetMethod("ReportScanProgressAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(_scan, [id, 0d, "signalr.evictionScan.scanning", new EvictionScanResult(), null])!;
 
-        public Task RunPhaseAsync(Guid scanOperationId, CancellationToken token)
+        public Task RunPhaseAsync(Guid scanOperationId, CancellationToken cancellationToken)
         {
             var phase = typeof(CacheReconciliationService).GetMethod(
                 "RunFullDetectionPhaseAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            return (Task)phase.Invoke(_scan, [scanOperationId, token])!;
+            return (Task)phase.Invoke(_scan, [scanOperationId, cancellationToken])!;
         }
 
         public async Task CompleteDetectionAsync(Guid operationId)
@@ -5288,9 +5302,9 @@ public sealed class CacheScanDetectionPhaseTests
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo process,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return new ProcessExecutionResult { ExitCode = 0 };
@@ -5332,12 +5346,13 @@ public sealed class CacheScanDetectionPhaseTests
 
         public override async Task ResumeRepairAsync(
             OperationRepair repair,
-            CancellationToken stoppingToken)
+            CancellationToken cancellationToken)
         {
-            stoppingToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             if (HeldRepair is not null)
             {
-                await HeldRepair.Task.WaitAsync(stoppingToken);
+                // TaskCompletionSource.Task takes no token
+                await HeldRepair.Task.WaitAsync(cancellationToken);
             }
         }
     }
@@ -5366,9 +5381,9 @@ public sealed class CacheScanDetectionPhaseTests
         public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo process,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             TrackedOperationId = operationId;
@@ -5418,9 +5433,9 @@ public sealed class CacheScanDetectionPhaseTests
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo process,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             if (WhileRunning != null)
             {
@@ -5435,7 +5450,7 @@ public sealed class CacheScanDetectionPhaseTests
     /// Stands in for a repair's <c>cache_eviction_scan</c>: keeps the operation it was launched
     /// for and the datasource list it was given, then stops the repair with "captured".
     /// </summary>
-    private sealed class CapturingRepairScanRust() : RustProcessHelper(
+    internal sealed class CapturingRepairScanRust() : RustProcessHelper(
         NullLogger<RustProcessHelper>.Instance,
         new ProcessManager(NullLogger<ProcessManager>.Instance),
         pathResolver: null!,
@@ -5447,11 +5462,11 @@ public sealed class CacheScanDetectionPhaseTests
         public override async Task<RustExecutionResult> RunEvictionScanAsync(
             string datasourceConfigPath,
             string? progressFile = null,
-            CancellationToken cancellationToken = default,
             Guid? operationId = null,
             Func<RustProgressEvent, Task>? onProgressEvent = null,
             Guid? scanId = null,
-            string? repairPath = null)
+            string? repairPath = null,
+            CancellationToken cancellationToken = default)
         {
             OperationId = operationId;
             Datasources = await File.ReadAllTextAsync(datasourceConfigPath, cancellationToken);
@@ -5484,11 +5499,11 @@ public sealed class CacheScanDetectionPhaseTests
         public override async Task<RustExecutionResult> RunEvictionScanAsync(
             string datasourceConfigPath,
             string? progressFile = null,
-            CancellationToken cancellationToken = default,
             Guid? operationId = null,
             Func<RustProgressEvent, Task>? onProgressEvent = null,
             Guid? scanId = null,
-            string? repairPath = null)
+            string? repairPath = null,
+            CancellationToken cancellationToken = default)
         {
             await _complete(Assert.IsType<Guid>(scanId), cancellationToken);
             return new RustExecutionResult

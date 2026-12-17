@@ -1,3 +1,4 @@
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -53,7 +54,7 @@ public sealed class StalledLogMountLiveMonitorTests
     }
 
     /// <summary>Runs the monitor's start and one tick of its schedule, the way the host does.</summary>
-    private sealed class MonitorRuns(LogsControllerRustFileOperationsTests.ControllerFixture fixture)
+    internal sealed class MonitorRuns(LogsControllerRustFileOperationsTests.ControllerFixture fixture)
         : LiveLogMonitorService(
             NullLogger<LiveLogMonitorService>.Instance,
             new ConfigurationBuilder().Build(),
@@ -62,7 +63,8 @@ public sealed class StalledLogMountLiveMonitorTests
             fixture.Datasources,
             fixture.Checker,
             fixture.RustHelper,
-            fixture.RepairOwner)
+            fixture.RepairOwner,
+            (ISignalRNotificationService)(object)fixture.Notifications)
     {
         public Task RunAsync() => ExecuteWorkAsync(CancellationToken.None);
 

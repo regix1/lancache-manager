@@ -45,13 +45,13 @@ public interface IDashboardBatchService
         string? timeZoneId,
         bool includeClientHostnames,
         bool includeClientNicknames,
-        CancellationToken ct,
+        CancellationToken cancellationToken,
         string? service = null,
         string? client = null);
 
     Task<EventCompareResponse> GetEventCompareAsync(
         IReadOnlyList<long> eventIds,
-        CancellationToken ct);
+        CancellationToken cancellationToken);
 
     /// <summary>
     /// Immediately expire all cached LIVE batch responses (every evicted-mode key variant) so the

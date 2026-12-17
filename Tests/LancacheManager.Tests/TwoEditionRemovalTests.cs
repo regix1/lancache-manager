@@ -56,7 +56,7 @@ public sealed class TwoEditionRemovalTests
                     Service, "Halo", "9N1", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
                 // DELETE /api/games/named/xbox/Halo?scope=cacheFiles&gameKey=9N1
                 var answer = await controller.RemoveNamedGameFromCacheAsync(
-                    Service, "Halo", CancellationToken.None, CacheRemovalScope.CacheFiles, "9N1");
+                    Service, "Halo", CacheRemovalScope.CacheFiles, "9N1");
                 Assert.Equal(StatusCodes.Status202Accepted, Assert.IsAssignableFrom<ObjectResult>(answer).StatusCode);
                 var removed = await notifications.Ended.Task.WaitAsync(TimeSpan.FromSeconds(30));
                 Assert.NotEmpty(notifications.Progress);

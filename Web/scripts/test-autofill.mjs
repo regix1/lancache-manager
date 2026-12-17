@@ -118,9 +118,12 @@ test('numeric settings share autofill exclusions without losing native number bo
 
 test('clipboard fallback excludes autofill before mounting its temporary field', () => {
   const source = parseSource('src/utils/clipboard.ts').getText();
+  const createdAt = source.indexOf("document.createElement('textarea')");
   const exclusions = source.indexOf('Object.entries(noAutofill)');
-  assert.ok(exclusions > source.indexOf("document.createElement('textarea')"));
-  assert.ok(exclusions < source.indexOf('document.body.appendChild(field)'));
+  const appendedAt = source.indexOf('document.body.appendChild(field)');
+  assert.ok(createdAt >= 0 && exclusions >= 0 && appendedAt >= 0);
+  assert.ok(exclusions > createdAt);
+  assert.ok(exclusions < appendedAt);
   assert.ok(source.includes('field.setAttribute(name, value)'));
   assert.ok(source.includes('document.body.removeChild(field)'));
 });

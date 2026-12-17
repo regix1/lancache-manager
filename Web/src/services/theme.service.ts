@@ -1,6 +1,6 @@
 import { API_BASE } from '../utils/constants';
 import authService from './auth.service';
-import preferencesService from './preferences.service';
+import preferencesService, { type SaveAnswer } from './preferences.service';
 import * as TOML from 'toml';
 import { storage } from '@utils/storage';
 import {
@@ -1782,22 +1782,23 @@ class ThemeService {
 
   /**
    * Saves one display switch. When the newest save of its run is refused, `restore` gets the value
-   * the server holds: read again, or the run's last confirmed value when that read fails.
+   * the server holds: read again, or the run's last confirmed value when that read fails. A save
+   * with no answer may still be stored, so the switch keeps the pick until that read answers.
    */
   private async saveSwitch(
     key: OptimisticToggleKey,
     enabled: boolean,
     previous: boolean,
     restore: (value: boolean) => void
-  ): Promise<boolean> {
+  ): Promise<SaveAnswer> {
     const run = this.switchSaves.get(key) ?? { confirmed: previous, newest: 0, pushes: 0 };
     const save = ++run.newest;
     this.switchSaves.set(key, run);
     const saved = await preferencesService.setPreference(key, enabled);
-    if (saved) run.confirmed = enabled;
+    if (saved === 'saved') run.confirmed = enabled;
     if (save !== run.newest) return saved;
-    if (!saved) {
-      restore(run.confirmed);
+    if (saved !== 'saved') {
+      if (saved === 'failed') restore(run.confirmed);
       // Another session of this account may have saved the key while the run was out, and its
       // broadcast is held back while this window's pick is pending, so the server says what it holds.
       const pushes = run.pushes;
@@ -1818,7 +1819,7 @@ class ThemeService {
    * synchronously by everything that renders from it: left on the picked value it would keep
    * describing a preference the server never took.
    */
-  async setSharpCorners(enabled: boolean): Promise<boolean> {
+  async setSharpCorners(enabled: boolean): Promise<SaveAnswer> {
     const previous = this._sharpCorners;
     // Update local state immediately
     this._sharpCorners = enabled;
@@ -1879,7 +1880,7 @@ class ThemeService {
   }
 
   /** Reports what the save answered; see setSharpCorners for why the field is put back. */
-  async setDisableTooltips(enabled: boolean): Promise<boolean> {
+  async setDisableTooltips(enabled: boolean): Promise<SaveAnswer> {
     const previous = this._disableTooltips;
     // Update local state immediately
     this._disableTooltips = enabled;
@@ -1905,7 +1906,7 @@ class ThemeService {
   }
 
   /** Reports what the save answered; see setSharpCorners for why the field is put back. */
-  async setPicsAlwaysVisible(enabled: boolean): Promise<boolean> {
+  async setPicsAlwaysVisible(enabled: boolean): Promise<SaveAnswer> {
     const previous = this._picsAlwaysVisible;
     // Update local state immediately
     this._picsAlwaysVisible = enabled;
@@ -1930,7 +1931,7 @@ class ThemeService {
   }
 
   /** Reports what the save answered; see setSharpCorners for why the field is put back. */
-  async setDisableStickyNotifications(enabled: boolean): Promise<boolean> {
+  async setDisableStickyNotifications(enabled: boolean): Promise<SaveAnswer> {
     const previous = this._disableStickyNotifications;
     // Update local state immediately
     this._disableStickyNotifications = enabled;

@@ -75,7 +75,7 @@ public sealed class SessionPresenceReconcileOrderTests
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var holdTheSessionRead = new CleanupCommandGate
                 {
-                    ReaderFinished = async (command, token) =>
+                    ReaderFinished = async (command, cancellationToken) =>
                     {
                         if (!command.CommandText.Contains("\"UserSessions\"", StringComparison.Ordinal))
                         {
@@ -83,7 +83,8 @@ public sealed class SessionPresenceReconcileOrderTests
                         }
 
                         read.TrySetResult();
-                        await release.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+                        // TaskCompletionSource.Task takes no token
+                        await release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
                     }
                 };
                 var passContexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(database.Options)

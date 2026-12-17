@@ -243,7 +243,7 @@ public abstract class ScheduledServiceBase : BackgroundService
     /// key ends the run on that key, so the card reads it in the reader's language, while the exception text
     /// stays for the log. Null for any other failure.
     /// </summary>
-    protected static RunWarning? RefusalReason(Exception error)
+    internal static RunWarning? RefusalReason(Exception error)
         => error is ApiException { StageKey: { } key } refusal
             ? new RunWarning(key, refusal.Context is { } context ? context : new Dictionary<string, object?>())
             : null;
@@ -716,7 +716,7 @@ public abstract class ScheduledServiceBase : BackgroundService
     /// shutdown it returns and the loop's own stop-token check ends it. Returns true when a wake cut
     /// the sleep short (or came before it started), false when the sleep ran out or the host is stopping.
     /// </summary>
-    protected async Task<bool> InterruptibleDelayAsync(TimeSpan delay, CancellationToken stoppingToken)
+    protected async Task<bool> InterruptibleDelayAsync(TimeSpan delay, CancellationToken cancellationToken)
     {
         CancellationTokenSource? linkedCts = null;
         try
@@ -733,14 +733,14 @@ public abstract class ScheduledServiceBase : BackgroundService
             }
 
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
-                stoppingToken, _intervalChangedCts!.Token);
+                cancellationToken, _intervalChangedCts!.Token);
 
             // A wake cancels this delay from the run-queue reader, and Cancel runs continuations on the
             // caller's thread; yielding keeps the woken loop off the reader and out of IntervalLock.
             await Task.Delay(delay, linkedCts.Token).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             return false;
         }
-        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // This wake is consumed here; a later one sets the flag again. Cleared before the loop reaches
             // its take, so a request posted after this point is either taken by it or wakes the next sleep.
@@ -764,11 +764,11 @@ public abstract class ScheduledServiceBase : BackgroundService
     /// settings change ends it early, because the loop has to handle that wake. A wake whose request was
     /// dismissed before this check does not, so the retry keeps its full delay.
     /// </summary>
-    protected async Task WaitForRetryAsync(DateTime retryAt, CancellationToken stoppingToken)
+    protected async Task WaitForRetryAsync(DateTime retryAt, CancellationToken cancellationToken)
     {
-        while (!stoppingToken.IsCancellationRequested && retryAt > DateTime.UtcNow)
+        while (!cancellationToken.IsCancellationRequested && retryAt > DateTime.UtcNow)
         {
-            if (await InterruptibleDelayAsync(TimeUntil(retryAt), stoppingToken)
+            if (await InterruptibleDelayAsync(TimeUntil(retryAt), cancellationToken)
                 && (IntervalJustChanged || await HasPendingRunAsync()))
             {
                 return;
@@ -1018,13 +1018,13 @@ public abstract class ScheduledServiceBase : BackgroundService
     /// <summary>
     /// Safely delay, catching cancellation exceptions.
     /// </summary>
-    protected static async Task SafeDelayAsync(TimeSpan delay, CancellationToken stoppingToken)
+    protected static async Task SafeDelayAsync(TimeSpan delay, CancellationToken cancellationToken)
     {
         try
         {
-            await Task.Delay(delay, stoppingToken);
+            await Task.Delay(delay, cancellationToken);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Expected during shutdown or interval change
         }
@@ -1047,11 +1047,11 @@ public abstract class ScheduledServiceBase : BackgroundService
         string serviceKey,
         RunTrigger trigger,
         Func<CancellationToken, Task> executeWork,
-        CancellationToken stoppingToken,
         string errorLogMessage,
         Action broadcastEnd,
         RunNotice? notice = null,
-        bool retryFailure = true)
+        bool retryFailure = true,
+        CancellationToken cancellationToken = default)
     {
         // Keep the taken notice owned through the gate and terminal publication.
         var runNotice = await StartRunAsync(trigger, notice);
@@ -1067,7 +1067,7 @@ public abstract class ScheduledServiceBase : BackgroundService
         try
         {
             if (runNotice.Canceled) return (false, false);
-            stoppingToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             var runDenial = ScheduleRunGate is { } gate ? await gate(serviceKey, CurrentRunTrigger) : null;
             if (runDenial is not null)
             {
@@ -1079,13 +1079,13 @@ public abstract class ScheduledServiceBase : BackgroundService
             if (!await EnterRunAsync(runNotice)) return (false, false);
             // A held run released while this one waited at its gate may have raised its trigger.
             SelectRunNotice(runNotice);
-            runCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, runNotice.Token);
+            runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, runNotice.Token);
             executionEntered = true;
             runCts.Token.ThrowIfCancellationRequested();
             workStarted = true;
             await executeWork(runCts.Token);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Shutdown - end the loop cleanly. A non-shutdown OCE (e.g. an inner
             // per-iteration timeout) falls through to the Exception handler below
@@ -1137,7 +1137,7 @@ public abstract class ScheduledServiceBase : BackgroundService
         // wakes the back-off the way it wakes the interval sleep, so it does not wait out the retry.
         if (runFailed && NextRunUtc is { } retryAt)
         {
-            await WaitForRetryAsync(retryAt, stoppingToken);
+            await WaitForRetryAsync(retryAt, cancellationToken);
         }
 
         return (shuttingDown, runFailed);

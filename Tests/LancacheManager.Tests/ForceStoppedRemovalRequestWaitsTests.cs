@@ -108,7 +108,7 @@ public sealed class ForceStoppedRemovalRequestWaitsTests
             var firstAnswer = host.Queue.EnqueueAsync(
                 OperationType.GameRemoval, ConflictScope.SteamGame(AppId), Removals.GameRemoval.Label,
                 async () => await removals.StartAsync(Removals.GameRemoval, first),
-                CancellationToken.None, OperationRequestKey.Plain, target: Game);
+                OperationRequestKey.Plain, target: Game);
             await host.Notifications.Entered.Task.WaitAsync(ForceStoppedOwnerHost.Timeout);
             var stopped = Assert.Single(host.Tracker.GetActiveOperations(OperationType.GameRemoval)).Id;
             Assert.DoesNotContain(removals.Repairs.GetPendingRepairs(), repair => repair.Id == stopped);
@@ -122,7 +122,7 @@ public sealed class ForceStoppedRemovalRequestWaitsTests
                     nextCalled.TrySetResult();
                     return await removals.StartAsync(Removals.GameRemoval, next);
                 },
-                CancellationToken.None, OperationRequestKey.Plain, target: Game);
+                OperationRequestKey.Plain, target: Game);
             await Task.Delay(TimeSpan.FromSeconds(1));
             Assert.False(nextCalled.Task.IsCompleted,
                 "A game removal asked for while the force-stopped removal's start was still held started at once");

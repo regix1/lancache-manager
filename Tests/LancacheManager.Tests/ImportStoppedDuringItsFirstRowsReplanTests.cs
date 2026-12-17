@@ -120,8 +120,7 @@ public sealed class ImportStoppedDuringItsFirstRowsReplanTests
 
             if (moment == WhileFirstBatchWrites) await writeGate.CloseAsync();
             var import = controller.ImportLancacheManagerAsync(
-                new DataMigrationImportRequest { ConnectionString = source, BatchSize = 2 },
-                CancellationToken.None);
+                new DataMigrationImportRequest { ConnectionString = source, BatchSize = 2 });
             if (moment == AfterFirstBatchCommits)
                 await held.Task.WaitAsync(ForceStoppedOwnerHost.Timeout);
             else

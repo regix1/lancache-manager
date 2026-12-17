@@ -47,6 +47,18 @@ public sealed partial class PushOrderSenderCoverageTests
         return parts.Contains("bin") || parts.Contains("obj");
     }
 
+    internal static List<string> ApiFilesMatching(Regex pattern)
+    {
+        string api = Path.Combine(EndpointAuthorizationHost.FindRepositoryRoot(), "Api", "LancacheManager");
+        return Directory
+            .EnumerateFiles(api, "*.cs", SearchOption.AllDirectories)
+            .Where(file => !IsBuildOutput(file))
+            .Where(file => File.ReadLines(file).Any(line => pattern.IsMatch(line)))
+            .Select(file => Path.GetFileNameWithoutExtension(file))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
     [GeneratedRegex(@"\bPushOrder\.Send\(")]
     private static partial Regex SendCall();
 

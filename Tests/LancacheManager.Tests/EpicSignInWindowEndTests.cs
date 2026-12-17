@@ -19,7 +19,7 @@ public sealed class EpicSignInWindowEndTests
         DateTime? libraryReadAt = null;
         // The library read answers only once the window is over. A window that still bounds the read stops it
         // when its timer fires; a mapping the window no longer bounds gets its answer and goes on.
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (!request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
             {
@@ -27,7 +27,7 @@ public sealed class EpicSignInWindowEndTests
             }
             libraryReadAt ??= DateTime.UtcNow;
             var untilTheWindowIsOver = windowEnd - DateTime.UtcNow + TimeSpan.FromMilliseconds(500);
-            return Task.Delay(untilTheWindowIsOver > TimeSpan.Zero ? untilTheWindowIsOver : TimeSpan.Zero, token);
+            return Task.Delay(untilTheWindowIsOver > TimeSpan.Zero ? untilTheWindowIsOver : TimeSpan.Zero, cancellationToken);
         };
 
         await rig.SubmitAsync(start.AttemptId);

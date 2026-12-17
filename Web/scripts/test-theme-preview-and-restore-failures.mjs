@@ -200,7 +200,7 @@ test('custom theme fetch failures during preview or editor cancel report i18n er
           colorGroups: [],
           themeService,
           authService: { authMode: 'authenticated' },
-          preferencesService: { setPreference: async () => true },
+          preferencesService: { setPreference: async () => 'saved' },
           useManagerLoading: make(MANAGER_LOADING, 'useManagerLoading', hooks),
           useTranslation: () => ({ t: (key) => key }),
           useNotifications: () => ({ addNotification: () => undefined }),

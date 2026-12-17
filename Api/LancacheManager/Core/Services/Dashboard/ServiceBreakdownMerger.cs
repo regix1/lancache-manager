@@ -64,7 +64,7 @@ internal static class ServiceBreakdownMerger
     public static async Task<List<ServiceBreakdownItem>> QueryMergedAsync(
         IQueryable<Download> downloadsQuery,
         long periodTotal,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         return MergeXboxRows(await downloadsQuery
             .ApplyPlaceholderServiceFilter()
@@ -78,7 +78,7 @@ internal static class ServiceBreakdownMerger
                     : 0
             })
             .OrderByDescending(s => s.Bytes)
-            .ToListAsync(ct));
+            .ToListAsync(cancellationToken));
     }
 
     /// <summary>

@@ -165,7 +165,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         string? timeZoneId,
         bool includeClientHostnames,
         bool includeClientNicknames,
-        CancellationToken ct,
+        CancellationToken cancellationToken,
         string? service = null,
         string? client = null)
     {
@@ -212,7 +212,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
         while (true)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
             liveCacheGeneration = isLive ? Volatile.Read(ref _liveCacheGeneration) : 0;
             detectionCacheGeneration = Volatile.Read(ref _detectionCacheGeneration);
@@ -222,14 +222,14 @@ public partial class DashboardBatchService : IDashboardBatchService
             // invalidation lands on a notification thread meanwhile and disposes the source it
             // displaced, and CancellationTokenSource.Token throws once disposed. A token handed out
             // before that stays readable, reports itself already canceled, and the entry is declined.
-            var liveCacheEviction = Volatile.Read(ref _liveCacheEviction).Token;
-            var detectionCacheEviction = Volatile.Read(ref _detectionCacheEviction).Token;
+            var liveCacheEviction = new CancellationChangeToken(Volatile.Read(ref _liveCacheEviction).Token);
+            var detectionCacheEviction = new CancellationChangeToken(Volatile.Read(ref _detectionCacheEviction).Token);
 
             cacheKey = $"dashboard-batch:{startTime}:{endTime}:{eventId}:{evictedMode}:{prefillRuleKeys}:{readerTimeZoneId}:{liveCacheGeneration}:{detectionCacheGeneration}:{includeClientHostnames}:{includeClientNicknames}:{service}:{client}:{string.Join(",", hiddenClientIps)}|{string.Join(",", statsExcludedOnlyIps)}";
 
             if (_memoryCache.TryGetValue(cacheKey, out DashboardBatchResponse? cachedResponse) && cachedResponse != null)
             {
-                return await WithFreshCacheInfoAsync(cachedResponse, ct);
+                return await WithFreshCacheInfoAsync(cachedResponse, cancellationToken);
             }
 
             if (attempt >= MaxContestedFlightAttempts)
@@ -242,8 +242,8 @@ public partial class DashboardBatchService : IDashboardBatchService
                     cacheKey, startTime, endTime, eventIdList, readerTimeZoneId,
                     hiddenClientIps, statsExcludedOnlyIps, evictedMode, prefillRules, hiddenPrefillRules,
                     isLive, liveCacheGeneration, detectionCacheGeneration,
-                    liveCacheEviction, detectionCacheEviction, includeClientHostnames, includeClientNicknames,
-                    service, client, ct);
+                    includeClientHostnames, includeClientNicknames,
+                    service, client, liveCacheEviction, detectionCacheEviction, cancellationToken);
                 return WithCurrentActivity(response, response.Cache);
             }
 
@@ -254,8 +254,8 @@ public partial class DashboardBatchService : IDashboardBatchService
                     batchKey, flight, cacheKey, startTime, endTime, eventIdList, readerTimeZoneId,
                     hiddenClientIps, statsExcludedOnlyIps, evictedMode, prefillRules, hiddenPrefillRules,
                     isLive, liveCacheGeneration, detectionCacheGeneration,
-                    liveCacheEviction, detectionCacheEviction, includeClientHostnames, includeClientNicknames,
-                    service, client));
+                    includeClientHostnames, includeClientNicknames,
+                    service, client, liveCacheEviction, detectionCacheEviction));
             var stored = _inflight.GetOrAdd(batchKey, candidate);
             var mine = ReferenceEquals(stored, candidate);
 
@@ -265,9 +265,10 @@ public partial class DashboardBatchService : IDashboardBatchService
             {
                 try
                 {
-                    await stored.Build.Value.WaitAsync(ct);
+                    // stored.Build.Value is a shared flight task with its own token, so WaitAsync cancels this reader's wait.
+                    await stored.Build.Value.WaitAsync(cancellationToken);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -283,9 +284,10 @@ public partial class DashboardBatchService : IDashboardBatchService
             {
                 try
                 {
-                    await stored.Build.Value.WaitAsync(ct);
+                    // stored.Build.Value is a shared flight task with its own token, so WaitAsync cancels this reader's wait.
+                    await stored.Build.Value.WaitAsync(cancellationToken);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -299,15 +301,16 @@ public partial class DashboardBatchService : IDashboardBatchService
 
             try
             {
-                var response = await stored.Build.Value.WaitAsync(ct);
+                // stored.Build.Value is a shared flight task with its own token, so WaitAsync cancels this reader's wait.
+                DashboardBatchResponse response = await stored.Build.Value.WaitAsync(cancellationToken);
                 // A joined build read the cache card when it started, and a failed or canceled
                 // clear marks the scan outdated without expiring the build, so a joiner re-reads
                 // the card as a cache hit does.
                 return mine
                     ? WithCurrentActivity(response, response.Cache)
-                    : await WithFreshCacheInfoAsync(response, ct);
+                    : await WithFreshCacheInfoAsync(response, cancellationToken);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
@@ -340,9 +343,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         List<string> hiddenClientIps, List<string> statsExcludedOnlyIps, string evictedMode,
         List<ClientExclusionRule> prefillRules, List<ClientExclusionRule> hiddenPrefillRules,
         bool isLive, long liveCacheGeneration, long detectionCacheGeneration,
-        CancellationToken liveCacheEviction, CancellationToken detectionCacheEviction,
         bool includeClientHostnames, bool includeClientNicknames,
-        string? service, string? client)
+        string? service, string? client,
+        IChangeToken liveCacheEviction, IChangeToken detectionCacheEviction)
     {
         try
         {
@@ -350,8 +353,8 @@ public partial class DashboardBatchService : IDashboardBatchService
                 cacheKey, startTime, endTime, eventIdList, readerTimeZoneId,
                 hiddenClientIps, statsExcludedOnlyIps, evictedMode, prefillRules, hiddenPrefillRules,
                 isLive, liveCacheGeneration, detectionCacheGeneration,
-                liveCacheEviction, detectionCacheEviction, includeClientHostnames, includeClientNicknames,
-                service, client, flight.Cancellation.Token);
+                includeClientHostnames, includeClientNicknames,
+                service, client, liveCacheEviction, detectionCacheEviction, flight.Cancellation.Token);
         }
         finally
         {
@@ -372,28 +375,28 @@ public partial class DashboardBatchService : IDashboardBatchService
         List<string> hiddenClientIps, List<string> statsExcludedOnlyIps, string evictedMode,
         List<ClientExclusionRule> prefillRules, List<ClientExclusionRule> hiddenPrefillRules,
         bool isLive, long liveCacheGeneration, long detectionCacheGeneration,
-        CancellationToken liveCacheEviction, CancellationToken detectionCacheEviction,
         bool includeClientHostnames, bool includeClientNicknames,
         string? service, string? client,
-        CancellationToken ct)
+        IChangeToken liveCacheEviction, IChangeToken detectionCacheEviction,
+        CancellationToken cancellationToken)
     {
         // Cache must complete first because cached detection depends on its result.
-        var cacheResult = await SafeExecuteAsync("cache", () => GetCacheInfoAsync(), ct);
+        CacheInfo? cacheResult = await SafeExecuteAsync("cache", () => GetCacheInfoAsync(), cancellationToken);
         long usedCacheSize = cacheResult?.UsedCacheSize ?? 0;
 
         // Launch remaining queries fully in parallel. Each section creates its own context.
-        var clientsTask = SafeExecuteAsync("clients", () => GetClientStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, includeClientHostnames, includeClientNicknames, ct), ct);
-        var servicesTask = SafeExecuteAsync("services", () => GetServiceStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
-        var dashboardTask = SafeExecuteAsync("dashboard", () => GetDashboardStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
-        var downloadTotalsTask = SafeExecuteAsync("downloadTotals", () => GetDownloadTotalsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
-        var filteredDownloadTotalsTask = SafeExecuteAsync("filteredDownloadTotals", () => GetFilteredDownloadTotalsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, service, client, ct), ct);
-        var serviceOptionsTask = SafeExecuteAsync("serviceOptions", () => GetServiceOptionsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
-        var clientOptionsTask = SafeExecuteAsync("clientOptions", () => GetClientOptionsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, ct), ct);
-        var recentDownloadsTask = SafeExecuteAsync("recentDownloads", () => GetRecentDownloadsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, service, client, ct), ct);
-        var detectionTask = SafeExecuteAsync("detection", () => GetCachedDetectionAsync(usedCacheSize, ct), ct);
-        var sparklinesTask = SafeExecuteAsync("sparklines", () => GetSparklineDataAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
-        var hourlyTask = SafeExecuteAsync("hourlyActivity", () => GetHourlyActivityAsync(startTime, endTime, eventIdList, readerTimeZoneId, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, ct), ct);
-        var cacheSnapshotTask = SafeExecuteAsync("cacheSnapshot", () => GetCacheSnapshotAsync(startTime, endTime, ct), ct);
+        Task<object?> clientsTask = SafeExecuteAsync("clients", () => GetClientStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, includeClientHostnames, includeClientNicknames, cancellationToken), cancellationToken);
+        Task<object?> servicesTask = SafeExecuteAsync("services", () => GetServiceStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, cancellationToken), cancellationToken);
+        Task<object?> dashboardTask = SafeExecuteAsync("dashboard", () => GetDashboardStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, cancellationToken), cancellationToken);
+        Task<object?> downloadTotalsTask = SafeExecuteAsync("downloadTotals", () => GetDownloadTotalsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, cancellationToken), cancellationToken);
+        Task<object?> filteredDownloadTotalsTask = SafeExecuteAsync("filteredDownloadTotals", () => GetFilteredDownloadTotalsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, service, client, cancellationToken), cancellationToken);
+        Task<object?> serviceOptionsTask = SafeExecuteAsync("serviceOptions", () => GetServiceOptionsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, cancellationToken), cancellationToken);
+        Task<object?> clientOptionsTask = SafeExecuteAsync("clientOptions", () => GetClientOptionsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, cancellationToken), cancellationToken);
+        Task<object?> recentDownloadsTask = SafeExecuteAsync("recentDownloads", () => GetRecentDownloadsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules, service, client, cancellationToken), cancellationToken);
+        Task<object?> detectionTask = SafeExecuteAsync("detection", () => GetCachedDetectionAsync(usedCacheSize, cancellationToken), cancellationToken);
+        Task<object?> sparklinesTask = SafeExecuteAsync("sparklines", () => GetSparklineDataAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, cancellationToken), cancellationToken);
+        Task<object?> hourlyTask = SafeExecuteAsync("hourlyActivity", () => GetHourlyActivityAsync(startTime, endTime, eventIdList, readerTimeZoneId, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, cancellationToken), cancellationToken);
+        Task<object?> cacheSnapshotTask = SafeExecuteAsync("cacheSnapshot", () => GetCacheSnapshotAsync(startTime, endTime, cancellationToken), cancellationToken);
 
         await Task.WhenAll(clientsTask, servicesTask, dashboardTask, downloadTotalsTask, filteredDownloadTotalsTask, serviceOptionsTask, clientOptionsTask, recentDownloadsTask, detectionTask, sparklinesTask, hourlyTask, cacheSnapshotTask);
 
@@ -443,13 +446,13 @@ public partial class DashboardBatchService : IDashboardBatchService
             .SetAbsoluteExpiration(isLive ? LiveCacheWindow : TimeSpan.FromSeconds(60))
             .SetSize(entrySize)
             .SetPriority(isLive ? CacheItemPriority.High : CacheItemPriority.Low)
-            .AddExpirationToken(new CancellationChangeToken(detectionCacheEviction));
+            .AddExpirationToken(detectionCacheEviction);
 
         // The live generation is part of the key only for live requests, so only they are linked
         // to its token; a ranged entry's live generation is a constant zero.
         if (isLive)
         {
-            cacheOptions.AddExpirationToken(new CancellationChangeToken(liveCacheEviction));
+            cacheOptions.AddExpirationToken(liveCacheEviction);
         }
 
         var generationsAreCurrent =
@@ -484,9 +487,9 @@ public partial class DashboardBatchService : IDashboardBatchService
     /// failure for data the cache still holds; the entry expires within its window and the
     /// recompute path surfaces any persistent failure.
     /// </summary>
-    private async Task<DashboardBatchResponse> WithFreshCacheInfoAsync(DashboardBatchResponse cached, CancellationToken ct)
+    private async Task<DashboardBatchResponse> WithFreshCacheInfoAsync(DashboardBatchResponse cached, CancellationToken cancellationToken)
     {
-        var freshCache = await SafeExecuteAsync("cache", () => GetCacheInfoAsync(), ct);
+        CacheInfo? freshCache = await SafeExecuteAsync("cache", () => GetCacheInfoAsync(), cancellationToken);
         return WithCurrentActivity(cached, freshCache ?? cached.Cache);
     }
 
@@ -578,9 +581,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
         List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, bool includeClientHostnames,
-        bool includeClientNicknames, CancellationToken ct)
+        bool includeClientNicknames, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var maxLimit = _apiOptions.Value.MaxClientsPerRequest;
         var defaultLimit = _apiOptions.Value.DefaultClientsLimit;
         var effectiveLimit = Math.Min(defaultLimit, maxLimit);
@@ -593,7 +596,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
         // The GROUP BY and its client-side duration fold are shared with GET /api/stats/clients, so
         // the two surfaces cannot drift at the step above the shared ranking helper.
-        var ipAggregates = await ClientStatsAggregationHelper.QueryIpAggregatesAsync(query, ct);
+        List<ClientIpAggregate> ipAggregates = await ClientStatsAggregationHelper.QueryIpAggregatesAsync(query, cancellationToken);
 
         // IClientGroupsService is Scoped (its AppDbContext is) and this service is a singleton,
         // so the nickname mapping is read through a per-call scope, like the live downloads path.
@@ -604,7 +607,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         {
             using var scope = _scopeFactory.CreateScope();
             var clientGroupsService = scope.ServiceProvider.GetRequiredService<IClientGroupsService>();
-            ipToGroupMapping = await clientGroupsService.GetIpMappingAsync(ct);
+            ipToGroupMapping = await clientGroupsService.GetIpMappingAsync(cancellationToken);
         }
 
         // Empty unless the hostname lookup is on and this reader may be shown names, in which case
@@ -615,7 +618,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         // arrive in the same field and cannot be told apart once they are.
         var ipToHostname = includeClientHostnames
             ? (await _clientHostnameService.ResolveAsync(
-                ClientStatsAggregationHelper.TopClientIpsByTraffic(ipAggregates, effectiveLimit), ct)).Hostnames
+                ClientStatsAggregationHelper.TopClientIpsByTraffic(ipAggregates, effectiveLimit), cancellationToken)).Hostnames
             : new Dictionary<string, string>();
 
         // Same shared fold as GET /api/stats/clients: groups are summed before the top-N cut and
@@ -628,9 +631,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         long? startTime, long? endTime,
         List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
-        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken ct)
+        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = context.Downloads.AsNoTracking()
             .ApplyClientFilters(hiddenClientIps, statsExcludedOnlyIps, prefillRules)
             .ApplyEvictedFilter(evictedMode);
@@ -638,7 +641,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         query = query.ApplyEventFilter(eventIdList, context.Events);
         query = query.ApplyTimeRange(startTime, endTime);
 
-        var serviceStats = await ServiceStatsQuery(query).ToListAsync(ct);
+        List<ServiceStats> serviceStats = await ServiceStatsQuery(query).ToListAsync(cancellationToken);
 
         // xboxlive and microsoft rows are folded into xbox before UTC marking
         return ServiceBreakdownMerger.MergeXboxRows(serviceStats).WithUtcMarking();
@@ -648,9 +651,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         long? startTime, long? endTime,
         List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
-        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken ct)
+        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         DateTime? cutoffTime = startTime.HasValue ? startTime.Value.FromUnixSeconds() : null;
         DateTime? endDateTime = endTime.HasValue ? endTime.Value.FromUnixSeconds() : null;
 
@@ -675,7 +678,7 @@ public partial class DashboardBatchService : IDashboardBatchService
                 MissBytes = g.Sum(d => d.CacheMissBytes),
                 Count = g.Count()
             })
-            .FirstOrDefaultAsync(ct);
+            .FirstOrDefaultAsync(cancellationToken);
 
         var periodHitBytes = periodAgg?.HitBytes ?? 0;
         var periodMissBytes = periodAgg?.MissBytes ?? 0;
@@ -686,11 +689,11 @@ public partial class DashboardBatchService : IDashboardBatchService
         // A prefill still fills the cache, so Added to cache keeps prefill rows. With no prefill
         // rule the two queries read the same rows and the first sum is reused.
         var periodAddedToCache = prefillRules.Count > 0
-            ? await addedToCacheQuery.SumAsync(d => d.CacheMissBytes, ct)
+            ? await addedToCacheQuery.SumAsync(d => d.CacheMissBytes, cancellationToken)
             : periodMissBytes;
 
         // Unique clients in period
-        var uniqueClientsCount = await periodQuery.Select(d => d.ClientIp).Distinct().CountAsync(ct);
+        int uniqueClientsCount = await periodQuery.Select(d => d.ClientIp).Distinct().CountAsync(cancellationToken);
 
         // Combined all-time aggregates: hitBytes + missBytes in ONE query (was 2 round trips)
         var allTimeQuery = context.Downloads.AsNoTracking()
@@ -705,19 +708,19 @@ public partial class DashboardBatchService : IDashboardBatchService
                 HitBytes = g.Sum(d => d.CacheHitBytes),
                 MissBytes = g.Sum(d => d.CacheMissBytes)
             })
-            .FirstOrDefaultAsync(ct);
+            .FirstOrDefaultAsync(cancellationToken);
 
         var totalHitBytes = allTimeAgg?.HitBytes ?? 0;
         var totalMissBytes = allTimeAgg?.MissBytes ?? 0;
         var totalServed = totalHitBytes + totalMissBytes;
         var cacheHitRatio = totalServed > 0 ? (totalHitBytes * 100.0) / totalServed : 0;
         var totalAddedToCache = prefillRules.Count > 0
-            ? await allTimeQuery.SumAsync(d => d.CacheMissBytes, ct)
+            ? await allTimeQuery.SumAsync(d => d.CacheMissBytes, cancellationToken)
             : totalMissBytes;
 
         // Service breakdown (also provides top service - no separate query needed). It reads the
         // same rows as periodTotal, so the shares add up to 100% while a client is stats-excluded.
-        var serviceBreakdown = await ServiceBreakdownMerger.QueryMergedAsync(periodQuery, periodTotal, ct);
+        List<ServiceBreakdownItem> serviceBreakdown = await ServiceBreakdownMerger.QueryMergedAsync(periodQuery, periodTotal, cancellationToken);
 
         var topServiceName = serviceBreakdown.FirstOrDefault()?.Service ?? "N/A";
 
@@ -855,26 +858,26 @@ public partial class DashboardBatchService : IDashboardBatchService
     private async Task<object> GetDownloadTotalsAsync(
         long? startTime, long? endTime,
         List<long> eventIdList,
-        List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken ct)
+        List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         return await QueryDownloadTotalsAsync(
             BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules),
-            ct);
+            cancellationToken);
     }
 
     private async Task<object> GetFilteredDownloadTotalsAsync(
         long? startTime, long? endTime,
         List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules,
-        string? service, string? client, CancellationToken ct)
+        string? service, string? client, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         return await QueryDownloadTotalsAsync(
             ApplyDownloadFilters(
                 BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules),
                 service, client),
-            ct);
+            cancellationToken);
     }
 
     /// <summary>
@@ -882,7 +885,7 @@ public partial class DashboardBatchService : IDashboardBatchService
     /// computed off the entity with no column behind it, so the sum names the two stored columns.
     /// Shared by the filtered and unfiltered passes so the two can only ever differ by the filters.
     /// </summary>
-    private static async Task<DownloadTotals> QueryDownloadTotalsAsync(IQueryable<Download> query, CancellationToken ct)
+    private static async Task<DownloadTotals> QueryDownloadTotalsAsync(IQueryable<Download> query, CancellationToken cancellationToken)
     {
         var totals = await query
             .GroupBy(d => 1)
@@ -892,7 +895,7 @@ public partial class DashboardBatchService : IDashboardBatchService
                 MissBytes = g.Sum(d => d.CacheMissBytes),
                 Count = g.Count()
             })
-            .FirstOrDefaultAsync(ct);
+            .FirstOrDefaultAsync(cancellationToken);
 
         return new DownloadTotals
         {
@@ -905,9 +908,9 @@ public partial class DashboardBatchService : IDashboardBatchService
     private async Task<object> GetServiceOptionsAsync(
         long? startTime, long? endTime,
         List<long> eventIdList,
-        List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken ct)
+        List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules);
 
         // Unlike the service breakdown this keeps localhost and ip-address. Neither names a service
@@ -920,18 +923,18 @@ public partial class DashboardBatchService : IDashboardBatchService
                 Service = g.Key,
                 HasLargeFiles = g.Max(d => d.CacheHitBytes + d.CacheMissBytes) > 1024 * 1024
             })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
     }
 
     private async Task<object> GetClientOptionsAsync(
         long? startTime, long? endTime,
         List<long> eventIdList,
-        List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken ct)
+        List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules);
 
-        return await query.Select(d => d.ClientIp).Distinct().ToListAsync(ct);
+        return await query.Select(d => d.ClientIp).Distinct().ToListAsync(cancellationToken);
     }
 
     /// <summary>
@@ -945,9 +948,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         long? startTime, long? endTime,
         List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode, List<ClientExclusionRule> hiddenPrefillRules,
-        string? service, string? client, CancellationToken ct)
+        string? service, string? client, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = ApplyDownloadFilters(
             BuildVisibleDownloadsQuery(context, startTime, endTime, eventIdList, hiddenClientIps, evictedMode, hiddenPrefillRules),
             service, client);
@@ -958,9 +961,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         // These rows carry no sums: the slice answers ordering, and a slice of newest rows cannot
         // total a game whose older downloads fall outside it. So this fold is read for its keys and
         // its LastSeen alone, and the groups the reader sees are built from the second pass below.
-        var pickRows = await BuildRecentPickQuery(query).ToListAsync(ct);
+        List<DashboardGroupRow> pickRows = await BuildRecentPickQuery(query).ToListAsync(cancellationToken);
         var pickIdentities = pickRows.Select(GroupMemberKey.Of).ToList();
-        await GameNameResolver.ResolveAsync(context, pickRows, ct);
+        await GameNameResolver.ResolveAsync(context, pickRows, cancellationToken);
 
         var pickGroups = new Dictionary<string, DashboardGameGroup>(StringComparer.Ordinal);
         var pickIdentitiesByKey = new Dictionary<string, HashSet<GroupMemberKey>>(StringComparer.Ordinal);
@@ -979,7 +982,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         var rows = await query
             .Where(d => d.IsActive || d.EndTimeUtc >= finishedCutoff)
             .OrderByDescending(d => d.StartTimeUtc)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         if (showClean)
         {
@@ -1005,7 +1008,7 @@ public partial class DashboardBatchService : IDashboardBatchService
             ? []
             : await context.SteamDepotMappings.AsNoTracking()
                 .Where(m => m.IsOwner && listedAppIds.Contains(m.AppId))
-                .ToListAsync(ct);
+                .ToListAsync(cancellationToken);
 
         // The active rows join the games the slice listed, because an active game is appended to
         // the section however old it is and the group it is appended as comes from the aggregate.
@@ -1025,7 +1028,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         // where grouping the whole table was not.
         List<DashboardGroupRow> groupRows = listedIdentities.Count == 0
             ? []
-            : await BuildRecentGroupedQuery(ApplyIdentityFilter(query, listedIdentities)).ToListAsync(ct);
+            : await BuildRecentGroupedQuery(ApplyIdentityFilter(query, listedIdentities)).ToListAsync(cancellationToken);
 
         var groupIdentities = groupRows.Select(GroupMemberKey.Of).ToList();
         // The resolver writes a name into every row it fills, so which aggregate rows stored a
@@ -1034,7 +1037,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
         // One resolve pass: the aggregate rows need names for the fold key and the raw rows carry
         // theirs to the browser.
-        await GameNameResolver.ResolveAsync(context, [.. groupRows, .. rows], ct);
+        await GameNameResolver.ResolveAsync(context, [.. groupRows, .. rows], cancellationToken);
 
         var groupsByKey = new Dictionary<string, DashboardGameGroup>(StringComparer.Ordinal);
         // Held as a set because one game can arrive under several identities, and reading one
@@ -1108,7 +1111,7 @@ public partial class DashboardBatchService : IDashboardBatchService
             group.IsPartiallyEvicted = group.EvictedCount > 0 && group.EvictedCount < group.Count;
         }
 
-        await FillGroupDownloadIdsAsync(query, groups, identitiesByKey, ct);
+        await FillGroupDownloadIdsAsync(query, groups, identitiesByKey, cancellationToken);
 
         // Projected onto the narrower row here rather than serialized as entities: LastUrl sits on
         // every row and no client reads it.
@@ -1409,7 +1412,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         IQueryable<Download> query,
         List<DashboardGameGroup> groups,
         Dictionary<string, HashSet<GroupMemberKey>> identitiesByKey,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var groupsByIdentity = new Dictionary<GroupMemberKey, DashboardGameGroup>();
         foreach (var group in groups)
@@ -1421,7 +1424,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
         var identityRows = await BuildGroupMemberQuery(
                 query, groupsByIdentity.Keys, RecentGroupDownloadIdLimit)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         // Each identity's window arrives newest first, but a group can stand for several of them
         // and the query does not interleave them, so they are merged by start time before the trim
@@ -1636,9 +1639,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         }
     }
 
-    private async Task<object> GetCachedDetectionAsync(long usedCacheSizeBytes, CancellationToken ct)
+    private async Task<object> GetCachedDetectionAsync(long usedCacheSizeBytes, CancellationToken cancellationToken)
     {
-        var cachedResults = await _gameCacheDetectionService.GetCachedDetectionAsync(ct);
+        GameCacheDetectionService.DetectionOperationResponse? cachedResults = await _gameCacheDetectionService.GetCachedDetectionAsync(cancellationToken);
         var games = cachedResults?.Games ?? [];
 
         // A response carrying only the unmapped bucket has no detection rows behind it, so its
@@ -1651,7 +1654,7 @@ public partial class DashboardBatchService : IDashboardBatchService
 
         // Live usage is already fetched for this batch; reuse it so the games-on-disk
         // staleness flag reflects the same snapshot the rest of the response was built from.
-        var detectionStale = await _cacheService.IsDetectionSummaryStaleAsync(usedCacheSizeBytes);
+        var detectionStale = await _cacheService.IsDetectionSummaryStaleAsync(usedCacheSizeBytes, cancellationToken);
 
         return CachedDetectionResponseBuilder.Build(
             games,
@@ -1670,9 +1673,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         long? startTime, long? endTime,
         List<long> eventIdList,
         List<string> hiddenClientIps, string evictedMode,
-        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken ct)
+        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = BuildBaseDownloadsQuery(context, hiddenClientIps, evictedMode);
         query = query.ApplyEventFilter(eventIdList, context.Events);
 
@@ -1699,14 +1702,14 @@ public partial class DashboardBatchService : IDashboardBatchService
         var spans = await filteredQuery
             .ApplyClientFilters([], [], prefillRules)
             .Select(d => new HourOfDayBuckets.Span(d.StartTimeUtc, d.EndTimeUtc, d.CacheHitBytes, d.CacheMissBytes))
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         // Added to cache keeps prefill rows, since a prefill still fills the cache. With no
         // prefill rule it reads the same rows, so the list is reused.
         var addedToCacheSpans = prefillRules.Count > 0
             ? await filteredQuery
                 .Select(d => new HourOfDayBuckets.Span(d.StartTimeUtc, d.EndTimeUtc, d.CacheHitBytes, d.CacheMissBytes))
-                .ToListAsync(ct)
+                .ToListAsync(cancellationToken)
             : spans;
 
         // The drawn extent: every download's active window clipped to the picked range. Width and
@@ -1808,9 +1811,9 @@ public partial class DashboardBatchService : IDashboardBatchService
         long? startTime, long? endTime,
         List<long> eventIdList, string readerTimeZoneId,
         List<string> hiddenClientIps, string evictedMode,
-        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken ct)
+        List<string> statsExcludedOnlyIps, List<ClientExclusionRule> prefillRules, CancellationToken cancellationToken)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = BuildBaseDownloadsQuery(context, hiddenClientIps, evictedMode);
         query = query.ApplyEventFilter(eventIdList, context.Events);
 
@@ -1838,7 +1841,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         // each row's own window, which no per-hour aggregate carries.
         var spans = await filteredQuery
             .Select(d => new HourOfDayBuckets.Span(d.StartTimeUtc, d.EndTimeUtc, d.CacheHitBytes, d.CacheMissBytes))
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         // Divisor for the per-day averages: how many times each hour of the day repeats over the
         // period. For a picked range that is the range's own length; with no range it is the
@@ -1891,7 +1894,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         };
     }
 
-    private async Task<object> GetCacheSnapshotAsync(long? startTime, long? endTime, CancellationToken ct)
+    private async Task<object> GetCacheSnapshotAsync(long? startTime, long? endTime, CancellationToken cancellationToken)
     {
         // A property of the running scheduler, not of the query range, so every return path below
         // (including both HasData=false ones) can report it.
@@ -1905,7 +1908,7 @@ public partial class DashboardBatchService : IDashboardBatchService
         var startUtc = startTime.Value.FromUnixSeconds();
         var endUtc = endTime.Value.FromUnixSeconds();
 
-        var summary = await _cacheSnapshotService.GetSnapshotSummaryAsync(startUtc, endUtc, ct);
+        CacheSnapshotSummary? summary = await _cacheSnapshotService.GetSnapshotSummaryAsync(startUtc, endUtc, cancellationToken);
 
         if (summary == null)
         {
@@ -2063,7 +2066,7 @@ public partial class DashboardBatchService : IDashboardBatchService
     /// AggregateException (e.g. from task combinators), and any exception observed after
     /// the request token was canceled.
     /// </summary>
-    internal static bool IsCancellation(Exception ex, CancellationToken ct)
+    internal static bool IsCancellation(Exception ex, CancellationToken cancellationToken)
     {
         if (ex is OperationCanceledException)
         {
@@ -2081,10 +2084,10 @@ public partial class DashboardBatchService : IDashboardBatchService
             }
         }
 
-        return ct.IsCancellationRequested;
+        return cancellationToken.IsCancellationRequested;
     }
 
-    private async Task<object?> SafeExecuteAsync(string name, Func<Task<object>> action, CancellationToken ct)
+    private async Task<object?> SafeExecuteAsync(string name, Func<Task<object>> action, CancellationToken cancellationToken)
     {
         try
         {
@@ -2094,12 +2097,12 @@ public partial class DashboardBatchService : IDashboardBatchService
         {
             throw;
         }
-        catch (Exception ex) when (IsCancellation(ex, ct))
+        catch (Exception ex) when (IsCancellation(ex, cancellationToken))
         {
             // A canceled request is not a failed sub-query; soft-nulling it here would let a
             // client abort masquerade as missing data.
             _logger.LogInformation("sub-query '{Name}' canceled", name);
-            throw new OperationCanceledException($"sub-query '{name}' was canceled", ex, ct);
+            throw new OperationCanceledException($"sub-query '{name}' was canceled", ex, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -2111,7 +2114,7 @@ public partial class DashboardBatchService : IDashboardBatchService
     /// <summary>
     /// Overload for CacheInfo (value type differs from object)
     /// </summary>
-    private async Task<CacheInfo?> SafeExecuteAsync(string name, Func<Task<CacheInfo>> action, CancellationToken ct)
+    private async Task<CacheInfo?> SafeExecuteAsync(string name, Func<Task<CacheInfo>> action, CancellationToken cancellationToken)
     {
         try
         {
@@ -2121,10 +2124,10 @@ public partial class DashboardBatchService : IDashboardBatchService
         {
             throw;
         }
-        catch (Exception ex) when (IsCancellation(ex, ct))
+        catch (Exception ex) when (IsCancellation(ex, cancellationToken))
         {
             _logger.LogInformation("sub-query '{Name}' canceled", name);
-            throw new OperationCanceledException($"sub-query '{name}' was canceled", ex, ct);
+            throw new OperationCanceledException($"sub-query '{name}' was canceled", ex, cancellationToken);
         }
         catch (Exception ex)
         {

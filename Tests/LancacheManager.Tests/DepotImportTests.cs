@@ -13,6 +13,7 @@ using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -152,7 +153,7 @@ public sealed class DepotImportTests
         using var cancellation = new CancellationTokenSource();
         fixture.CancelOnPrefillRead = cancellation;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => fixture.Service.ImportFromGitHubAsync(cancellation.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+            () => fixture.Service.ImportFromGitHubAsync(cancellationToken: cancellation.Token).WaitAsync(TimeSpan.FromSeconds(30)));
 
         Assert.True(cancellation.IsCancellationRequested);
         await using var db = fixture.Database.Factory.CreateDbContext();
@@ -500,7 +501,7 @@ public sealed class DepotImportTests
         }
 
         // Without a Steam session the listing fails; with one, the cancel above stops it.
-        var preparing = (Task)Invoke(fixture.Service, "PrepareForScanAsync", run.Token, false)!;
+        var preparing = (Task)Invoke(fixture.Service, "PrepareForScanAsync", false, run.Token)!;
         if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparing);
         else await Assert.ThrowsAsync<InvalidOperationException>(() => preparing);
 
@@ -546,7 +547,7 @@ public sealed class DepotImportTests
         fixture.Service.SetNotificationMode(NotificationMode.Hidden);
         var controller = NewController(fixture);
 
-        await controller.ImportDepotMappingsAsync("github", CancellationToken.None);
+        await controller.ImportDepotMappingsAsync("github");
 
         var run = Assert.Single(fixture.Tracker.GetRuns().Runs, run => run.OperationType == "depotMapping");
         Assert.Equal("completed", run.Status);
@@ -569,8 +570,8 @@ public sealed class DepotImportTests
         fixture.Queue = queue;
         var controller = NewController(fixture);
 
-        var rebuild = Assert.IsType<ConflictObjectResult>(await controller.StartDepotRebuildAsync(CancellationToken.None));
-        var import = await controller.ImportDepotMappingsAsync("github", CancellationToken.None);
+        var rebuild = Assert.IsType<ConflictObjectResult>(await controller.StartDepotRebuildAsync());
+        var import = await controller.ImportDepotMappingsAsync("github");
 
         Assert.Same(conflict, rebuild.Value);
         Assert.Same(conflict, Assert.IsType<ConflictObjectResult>(import.Result).Value);
@@ -591,7 +592,7 @@ public sealed class DepotImportTests
         var reset = fixture.Tracker.RegisterOperation(OperationType.DatabaseReset, "Database reset", new CancellationTokenSource());
         var controller = NewController(fixture);
 
-        var import = await controller.ImportDepotMappingsAsync("local", CancellationToken.None);
+        var import = await controller.ImportDepotMappingsAsync("local");
 
         var conflict = Assert.IsType<OperationConflictResponse>(Assert.IsType<ConflictObjectResult>(import.Result).Value);
         Assert.Equal(reset, conflict.ActiveOperationId);
@@ -613,7 +614,7 @@ public sealed class DepotImportTests
         fixture.Queue = queue;
         var controller = NewController(fixture);
 
-        var import = await controller.ImportDepotMappingsAsync("local", CancellationToken.None);
+        var import = await controller.ImportDepotMappingsAsync("local");
 
         Assert.IsType<OkObjectResult>(import.Result);
         Assert.Equal([OperationType.DepotMapping], queue.Gated);
@@ -829,7 +830,7 @@ public sealed class DepotImportTests
         try
         {
             var accepted = Assert.IsType<AcceptedResult>(
-                await NewController(fixture).StartDepotRebuildAsync(CancellationToken.None, incremental: false));
+                await NewController(fixture).StartDepotRebuildAsync(incremental: false));
             Assert.True(Assert.IsType<DepotRebuildStartResponse>(accepted.Value).Started);
 
             Assert.False(await fixture.Service.StartRebuildThroughQueueAsync(false, Click(), CancellationToken.None));
@@ -865,7 +866,7 @@ public sealed class DepotImportTests
             return fixture.Source;
         };
 
-        var import = NewController(fixture).ImportDepotMappingsAsync("github", CancellationToken.None);
+        var import = NewController(fixture).ImportDepotMappingsAsync("github");
         try
         {
             await downloading.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -874,7 +875,7 @@ public sealed class DepotImportTests
             // The request the GitHub tick sends when it finds the queue busy after its own running check.
             var tick = await fixture.Queue.EnqueueAsync(
                 OperationType.DepotMapping, ConflictScope.Bulk(), "Depot Mapping",
-                () => Task.FromResult<Guid?>(null), CancellationToken.None, new DepotMappingRequestKey(DepotMappingWork.GitHubImport));
+                () => Task.FromResult<Guid?>(null), new DepotMappingRequestKey(DepotMappingWork.GitHubImport));
 
             Assert.Equal(OperationStartStatus.AlreadyRunning, tick.Status);
             Assert.Equal(running.Id, tick.OperationId);
@@ -982,14 +983,14 @@ public sealed class DepotImportTests
         await Get<Task>(fixture.Service, "_currentBuildTask").WaitAsync(TimeSpan.FromSeconds(10));
 
         var accepted = Assert.IsType<AcceptedResult>(
-            await NewController(fixture).StartDepotRebuildAsync(CancellationToken.None, incremental: false));
+            await NewController(fixture).StartDepotRebuildAsync(incremental: false));
         await Get<Task>(fixture.Service, "_currentBuildTask").WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(Assert.IsType<DepotRebuildStartResponse>(accepted.Value).Started);
     }
 
     /// <summary>
     /// A crawl started from the Depots page keeps running after the request that started it ends: the
-    /// browser closing the connection after the 202 does not cancel it.
+    /// action takes no request token, so the browser closing the connection after the 202 cannot cancel it.
     /// </summary>
     [Fact]
     public async Task APageCrawlOutlivesItsRequestAsync()
@@ -998,16 +999,22 @@ public sealed class DepotImportTests
         // The crawl waits for a Steam session here, so it stays registered until the test cancels it.
         var session = Get<SemaphoreSlim>(fixture.Service, "_sessionGate");
         await session.WaitAsync();
-        using var request = new CancellationTokenSource();
 
         try
         {
+            using var request = new CancellationTokenSource();
+            var controller = NewController(fixture);
+            controller.ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { RequestAborted = request.Token }
+            };
             var accepted = Assert.IsType<AcceptedResult>(
-                await NewController(fixture).StartDepotRebuildAsync(request.Token, incremental: false));
+                await controller.StartDepotRebuildAsync(incremental: false));
             Assert.True(Assert.IsType<DepotRebuildStartResponse>(accepted.Value).Started);
             var crawl = Get<Task>(fixture.Service, "_currentBuildTask");
+            // The browser closes the connection after the 202.
+            await request.CancelAsync();
 
-            request.Cancel();
             await Task.WhenAny(crawl, Task.Delay(TimeSpan.FromSeconds(1)));
 
             Assert.False(crawl.IsCompleted);
@@ -1039,7 +1046,7 @@ public sealed class DepotImportTests
         };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.ImportFromLocalFileAsync(
-            CancellationToken.None, new RunNotice(NotificationMode.Manual, RunTrigger.Manual), new TaskCompletionSource<Guid?>()))
+            new RunNotice(NotificationMode.Manual, RunTrigger.Manual), new TaskCompletionSource<Guid?>(), CancellationToken.None))
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.NotNull(cancelAnswer);
@@ -1110,11 +1117,11 @@ public sealed class DepotImportTests
             ConflictScope scope,
             string displayName,
             Func<Task<Guid?>> start,
-            CancellationToken ct,
             OperationRequestKey requestKey,
             bool reportRefusal = false,
             RunNotice? notice = null,
-            string? target = null)
+            string? target = null,
+            CancellationToken cancellationToken = default)
         {
             if (StartWhenParked && await start() is { } startedId)
             {
@@ -1134,10 +1141,10 @@ public sealed class DepotImportTests
             };
         }
 
-        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken ct) => section();
+        public Task<T> RunLockedAsync<T>(Func<Task<T>> section, CancellationToken cancellationToken) => section();
 
         public async Task<OperationConflictResponse?> StartUnlessBusyAsync(
-            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, CancellationToken ct, OperationRequestKey requestKey)
+            OperationType type, ConflictScope scope, Func<Task<Guid?>> start, OperationRequestKey requestKey, CancellationToken cancellationToken)
         {
             Gated.Add(type);
             if (Conflict != null)
@@ -1185,7 +1192,7 @@ public sealed class DepotImportTests
         fixture.Source = Snapshot(200);
         var admitted = new RunNotice(NotificationMode.Manual, RunTrigger.Scheduled);
 
-        Assert.True(await fixture.Service.ImportFromGitHubAsync(CancellationToken.None, RunTrigger.Scheduled, admitted));
+        Assert.True(await fixture.Service.ImportFromGitHubAsync(RunTrigger.Scheduled, admitted, cancellationToken: CancellationToken.None));
 
         Assert.Same(admitted, SingleRunNotice(fixture));
     }
@@ -1435,7 +1442,7 @@ public sealed class DepotImportTests
         {
             fixture.Queue = new RecordingQueue();
             Assert.IsType<OkObjectResult>(
-                (await NewController(fixture).ImportDepotMappingsAsync("local", CancellationToken.None)).Result);
+                (await NewController(fixture).ImportDepotMappingsAsync("local")).Result);
         }
         else
         {
@@ -1469,7 +1476,7 @@ public sealed class DepotImportTests
             case "local":
                 fixture.Queue = new RecordingQueue();
                 Assert.IsType<OkObjectResult>(
-                    (await NewController(fixture).ImportDepotMappingsAsync("local", CancellationToken.None)).Result);
+                    (await NewController(fixture).ImportDepotMappingsAsync("local")).Result);
                 break;
             case "apply":
                 await fixture.Service.ManuallyApplyDepotMappingsAsync();
@@ -1637,11 +1644,11 @@ public sealed class DepotImportTests
         fixture.Pics.WritePicsJsonFile(Snapshot(200));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Pics.ImportToDatabaseAsync(
-            cancellation.Token, progress =>
+            progress =>
             {
                 if (progress == 95) cancellation.Cancel();
                 return Task.CompletedTask;
-            }));
+            }, cancellation.Token));
 
         await fixture.AssertPreviousAsync();
     }
@@ -1703,14 +1710,14 @@ public sealed class DepotImportTests
         await using var fixture = await Fixture.CreateAsync();
         await fixture.SeedAsync();
         var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        fixture.Download = async token =>
+        fixture.Download = async cancellationToken =>
         {
             arrived.TrySetResult();
-            await Task.Delay(Timeout.Infinite, token);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
             return Snapshot(200);
         };
         using var cancellation = new CancellationTokenSource();
-        var import = fixture.Service.ImportFromGitHubAsync(cancellation.Token);
+        Task<bool> import = fixture.Service.ImportFromGitHubAsync(cancellationToken: cancellation.Token);
         await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.ThrowsAsync<ConflictException>(() => fixture.Service.ImportFromGitHubAsync());
         cancellation.Cancel();
@@ -1784,13 +1791,14 @@ public sealed class DepotImportTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var checkedCursors = new ConcurrentQueue<uint>();
-        fixture.CheckChanges = async (cursor, token) =>
+        fixture.CheckChanges = async (cursor, cancellationToken) =>
         {
             checkedCursors.Enqueue(cursor);
             if (cursor == 100)
             {
                 entered.TrySetResult();
-                await release.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                await release.Task.WaitAsync(cancellationToken);
                 return (300u, true);
             }
             return (300u, false);
@@ -1918,7 +1926,7 @@ public sealed class DepotImportTests
                 && content.GetProperty("StageKey").GetString() == "signalr.depotMapping.github.downloading"
                 && content.GetProperty("PercentComplete").GetDouble() > 90) cancellation.Cancel();
         };
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.ImportFromGitHubAsync(cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.ImportFromGitHubAsync(cancellationToken: cancellation.Token));
         Assert.Equal(100u, fixture.State.GetState().LastPicsChangeNumber);
         Assert.Equal(fixture.PreviousCrawl, fixture.State.GetLastPicsCrawl());
         Assert.NotNull(fixture.Service.PendingFullScan);
@@ -1977,7 +1985,7 @@ public sealed class DepotImportTests
             Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
         };
         using var cancellation = new CancellationTokenSource();
-        var import = Task.Run(() => fixture.Service.ImportFromGitHubAsync(cancellation.Token));
+        Task<bool> import = Task.Run(() => fixture.Service.ImportFromGitHubAsync(cancellationToken: cancellation.Token));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(200u, fixture.State.GetState().LastPicsChangeNumber);
         Assert.Null(fixture.Service.PendingFullScan);
@@ -2538,8 +2546,8 @@ public sealed class DepotImportTests
                         .AddInterceptors(new PrefillRead(fixture)).Options),
                     NullLogger<PrefillCacheService>.Instance))
         {
-            internal override Task<(uint CurrentChangeNumber, bool RequiresFullScan)> CheckChangesAsync(uint changeNumberToCheck, CancellationToken ct)
-                => fixture.CheckChanges(changeNumberToCheck, ct);
+            internal override Task<(uint CurrentChangeNumber, bool RequiresFullScan)> CheckChangesAsync(uint changeNumberToCheck, CancellationToken cancellationToken)
+                => fixture.CheckChanges(changeNumberToCheck, cancellationToken);
         }
 
         private sealed class StoreHandler(Fixture fixture) : HttpMessageHandler

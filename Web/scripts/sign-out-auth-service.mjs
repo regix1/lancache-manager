@@ -28,15 +28,19 @@ export const loadAuthService = async (language) => {
       export const APP_EVENTS = { SHOW_TOAST: 'show-toast', AUTH_STATE_CHANGED: 'auth-state-changed' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(`export const isAbortError = (e) => e?.name === 'AbortError';`),
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     )
   };
   const apiError = await compileToUrl('../src/services/apiError.ts', aliases);
+  const error = await compileToUrl('../src/utils/error.ts', {
+    ...aliases,
+    '../services/apiError': apiError
+  });
   const service = await compileToUrl('../src/services/auth.service.ts', {
     ...aliases,
-    './apiError': apiError
+    './apiError': apiError,
+    '@utils/error': error
   });
   return (await import(service)).default;
 };

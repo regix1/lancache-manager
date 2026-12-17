@@ -42,7 +42,8 @@ public sealed class DaemonClientStoppedReadingSendLimitTests
         var transport = (DaemonClientBase)client;
         var clock = new CacheStatusClock(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
         transport.CacheStatusClock = clock;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var accepted = new TaskCompletionSource<System.Net.Sockets.Socket>(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
@@ -66,19 +67,19 @@ public sealed class DaemonClientStoppedReadingSendLimitTests
             CredentialType = "password",
             ServerPublicKey = Convert.ToBase64String(publicKey)
         };
-        Task Send(CancellationToken token) => command switch
+        Task Send(CancellationToken cancellationToken) => command switch
         {
-            "status" => transport.GetStatusAsync(token),
-            "cancel-prefill" => transport.CancelPrefillAsync(runId, instance, token),
-            "get-operation" => transport.GetOperationAsync(runId, instance, cancellationToken: token),
-            "change-concurrency" => transport.ChangeConcurrencyAsync(runId, instance, 4, token),
-            "cancel-login" => transport.CancelLoginWithOutcomeAsync(token),
-            "logout" => transport.LogoutWithReasonAsync(token),
-            "get-cdn-info" => transport.GetCdnInfoAsync(token),
-            "set-selected-apps" => transport.SetSelectedAppsAsync(["10"], token),
-            "clear-cache" => transport.ClearCacheAsync(token),
-            "provide-credential" => transport.ProvideCredentialAsync(challenge, "credential", token),
-            "shutdown" => transport.ShutdownAsync(token),
+            "status" => transport.GetStatusAsync(cancellationToken),
+            "cancel-prefill" => transport.CancelPrefillAsync(runId, instance, cancellationToken),
+            "get-operation" => transport.GetOperationAsync(runId, instance, cancellationToken: cancellationToken),
+            "change-concurrency" => transport.ChangeConcurrencyAsync(runId, instance, 4, cancellationToken),
+            "cancel-login" => transport.CancelLoginWithOutcomeAsync(cancellationToken),
+            "logout" => transport.LogoutWithReasonAsync(cancellationToken),
+            "get-cdn-info" => transport.GetCdnInfoAsync(cancellationToken),
+            "set-selected-apps" => transport.SetSelectedAppsAsync(["10"], cancellationToken),
+            "clear-cache" => transport.ClearCacheAsync(cancellationToken),
+            "provide-credential" => transport.ProvideCredentialAsync(challenge, "credential", cancellationToken),
+            "shutdown" => transport.ShutdownAsync(cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(command), command, "No such daemon command in this test.")
         };
 

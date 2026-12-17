@@ -100,25 +100,25 @@ public sealed class GuestRateLockRaceTests : IDisposable
     private static TestDbContextFactory LocksAfterTheRowRead(TestDatabase database, Guid sessionId, StrongBox<bool> locked)
         => new(new DbContextOptionsBuilder<AppDbContext>(database.Options).AddInterceptors(new CleanupCommandGate
         {
-            ReaderFinished = async (command, token) =>
+            ReaderFinished = async (command, cancellationToken) =>
             {
                 if (locked.Value || !command.CommandText.Contains("FROM \"UserPreferences\"", StringComparison.Ordinal))
                 {
                     return;
                 }
                 locked.Value = true;
-                await LockAsync(database, sessionId, token);
+                await LockAsync(database, sessionId, cancellationToken);
             }
         }).Options);
 
     /// <summary>The admin locks the guest's rate and sets it, in one save.</summary>
-    internal static async Task LockAsync(TestDatabase database, Guid sessionId, CancellationToken token)
+    internal static async Task LockAsync(TestDatabase database, Guid sessionId, CancellationToken cancellationToken)
     {
         await using var admin = new AppDbContext(database.Options);
         await admin.UserPreferences.Where(row => row.SessionId == sessionId)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(row => row.RefreshRateLocked, true)
-                .SetProperty(row => row.RefreshRate, RefreshRate.Slow), token);
+                .SetProperty(row => row.RefreshRate, RefreshRate.Slow), cancellationToken);
     }
 
     private static async Task AssertLockKeptAsync(TestDatabase database, Guid sessionId)

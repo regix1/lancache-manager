@@ -3,6 +3,7 @@ using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Authorization;
@@ -53,8 +54,7 @@ public class PersistentPrefillController : ControllerBase
     [HttpPost("start")]
     [ProducesResponseType(typeof(DaemonSessionDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<DaemonSessionDto>> StartAsync(
-        [FromBody] StartPersistentSessionRequest request,
-        CancellationToken cancellationToken)
+        [FromBody] StartPersistentSessionRequest request)
     {
         var daemon = PrefillDaemonServiceBase.ResolveDaemon(_serviceProvider, request.Service);
         if (daemon is null)
@@ -64,8 +64,7 @@ public class PersistentPrefillController : ControllerBase
 
         DaemonSession session = await daemon.StartPersistentSessionAsync(
             request.Service,
-            _systemUserId,
-            cancellationToken: cancellationToken);
+            _systemUserId);
         return Ok(DaemonSessionDto.FromSession(session));
     }
 
@@ -290,8 +289,7 @@ public class PersistentPrefillController : ControllerBase
     /// </remarks>
     [HttpPost("selected-apps")]
     public async Task<ActionResult> SetSelectedAppsAsync(
-        [FromBody] PersistentSelectedAppsRequest request,
-        CancellationToken cancellationToken)
+        [FromBody] PersistentSelectedAppsRequest request)
     {
         var (daemon, session, error) = ResolveRunningPersistentSession(
             request.Service,
@@ -324,7 +322,7 @@ public class PersistentPrefillController : ControllerBase
                 return Conflict(ContainerBusyRefusal(request.Service));
             }
 
-            await daemon.SetSelectedAppsAsync(claimedSession.Id, request.AppIds, cancellationToken);
+            await daemon.SetSelectedAppsAsync(claimedSession.Id, request.AppIds);
             return Ok();
         }
     }
@@ -334,8 +332,7 @@ public class PersistentPrefillController : ControllerBase
     /// </summary>
     [HttpPost("cancel-prefill")]
     public async Task<ActionResult> CancelPrefillAsync(
-        [FromBody] PersistentServiceRequest request,
-        CancellationToken cancellationToken)
+        [FromBody] PersistentServiceRequest request)
     {
         var (daemon, session, error) = ResolveRunningPersistentSession(
             request.Service,
@@ -349,11 +346,11 @@ public class PersistentPrefillController : ControllerBase
         {
             await PrefillDaemonServiceBase.RunCancelPrefillAsync(
                 () => request.RunId.HasValue
-                    ? daemon!.CancelPrefillRunAsync(session.Id, request.RunId.Value, false, cancellationToken)
-                    : daemon!.CancelPrefillAsync(session.Id, cancellationToken),
+                    ? daemon!.CancelPrefillRunAsync(session.Id, request.RunId.Value, false)
+                    : daemon!.CancelPrefillAsync(session.Id),
                 session.Id,
                 _logger,
-                cancellationToken);
+                CancellationToken.None);
             return Ok();
         }
 
@@ -398,11 +395,11 @@ public class PersistentPrefillController : ControllerBase
         // while it waits for this gate, so canceling it under the gate would leave both waiting on each other.
         await PrefillDaemonServiceBase.RunCancelPrefillAsync(
             () => request.RunId.HasValue
-                ? daemon.CancelPrefillRunAsync(session.Id, request.RunId.Value, false, cancellationToken)
-                : daemon.CancelPrefillAsync(session.Id, cancellationToken),
+                ? daemon.CancelPrefillRunAsync(session.Id, request.RunId.Value, false)
+                : daemon.CancelPrefillAsync(session.Id),
             session.Id,
             _logger,
-            cancellationToken);
+            CancellationToken.None);
         return Ok();
     }
 
@@ -411,8 +408,7 @@ public class PersistentPrefillController : ControllerBase
     /// </summary>
     [HttpPost("end-reconnecting-run")]
     public async Task<ActionResult> EndReconnectingRunAsync(
-        [FromBody] PersistentServiceRequest request,
-        CancellationToken cancellationToken)
+        [FromBody] PersistentServiceRequest request)
     {
         if (request.RunId is not { } runId)
             return BadRequest(new ErrorResponse { Error = "runId is required", StageKey = "errors.prefill.runIdRequired" });
@@ -451,7 +447,8 @@ public class PersistentPrefillController : ControllerBase
     [ProducesResponseType(typeof(IntegrationLoginAvailability), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
     public async Task<ActionResult<IntegrationLoginAvailability>> GetIntegrationLoginAvailability(
-        [FromQuery] PrefillPlatform service)
+        [FromQuery] PrefillPlatform service,
+        CancellationToken cancellationToken = default)
     {
         var daemon = PrefillDaemonServiceBase.ResolveDaemon(_serviceProvider, service);
         if (daemon is null)
@@ -517,16 +514,16 @@ public class PersistentPrefillController : ControllerBase
                 caller!.AccountId,
                 () => loginCommandDispatched = true,
                 HttpContext.GetRequiredSessionId(),
-                cancellationToken,
                 lease,
-                request.LoginId)
+                request.LoginId,
+                cancellationToken)
             : await daemon!.StartPersistentLoginAsync(
                 session!.Id,
                 TimeSpan.FromSeconds(30),
                 () => loginCommandDispatched = true,
                 HttpContext.GetRequiredSessionId(),
-                cancellationToken,
-                request.LoginId);
+                request.LoginId,
+                cancellationToken);
 
         if (challenge == null)
         {
@@ -579,8 +576,7 @@ public class PersistentPrefillController : ControllerBase
     [HttpPost("credential")]
     [ProducesResponseType(typeof(MessageOnlyResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<MessageOnlyResponse>> ProvideCredentialAsync(
-        [FromBody] PersistentProvideCredentialRequest request,
-        CancellationToken cancellationToken)
+        [FromBody] PersistentProvideCredentialRequest request)
     {
         // sessionId is REQUIRED - no fallback defaults - so a
         // credential can never be resolved against whichever session happens to be active now.
@@ -607,12 +603,11 @@ public class PersistentPrefillController : ControllerBase
         try
         {
             await using var change = await daemon!.PersistentChangeGate.EnterChangeAsync(
-                cancellationToken);
+                CancellationToken.None);
             await daemon!.ProvideCredentialAsync(
                 session!.Id,
                 request.Challenge,
-                request.Credential,
-                cancellationToken);
+                request.Credential);
         }
         catch (DaemonCredentialRejectedException ex)
         {
@@ -720,13 +715,12 @@ public class PersistentPrefillController : ControllerBase
     /// </summary>
     /// <remarks>
     /// For the running persistent session. AccountHolder analog of the user cancel-login flow.
-    /// Delegates to <see cref="PrefillDaemonServiceBase.CancelLoginAsync(string, CancellationToken, long?, Guid?, string?)"/>.
+    /// Delegates to <see cref="PrefillDaemonServiceBase.CancelLoginAsync(string, long?, Guid?, string?, CancellationToken)"/>.
     /// </remarks>
     [HttpPost("cancel-login")]
     [ProducesResponseType(typeof(MessageOnlyResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<MessageOnlyResponse>> CancelLoginAsync(
-        [FromBody] PersistentCancelLoginRequest request,
-        CancellationToken cancellationToken)
+        [FromBody] PersistentCancelLoginRequest request)
     {
         if (request.LoginId == Guid.Empty || (request.LoginId is null && request.LoginAttempt is null))
         {
@@ -762,7 +756,7 @@ public class PersistentPrefillController : ControllerBase
 
         // Same idempotent no-op for a cancel meant for an older login attempt on this session: that
         // attempt has already ended, and a newer one must never be canceled by it.
-        if (!await daemon!.CancelLoginAsync(session.Id, cancellationToken, request.LoginAttempt, request.LoginId, request.StopReason))
+        if (!await daemon!.CancelLoginAsync(session.Id, request.LoginAttempt, request.LoginId, request.StopReason))
         {
             return Ok(new MessageOnlyResponse { Message = "Login already canceled" });
         }
@@ -784,8 +778,7 @@ public class PersistentPrefillController : ControllerBase
     [HttpPost("logout")]
     [ProducesResponseType(typeof(PersistentLogoutResponseDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<PersistentLogoutResponseDto>> LogoutAsync(
-        [FromBody] PersistentLoginRequest request,
-        CancellationToken cancellationToken)
+        [FromBody] PersistentLoginRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.SessionId))
         {
@@ -798,7 +791,7 @@ public class PersistentPrefillController : ControllerBase
             return error;
         }
 
-        var result = await daemon!.LogoutPersistentSessionAsync(session!.Id, cancellationToken);
+        var result = await daemon!.LogoutPersistentSessionAsync(session!.Id);
         if (!result.LoggedOut)
         {
             throw new ConflictException(
@@ -825,18 +818,19 @@ public class PersistentPrefillController : ControllerBase
     /// terminating the container + deleting its named auth volume when the logout did not verifiably
     /// take (an un-updated image reports success while its volume login survives). When no session is
     /// running, the service's persistent auth volume is removed outright so a STOPPED service's stored
-    /// login is forgotten too. Distinct from <see cref="LogoutAsync(PersistentLoginRequest, CancellationToken)"/>,
+    /// login is forgotten too. Distinct from <see cref="LogoutAsync(PersistentLoginRequest)"/>,
     /// whose in-place logout is intentionally not escalated;
     /// this is the only route that hard-removes a RUNNING container's login and the only one that can
     /// forget a login for a service with no running container at all.
     /// </remarks>
     [HttpPost("clear-logins")]
     [ProducesResponseType(typeof(ClearPersistentLoginsResponseDto), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ClearPersistentLoginsResponseDto>> ClearLoginsAsync(CancellationToken cancellationToken)
+    public async Task<ActionResult<ClearPersistentLoginsResponseDto>> ClearLoginsAsync()
     {
+        // A disconnect mid-loop would clear some services' logins and keep the rest.
         return Ok(new ClearPersistentLoginsResponseDto
         {
-            Services = await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(_serviceProvider, cancellationToken)
+            Services = await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(_serviceProvider, CancellationToken.None)
         });
     }
 
@@ -994,7 +988,7 @@ public class PersistentPrefillController : ControllerBase
 
     private static PrefillPlatform ParsePlatform(string platformName)
     {
-        if (Enum.TryParse<PrefillPlatform>(platformName, ignoreCase: true, out var parsed))
+        if (EnumNames.TryParse<PrefillPlatform>(platformName, out var parsed))
         {
             return parsed;
         }

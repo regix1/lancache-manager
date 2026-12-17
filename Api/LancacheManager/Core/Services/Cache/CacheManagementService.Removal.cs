@@ -281,7 +281,7 @@ public partial class CacheManagementService
     }
 
     // The ending's own values win; the failure adds the ones it names (errorDetail, a refusal's values).
-    private static Dictionary<string, object?> WithFailureValues(
+    internal static Dictionary<string, object?> WithFailureValues(
         Dictionary<string, object?> context,
         IReadOnlyDictionary<string, object?>? failureValues)
     {
@@ -426,22 +426,19 @@ public partial class CacheManagementService
     {
         RequireUnambiguousKeyScheme();
 
-        // Re-reading every datasource's folders waits no longer than the log mount answers, so a stalled
+        // Re-reading every datasource's folders waits no longer than each mount answers, so a stalled
         // mount does not hold the cache lock.
-        await LogMount.AskAsync(() =>
-        {
-            _datasourceService.RefreshPermissions();
-            return true;
-        }, string.Join(", ", _datasourceService.GetDatasources().Select(source => source.LogPath)), cancellationToken);
+        await _datasourceService.RefreshPermissionsAsync(cancellationToken);
 
-        var executionPlan = PrepareRemovalExecutionPlan(
+        RemovalExecutionPlan executionPlan = await PrepareRemovalExecutionPlan(
             logTag,
             rustBinaryPath,
             binaryDescription,
             outputPrefix,
             progressPrefix,
             target,
-            requireWritableLogs: true);
+            requireWritableLogs: true,
+            cancellationToken);
         if (executionPlan.RunnableDatasources.Count == 0)
         {
             throw new InvalidOperationException("No enabled datasource can run this removal");
@@ -492,20 +489,15 @@ public partial class CacheManagementService
     }
 
     private async Task SaveRemovalSourceAsync(
-        Guid? operationId,
+        Guid operationId,
         string datasource,
         int filesDeleted,
         long bytesFreed,
         IReadOnlyCollection<uint> steamDepotIds,
         long newestLogEntryIdBefore)
     {
-        if (!operationId.HasValue)
-        {
-            return;
-        }
-
         await _operationStateService.SaveRepairAsync(
-            operationId.Value,
+            operationId,
             repair =>
             {
                 var source = repair.Sources.Single(candidate =>
@@ -518,7 +510,7 @@ public partial class CacheManagementService
 
                 var metrics = repair.Removal
                     ?? throw new InvalidDataException(
-                        $"Operation repair {operationId.Value} has no removal metrics.");
+                        $"Operation repair {operationId} has no removal metrics.");
                 metrics.FilesDeleted = filesDeleted;
                 metrics.BytesFreed = bytesFreed;
 

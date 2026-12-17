@@ -429,7 +429,7 @@ public sealed class SteamSessionPolicyTests
         Assert.True(fixture.Service.IsSteamAuthenticated);
     }
 
-    private static object? Invoke(object instance, string method, params object?[] args) =>
+    internal static object? Invoke(object instance, string method, params object?[] args) =>
         instance.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(instance, args);
 
     private static Task<int> RunPicsAsync(SteamKit2Service service, Func<Task<int>> operation, CancellationToken cancellationToken) =>

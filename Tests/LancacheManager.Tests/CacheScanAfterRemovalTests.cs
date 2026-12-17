@@ -39,7 +39,7 @@ public sealed class CacheScanAfterRemovalTests
         Assert.Null(await StateTestMethods.SaveScanAtTodaysUsageAsync(harness.Manager));
 
         var answer = await harness.CreateCacheController()
-            .ClearServiceCacheAsync("steam", CancellationToken.None, CacheRemovalScope.CacheFiles);
+            .ClearServiceCacheAsync("steam", CacheRemovalScope.CacheFiles);
         var operationId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(answer).Value).OperationId!.Value;
         // This harness has no detection or cache scan service, so the run's repair is not waited for;
         // the repairs' own cases are below.

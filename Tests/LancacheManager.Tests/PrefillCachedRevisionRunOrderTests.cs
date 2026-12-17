@@ -30,6 +30,7 @@ public sealed class PrefillCachedRevisionRunOrderTests
         {
             if (Writer.Value is not { } writer || !held.TryRemove(writer, out var step)) return;
             step.Reached.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await step.Release.Task.WaitAsync(cancellationToken);
         }
         var gate = new CleanupCommandGate { ReaderFinished = HoldFirstWriteAsync, NonQueryStarting = HoldFirstWriteAsync };

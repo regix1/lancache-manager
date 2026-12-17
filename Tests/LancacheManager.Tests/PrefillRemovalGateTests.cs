@@ -124,7 +124,7 @@ public sealed class PrefillRemovalGateTests
             await release.Task;
             await harness.Owner.PrepareRepairAsync(harness.NewRemoval(OperationType.GameRemoval), CancellationToken.None);
             return harness.Repairs.Tracker.RegisterOperation(OperationType.GameRemoval, "Held start", new CancellationTokenSource());
-        }, CancellationToken.None, OperationRequestKey.Plain);
+        }, OperationRequestKey.Plain);
         await paused.Task.WaitAsync(Bound);
 
         var retry = harness.Owner.RetryRepairAsync(gate.RepairId);
@@ -235,7 +235,7 @@ public sealed class PrefillRemovalGateTests
             paused?.TrySetResult();
             await release;
             return tracker.RegisterOperation(OperationType.CacheClearing, "Clear all", new CancellationTokenSource());
-        }, CancellationToken.None, OperationRequestKey.Plain);
+        }, OperationRequestKey.Plain);
 
     private sealed record GateOutcome(PrefillResult? Started, string? Refusal, OperationStartResponse Clear, bool ClearRunning)
     {

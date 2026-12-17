@@ -2,6 +2,7 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Platform;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
@@ -752,7 +753,8 @@ public class RustLogRemovalService
             _logger.LogError(ex, "Error during log removal for {Service} in {Datasource}", service, datasourceName);
 
             // Terminal LogRemovalComplete (error) is emitted via onTerminalEmit inside CompleteOperation.
-            var fatal = new RunWarning("signalr.logRemoval.error.fatal",
+            RunWarning fatal = ScheduledServiceBase.RefusalReason(ex) ?? new RunWarning(
+                "signalr.logRemoval.error.fatal",
                 new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
 
             // Mark operation as failed in unified tracker
@@ -916,7 +918,6 @@ public class RustLogRemovalService
                 result = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
                     start,
                     operationId,
-                    childStop.Token,
                     onProgress is null
                         ? null
                         : async (RustProgressEvent _) =>
@@ -929,7 +930,8 @@ public class RustLogRemovalService
 
                             await onProgress(tick);
                         },
-                    processLabel: "log_removal");
+                    processLabel: "log_removal",
+                    cancellationToken: childStop.Token);
             }
             catch (Exception error)
             {

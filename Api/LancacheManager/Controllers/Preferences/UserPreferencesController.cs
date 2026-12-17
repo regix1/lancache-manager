@@ -267,9 +267,9 @@ public class UserPreferencesController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("session/{sessionId}")]
     [ProducesResponseType(typeof(UserPreferencesDto), StatusCodes.Status200OK)]
-    public async Task<ActionResult<UserPreferencesDto>> GetForSessionAsync(Guid sessionId)
+    public async Task<ActionResult<UserPreferencesDto>> GetForSessionAsync(Guid sessionId, CancellationToken cancellationToken = default)
     {
-        if (!await _sessionService.CallerMaySeeSessionAsync(GetSession(), sessionId))
+        if (!await _sessionService.CallerMaySeeSessionAsync(GetSession(), sessionId, cancellationToken))
         {
             return NotFound(ApiResponse.NotFound("Session"));
         }

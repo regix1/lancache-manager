@@ -48,7 +48,7 @@ test('Stop preview after a Preview clicked while an Apply was in flight ends on 
   await withBrowserGlobals(async () => {
     for (const path of STOP_PATHS) {
       const steps = [
-        { name: 'the Apply save answers', run: (ctx) => ctx.manager.saves[0].resolve(true) },
+        { name: 'the Apply save answers', run: (ctx) => ctx.manager.saves[0].resolve('saved') },
         {
           name: 'the previewed theme loads',
           run: (ctx) => ctx.page.answerFetch(PREVIEWED, 200)

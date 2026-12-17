@@ -47,7 +47,7 @@ public class DatabaseController : ControllerBase
     [HttpDelete]
     [ProducesResponseType(typeof(DatabaseResetStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> ResetDatabaseAsync(CancellationToken cancellationToken)
+    public async Task<IActionResult> ResetDatabaseAsync()
     {
         // Wait-queue model: conflicting requests are parked (visible waiting card), never 409'd.
         Task<Guid?> StartDatabaseResetAsync() => Task.FromResult<Guid?>(_dbService.StartFullResetAsync());
@@ -55,7 +55,7 @@ public class DatabaseController : ControllerBase
         // The queue checks and starts under one lock, so a second reset sent at the same moment parks.
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.DatabaseReset, ConflictScope.Bulk(), "Database Reset",
-            StartDatabaseResetAsync, cancellationToken, DatabaseResetRequestKey.EveryTable);
+            StartDatabaseResetAsync, DatabaseResetRequestKey.EveryTable, reportRefusal: false, notice: null, target: null);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -82,7 +82,7 @@ public class DatabaseController : ControllerBase
     [HttpDelete("tables")]
     [ProducesResponseType(typeof(SelectedTablesResetResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> ResetSelectedTablesAsync([FromBody] ResetTablesRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> ResetSelectedTablesAsync([FromBody] ResetTablesRequest request)
     {
         if (request.Tables == null || request.Tables.Count == 0)
         {
@@ -96,9 +96,10 @@ public class DatabaseController : ControllerBase
 
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.DatabaseReset, ConflictScope.Bulk(), "Database Reset",
-            StartSelectedTablesResetAsync, cancellationToken,
+            StartSelectedTablesResetAsync,
             // Only a reset of the same tables joins this one; a full reset or other tables wait on their own card.
-            DatabaseResetRequestKey.ForTables(request.Tables));
+            DatabaseResetRequestKey.ForTables(request.Tables),
+            reportRefusal: false, notice: null, target: null);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -168,9 +169,9 @@ public class DatabaseController : ControllerBase
     /// </remarks>
     [HttpGet("log-entries-count")]
     [ProducesResponseType(typeof(LogEntriesCountResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<LogEntriesCountResponse>> GetLogCountAsync()
+    public async Task<ActionResult<LogEntriesCountResponse>> GetLogCountAsync(CancellationToken cancellationToken = default)
     {
-        var count = await _dbService.GetLogEntriesCountAsync();
+        int count = await _dbService.GetLogEntriesCountAsync(cancellationToken);
         return Ok(new LogEntriesCountResponse { Count = count });
     }
 }

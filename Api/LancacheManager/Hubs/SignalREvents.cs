@@ -167,6 +167,8 @@ public static class SignalREvents
     public const string CacheSliceSizeChanged = "CacheSliceSizeChanged";
     // Carries no payload: the receiver re-reads GET /api/system/cache-removal-mode.
     public const string CacheRemovalModeChanged = "CacheRemovalModeChanged";
+    // Carries no payload: the receiver re-reads GET /api/system/config when the background nginx reopen check changes.
+    public const string NginxReopenAvailabilityChanged = "NginxReopenAvailabilityChanged";
 
     // Auth / Guest Mode
     public const string GuestModeLockChanged = "GuestModeLockChanged";

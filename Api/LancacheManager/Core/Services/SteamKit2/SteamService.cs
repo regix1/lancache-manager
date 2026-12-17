@@ -118,23 +118,27 @@ public class SteamService : IDisposable
         try
         {
             var storeUrl = $"https://store.steampowered.com/api/appdetails?appids={appId}";
-            var response = await _httpClient.GetAsync(storeUrl);
+            HttpResponseMessage response = await _httpClient.GetAsync(storeUrl, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync();
+            string json = await response.Content.ReadAsStringAsync(cancellationToken);
             return ParseStoreApiResponse(json, appId);
         }
-        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException)
         {
             // Steam Store API timed out - this is expected for some apps
             _logger.LogWarning($"Steam Store API timeout for app {appId}");
             return null;
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // Request was canceled for other reasons
             _logger.LogWarning($"Steam Store API request canceled for app {appId}");

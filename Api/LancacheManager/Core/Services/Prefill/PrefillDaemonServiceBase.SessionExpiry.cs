@@ -37,7 +37,7 @@ public abstract partial class PrefillDaemonServiceBase
         // A session whose 10 s check runs is read by that check; a second read here would count a second failed check.
         await Task.WhenAll(recovering.Where(session => session.NextRecoveryAtUtc <= nowUtc
                 && Volatile.Read(ref session.RecoveryChecksRunning) == 0)
-            .Select(session => RefreshRunsAsync(session.Id, cancellationToken)));
+            .Select(session => RefreshRunsAsync(session.Id, cancellationToken: cancellationToken)));
         foreach (var session in recovering)
         {
             foreach (var run in session.Runs.Values.Where(run => run.TerminalCompletedFlag == 0 && !run.CancelRequested))
@@ -75,7 +75,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 try
                 {
-                    await run.PrefillWork.WaitAsync();
+                    await run.PrefillWork.WaitAsync(cancellationToken);
                     try
                     {
                         // A dropped socket marks the run and session recovering under the prefill lock only, so the
@@ -201,12 +201,13 @@ public abstract partial class PrefillDaemonServiceBase
                     "Login for session {SessionId} went unanswered past its deadline. Canceling it.",
                     abandoned.Session.Id);
                 if (await CancelLoginAsync(abandoned.Session.Id, loginAttempt: abandoned.Attempt,
-                        stopReason: "common.notifications.warnings.signInExpired"))
+                        stopReason: "common.notifications.warnings.signInExpired",
+                        cancellationToken: cancellationToken))
                 {
                     Interlocked.Increment(ref abandonedLoginsCanceled);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 // Same per-session isolation as the two phases above. A cancel whose daemon round-trip
                 // failed deliberately leaves the login resumable (see CancelLoginAsync), so the next tick
@@ -242,7 +243,7 @@ public abstract partial class PrefillDaemonServiceBase
                 return false;
             if (run.SilentFor(nowUtc) is not { } silentFor || silentFor <= stallThreshold)
                 return false;
-            await _sessionService.SetRunCancellationAsync(run.PrefillRunId, CancellationToken.None, "stalled");
+            await RecordRunCancellationAsync(run.PrefillRunId, "stalled");
             run.CancelReason = "stalled";
             run.CancelDeadlineUtc = nowUtc + stallThreshold;
             run.CancelRequested = true;
@@ -398,7 +399,7 @@ public abstract partial class PrefillDaemonServiceBase
                 // A check whose read used its whole interval is followed by the next one at once.
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, CacheStatusClock, sessionEnded);
                 nextCheck = CacheStatusClock.GetUtcNow() + _recoveryCheckInterval;
-                await RefreshRunsAsync(session.Id, sessionEnded, _recoveryCheckInterval);
+                await RefreshRunsAsync(session.Id, _recoveryCheckInterval, sessionEnded);
                 await EndOverdueReconnectingRunsAsync(session, CacheStatusClock.GetUtcNow().UtcDateTime);
             }
         }
@@ -435,7 +436,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 await run.PrefillWork.WaitAsync(leaseBound.Token);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (leaseBound.IsCancellationRequested)
             {
                 return false;
             }

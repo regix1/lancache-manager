@@ -129,7 +129,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var harness = new Harness();
         var admitted = new RunNotice(NotificationMode.Manual, trigger);
 
-        await harness.Service.RefreshNowAsync(CancellationToken.None, trigger, admitted);
+        await harness.Service.RefreshNowAsync(trigger, admitted);
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var terminal = harness.Notifications.XboxLifecycleEvents().Single(e => e.IsTerminal);
@@ -152,7 +152,7 @@ public partial class XboxScheduledRefreshProgressTests
 
         // The last scheduled refresh ran with a different notice; the sign-in must not inherit it.
         var scheduled = new RunNotice(NotificationMode.Hidden, RunTrigger.Scheduled);
-        await harness.Service.RefreshNowAsync(CancellationToken.None, RunTrigger.Scheduled, scheduled);
+        await harness.Service.RefreshNowAsync(RunTrigger.Scheduled, scheduled);
         harness.Service.SetNotificationMode(mode);
 
         await harness.Service.StartLoginAsync();
@@ -641,7 +641,7 @@ public partial class XboxScheduledRefreshProgressTests
     /// and holds every later request - the XBL token chain - until <see cref="ReleaseChain"/>, so a test
     /// can park a login in the stretch after approval.
     /// </summary>
-    private sealed class StubDeviceCodeHandler : HttpMessageHandler
+    internal sealed class StubDeviceCodeHandler : HttpMessageHandler
     {
         private readonly TaskCompletionSource _chainReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _chainReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -769,6 +769,7 @@ public partial class XboxScheduledRefreshProgressTests
             }
 
             _chainReached.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await _chainReleased.Task.WaitAsync(cancellationToken);
             var refused = new HttpResponseMessage(ChainStatus);
             if (ChainBody is not null)
@@ -998,6 +999,7 @@ public partial class XboxScheduledRefreshProgressTests
             if (HoldFirst && Interlocked.Increment(ref _requests) == 1)
             {
                 _firstReached.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await _firstReleased.Task.WaitAsync(cancellationToken);
             }
 
@@ -1122,10 +1124,10 @@ public partial class XboxScheduledRefreshProgressTests
         }
     }
 
-    private sealed record ProgressSnapshot(
+    internal sealed record ProgressSnapshot(
         Guid OperationId, double PercentComplete, bool IsTerminal, OperationStatus Status, bool Success, string StageKey);
 
-    private sealed class RecordingNotifications : ISignalRNotificationService
+    internal sealed class RecordingNotifications : ISignalRNotificationService
     {
         private readonly object _sync = new();
         private readonly List<(string EventName, object? Data)> _events = new();

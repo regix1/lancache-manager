@@ -50,11 +50,11 @@ public sealed class PersistentLogInUnfinishedEndTests
                 _ => 0
             };
             var readsAfterLogin = 0;
-            client.StatusHandler = token =>
+            client.StatusHandler = cancellationToken =>
             {
                 if (client.StartLoginCallCount > 0 && ++readsAfterLogin == abortingRead)
                     request.Cancel();
-                token.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 return Task.FromResult<DaemonStatus?>(
                     new DaemonStatus { Type = "status", Status = "awaiting-login", Timestamp = DateTime.UtcNow });
             };
@@ -65,7 +65,7 @@ public sealed class PersistentLogInUnfinishedEndTests
                 // The login reached the daemon; the request goes away while the Log in waits for a challenge.
                 if (abort == RequestAbort.DuringTheChallengeWait)
                     request.Cancel();
-            }, Guid.NewGuid(), request.Token);
+            }, Guid.NewGuid(), cancellationToken: request.Token);
             if (abort == RequestAbort.BeforeTheLoginIsSent)
             {
                 await client.StartLoginEntered.Task.WaitAsync(Bound);

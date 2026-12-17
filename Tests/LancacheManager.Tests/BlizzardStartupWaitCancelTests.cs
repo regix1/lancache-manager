@@ -30,7 +30,7 @@ public sealed class BlizzardStartupWaitCancelTests
                 {
                     await wait.WaitAsync(TimeSpan.FromSeconds(30));
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (scan.Token.IsCancellationRequested)
                 {
                     // The scan was canceled; how the wait ends on it is the scan's business.
                 }

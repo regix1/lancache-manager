@@ -35,10 +35,12 @@ public class SteamApiKeysController : ControllerBase
     /// </remarks>
     [HttpGet("status")]
     [ProducesResponseType(typeof(SteamApiStatusResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<SteamApiStatusResponse>> GetStatusAsync([FromQuery] bool forceRefresh = false)
+    public async Task<ActionResult<SteamApiStatusResponse>> GetStatusAsync(
+        [FromQuery] bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
     {
-        var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
-        var status = await _steamWebApiService.GetApiStatusAsync(forceRefresh);
+        IntegrationCaller caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
+        SteamWebApiService.ApiStatus status = await _steamWebApiService.GetApiStatusAsync(forceRefresh, cancellationToken);
 
         return Ok(new SteamApiStatusResponse
         {
@@ -70,10 +72,12 @@ public class SteamApiKeysController : ControllerBase
     /// </remarks>
     [HttpPost("test")]
     [ProducesResponseType(typeof(ApiKeyTestResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiKeyTestResponse>> TestKeyAsync([FromBody] TestApiKeyRequest request)
+    public async Task<ActionResult<ApiKeyTestResponse>> TestKeyAsync(
+        [FromBody] TestApiKeyRequest request,
+        CancellationToken cancellationToken = default)
     {
         // Validation is handled automatically by FluentValidation
-        var isValid = await _steamWebApiService.TestApiKeyAsync(request.ApiKey);
+        var isValid = await _steamWebApiService.TestApiKeyAsync(request.ApiKey, cancellationToken);
 
         return Ok(new ApiKeyTestResponse { Valid = isValid });
     }

@@ -76,7 +76,9 @@ const openPage = ({ cached, serverNow }) => {
     },
     getCacheDomains: () => {
       domainReads += 1;
-      return domainReads === 1 ? firstDomainsRead.promise : Promise.resolve({ services: [] });
+      return domainReads === 1
+        ? firstDomainsRead.promise
+        : Promise.resolve({ services: [], domainsSource: serverNow.domainsSource });
     }
   };
   const refs = {
@@ -86,7 +88,7 @@ const openPage = ({ cached, serverNow }) => {
     statusVersionRef
   };
 
-  const reloadDomains = bindLifted(liftHookCallback(SECTION, 'useCallback', '(domainsSource'), {
+  const reloadDomains = bindLifted(liftHookCallback(SECTION, 'useCallback', 'getCacheDomains()'), {
     ...refs,
     ApiService,
     setStatus,
@@ -140,7 +142,8 @@ const ordersThatEndStale = async ({ cached, serverNow, staleRead, fire, shown, e
     },
     {
       label: 'the domain list answers',
-      run: (page) => page.firstDomainsRead.resolve({ services: [] })
+      run: (page) =>
+        page.firstDomainsRead.resolve({ services: [], domainsSource: staleRead.domainsSource })
     },
     { label: 'the newer event lands', run: (page) => fire(page.handlers) }
   ];

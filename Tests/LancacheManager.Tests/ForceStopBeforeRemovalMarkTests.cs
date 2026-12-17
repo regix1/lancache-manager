@@ -166,12 +166,12 @@ public sealed class ForceStopBeforeRemovalMarkTests
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             var result = await inner.ExecuteTrackedProcessWithProgressEventsAsync(
-                start, operationId, cancellationToken, onProgressEvent, processLabel);
+                start, operationId, onProgressEvent, processLabel, cancellationToken);
             Published.TrySetResult();
             // An exited child's result comes back after a cancel, so the wait takes no token.
             await Release.Task;

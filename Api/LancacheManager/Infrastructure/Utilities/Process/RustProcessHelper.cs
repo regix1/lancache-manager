@@ -163,7 +163,7 @@ public partial class RustProcessHelper
     /// <summary>
     /// Executes a Rust process and returns output/error streams with proper handling
     /// </summary>
-    public Task<ProcessExecutionResult> ExecuteProcessAsync(
+    public virtual Task<ProcessExecutionResult> ExecuteProcessAsync(
         ProcessStartInfo startInfo,
         CancellationToken cancellationToken) =>
         ExecuteTrackedProcessAsync(startInfo, operationId: null, cancellationToken);
@@ -180,10 +180,10 @@ public partial class RustProcessHelper
         ExecuteTrackedProcessWithProgressAsync<object>(
             startInfo,
             operationId,
-            cancellationToken,
             progressFilePath: null,
             onProgress: null,
-            processLabel);
+            processLabel,
+            cancellationToken: cancellationToken);
 
     /// <summary>
     /// Core tracked-process runner: associate → execute → disassociate → dispose.
@@ -193,9 +193,9 @@ public partial class RustProcessHelper
     public async Task<T> RunTrackedProcessAsync<T>(
         ProcessStartInfo startInfo,
         Guid? operationId,
-        CancellationToken cancellationToken,
         Func<Process, Task<T>> executeAsync,
-        string processLabel = "rust")
+        string processLabel = "rust",
+        CancellationToken cancellationToken = default)
     {
         var process = Process.Start(startInfo);
         if (process == null)
@@ -284,35 +284,35 @@ public partial class RustProcessHelper
     public Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressAsync<TProgress>(
         ProcessStartInfo startInfo,
         Guid? operationId,
-        CancellationToken cancellationToken,
         string? progressFilePath,
         Func<TProgress, Task>? onProgress,
         string processLabel = "rust",
         int pollIntervalMs = DefaultProgressPollMs,
         Action<string>? onStderrLine = null,
-        int? maxRetainedStderrChars = null) where TProgress : class =>
+        int? maxRetainedStderrChars = null,
+        CancellationToken cancellationToken = default) where TProgress : class =>
         RunTrackedProcessAsync(
             startInfo,
             operationId,
-            cancellationToken,
             process => ExecuteWithProgressPollingAsync(
                 process,
-                cancellationToken,
                 progressFilePath,
                 onProgress,
                 pollIntervalMs,
                 onStderrLine,
-                maxRetainedStderrChars),
-            processLabel: processLabel);
+                maxRetainedStderrChars,
+                cancellationToken),
+            processLabel: processLabel,
+            cancellationToken: cancellationToken);
 
     private async Task<ProcessExecutionResult> ExecuteWithProgressPollingAsync<TProgress>(
         Process process,
-        CancellationToken cancellationToken,
         string? progressFilePath,
         Func<TProgress, Task>? onProgress,
         int pollIntervalMs,
         Action<string>? onStderrLine,
-        int? maxRetainedStderrChars) where TProgress : class
+        int? maxRetainedStderrChars,
+        CancellationToken cancellationToken) where TProgress : class
     {
         using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Task? pollTask = null;
@@ -330,7 +330,7 @@ public partial class RustProcessHelper
 
         // Stream reads deliberately do not use the operation token. Cancellation kills the child;
         // EOF then drains diagnostics without abandoning a pipe or deadlocking process shutdown.
-        var outputTask = process.StandardOutput.ReadToEndAsync();
+        Task<string> outputTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var errorTask = PumpStderrLinesAsync(
             process.StandardError,
             onStderrLine,
@@ -400,7 +400,7 @@ public partial class RustProcessHelper
             {
                 await pollTask;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (pollCts.IsCancellationRequested)
             {
                 // Expected when the polling delay observes cancellation.
             }
@@ -474,13 +474,13 @@ public partial class RustProcessHelper
         Func<T, Task> onProgress,
         Func<bool> shouldContinue,
         int pollIntervalMs,
-        CancellationToken ct) where T : class
+        CancellationToken cancellationToken) where T : class
     {
         try
         {
-            while (!ct.IsCancellationRequested && shouldContinue())
+            while (!cancellationToken.IsCancellationRequested && shouldContinue())
             {
-                await Task.Delay(pollIntervalMs, ct);
+                await Task.Delay(pollIntervalMs, cancellationToken);
 
                 var progressData = await ReadProgressFileAsync<T>(progressFilePath);
                 if (progressData != null)
@@ -506,6 +506,12 @@ public partial class RustProcessHelper
     /// </summary>
     internal static readonly AsyncLocal<TimeSpan?> ChildSilenceLimit = new();
 
+    /// <summary>
+    /// A log count child that prints nothing and uses no CPU time for this long is stopped,
+    /// as one blocked on a stalled log mount does; a long count of a healthy log keeps going.
+    /// </summary>
+    internal static readonly TimeSpan LogCountSilenceLimit = TimeSpan.FromMinutes(1);
+
     /// <summary>The ending of a child stopped by <see cref="ChildSilenceLimit"/>.</summary>
     internal const string SilenceStopStageKey = "signalr.generic.stoppedWithoutProgress";
 
@@ -524,18 +530,18 @@ public partial class RustProcessHelper
     public virtual async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
         ProcessStartInfo startInfo,
         Guid? operationId,
-        CancellationToken cancellationToken,
         Func<RustProgressEvent, Task>? onProgressEvent,
-        string processLabel = "rust")
+        string processLabel = "rust",
+        CancellationToken cancellationToken = default)
     {
         if (ChildSilenceLimit.Value is not { } limit)
         {
             return await RunTrackedProcessAsync(
                 startInfo,
                 operationId,
-                cancellationToken,
-                process => ExecuteWithProgressEventsAsync(process, cancellationToken, onProgressEvent, processLabel),
-                processLabel: processLabel);
+                process => ExecuteWithProgressEventsAsync(process, onProgressEvent, processLabel, cancellationToken),
+                processLabel: processLabel,
+                cancellationToken: cancellationToken);
         }
 
         // Linked to the caller's token, so the token-cancel kill stops a silent child and the
@@ -547,16 +553,14 @@ public partial class RustProcessHelper
             return await RunTrackedProcessAsync(
                 startInfo,
                 operationId,
-                silence.Token,
                 async process =>
                 {
                     using var watchStop = new CancellationTokenSource();
-                    var watch = CancelWhenSilentAsync(process, watchStop.Token);
+                    Task watch = CancelWhenSilentAsync();
                     try
                     {
                         return await ExecuteWithProgressEventsAsync(
                             process,
-                            silence.Token,
                             async (RustProgressEvent progressEvent) =>
                             {
                                 Interlocked.Increment(ref progressEvents);
@@ -565,15 +569,53 @@ public partial class RustProcessHelper
                                     await onProgressEvent(progressEvent);
                                 }
                             },
-                            processLabel);
+                            processLabel,
+                            silence.Token);
                     }
                     finally
                     {
                         watchStop.Cancel();
                         await watch;
                     }
+
+                    // A child counts as working while it prints progress events or uses CPU time; one blocked on
+                    // a stalled mount does neither.
+                    async Task CancelWhenSilentAsync()
+                    {
+                        try
+                        {
+                            long lastEvents = Interlocked.Read(ref progressEvents);
+                            TimeSpan lastCpu = process.TotalProcessorTime;
+                            long quietSince = Stopwatch.GetTimestamp();
+                            while (true)
+                            {
+                                await Task.Delay(limit / 4, watchStop.Token);
+                                long events = Interlocked.Read(ref progressEvents);
+                                TimeSpan cpu = process.TotalProcessorTime;
+                                if (events != lastEvents || cpu != lastCpu)
+                                {
+                                    lastEvents = events;
+                                    lastCpu = cpu;
+                                    quietSince = Stopwatch.GetTimestamp();
+                                }
+                                else if (Stopwatch.GetElapsedTime(quietSince) >= limit)
+                                {
+                                    silence.Cancel();
+                                    return;
+                                }
+                            }
+                        }
+                        catch (OperationCanceledException) when (watchStop.IsCancellationRequested)
+                        {
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // The child exited between two checks; there is nothing left to stop.
+                        }
+                    }
                 },
-                processLabel: processLabel);
+                processLabel: processLabel,
+                cancellationToken: silence.Token);
         }
         catch (OperationCanceledException)
             when (silence.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -589,49 +631,13 @@ public partial class RustProcessHelper
                 StageKey = SilenceStopStageKey
             };
         }
-
-        // A child counts as working while it prints progress events or uses CPU time; one blocked on
-        // a stalled mount does neither.
-        async Task CancelWhenSilentAsync(Process process, CancellationToken stop)
-        {
-            try
-            {
-                var lastEvents = Interlocked.Read(ref progressEvents);
-                var lastCpu = process.TotalProcessorTime;
-                var quietSince = Stopwatch.GetTimestamp();
-                while (true)
-                {
-                    await Task.Delay(limit / 4, stop);
-                    var events = Interlocked.Read(ref progressEvents);
-                    var cpu = process.TotalProcessorTime;
-                    if (events != lastEvents || cpu != lastCpu)
-                    {
-                        lastEvents = events;
-                        lastCpu = cpu;
-                        quietSince = Stopwatch.GetTimestamp();
-                    }
-                    else if (Stopwatch.GetElapsedTime(quietSince) >= limit)
-                    {
-                        silence.Cancel();
-                        return;
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested)
-            {
-            }
-            catch (InvalidOperationException)
-            {
-                // The child exited between two checks; there is nothing left to stop.
-            }
-        }
     }
 
     private async Task<ProcessExecutionResult> ExecuteWithProgressEventsAsync(
         Process process,
-        CancellationToken cancellationToken,
         Func<RustProgressEvent, Task>? onProgressEvent,
-        string processLabel)
+        string processLabel,
+        CancellationToken cancellationToken)
     {
         // A child that already exited 0 has finished its work, so only cancel the remaining pipe reads
         // and exit wait when the child is still running or exited non-zero.
@@ -964,8 +970,10 @@ public partial class RustProcessHelper
         string? outputFile = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             // Use path resolver to get the correct Rust binary path for the current platform
-            var rustBinaryPath = _pathResolver.GetRustLogManagerPath();
+            string rustBinaryPath = _pathResolver.GetRustLogManagerPath();
             EnsureBinaryExists(rustBinaryPath, "log_manager");
 
             // Create temp file path once if not provided
@@ -981,25 +989,21 @@ public partial class RustProcessHelper
                 _ => throw new ArgumentException($"Invalid command or missing parameters: {command}")
             };
 
-            var startInfo = CreateProcessStartInfo(rustBinaryPath, arguments);
-            // No operationId/UI tracking for this call: it's a synchronous one-shot RPC embedded in
-            // a GET handler (LogsController.GetServiceCountsForDatasourceAsync, invoked per-datasource),
-            // not a registered IUnifiedOperationTracker operation - there is no SignalR notification
-            // surface to wire an operationId into. The request's token ends the child when the page
-            // closes. Switching to the stdout-events transport still removes the buffered ReadToEndAsync
-            // in favor of the shared event-driven reader (log_service_manager.rs now emits
-            // ProgressReporter events); the callback only logs, mirroring RustLogProcessorService's
-            // minimal "logging only" hybrid.
-            var result = await ExecuteTrackedProcessWithProgressEventsAsync(
+            ProcessStartInfo startInfo = CreateProcessStartInfo(rustBinaryPath, arguments);
+            // No operationId/UI tracking for this call: it's a synchronous one-shot RPC invoked
+            // per datasource from CacheManagementService.GetLogCountsForDatasourceAsync, not a
+            // registered IUnifiedOperationTracker operation. The caller's token ends the child
+            // when the page closes or the app stops.
+            ProcessExecutionResult result = await ExecuteTrackedProcessWithProgressEventsAsync(
                 startInfo,
                 operationId: null,
-                cancellationToken,
                 onProgressEvent: evt =>
                 {
                     _logger.LogDebug("[log_manager] {Event} ({StageKey})", evt.Event, evt.StageKey);
                     return Task.CompletedTask;
                 },
-                "log_manager");
+                "log_manager",
+                cancellationToken);
 
             if (result.ExitCode == 0)
             {
@@ -1010,7 +1014,11 @@ public partial class RustProcessHelper
                 {
                     try
                     {
-                        data = await DeserializeOutputFileAsync(outputFile, "log_manager");
+                        data = await DeserializeOutputFileAsync(outputFile, "log_manager", cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
                     }
                     catch (Exception ex)
                     {
@@ -1027,6 +1035,9 @@ public partial class RustProcessHelper
                 };
             }
 
+            // A child the caller's token killed exits non-zero once its output ends; on Windows that read
+            // can miss the cancel, so surface cancellation as OperationCanceledException.
+            cancellationToken.ThrowIfCancellationRequested();
             return new RustExecutionResult
             {
                 Success = false,
@@ -1034,6 +1045,10 @@ public partial class RustProcessHelper
                 Data = null,
                 Error = result.Error
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -1063,8 +1078,8 @@ public partial class RustProcessHelper
     /// </summary>
     public virtual async Task<LogLineCountResult> CountLogLinesAsync(
         string logsPath,
-        CancellationToken cancellationToken = default,
-        string? resumePath = null)
+        string? resumePath = null,
+        CancellationToken cancellationToken = default)
     {
         var progress = await RunLogFileOperationAsync(
             "count-lines",
@@ -1148,7 +1163,6 @@ public partial class RustProcessHelper
             var result = await ExecuteTrackedProcessWithProgressEventsAsync(
                 startInfo,
                 operationId: null,
-                timeoutCts.Token,
                 onProgressEvent: evt =>
                 {
                     _logger.LogDebug(
@@ -1157,7 +1171,8 @@ public partial class RustProcessHelper
                         evt.StageKey);
                     return Task.CompletedTask;
                 },
-                processLabel: "log_service_manager:scan-content");
+                processLabel: "log_service_manager:scan-content",
+                cancellationToken: timeoutCts.Token);
 
             result.EnsureSuccess("log_service_manager", "scan-content", timeoutCts.Token);
             timeoutCts.Token.ThrowIfCancellationRequested();
@@ -1213,7 +1228,6 @@ public partial class RustProcessHelper
             var result = await ExecuteTrackedProcessWithProgressEventsAsync(
                 startInfo,
                 operationId: null,
-                cancellationToken,
                 onProgressEvent: evt =>
                 {
                     _logger.LogDebug(
@@ -1223,7 +1237,8 @@ public partial class RustProcessHelper
                         evt.StageKey);
                     return Task.CompletedTask;
                 },
-                processLabel: $"log_service_manager:{command}");
+                processLabel: $"log_service_manager:{command}",
+                cancellationToken: cancellationToken);
 
             result.EnsureSuccess("log_service_manager", command, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
@@ -1298,11 +1313,11 @@ public partial class RustProcessHelper
         string? progressFile = null,
         string? stemPositionsFile = null,
         string? resumeFile = null,
-        CancellationToken cancellationToken = default,
         Guid? operationId = null,
         Func<RustProgressEvent, Task>? onProgressEvent = null,
         Action<ProcessStartInfo>? configureProcess = null,
-        long? sliceSizeBytes = null) =>
+        long? sliceSizeBytes = null,
+        CancellationToken cancellationToken = default) =>
         RunCorruptionManagerCommandAsync(
             command,
             logsPath,
@@ -1313,11 +1328,11 @@ public partial class RustProcessHelper
             progressFile,
             stemPositionsFile,
             resumeFile,
-            cancellationToken,
             operationId,
             onProgressEvent,
             configureProcess,
-            sliceSizeBytes);
+            sliceSizeBytes,
+            cancellationToken);
 
     private async Task<RustExecutionResult> RunCorruptionManagerCommandAsync(
         string command,
@@ -1329,11 +1344,11 @@ public partial class RustProcessHelper
         string? progressFile,
         string? stemPositionsFile,
         string? resumeFile,
-        CancellationToken cancellationToken,
         Guid? operationId,
         Func<RustProgressEvent, Task>? onProgressEvent,
         Action<ProcessStartInfo>? configureProcess,
-        long? sliceSizeBytes)
+        long? sliceSizeBytes,
+        CancellationToken cancellationToken)
     {
         // The Rust `remove` command's only data sink is its progress_json file, which the
         // CALLER monitors on a 500ms poll loop (CacheController). Previously that same caller path was
@@ -1374,9 +1389,9 @@ public partial class RustProcessHelper
             var result = await ExecuteTrackedProcessWithProgressEventsAsync(
                 startInfo,
                 operationId,
-                cancellationToken,
                 onProgressEvent,
-                "corruption_manager");
+                "corruption_manager",
+                cancellationToken);
 
             // Log stdout and stderr for debugging
             if (!string.IsNullOrEmpty(result.Output))
@@ -1515,11 +1530,11 @@ public partial class RustProcessHelper
     public virtual async Task<RustExecutionResult> RunEvictionScanAsync(
         string datasourceConfigPath,
         string? progressFile = null,
-        CancellationToken cancellationToken = default,
         Guid? operationId = null,
         Func<RustProgressEvent, Task>? onProgressEvent = null,
         Guid? scanId = null,
-        string? repairPath = null)
+        string? repairPath = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
@@ -1550,9 +1565,9 @@ public partial class RustProcessHelper
             var result = await ExecuteTrackedProcessWithProgressEventsAsync(
                 startInfo,
                 operationId,
-                cancellationToken,
                 onProgressEvent,
-                "cache_eviction_scan");
+                "cache_eviction_scan",
+                cancellationToken);
 
             if (!string.IsNullOrEmpty(result.Error))
             {

@@ -584,7 +584,7 @@ public class RustLogProcessorService
     /// Resets the log position to 0 to reprocess all logs (all datasources)
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing method name is retained.")]
-    public async Task ResetLogPosition()
+    public async Task ResetLogPosition(CancellationToken cancellationToken = default)
     {
         var datasources = _datasourceService.GetDatasources();
         // Every series is listed before anything is reset, so a log mount that does not answer leaves
@@ -595,7 +595,7 @@ public class RustLogProcessorService
             {
                 ds.RefreshLogSources();
                 return true;
-            }, ds.LogPath, CancellationToken.None);
+            }, ds.LogPath, cancellationToken);
         }
         // Reset every per-source-stem checkpoint of the series on disk; a stale offset left behind
         // would resurrect it via the positions file.
@@ -618,7 +618,7 @@ public class RustLogProcessorService
     /// Resets the log position for a specific datasource
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing method name is retained.")]
-    public async Task ResetLogPosition(string datasourceName)
+    public async Task ResetLogPosition(string datasourceName, CancellationToken cancellationToken = default)
     {
         var datasource = _datasourceService.GetDatasource(datasourceName)!;
         // Listed before anything is reset, so a log mount that does not answer leaves the datasource as it was.
@@ -626,7 +626,7 @@ public class RustLogProcessorService
         {
             datasource.RefreshLogSources();
             return true;
-        }, datasource.LogPath, CancellationToken.None);
+        }, datasource.LogPath, cancellationToken);
         ClearResume(datasourceName);
         _stateService.SetLogSourcePositions(
             datasourceName,
@@ -1312,7 +1312,6 @@ public class RustLogProcessorService
                 _notifications,
                 _operationTracker,
                 _logger,
-                processingToken,
                 liveIngest
                     ? new RunNotice(NotificationMode.Hidden, RunTrigger.Scheduled)
                     : new RunNotice(NotificationMode.All, RunTrigger.Manual),
@@ -1322,7 +1321,8 @@ public class RustLogProcessorService
                     {
                         _operationTracker.CancelOperation(ownerOperationId.Value);
                     }
-                });
+                },
+                processingToken);
 
             var operationsDir = _pathResolver.GetOperationsDirectory();
             var progressPath = Path.Combine(operationsDir, $"rust_progress_{datasourceName}.json");
@@ -1476,7 +1476,6 @@ public class RustLogProcessorService
             var exitCode = await _rustProcessHelper.RunTrackedProcessAsync(
                 startInfo,
                 _currentOperationId,
-                processingToken,
                 async process =>
                 {
                     // log_processor.rs's stdout NDJSON protocol only emits started/complete/failed
@@ -1558,11 +1557,11 @@ public class RustLogProcessorService
                     _progressMonitorTask = Task.Run(
                         async () => await MonitorProgressAsync(
                             progressPath,
-                            monitorCts.Token,
                             emitLogProgress: !liveIngest,
                             riotMappingRun,
                             ownerOperationId!.Value,
-                            batch));
+                            batch,
+                            monitorCts.Token));
 
                     if (liveIngest)
                     {
@@ -1641,7 +1640,7 @@ public class RustLogProcessorService
                         {
                             await _progressMonitorTask;
                         }
-                        catch (OperationCanceledException)
+                        catch (OperationCanceledException) when (monitorCts.IsCancellationRequested)
                         {
                             // Expected
                         }
@@ -1649,7 +1648,8 @@ public class RustLogProcessorService
 
                     return process.ExitCode;
                 },
-                processLabel: "log_processor");
+                processLabel: "log_processor",
+                cancellationToken: processingToken);
 
             // The polled progress file is the single authority on the run outcome. The
             // typed terminal_status decides success/warning/partial/failure; "canceled"
@@ -2288,11 +2288,11 @@ public class RustLogProcessorService
 
     private Task MonitorProgressAsync(
         string progressPath,
-        CancellationToken cancellationToken,
         bool emitLogProgress,
         RiotMappingRunReporter riotMappingRun,
         Guid operationId,
-        LogProcessingBatchState? batch)
+        LogProcessingBatchState? batch,
+        CancellationToken cancellationToken)
     {
         var loggedWarnings = new HashSet<string>();
         var loggedErrors = new HashSet<string>();

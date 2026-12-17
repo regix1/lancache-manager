@@ -52,13 +52,13 @@ public class DashboardCacheWarmerService : ScheduledBackgroundService
         LoadStateOverrides(stateService);
     }
 
-    protected override Task OnStartupAsync(CancellationToken stoppingToken)
-        => WarmAsync(stoppingToken);
+    protected override Task OnStartupAsync(CancellationToken cancellationToken)
+        => WarmAsync(cancellationToken);
 
-    protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
-        => WarmAsync(stoppingToken);
+    protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
+        => WarmAsync(cancellationToken);
 
-    private async Task WarmAsync(CancellationToken stoppingToken)
+    private async Task WarmAsync(CancellationToken cancellationToken)
     {
         await using var reporter = new ScheduledRunReporter(
             _notifications,
@@ -68,7 +68,7 @@ public class DashboardCacheWarmerService : ScheduledBackgroundService
             _eventNames,
             $"{StageBase}.complete",
             CurrentRunNotice,
-            stoppingToken);
+            cancellationToken);
 
         await reporter.StartAsync($"{StageBase}.starting");
 

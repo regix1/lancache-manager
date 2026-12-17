@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using LancacheManager.Configuration;
 using LancacheManager.Core.Interfaces;
@@ -56,7 +55,10 @@ public sealed class KeptServiceRemovalCachedRecordTests
         using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
         try
         {
-            var manager = Manager(database, root, processManager);
+            await using var repairs = await OperationRepairTests.RepairHarness.CreateAsync(
+                Path.Combine(root, "state"), processManager: processManager);
+            var manager = Manager(database, root, processManager, repairs);
+            var notifications = DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
             var wrong = new List<string>();
             foreach (var (service, platform, appId) in new[]
                 {
@@ -64,7 +66,7 @@ public sealed class KeptServiceRemovalCachedRecordTests
                     ("epicgames", PrefillPlatform.Epic, "fn-app")
                 })
             {
-                var report = await manager.RemoveServiceFromCacheAsync(service);
+                var report = await RemovalRepairHarness.RemoveServiceTrackedAsync(manager, repairs.Tracker, notifications, service);
                 Assert.True(report.EntityKept, $"{service}: the removal did not keep the service, so the test proves nothing");
                 await using var check = database.Factory.CreateDbContext();
                 if (!await check.PrefillCachedApps.AnyAsync(app => app.Platform == platform && app.AppId == appId))
@@ -100,11 +102,12 @@ public sealed class KeptServiceRemovalCachedRecordTests
         };
 
     /// <summary>
-    /// The cache manager over the datasources alpha and beta in <paramref name="root"/>. Its service remover is a
-    /// script: it writes one deleted file to the output file its arguments name, or fails when the cache folder it is
-    /// handed is beta's.
+    /// The cache manager over the datasources alpha and beta in <paramref name="root"/>, with the repair owner and
+    /// tracker of <paramref name="repairs"/>. Its service remover is a script: it writes one deleted file to the
+    /// output file its arguments name, or fails when the cache folder it is handed is beta's.
     /// </summary>
-    private static CacheManagementService Manager(TestDatabase database, string root, ProcessManager processManager)
+    private static CacheManagementService Manager(TestDatabase database, string root, ProcessManager processManager,
+        OperationRepairTests.RepairHarness repairs)
     {
         var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)pathResolver).Root = root;
@@ -142,11 +145,10 @@ public sealed class KeptServiceRemovalCachedRecordTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var datasourceService = new DatasourceService(configuration, pathResolver, NullLogger<DatasourceService>.Instance);
         var capabilityService = new DatasourceCapabilityService(datasourceService);
-        var operationTracker = new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
+        UnifiedOperationTracker operationTracker = repairs.Tracker;
         var stateService = DispatchProxy.Create<IStateService, NullReturningProxy>();
         var notifications = DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
-        // A removal started without an operation id records no repair and runs no log step.
-        var operationState = (OperationStateService)RuntimeHelpers.GetUninitializedObject(typeof(OperationStateService));
+        OperationStateService operationState = repairs.Owner;
         var rust = new RustProcessHelper(NullLogger<RustProcessHelper>.Instance, processManager, pathResolver, operationTracker)
         {
             OomGroupPath = Path.Combine(root, "memory.oom.group")
@@ -190,6 +192,6 @@ public sealed class KeptServiceRemovalCachedRecordTests
             capabilityService,
             CacheScanGateHarness.Idle(),
             operationState,
-            logProcessor: null!);
+            logProcessor: new UnmappedFileRemovalTests.ScriptedImporter());
     }
 }

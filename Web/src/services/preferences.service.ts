@@ -30,17 +30,17 @@ type PreferenceValue = UserPreferences[keyof UserPreferences];
 const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['UserPreferences'];
 
 /**
- * How long a clock save has to answer. The click it belongs to holds the picked clock on screen
- * until this request says yes or no, and a socket that is never answered nor reset has no end of
- * its own, so the request is given one.
+ * How long a preference save has to answer. The click it belongs to holds the pick on screen until
+ * this request says yes or no, later saves of the same preference wait behind it, and a socket that
+ * is never answered nor reset has no end of its own, so the request is given one.
  */
-const CLOCK_SAVE_TIMEOUT_MS = 10000;
+const SAVE_TIMEOUT_MS = 10000;
 
 /**
- * What a clock save came back with. No answer is not a refusal: the request may be committing as
- * the caller reads this, so the caller has to be able to say so instead of naming a failure.
+ * What a preference save came back with. No answer is not a refusal: the request may be committing
+ * as the caller reads this, so the caller has to be able to say so instead of naming a failure.
  */
-type ClockSaveAnswer = 'saved' | 'failed' | 'noAnswer';
+export type SaveAnswer = 'saved' | 'failed' | 'noAnswer';
 
 /**
  * PreferencesService - Pure API layer for user preferences
@@ -107,18 +107,17 @@ class PreferencesService {
   async setPreference<K extends keyof UserPreferences>(
     key: K,
     value: UserPreferences[K]
-  ): Promise<boolean> {
+  ): Promise<SaveAnswer> {
     const keyStr = key as string;
     const inFlight = this.pendingUpdates.get(keyStr);
 
     // A second value for the same key waits behind the request already out rather than being
     // dropped for it, so the server ends on the value picked last and the caller is told what
     // happened to its own value instead of the earlier one's.
-    const send = inFlight
-      ? inFlight.then(() => this.sendPreference(keyStr, value))
-      : this.sendPreference(keyStr, value);
+    const sendOne = (): Promise<SaveAnswer> => this.sendPreference(keyStr, value);
+    const send = inFlight ? inFlight.then(sendOne) : sendOne();
 
-    const tracked: Promise<boolean> = send.finally(() => {
+    const tracked: Promise<SaveAnswer> = send.finally(() => {
       // Only the tail clears the slot; an earlier link finishing must not free a key that a
       // later value is still waiting behind.
       if (this.pendingUpdates.get(keyStr) === tracked) {
@@ -138,17 +137,17 @@ class PreferencesService {
    * that the three columns commit together: no second click can be applied between two writes of the
    * first and leave the row naming a clock nobody chose.
    */
-  async setClockPreferences(clock: ClockPreferences): Promise<ClockSaveAnswer> {
+  async setClockPreferences(clock: ClockPreferences): Promise<SaveAnswer> {
     const inFlight = CLOCK_KEYS.map((key) => this.pendingUpdates.get(key)).filter(
       (update): update is Promise<unknown> => update !== undefined
     );
 
     const send =
       inFlight.length > 0
-        ? Promise.all(inFlight).then(() => this.sendClockPreferences(clock))
-        : this.sendClockPreferences(clock);
+        ? Promise.all(inFlight).then(() => this.sendPreference('clock', clock))
+        : this.sendPreference('clock', clock);
 
-    const tracked: Promise<ClockSaveAnswer> = send.finally(() => {
+    const tracked: Promise<SaveAnswer> = send.finally(() => {
       // Only the tail clears a slot; an earlier link finishing must not free a key that a later
       // value is still waiting behind.
       CLOCK_KEYS.forEach((key) => {
@@ -163,55 +162,35 @@ class PreferencesService {
   }
 
   /**
-   * Send the clock flags to the API. Reports the outcome by resolving rather than throwing, the same
-   * way the per-key send does.
+   * Send one preference, or the clock flags under `clock`, to the API. Reports the outcome by
+   * resolving rather than throwing, so callers awaiting several of these have to read the results.
    */
-  private async sendClockPreferences(clock: ClockPreferences): Promise<ClockSaveAnswer> {
+  private async sendPreference(
+    key: string,
+    value: PreferenceValue | ClockPreferences
+  ): Promise<SaveAnswer> {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), CLOCK_SAVE_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
 
     try {
       const response = await fetch(
-        `${API_BASE}/user-preferences/clock`,
-        ApiService.getJsonFetchOptions(clock, { method: 'PATCH', signal: controller.signal })
+        `${API_BASE}/user-preferences/${key}`,
+        ApiService.getJsonFetchOptions(value, { method: 'PATCH', signal: controller.signal })
       );
 
       if (response.ok) {
         return 'saved';
       }
 
-      console.error('[PreferencesService] Failed to update clock preferences:', response.status);
+      console.error(`[PreferencesService] Failed to update preference ${key}:`, response.status);
       return 'failed';
     } catch (error: unknown) {
       // The deadline arrives here as an abort, and it is the one outcome the client cannot read as
       // a refusal: the request it gave up on may be committing.
-      console.error('[PreferencesService] Error updating clock preferences:', error);
+      console.error(`[PreferencesService] Error updating preference ${key}:`, error);
       return controller.signal.aborted ? 'noAnswer' : 'failed';
     } finally {
       clearTimeout(timeoutId);
-    }
-  }
-
-  /**
-   * Send one preference to the API. Reports failure by resolving false rather than throwing, so
-   * callers awaiting several of these have to read the results.
-   */
-  private async sendPreference(key: string, value: PreferenceValue): Promise<boolean> {
-    try {
-      const response = await fetch(
-        `${API_BASE}/user-preferences/${key}`,
-        ApiService.getJsonFetchOptions(value, { method: 'PATCH' })
-      );
-
-      if (response.ok) {
-        return true;
-      } else {
-        console.error(`[PreferencesService] Failed to update preference ${key}:`, response.status);
-        return false;
-      }
-    } catch (error: unknown) {
-      console.error(`[PreferencesService] Error updating preference ${key}:`, error);
-      return false;
     }
   }
 

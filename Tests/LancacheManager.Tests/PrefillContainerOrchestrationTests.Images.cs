@@ -584,10 +584,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         var failedClient = hostStop
             ? new FakeReconnectDaemonClient
             {
-                ConnectHandler = async token =>
+                ConnectHandler = async cancellationToken =>
                 {
                     connectEntered.TrySetResult();
-                    await Task.Delay(Timeout.Infinite, token);
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
                 }
             }
             : new FakeReconnectDaemonClient
@@ -754,10 +754,11 @@ public sealed partial class PrefillContainerOrchestrationTests
         var instance = Guid.NewGuid().ToString();
         var nextClient = new FakeReconnectDaemonClient
         {
-            ConnectHandler = async token =>
+            ConnectHandler = async cancellationToken =>
             {
                 connectEntered.TrySetResult();
-                await releaseConnect.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                await releaseConnect.Task.WaitAsync(cancellationToken);
             },
             StatusHandler = _ => Task.FromResult<DaemonStatus?>(IdleStatus(instance))
         };
@@ -855,10 +856,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var cancel = new CancellationTokenSource();
         var canceledRead = new FakeReconnectDaemonClient
         {
-            StatusHandler = async token =>
+            StatusHandler = async cancellationToken =>
             {
                 await cancel.CancelAsync();
-                token.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 return null;
             }
         };
@@ -1506,7 +1507,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         client.StatusOverride = scenario.Status;
 
         var first = await daemon.StartLoginAsync(scenario.Session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
-        var cancel = daemon.CancelLoginAsync(scenario.Session.Id, CancellationToken.None, first!.LoginAttempt);
+        Task<bool> cancel = daemon.CancelLoginAsync(scenario.Session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         client.StatusOverride = IdleStatus(daemonInstanceId);
@@ -1578,6 +1579,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             StatusHandler = async cancellationToken =>
             {
                 entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
                 return status;
             }
@@ -1608,6 +1610,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             StatusHandler = async cancellationToken =>
             {
                 entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
                 return status;
             }
@@ -1637,6 +1640,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             StatusHandler = async cancellationToken =>
             {
                 entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await release.Task.WaitAsync(cancellationToken);
                 return status;
             }

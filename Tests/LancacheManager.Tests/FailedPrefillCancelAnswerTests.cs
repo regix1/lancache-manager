@@ -23,13 +23,11 @@ public sealed class FailedPrefillCancelAnswerTests
         var routes = new List<(string Route, bool Persistent, Func<RunFixture, DaemonRun, Task> Cancel)>
         {
             ("persistent cancel naming the run", true, (fixture, run) => PersistentController(fixture).CancelPrefillAsync(
-                new PersistentServiceRequest { Service = PrefillPlatform.Steam, RunId = run.PrefillRunId },
-                CancellationToken.None)),
+                new PersistentServiceRequest { Service = PrefillPlatform.Steam, RunId = run.PrefillRunId })),
             ("persistent cancel naming no run", true, (fixture, _) => PersistentController(fixture).CancelPrefillAsync(
-                new PersistentServiceRequest { Service = PrefillPlatform.Steam },
-                CancellationToken.None)),
+                new PersistentServiceRequest { Service = PrefillPlatform.Steam })),
             ("session run cancel", false, (fixture, run) => SessionController(fixture).CancelPrefillRunAsync(
-                fixture.Session.Id, run.PrefillRunId, CancellationToken.None))
+                fixture.Session.Id, run.PrefillRunId))
         };
         Assert.NotEmpty(routes);
 

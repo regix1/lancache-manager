@@ -103,7 +103,8 @@ public sealed class TopSelectionWireTests
         using var daemon = new DaemonClientConnectionLifecycleTests.ScriptedDaemon(type => type == "status"
             ? new DaemonClientConnectionLifecycleTests.Reply(true, Result: capabilities)
             : new DaemonClientConnectionLifecycleTests.Reply(true, Result: started));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
 
         Assert.True((await daemon.Client.GetStatusAsync(timeout.Token))?.SupportsConcurrentPrefill);
         Assert.True((await daemon.Client.PrefillAsync(runId, instanceId, options, cancellationToken: timeout.Token)).Success);
@@ -171,7 +172,8 @@ public sealed class TopSelectionWireTests
             "cancel-prefill" => new DaemonClientConnectionLifecycleTests.Reply(true, Result: cancelJson),
             _ => new DaemonClientConnectionLifecycleTests.Reply(false, ErrorCode: "unexpected")
         });
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
 
         var status = await daemon.Client.GetStatusAsync(timeout.Token);
         Assert.NotNull(status);

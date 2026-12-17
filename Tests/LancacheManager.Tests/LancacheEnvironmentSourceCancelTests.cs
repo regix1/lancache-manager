@@ -57,7 +57,7 @@ public class LancacheEnvironmentSourceCancelTests
     /// A Docker Engine API on a loopback port. Until <see cref="Answer"/> is set it holds each
     /// request open without a reply; after that it lists one lancache-dns container and its env.
     /// </summary>
-    private sealed class FakeDockerEngine : IAsyncDisposable
+    internal sealed class FakeDockerEngine : IAsyncDisposable
     {
         private readonly WebApplication _app;
         private readonly TaskCompletionSource _firstRequestHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -85,8 +85,13 @@ public class LancacheEnvironmentSourceCancelTests
 
         public volatile bool Answer;
 
+        public string ContainersListJson { get; set; } =
+            """[{"Id":"dns1","Names":["/lancache-dns"],"Image":"lancachenet/lancache-dns:latest","State":"running"}]""";
+
         /// <summary>The path of every request the engine received, for a failure message.</summary>
         public string Received => string.Join(", ", _received);
+
+        public IReadOnlyList<string> Requests => _received.ToArray();
 
         private async Task ServeAsync(HttpContext context)
         {
@@ -100,7 +105,7 @@ public class LancacheEnvironmentSourceCancelTests
                 {
                     await Task.Delay(Timeout.Infinite, context.RequestAborted);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
                 {
                     // The caller canceled; the request ends with no reply.
                 }
@@ -108,7 +113,7 @@ public class LancacheEnvironmentSourceCancelTests
             }
 
             var body = Encoding.UTF8.GetBytes(path.EndsWith("/containers/json", StringComparison.Ordinal)
-                ? """[{"Id":"dns1","Names":["/lancache-dns"],"Image":"lancachenet/lancache-dns:latest","State":"running"}]"""
+                ? ContainersListJson
                 : """{"Id":"dns1","Config":{"Env":["DISABLE_STEAM=true"]}}""");
             context.Response.ContentType = "application/json";
             context.Response.ContentLength = body.Length;

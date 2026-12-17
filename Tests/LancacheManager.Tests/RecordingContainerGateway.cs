@@ -65,6 +65,7 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     private Exception? _pendingRemoveVolumeFailure;
     private Exception? _createdFailure;
     private Exception? _pendingNetworkListFailure;
+    private Exception? _pendingListFailure;
     private readonly List<NetworkResponse> _networks = new();
 
     public RecordingContainerGateway(bool available = true)
@@ -190,6 +191,10 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public void FailNextRemoveContainer(Exception failure) { lock (_sync) _pendingRemoveFailure = failure; }
     public void FailNextRemoveVolume(Exception failure) { lock (_sync) _pendingRemoveVolumeFailure = failure; }
 
+    /// <summary>Injects a failure on the next <see cref="ListContainersAsync"/> call (cleared after it fires), for
+    /// example the caller's cancel that a real Docker call answers with.</summary>
+    public void FailNextListContainers(Exception failure) { lock (_sync) _pendingListFailure = failure; }
+
     /// <summary>Drops the client, as a Docker the manager never reached leaves it.</summary>
     public void Reset() => IsAvailable = false;
     public void Dispose() => Disposed = true;
@@ -245,6 +250,13 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
             return Task.FromException<IList<ContainerListResponse>>(NoAnswer());
         lock (_sync)
         {
+            if (_pendingListFailure != null)
+            {
+                Exception failure = _pendingListFailure;
+                _pendingListFailure = null;
+                return Task.FromException<IList<ContainerListResponse>>(failure);
+            }
+
             IEnumerable<FakeContainer> query = _containers;
 
             if (parameters.All == false)
@@ -374,7 +386,10 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
             }
         }
         else if (HoldStartContainer)
+        {
+            // TaskCompletionSource.Task takes no token
             await ReleaseStartContainer.Task.WaitAsync(cancellationToken);
+        }
         return true;
     }
 
@@ -537,6 +552,7 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
         ImageInspectEntered.TrySetResult();
         if (HoldImageInspect)
         {
+            // TaskCompletionSource.Task takes no token
             await ReleaseImageInspect.Task.WaitAsync(cancellationToken);
         }
         OnImageInspect?.Invoke();
@@ -890,6 +906,7 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         StartLoginEntered.TrySetResult();
         if (HoldStartLogin)
         {
+            // TaskCompletionSource.Task takes no token
             await ReleaseStartLogin.Task.WaitAsync(cancellationToken);
         }
         if (LoginSendFailure is not null)
@@ -938,6 +955,7 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
             ChallengeDispatchReached.TrySetResult();
             if (HoldChallengeDispatch)
             {
+                // TaskCompletionSource.Task takes no token
                 await ReleaseChallengeDispatch.Task.WaitAsync(cancellationToken);
             }
 
@@ -1026,6 +1044,7 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         CancelLoginEntered.TrySetResult();
         if (HoldCancelLogin)
         {
+            // TaskCompletionSource.Task takes no token
             await ReleaseCancelLogin.Task.WaitAsync(cancellationToken);
         }
 

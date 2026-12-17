@@ -243,7 +243,6 @@ public partial class CacheManagementService
         public CacheSizeResponse ScanResult { get; set; } = new();
         public long UsedCacheSizeAtScan { get; set; }
         public Dictionary<string, long> UsedCacheSizeByMountAtScan { get; set; } = new();
-        public Dictionary<string, CacheSizeResponse> RootResults { get; set; } = new();
         public DateTime ScannedAtUtc { get; set; }
         public bool FilesRemovedSinceScan { get; set; }
     }

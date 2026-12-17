@@ -109,14 +109,14 @@ public abstract partial class PrefillDaemonServiceBase
                     // Mark as cleaned in database
                     await _sessionService.MarkOrphanCleanedAsync(container.ID);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     _logger.LogWarning(ex, "Failed to cleanup orphaned container {Id}", container.ID[..12]);
                 }
             }
         }
         // A list Docker does not answer in time reaches the startup catch, which logs it and keeps the client.
-        catch (Exception ex) when (ex is not TimeoutException)
+        catch (Exception ex) when (ex is not TimeoutException && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error during orphaned container cleanup");
         }
@@ -373,7 +373,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             // A Docker call that times out says nothing about the container, so it is kept for the next Start
             // to adopt, and the timeout reaches the startup catch.
-            catch (Exception ex) when (ex is not TimeoutException)
+            catch (Exception ex) when (ex is not TimeoutException && !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex,
                     "Failed to re-adopt persistent {ServiceName} container {Id}; removing it so it cannot become an invisible zombie",
@@ -383,7 +383,7 @@ public abstract partial class PrefillDaemonServiceBase
 
             return listedSessionIds;
         }
-        catch (Exception ex) when (ex is not TimeoutException)
+        catch (Exception ex) when (ex is not TimeoutException && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error during persistent {ServiceName} container re-adoption", ServiceName);
             return null;
@@ -498,7 +498,7 @@ public abstract partial class PrefillDaemonServiceBase
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             // Must not abort startup for the other services. The dead session's DB row stays
             // non-Canceled, so the next startup's zero-container retry arm attempts the recreate again.
@@ -719,14 +719,14 @@ public abstract partial class PrefillDaemonServiceBase
         _logger.LogWarning(
             "Persistent container name {Name} still conflicting after {Max} retries; force-removing and creating once more",
             parameters.Name, maxRetries);
-        await ForceRemoveContainersByExactNameAsync(parameters.Name!, cancellationToken, removeVolumes: false);
+        await ForceRemoveContainersByExactNameAsync(parameters.Name!, removeVolumes: false, cancellationToken);
         return await _containerGateway.CreateContainerAsync(parameters, cancellationToken);
     }
 
     private static bool IsNameConflict(DockerApiException ex)
         => ex.StatusCode == HttpStatusCode.Conflict;
 
-    private async Task ForceRemoveContainersByExactNameAsync(string containerName, CancellationToken cancellationToken, bool removeVolumes)
+    private async Task ForceRemoveContainersByExactNameAsync(string containerName, bool removeVolumes, CancellationToken cancellationToken)
     {
         var matches = await _containerGateway.ListContainersAsync(
             new ContainersListParameters
@@ -1026,7 +1026,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             _logger.LogWarning("Daemon container {ContainerId} already removed (AutoRemove) for session {SessionId}", containerId, sessionId);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Could not retrieve daemon container logs for session {SessionId}", sessionId);
         }
@@ -1141,7 +1141,10 @@ public abstract partial class PrefillDaemonServiceBase
             // A timeout or a cancel fails this create and caches nothing, so the next create inspects again.
             catch (Exception ex) when (ex is not TimeoutException && ex is not OperationCanceledException)
             {
-                _logger.LogWarning(ex, "Failed to auto-detect host data path from container mounts");
+                // A failed inspect is not the mounts either: this create uses /data and the next one inspects again.
+                _logger.LogWarning(ex, "Failed to auto-detect host data path from container mounts, using /data for this container. " +
+                    "Set Prefill__HostDataPath environment variable if prefill containers can't access command files.");
+                return "/data";
             }
         }
 
@@ -1272,7 +1275,7 @@ public abstract partial class PrefillDaemonServiceBase
                 }
             }
             // A timeout fails this create, so it answers Docker unavailable before any slower Docker call.
-            catch (Exception ex) when (ex is not TimeoutException)
+            catch (Exception ex) when (ex is not TimeoutException && !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Failed to check lancache-dns network mode");
             }

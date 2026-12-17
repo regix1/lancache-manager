@@ -175,6 +175,7 @@ public partial class OperationStateService
                         holderOperation?.Metadata is CacheClearingRepair { FullRepair: true },
                         waitingForLogLock: holderOperation is null);
                 }
+                // TaskCompletionSource.Task takes no token
                 await workChanged.WaitAsync(cancellationToken);
             }
         }
@@ -232,6 +233,7 @@ public partial class OperationStateService
                     _admissionGate.Release();
                 }
 
+                // TaskCompletionSource.Task takes no token
                 await workChanged.WaitAsync(cancellationToken);
             }
         }
@@ -299,6 +301,7 @@ public partial class OperationStateService
                 _admissionGate.Release();
             }
 
+            // TaskCompletionSource.Task takes no token
             await workChanged.WaitAsync(cancellationToken);
         }
     }

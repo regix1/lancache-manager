@@ -344,7 +344,7 @@ public sealed class ClientHostnameServiceTests
             nameservers: () => Array.Empty<string>());
 
         var outcome = await service.ResolveAsync(new[] { "10.0.0.9" }, CancellationToken.None);
-        var resolvers = await service.GetLookupClientsAsync("10.0.0.9", CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync("10.0.0.9", CancellationToken.None)).Resolvers;
 
         Assert.Equal("gaming-pc.lan", Assert.Single(outcome.Hostnames).Value);
         Assert.Equal(new[] { "10.0.0.1", "10.0.0.254" }, resolvers.Select(resolver => resolver.Address));
@@ -792,8 +792,8 @@ public sealed class ClientHostnameServiceTests
                 return new[] { "172.16.2.98", "10.0.0.53" };
             });
 
-        var first = await service.GetLookupClientsAsync(null, CancellationToken.None);
-        var second = await service.GetLookupClientsAsync(null, CancellationToken.None);
+        IReadOnlyList<HostnameResolver> first = (await service.GetLookupClientsAsync(null, CancellationToken.None)).Resolvers;
+        IReadOnlyList<HostnameResolver> second = (await service.GetLookupClientsAsync(null, CancellationToken.None)).Resolvers;
 
         Assert.Equal(new[] { "172.16.2.98", "10.0.0.53" }, first.Select(resolver => resolver.Address));
         Assert.Same(first[0].Client, second[0].Client);
@@ -809,7 +809,7 @@ public sealed class ClientHostnameServiceTests
             nameservers: () => new[] { "172.16.2.98" },
             locator: new TestLancacheServerLocator(new[] { "172.16.1.222", "1.1.1.1" }));
 
-        var resolvers = await service.GetLookupClientsAsync(null, CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync(null, CancellationToken.None)).Resolvers;
 
         Assert.Equal(new[] { "172.16.2.98", "172.16.1.222" }, resolvers.Select(resolver => resolver.Address));
     }
@@ -831,12 +831,210 @@ public sealed class ClientHostnameServiceTests
             nameservers: () => new[] { "172.16.2.98" },
             locator: locator);
 
-        IReadOnlyList<HostnameResolver> resolvers = await service
+        IReadOnlyList<HostnameResolver> resolvers = (await service
             .GetLookupClientsAsync(null, CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TimeSpan.FromSeconds(10))).Resolvers;
 
         Assert.True(observedToken.IsCancellationRequested);
         Assert.Equal(new[] { "172.16.2.98" }, resolvers.Select(resolver => resolver.Address));
+    }
+
+    [Fact]
+    public async Task GetLookupClientsAsync_CachesShortExpiryWhenDockerDetectionTimesOutAsync()
+    {
+        TaskCompletionSource<IReadOnlyList<string>> neverCompletes = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TestLancacheServerLocator locator = new(
+            detectLanResolverIps: _ => neverCompletes.Task);
+        ClientHostnameService service = CreateService(
+            enabled: true,
+            (_, _) => Task.FromResult<string?>(null),
+            nameservers: () => new[] { "172.16.2.98" },
+            locator: locator);
+
+        DateTime before = DateTime.UtcNow;
+        await service
+            .GetLookupClientsAsync(null, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        DateTime after = DateTime.UtcNow;
+
+        DateTime expiresAt = ReadCachedResolverExpiry(service);
+        Assert.InRange(expiresAt, before + TimeSpan.FromMinutes(4), after + TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task GetLookupClientsAsync_CachesShortExpiryWhenDockerDetectionReturnsEmptyAsync()
+    {
+        TestLancacheServerLocator locator = new(lanResolverIps: Array.Empty<string>());
+        ClientHostnameService service = CreateService(
+            enabled: true,
+            (_, _) => Task.FromResult<string?>(null),
+            nameservers: () => new[] { "172.16.2.98" },
+            locator: locator);
+
+        DateTime before = DateTime.UtcNow;
+        await service.GetLookupClientsAsync(null, CancellationToken.None);
+        DateTime after = DateTime.UtcNow;
+
+        DateTime expiresAt = ReadCachedResolverExpiry(service);
+        Assert.InRange(expiresAt, before + TimeSpan.FromMinutes(4), after + TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task GetLookupClientsAsync_CachesFullExpiryWhenDockerDetectionReturnsResolverAsync()
+    {
+        TestLancacheServerLocator locator = new(lanResolverIps: new[] { "172.16.1.222" });
+        ClientHostnameService service = CreateService(
+            enabled: true,
+            (_, _) => Task.FromResult<string?>(null),
+            nameservers: () => new[] { "172.16.2.98" },
+            locator: locator);
+
+        DateTime before = DateTime.UtcNow;
+        await service.GetLookupClientsAsync(null, CancellationToken.None);
+        DateTime after = DateTime.UtcNow;
+
+        DateTime expiresAt = ReadCachedResolverExpiry(service);
+        Assert.InRange(expiresAt, before + TimeSpan.FromMinutes(9), after + TimeSpan.FromMinutes(10));
+    }
+
+    [Fact]
+    public async Task LookupAsync_UsesFailureWindowForNoNameOnShortLivedChainAsync()
+    {
+        ClientHostnameService service = CreateQueryService(
+            enabled: true,
+            nameservers: () => new[] { "172.16.2.98" },
+            queryOnResolver: (_, _, _) => Task.FromResult<string?>(null),
+            locator: new TestLancacheServerLocator(lanResolverIps: Array.Empty<string>()));
+        Assert.True(service.SetSettings(new ClientHostnameSettings
+        {
+            RouterLookup = false,
+            DockerLookup = true
+        }));
+
+        int lookups = 0;
+        ClientHostnameCache cache = new(
+            async clientIp =>
+            {
+                lookups++;
+                return await service.LookupAsync(clientIp);
+            },
+            TimeSpan.FromMinutes(30),
+            TimeSpan.FromMilliseconds(30),
+            maxConcurrency: 1);
+
+        await cache.GetAsync("10.0.0.9", CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(150));
+        await cache.GetAsync("10.0.0.9", CancellationToken.None);
+
+        Assert.Equal(2, lookups);
+    }
+
+    [Fact]
+    public async Task LookupAsync_KeepsFullWindowForNoNameOnFullChainWithLessThanFiveMinutesLeftAsync()
+    {
+        ClientHostnameService service = CreateQueryService(
+            enabled: true,
+            nameservers: () => new[] { "172.16.2.98" },
+            queryOnResolver: (_, _, _) => Task.FromResult<string?>(null),
+            locator: new TestLancacheServerLocator(lanResolverIps: new[] { "172.16.1.222" }));
+        Assert.True(service.SetSettings(new ClientHostnameSettings
+        {
+            RouterLookup = false,
+            DockerLookup = true
+        }));
+
+        await service.GetLookupClientsAsync(null, CancellationToken.None);
+
+        FieldInfo cachedField = typeof(ClientHostnameService).GetField(
+            "_cachedResolver",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        object? cached = cachedField.GetValue(service);
+        Assert.NotNull(cached);
+        Type cachedType = cached.GetType();
+        PropertyInfo? expiresAtProperty = cachedType.GetProperty("ExpiresAtUtc");
+        Assert.NotNull(expiresAtProperty);
+        MethodInfo cloneMethod = cachedType.GetMethod("<Clone>$", BindingFlags.Instance | BindingFlags.Public)!;
+        object aged = cloneMethod.Invoke(cached, null)!;
+        expiresAtProperty.SetValue(aged, DateTime.UtcNow + TimeSpan.FromMinutes(2));
+        cachedField.SetValue(service, aged);
+
+        int lookups = 0;
+        ClientHostnameCache cache = new(
+            async clientIp =>
+            {
+                lookups++;
+                return await service.LookupAsync(clientIp);
+            },
+            TimeSpan.FromMinutes(30),
+            TimeSpan.FromMilliseconds(30),
+            maxConcurrency: 1);
+
+        await cache.GetAsync("10.0.0.9", CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(150));
+        await cache.GetAsync("10.0.0.9", CancellationToken.None);
+
+        Assert.Equal(1, lookups);
+    }
+
+    [Fact]
+    public async Task SetSettings_DuringResolverRebuildDoesNotStoreStaleChainAsync()
+    {
+        TaskCompletionSource detectionStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyList<string>> releaseDetection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int detectCalls = 0;
+        TestLancacheServerLocator locator = new(
+            detectLanResolverIps: _ =>
+            {
+                if (Interlocked.Increment(ref detectCalls) == 1)
+                {
+                    detectionStarted.TrySetResult();
+                    return releaseDetection.Task;
+                }
+
+                return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+            });
+
+        ClientHostnameService service = CreateService(
+            enabled: true,
+            (_, _) => Task.FromResult<string?>(null),
+            nameservers: () => new[] { "172.16.2.98" },
+            locator: locator);
+
+        Assert.True(service.SetSettings(new ClientHostnameSettings
+        {
+            Resolver = "10.0.0.53",
+            RouterLookup = false,
+            DockerLookup = true
+        }));
+
+        Task rebuildTask = service.GetLookupClientsAsync(null, CancellationToken.None);
+        await detectionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(service.SetSettings(new ClientHostnameSettings
+        {
+            Resolver = "172.16.1.222",
+            RouterLookup = false,
+            DockerLookup = false
+        }));
+
+        releaseDetection.SetResult(new[] { "172.18.0.5" });
+        await rebuildTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        FieldInfo cachedField = typeof(ClientHostnameService).GetField(
+            "_cachedResolver",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        object? cached = cachedField.GetValue(service);
+        if (cached != null)
+        {
+            PropertyInfo resolversProperty = cached.GetType().GetProperty("Resolvers")!;
+            IReadOnlyList<HostnameResolver> cachedResolvers = (IReadOnlyList<HostnameResolver>)resolversProperty.GetValue(cached)!;
+            Assert.Equal(new[] { "172.16.1.222", "172.16.2.98" }, cachedResolvers.Select(resolver => resolver.Address));
+        }
+
+        HostnameResolver? next = await service.GetLookupClientAsync(CancellationToken.None);
+        Assert.NotNull(next);
+        Assert.Equal("172.16.1.222", next.Address);
+        Assert.Equal(1, Volatile.Read(ref detectCalls));
     }
 
     [Theory]
@@ -942,7 +1140,7 @@ public sealed class ClientHostnameServiceTests
 
         Assert.True(service.SetSettings(new ClientHostnameSettings { RouterLookup = false }));
 
-        var resolvers = await service.GetLookupClientsAsync("172.16.1.146", CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync("172.16.1.146", CancellationToken.None)).Resolvers;
 
         // The derived addresses are the only ones the app works out for itself, so switching them
         // off has to leave nothing behind that was not read from the host's own configuration.
@@ -963,7 +1161,7 @@ public sealed class ClientHostnameServiceTests
 
         Assert.True(service.SetSettings(new ClientHostnameSettings { DockerLookup = false, RouterLookup = false }));
 
-        var resolvers = await service.GetLookupClientsAsync(null, CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync(null, CancellationToken.None)).Resolvers;
 
         Assert.Equal(new[] { "127.0.0.11" }, resolvers.Select(resolver => resolver.Address));
         // Off means the socket is never touched, not that its answer is discarded afterwards.
@@ -1004,7 +1202,7 @@ public sealed class ClientHostnameServiceTests
 
         Assert.True(service.SetSettings(new ClientHostnameSettings { Resolver = "172.16.1.222" }));
 
-        var resolvers = await service.GetLookupClientsAsync(null, CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync(null, CancellationToken.None)).Resolvers;
 
         Assert.Equal(new[] { "172.16.1.222", "127.0.0.11" }, resolvers.Select(resolver => resolver.Address));
         Assert.Equal("172.16.1.222", service.GetSettings().Resolver);
@@ -1025,7 +1223,7 @@ public sealed class ClientHostnameServiceTests
         // A refused address must not quietly unset the one that was working, or an admin who
         // mistypes loses the setting that was naming their clients.
         Assert.Equal("172.16.1.222", service.GetSettings().Resolver);
-        var resolvers = await service.GetLookupClientsAsync(null, CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync(null, CancellationToken.None)).Resolvers;
         Assert.Equal("172.16.1.222", resolvers[0].Address);
     }
 
@@ -1041,7 +1239,7 @@ public sealed class ClientHostnameServiceTests
         Assert.True(service.SetSettings(new ClientHostnameSettings { Resolver = string.Empty }));
 
         Assert.Null(service.GetSettings().Resolver);
-        var resolvers = await service.GetLookupClientsAsync(null, CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync(null, CancellationToken.None)).Resolvers;
         Assert.Equal(new[] { "127.0.0.11" }, resolvers.Select(resolver => resolver.Address));
     }
 
@@ -1053,7 +1251,7 @@ public sealed class ClientHostnameServiceTests
             (_, _) => Task.FromResult<string?>(null),
             nameservers: () => new[] { "127.0.0.11" });
 
-        var resolvers = await service.GetLookupClientsAsync("172.16.1.146", CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync("172.16.1.146", CancellationToken.None)).Resolvers;
 
         Assert.Equal(
             new[] { "127.0.0.11", "172.16.1.1", "172.16.1.254" },
@@ -1069,7 +1267,7 @@ public sealed class ClientHostnameServiceTests
             nameservers: () => new[] { "127.0.0.11" });
 
         await service.GetLookupClientsAsync("172.16.1.146", CancellationToken.None);
-        var resolvers = await service.GetLookupClientsAsync("10.8.0.9", CancellationToken.None);
+        IReadOnlyList<HostnameResolver> resolvers = (await service.GetLookupClientsAsync("10.8.0.9", CancellationToken.None)).Resolvers;
 
         // Both subnets' routers stand: a client list that arrives one address at a time would
         // otherwise drop the routers found for the address before it.
@@ -1133,15 +1331,80 @@ public sealed class ClientHostnameServiceTests
     }
 
     [Fact]
+    public async Task LookupAsync_UsesFailureWindowWhenOneResolverTimesOutAndNextReturnsNoNameAsync()
+    {
+        List<string> asked = new();
+        ClientHostnameService service = CreateQueryService(
+            enabled: true,
+            nameservers: () => new[] { "10.0.0.53", "172.16.1.222" },
+            queryOnResolver: (resolverIp, _, _) =>
+            {
+                asked.Add(resolverIp);
+                if (resolverIp == "10.0.0.53")
+                {
+                    throw new OperationCanceledException();
+                }
+
+                return Task.FromResult<string?>(null);
+            });
+        Assert.True(service.SetSettings(new ClientHostnameSettings { RouterLookup = false }));
+
+        int lookups = 0;
+        ClientHostnameCache cache = new(
+            async clientIp =>
+            {
+                lookups++;
+                return await service.LookupAsync(clientIp);
+            },
+            TimeSpan.FromMinutes(30),
+            TimeSpan.FromMilliseconds(30),
+            maxConcurrency: 1);
+
+        await cache.GetAsync("10.0.0.9", CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(150));
+        await cache.GetAsync("10.0.0.9", CancellationToken.None);
+
+        Assert.Equal(2, lookups);
+        Assert.Equal(new[] { "10.0.0.53", "172.16.1.222", "10.0.0.53", "172.16.1.222" }, asked);
+    }
+
+    [Fact]
+    public async Task LookupAsync_KeepsFullWindowWhenEveryResolverReturnsNoNameAsync()
+    {
+        List<string> asked = new();
+        ClientHostnameService service = CreateQueryService(
+            enabled: true,
+            nameservers: () => new[] { "10.0.0.53", "172.16.1.222" },
+            queryOnResolver: (resolverIp, _, _) =>
+            {
+                asked.Add(resolverIp);
+                return Task.FromResult<string?>(null);
+            });
+        Assert.True(service.SetSettings(new ClientHostnameSettings { RouterLookup = false }));
+
+        int lookups = 0;
+        ClientHostnameCache cache = new(
+            async clientIp =>
+            {
+                lookups++;
+                return await service.LookupAsync(clientIp);
+            },
+            TimeSpan.FromMinutes(30),
+            TimeSpan.FromMilliseconds(30),
+            maxConcurrency: 1);
+
+        await cache.GetAsync("10.0.0.9", CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(150));
+        await cache.GetAsync("10.0.0.9", CancellationToken.None);
+
+        Assert.Equal(1, lookups);
+        Assert.Equal(new[] { "10.0.0.53", "172.16.1.222" }, asked);
+    }
+
+    [LiveDnsRun]
     public async Task LiveResolverFromEnvironmentIsAskedAsync()
     {
-        var configured = Environment.GetEnvironmentVariable("LANCACHE_HOSTNAME_LIVE_DNS");
-        if (string.IsNullOrWhiteSpace(configured) ||
-            !IPAddress.TryParse(configured, out var liveAddress) ||
-            !LancacheServerLocator.IsProbeableCandidateIp(configured))
-        {
-            return;
-        }
+        string configured = Environment.GetEnvironmentVariable(LiveDnsRun.Variable)!;
 
         var service = CreateLiveService(ConfiguredNameservers(configured));
         var outcome = await service.ResolveAsync(new[] { configured }, CancellationToken.None);
@@ -1266,10 +1529,23 @@ public sealed class ClientHostnameServiceTests
             locator);
     }
 
+    private static DateTime ReadCachedResolverExpiry(ClientHostnameService service)
+    {
+        FieldInfo cachedField = typeof(ClientHostnameService).GetField(
+            "_cachedResolver",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        object? cached = cachedField.GetValue(service);
+        Assert.NotNull(cached);
+        PropertyInfo? expiresAtProperty = cached.GetType().GetProperty("ExpiresAtUtc");
+        Assert.NotNull(expiresAtProperty);
+        return Assert.IsType<DateTime>(expiresAtProperty.GetValue(cached));
+    }
+
     internal static ClientHostnameService CreateQueryService(
         bool enabled,
         Func<IReadOnlyList<string>> nameservers,
-        Func<string, IPAddress, CancellationToken, Task<string?>> queryOnResolver)
+        Func<string, IPAddress, CancellationToken, Task<string?>> queryOnResolver,
+        ILancacheServerLocator? locator = null)
     {
         var toggle = new LookupToggle { Enabled = enabled };
         string? namedResolver = null;
@@ -1298,7 +1574,7 @@ public sealed class ClientHostnameServiceTests
             reverseLookup: null,
             nameservers,
             NoGateways,
-            locator: null,
+            locator: locator,
             queryOnResolver: queryOnResolver);
     }
 
@@ -1350,6 +1626,22 @@ public sealed class ClientHostnameServiceTests
 
     private static object? DefaultValue(Type type)
         => type.IsValueType ? Activator.CreateInstance(type) : null;
+
+    public sealed class LiveDnsRun : FactAttribute
+    {
+        public const string Variable = "LANCACHE_HOSTNAME_LIVE_DNS";
+
+        public LiveDnsRun()
+        {
+            string? configured = Environment.GetEnvironmentVariable(Variable);
+            if (string.IsNullOrWhiteSpace(configured) ||
+                !IPAddress.TryParse(configured, out _) ||
+                !LancacheServerLocator.IsProbeableCandidateIp(configured))
+            {
+                Skip = $"Set {Variable} to a probeable IP address to run.";
+            }
+        }
+    }
 
     private class ProxyDispatch<T> : DispatchProxy where T : class
     {

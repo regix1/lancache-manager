@@ -349,11 +349,11 @@ public sealed class NoLogServiceRemovalTests
         }
 
         var directNeedsCount = await Assert.ThrowsAsync<ConflictException>(
-            () => fixture.Service.RemoveServiceFromCacheAsync("origin"));
+            () => fixture.Service.RemoveServiceFromCacheAsync("origin", null, Guid.NewGuid()));
         Assert.Equal("signalr.serviceRemove.noLogNeedsCount", directNeedsCount.StageKey);
 
         var directRefused = await Assert.ThrowsAsync<ConflictException>(
-            () => fixture.Service.RemoveServiceFromCacheAsync("wsus"));
+            () => fixture.Service.RemoveServiceFromCacheAsync("wsus", null, Guid.NewGuid()));
         Assert.Equal("signalr.serviceRemove.noLogRefused", directRefused.StageKey);
 
         // Downloads rows and detection rows stayed intact, and no child launched.
@@ -851,14 +851,14 @@ public sealed class NoLogServiceRemovalTests
         await using (var fixture = await ScopedRunFixture.CreateAsync())
         {
             await SeedServiceDetectionAndPrefillAsync(fixture.Contexts, "origin");
-            fixture.Rust.OnRun = async (process, _, token, _) =>
+            fixture.Rust.OnRun = async (process, _, cancellationToken, _) =>
             {
                 await File.WriteAllTextAsync(
                     Run.QuotedArgument(process, 2),
                     """{"status":"running","stageKey":"signalr.unmappedRemove.running","percentComplete":92}""",
-                    CancellationToken.None);
+                    cancellationToken);
                 CacheScanGateHarness.MakeBusy(fixture.Snapshot);
-                await Task.Delay(TimeSpan.FromSeconds(10), token);
+                await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
                 return new ProcessExecutionResult { ExitCode = 0 };
             };
             var ended = await fixture.RunScopedRemovalAsync("origin");
@@ -885,10 +885,10 @@ public sealed class NoLogServiceRemovalTests
         await using (var fixture = await ScopedRunFixture.CreateAsync())
         {
             await SeedServiceDetectionAndPrefillAsync(fixture.Contexts, "origin");
-            fixture.Rust.OnRun = async (_, operationId, token, _) =>
+            fixture.Rust.OnRun = async (_, operationId, cancellationToken, _) =>
             {
                 fixture.Repairs.Tracker.CancelOperation(operationId!.Value);
-                await Task.Delay(TimeSpan.FromSeconds(10), token);
+                await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
                 return new ProcessExecutionResult { ExitCode = 0 };
             };
             var ended = await fixture.RunScopedRemovalAsync("origin");
@@ -944,7 +944,8 @@ public sealed class NoLogServiceRemovalTests
                 return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
             };
 
-            var report = await harness.Service.RemoveServiceFromCacheAsync("origin");
+            var report = await RemovalRepairHarness.RemoveServiceTrackedAsync(
+                harness.Service, harness.Tracker, harness.Notifications, "origin");
             Assert.Equal(0, report.CacheFilesDeleted);
             var launch = Assert.Single(harness.Rust.Launches);
             Assert.DoesNotContain("--unmapped-service", launch.ArgumentList);
@@ -966,7 +967,8 @@ public sealed class NoLogServiceRemovalTests
                 return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
             };
 
-            var report = await harness.Service.RemoveServiceFromCacheAsync("origin");
+            var report = await RemovalRepairHarness.RemoveServiceTrackedAsync(
+                harness.Service, harness.Tracker, harness.Notifications, "origin");
             Assert.Equal(3, report.CacheFilesDeleted);
             var launch = Assert.Single(harness.Rust.Launches);
             Assert.DoesNotContain("--unmapped-service", launch.ArgumentList);

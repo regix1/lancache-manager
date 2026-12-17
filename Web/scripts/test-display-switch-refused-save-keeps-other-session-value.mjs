@@ -110,7 +110,7 @@ test('a refused switch save shows the value another session saved while it was o
                   detail: { key: member.key, value: stored }
                 })
               );
-            } else saves[0].save.resolve(false);
+            } else saves[0].save.resolve('failed');
             await turns(4);
             row();
           }

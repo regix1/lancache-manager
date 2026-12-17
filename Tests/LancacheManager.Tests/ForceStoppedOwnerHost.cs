@@ -220,7 +220,6 @@ internal sealed class ForceStoppedOwnerHost : IAsyncDisposable
                     throw;
                 }
             },
-            CancellationToken.None,
             requestKey ?? OperationRequestKey.Plain);
 
         // A start the queue calls at once may itself wait on the stopped run, so the call is the answer.

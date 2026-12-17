@@ -49,6 +49,7 @@ internal sealed class HeartbeatVerdictCache
                 continue;
             }
 
+            // entry.Probe.Value runs ProbeBoundedAsync without a caller token so one canceled caller cannot abort the shared cached probe.
             return await entry.Probe.Value.WaitAsync(cancellationToken);
         }
     }

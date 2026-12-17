@@ -58,6 +58,7 @@ public sealed class FullLogsDiskTests
             File.WriteAllText(child, "#!/bin/sh\nprintf '%s' '{\"service_counts\":{\"steam\":3}}' > \"$3\"\nexit 0\n");
             File.SetUnixFileMode(child, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             var paths = new CountingPaths(root, cache, logs, child);
+            Directory.CreateDirectory(paths.GetOperationsDirectory());
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
@@ -68,19 +69,41 @@ public sealed class FullLogsDiskTests
                     ["LanCache:DataSources:0:SchemeOverride"] = DatasourceSchemeOverrideValues.Monolithic
                 })
                 .Build();
+            var rustHelper = new LogsControllerRustFileOperationsTests.FakeRustProcessHelper(paths);
+            var datasources = new DatasourceService(configuration, paths, NullLogger<DatasourceService>.Instance);
+            await using OperationRepairTests.RepairHarness repairHarness = await OperationRepairTests.RepairHarness.CreateAsync(root);
+            var cacheManagement = new CacheManagementService(
+                configuration,
+                NullLogger<CacheManagementService>.Instance,
+                paths,
+                rustHelper,
+                nginxLogRotationService: null!,
+                datasources,
+                stateService: null!,
+                dbContextFactory: null!,
+                gameCacheDetectionService: null!,
+                operationTracker: null!,
+                notifications: null!,
+                envFileReader: null!,
+                conflictChecker: null!,
+                new DatasourceCapabilityService(datasources),
+                CacheScanGateHarness.Idle(),
+                repairHarness.Owner,
+                logProcessor: null!);
             var controller = new LogsController(
                 rustLogProcessorService: null!,
                 rustLogRemovalService: null!,
                 NullLogger<LogsController>.Instance,
                 paths,
-                new LogsControllerRustFileOperationsTests.FakeRustProcessHelper(paths),
-                new DatasourceService(configuration, paths, NullLogger<DatasourceService>.Instance),
+                rustHelper,
+                datasources,
                 stateRepository: null!,
                 nginxLogRotationService: null!,
                 conflictChecker: null!,
                 operationQueue: null!,
-                operationStateService: null!,
-                cacheManagementService: null!);
+                repairHarness.Owner,
+                cacheManagement,
+                notifications: null!);
 
             var reply = await controller.GetServiceCountsByDatasourceAsync(CancellationToken.None).WaitAsync(Wait);
 

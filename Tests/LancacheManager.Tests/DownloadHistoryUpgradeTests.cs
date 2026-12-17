@@ -209,7 +209,11 @@ public class DownloadHistoryUpgradeTests
             .Select(call => (string)call.Args[0]!)
             .ToList();
         Assert.Equal(
-            [SignalREvents.DownloadsRefresh, SignalREvents.DownloadHistoryMergeComplete],
+            [
+                SignalREvents.DownloadsRefresh,
+                SignalREvents.DownloadHistoryMergeComplete,
+                SignalREvents.ServiceCountsChanged
+            ],
             sentEvents);
 
         harness.Recorder.Clear();
@@ -1205,7 +1209,7 @@ public class DownloadHistoryUpgradeTests
                     removalStarted.TrySetResult(id);
                     return Task.FromResult<Guid?>(id);
                 },
-                CancellationToken.None, OperationRequestKey.Plain);
+                OperationRequestKey.Plain);
             Assert.Equal(OperationStartStatus.Queued, waitingRemoval.Status);
 
             // The batch released the lock, so the import catches up before the next batch.
@@ -2467,7 +2471,7 @@ public class DownloadHistoryUpgradeTests
             download.LastUrl);
     }
 
-    private static async Task<List<long>> SeedIslandAsync(
+    internal static async Task<List<long>> SeedIslandAsync(
         UpgradeHarness harness,
         int rows,
         int logsPerRow,
@@ -2612,14 +2616,15 @@ public class DownloadHistoryUpgradeTests
         int batchSize = 1000,
         bool overwriteExisting = false,
         Func<Task>? batchCommitted = null,
-        CancellationToken cancellationToken = default,
-        bool sourceNamesSteamAppId = false)
+        bool sourceNamesSteamAppId = false,
+        CancellationToken cancellationToken = default)
     {
         await using (var context = harness.Contexts.CreateDbContext())
         {
             // Migrated databases retain this default, which the generated test schema omits.
             await context.Database.ExecuteSqlRawAsync(
-                "ALTER TABLE \"Downloads\" ALTER COLUMN \"IsEvicted\" SET DEFAULT FALSE");
+                "ALTER TABLE \"Downloads\" ALTER COLUMN \"IsEvicted\" SET DEFAULT FALSE",
+                cancellationToken);
         }
         var sourceConnection = await CreateSourceAsync(harness.ConnectionString, rows, sourceNamesSteamAppId);
         try
@@ -2645,8 +2650,7 @@ public class DownloadHistoryUpgradeTests
                     ConnectionString = sourceConnection,
                     BatchSize = batchSize,
                     OverwriteExisting = overwriteExisting
-                },
-                cancellationToken);
+                });
             var ok = Assert.IsType<OkObjectResult>(action);
             return Assert.IsType<MigrationImportResponse>(ok.Value);
         }
@@ -2839,6 +2843,7 @@ public class DownloadHistoryUpgradeTests
                 && Interlocked.Exchange(ref _held, 1) == 0)
             {
                 Entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await Release.Task.WaitAsync(cancellationToken);
             }
 
@@ -2850,7 +2855,7 @@ public class DownloadHistoryUpgradeTests
         }
     }
 
-    private sealed class UpgradeHarness : IAsyncDisposable
+    internal sealed class UpgradeHarness : IAsyncDisposable
     {
         private UpgradeHarness(
             TestDatabase database,

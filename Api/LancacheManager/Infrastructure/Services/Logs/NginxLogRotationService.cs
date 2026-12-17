@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 
@@ -41,14 +43,26 @@ public class NginxLogRotationService
 {
     private static readonly TimeSpan _bareMetalWarningThrottle = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan _availabilityCacheTtl = TimeSpan.FromSeconds(30);
+    // Bounds how long a cold config request waits on the background writer scan before answering
+    // check-on-action; a slower scan updates open pages through SignalR once it finishes.
+    private static readonly TimeSpan _coldAdvisoryWait = TimeSpan.FromMilliseconds(750);
     // One docker exec ... kill -USR1 normally returns within a second; 30 s lets a slow daemon
     // finish and stops a hung one from holding the log lock and every job waiting behind it.
     private static readonly TimeSpan _writerSignalTimeout = TimeSpan.FromSeconds(30);
+    private static readonly JsonSerializerOptions _inspectJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
 
     private const string HostPidVisibleMarker = "nginx-pid-visible";
+    private const string NginxCheckFoundMarker = "nginx-binary-found";
+    private const string NginxCheckMissingMarker = "nginx-binary-missing";
+    private const string WriterIdentityCheckedMarker = "nginx-master-scan-ok";
+    private const string WriterOwnershipMatchedMarker = "nginx-pid-owned";
     private const int HostPidNotVisibleExitCode = 3;
     private const string NoNginxContainerFoundError = "No container with nginx found";
-    private const string InspectContainerHeaderPrefix = "CONTAINER:";
+    private const string InspectFormatTemplate =
+        "{\"Id\":{{json .Id}},\"Name\":{{json .Name}},\"Mounts\":{{json .Mounts}}}";
     private const string WindowsDockerUnsupportedMessage =
         "This manager cannot safely change logs held by a Docker writer while running natively on Windows. Run the manager in a Linux environment with the same log mounts, or use a static log source.";
     private const string HostNginxPidExpression =
@@ -60,6 +74,7 @@ public class NginxLogRotationService
     private readonly ProcessManager _processManager;
     private readonly IPathResolver _pathResolver;
     private readonly TimeProvider _timeProvider;
+    private readonly ISignalRNotificationService? _notifications;
     private readonly object _bareMetalWarningLock = new();
     private readonly object _availabilityCacheLock = new();
     private readonly SemaphoreSlim _availabilityProbeLock = new(1, 1);
@@ -78,27 +93,34 @@ public class NginxLogRotationService
         bool.TryParse(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), out var inContainer) && inContainer;
     protected virtual bool CanReplaceDockerLogs => !OperatingSystem.IsWindows();
 
+    // Notifications are optional so the unit tests that construct the service directly keep
+    // compiling; at runtime the DI container always supplies the registered singleton.
     public NginxLogRotationService(
         ILogger<NginxLogRotationService> logger,
         IConfiguration configuration,
         ProcessManager processManager,
-        IPathResolver pathResolver)
-        : this(logger, configuration, processManager, pathResolver, TimeProvider.System)
+        IPathResolver pathResolver,
+        ISignalRNotificationService? notifications = null)
+        : this(logger, configuration, processManager, pathResolver, TimeProvider.System, notifications)
     {
     }
 
+    // Notifications are optional so the unit tests that construct the service directly keep
+    // compiling; at runtime the DI container always supplies the registered singleton.
     internal NginxLogRotationService(
         ILogger<NginxLogRotationService> logger,
         IConfiguration configuration,
         ProcessManager processManager,
         IPathResolver pathResolver,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        ISignalRNotificationService? notifications = null)
     {
         _logger = logger;
         _configuration = configuration;
         _processManager = processManager;
         _pathResolver = pathResolver;
         _timeProvider = timeProvider;
+        _notifications = notifications;
     }
 
     /// <summary>
@@ -124,70 +146,36 @@ public class NginxLogRotationService
     }
 
     /// <summary>
-    /// Returns nginx reopen availability plus the detected remedy for a datasource layout.
-    /// Probe evidence is shared with <see cref="CanReopenNginxAsync"/> and cached for the same TTL.
-    /// </summary>
-    public async Task<NginxReopenAvailability> GetNginxReopenAvailabilityAsync(string? datasourceLayout)
-    {
-        try
-        {
-            var detection = await GetCachedAvailabilityAsync();
-            if (detection.Available)
-            {
-                return new NginxReopenAvailability(
-                    true,
-                    NginxReopenHint.None,
-                    NginxReopenRequirement.Required,
-                    NginxWriterProbe.CanCheckOnAction);
-            }
-
-            return new NginxReopenAvailability(
-                false,
-                detection.DetectedHint ?? GetLayoutFallbackHint(datasourceLayout),
-                NginxReopenRequirement.Unknown,
-                NginxWriterProbe.CanCheckOnAction);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Nginx reopen availability check failed");
-            return new NginxReopenAvailability(
-                false,
-                GetLayoutFallbackHint(datasourceLayout),
-                NginxReopenRequirement.Unknown,
-                NginxWriterProbe.CanCheckOnAction);
-        }
-    }
-
-    /// <summary>
     /// Returns non-exclusive advisory evidence for one actual datasource. This method never opens
     /// deny-write handles, acquires leases, signals a writer, or waits for a writer to release a file.
     /// </summary>
     public async Task<NginxReopenAvailability> GetNginxReopenAvailabilityAsync(
-        ResolvedDatasource datasource)
+        ResolvedDatasource datasource,
+        CancellationToken cancellationToken = default)
     {
         string datasourceName = datasource.Name;
         if (TryGetCachedDatasourceAvailability(datasourceName, out DatasourceAvailabilityCacheEntry? cached, out bool isFresh))
         {
             if (!isFresh)
             {
-                EnsureDatasourceAvailabilityRefresh(datasource, prelistedPaths: null);
+                _ = EnsureDatasourceAvailabilityRefresh(datasource, prelistedPaths: null);
             }
 
             return cached.Availability;
         }
 
-        bool alreadyRefreshing;
+        Task? refreshTask;
         lock (_datasourceAvailabilityLock)
         {
-            alreadyRefreshing = _datasourceAvailabilityRefreshes.ContainsKey(datasourceName);
+            _datasourceAvailabilityRefreshes.TryGetValue(datasourceName, out refreshTask);
         }
 
-        if (!alreadyRefreshing)
+        if (refreshTask is null)
         {
             IReadOnlyList<string>? paths = null;
             try
             {
-                paths = await LogMount.AskAsync(() => GetAffectedLogPaths(datasource), datasource.LogPath, CancellationToken.None);
+                paths = await LogMount.AskAsync(() => GetAffectedLogPaths(datasource), datasource.LogPath, cancellationToken);
             }
             // A log mount that does not answer ends the request with its own reason, after one wait.
             catch (Exception error) when (error is not OperationCanceledException and not ServiceUnavailableException)
@@ -195,54 +183,72 @@ public class NginxLogRotationService
                 _logger.LogDebug(error, "Datasource nginx writer advisory could not be resolved");
             }
 
-            if (paths is not null)
+            if (TryGetCachedDatasourceAvailability(datasourceName, out DatasourceAvailabilityCacheEntry? stored, out bool storedFresh) && storedFresh)
             {
-                if (paths.Count == 0)
-                {
-                    NginxReopenAvailability fallback = await GetFallbackAvailabilityAsync(datasource);
-                    StoreDatasourceAvailability(datasourceName, fallback);
-                    return fallback;
-                }
-
-                // Resolve writers in the background so cold requests do not block on container inspection.
-                EnsureDatasourceAvailabilityRefresh(datasource, paths);
-
-                if (TryGetCachedDatasourceAvailability(datasourceName, out DatasourceAvailabilityCacheEntry? resolved, out _))
-                {
-                    return resolved.Availability;
-                }
+                return stored.Availability;
             }
+
+            refreshTask = EnsureDatasourceAvailabilityRefresh(datasource, paths);
         }
 
-        return await GetFallbackAvailabilityAsync(datasource);
+        try
+        {
+            // Wait in wall-clock time so tests with a manual TimeProvider do not block here.
+            await refreshTask.WaitAsync(_coldAdvisoryWait, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            // The background refresh continues and notifies open pages if its answer differs.
+        }
+
+        if (TryGetCachedDatasourceAvailability(datasourceName, out DatasourceAvailabilityCacheEntry? resolved, out _))
+        {
+            return resolved.Availability;
+        }
+
+        return ColdCheckOnActionAvailability();
     }
 
-    private void EnsureDatasourceAvailabilityRefresh(
+    private static NginxReopenAvailability ColdCheckOnActionAvailability() =>
+        new(
+            false,
+            NginxReopenHint.None,
+            NginxReopenRequirement.Unknown,
+            NginxWriterProbe.CanCheckOnAction);
+
+    private bool IsFresh(DateTimeOffset checkedAt) =>
+        _timeProvider.GetUtcNow() - checkedAt < _availabilityCacheTtl;
+
+    private List<string> ReadConfiguredContainerNames() =>
+        _configuration.GetValue<string>("NginxLogRotation:ContainerName")
+            ?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(containerName => !string.Equals(containerName, "auto", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.Ordinal)
+            .ToList() ?? new List<string>();
+
+    private Task EnsureDatasourceAvailabilityRefresh(
         ResolvedDatasource datasource,
         IReadOnlyList<string>? prelistedPaths)
     {
         string datasourceName = datasource.Name;
-        TaskCompletionSource<Task> starter;
-        Task refreshTask;
         lock (_datasourceAvailabilityLock)
         {
-            if (_datasourceAvailabilityRefreshes.ContainsKey(datasourceName))
+            if (_datasourceAvailabilityRefreshes.TryGetValue(datasourceName, out Task? existing))
             {
-                return;
+                return existing;
             }
 
-            starter = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
-            refreshTask = starter.Task.Unwrap();
+            // Task.Run schedules on the thread pool so the refresh cannot finish synchronously
+            // inside this lock and run its finally block before the dictionary entry is stored.
+            Task refreshTask = Task.Run(() => RefreshDatasourceAvailabilityAsync(datasource, prelistedPaths));
             _datasourceAvailabilityRefreshes[datasourceName] = refreshTask;
+            return refreshTask;
         }
-
-        starter.SetResult(RefreshDatasourceAvailabilityAsync(datasource, prelistedPaths, refreshTask));
     }
 
     private async Task RefreshDatasourceAvailabilityAsync(
         ResolvedDatasource datasource,
-        IReadOnlyList<string>? prelistedPaths,
-        Task trackedTask)
+        IReadOnlyList<string>? prelistedPaths)
     {
         string datasourceName = datasource.Name;
         try
@@ -283,21 +289,37 @@ public class NginxLogRotationService
                 availability = await GetFallbackAvailabilityAsync(datasource);
             }
 
-            StoreDatasourceAvailability(datasourceName, availability);
+            await StoreDatasourceAvailability(datasourceName, availability);
         }
         catch (Exception error)
         {
             _logger.LogDebug(error, "Datasource nginx writer advisory could not be resolved");
+            NginxReopenAvailability availability;
+            if (TryGetCachedDatasourceAvailability(datasourceName, out DatasourceAvailabilityCacheEntry? previous, out _))
+            {
+                // Keep the earlier stored answer on refresh failure and refresh its TTL.
+                availability = previous.Availability;
+            }
+            else
+            {
+                try
+                {
+                    availability = await GetFallbackAvailabilityAsync(datasource);
+                }
+                catch (Exception fallbackError)
+                {
+                    _logger.LogDebug(fallbackError, "Datasource nginx fallback availability could not be resolved");
+                    availability = ColdCheckOnActionAvailability();
+                }
+            }
+
+            await StoreDatasourceAvailability(datasourceName, availability);
         }
         finally
         {
             lock (_datasourceAvailabilityLock)
             {
-                if (_datasourceAvailabilityRefreshes.TryGetValue(datasourceName, out Task? current) &&
-                    ReferenceEquals(current, trackedTask))
-                {
-                    _datasourceAvailabilityRefreshes.Remove(datasourceName);
-                }
+                _datasourceAvailabilityRefreshes.Remove(datasourceName);
             }
         }
     }
@@ -333,7 +355,7 @@ public class NginxLogRotationService
             if (_datasourceAvailability.TryGetValue(datasourceName, out DatasourceAvailabilityCacheEntry? cached))
             {
                 entry = cached;
-                isFresh = _timeProvider.GetUtcNow() - cached.CheckedAt < _availabilityCacheTtl;
+                isFresh = IsFresh(cached.CheckedAt);
                 return true;
             }
         }
@@ -343,21 +365,32 @@ public class NginxLogRotationService
         return false;
     }
 
-    private void StoreDatasourceAvailability(
+    private Task StoreDatasourceAvailability(
         string datasourceName,
         NginxReopenAvailability availability)
     {
+        bool changed;
         lock (_datasourceAvailabilityLock)
         {
+            NginxReopenAvailability previous = _datasourceAvailability.TryGetValue(
+                datasourceName,
+                out DatasourceAvailabilityCacheEntry? existing)
+                ? existing.Availability
+                : ColdCheckOnActionAvailability();
             _datasourceAvailability[datasourceName] = new DatasourceAvailabilityCacheEntry(
                 availability,
                 _timeProvider.GetUtcNow());
+            changed = previous != availability;
         }
+
+        return changed && _notifications is not null
+            ? _notifications.NotifyAllAsync(SignalREvents.NginxReopenAvailabilityChanged)
+            : Task.CompletedTask;
     }
 
     private async Task<AvailabilityDetection> GetCachedAvailabilityAsync()
     {
-        if (TryGetCachedAvailability(out var cached))
+        if (TryGetCachedAvailability(out AvailabilityDetection cached))
         {
             return cached;
         }
@@ -370,21 +403,28 @@ public class NginxLogRotationService
                 return cached;
             }
 
-            var detection = AvailabilityDetection.Unavailable();
+            AvailabilityDetection detection = AvailabilityDetection.Unavailable();
+            bool failed = false;
             try
             {
                 if (_configuration.GetValue<bool>("NginxLogRotation:Enabled", false))
                 {
-                    detection = await DetectAvailabilityAsync();
+                    (detection, failed) = await DetectAvailabilityAsync();
                 }
             }
             catch (Exception ex)
             {
                 _logger.LogDebug(ex, "Nginx reopen availability detection failed");
+                failed = true;
             }
 
             lock (_availabilityCacheLock)
             {
+                if (failed && _availability is not null)
+                {
+                    detection = _availability.Detection;
+                }
+
                 _availability = new AvailabilityCacheEntry(detection, _timeProvider.GetUtcNow());
             }
 
@@ -400,8 +440,7 @@ public class NginxLogRotationService
     {
         lock (_availabilityCacheLock)
         {
-            if (_availability is not null &&
-                _timeProvider.GetUtcNow() - _availability.CheckedAt < _availabilityCacheTtl)
+            if (_availability is not null && IsFresh(_availability.CheckedAt))
             {
                 detection = _availability.Detection;
                 return true;
@@ -412,8 +451,9 @@ public class NginxLogRotationService
         return false;
     }
 
-    private async Task<AvailabilityDetection> DetectAvailabilityAsync()
+    private async Task<(AvailabilityDetection Detection, bool Failed)> DetectAvailabilityAsync()
     {
+        bool probeThrew = false;
         DockerProbeResult dockerProbe;
         try
         {
@@ -423,11 +463,12 @@ public class NginxLogRotationService
         {
             _logger.LogDebug(ex, "Nginx reopen availability probe failed for Docker");
             dockerProbe = DockerProbeResult.Unknown;
+            probeThrew = true;
         }
 
         if (dockerProbe.Available)
         {
-            return AvailabilityDetection.AvailableResult;
+            return (AvailabilityDetection.AvailableResult, false);
         }
 
         HostProbeResult hostProbe;
@@ -439,25 +480,30 @@ public class NginxLogRotationService
         {
             _logger.LogDebug(ex, "Nginx reopen availability probe failed for host nginx");
             hostProbe = HostProbeResult.Unknown;
+            probeThrew = true;
         }
 
         if (hostProbe.Available)
         {
-            return AvailabilityDetection.AvailableResult;
+            return (AvailabilityDetection.AvailableResult, false);
         }
+
+        bool probeFailed = probeThrew ||
+            dockerProbe.Failure == DockerProbeFailure.Unknown ||
+            hostProbe.Failure == HostProbeFailure.Unknown;
 
         if (hostProbe.Failure == HostProbeFailure.SignalDenied)
         {
-            return AvailabilityDetection.Unavailable(NginxReopenHint.GrantSignalPrivilege);
+            return (AvailabilityDetection.Unavailable(NginxReopenHint.GrantSignalPrivilege), probeFailed);
         }
 
         if (dockerProbe.Failure == DockerProbeFailure.NoNginxContainer &&
             hostProbe.Failure == HostProbeFailure.PidNotVisible)
         {
-            return AvailabilityDetection.Unavailable(NginxReopenHint.EnablePidHost);
+            return (AvailabilityDetection.Unavailable(NginxReopenHint.EnablePidHost), probeFailed);
         }
 
-        return AvailabilityDetection.Unavailable();
+        return (AvailabilityDetection.Unavailable(), probeFailed);
     }
 
     private async Task<DockerProbeResult> ProbeDockerReopenAsync()
@@ -467,16 +513,27 @@ public class NginxLogRotationService
             return new DockerProbeResult(false, DockerProbeFailure.SocketMissing);
         }
 
-        var configuredName = _configuration.GetValue<string>("NginxLogRotation:ContainerName");
-        if (!string.IsNullOrWhiteSpace(configuredName) &&
-            !string.Equals(configuredName, "auto", StringComparison.OrdinalIgnoreCase))
+        List<string> containers = ReadConfiguredContainerNames();
+        if (containers.Count > 0)
         {
-            return await ContainerHasNginxAsync(configuredName, CancellationToken.None) == true
-                ? DockerProbeResult.AvailableResult
-                : DockerProbeResult.Unknown;
+            foreach (string configuredName in containers)
+            {
+                (bool? hasNginx, _) = await ContainerHasNginxAsync(configuredName, CancellationToken.None);
+                if (hasNginx is null)
+                {
+                    return DockerProbeResult.Unknown;
+                }
+
+                if (hasNginx == false)
+                {
+                    return new DockerProbeResult(false, DockerProbeFailure.NoNginxContainer);
+                }
+            }
+
+            return DockerProbeResult.AvailableResult;
         }
 
-        var (containerName, error) = await FindMonolithicContainerAsync(CancellationToken.None);
+        (string? containerName, string? error) = await FindMonolithicContainerAsync(CancellationToken.None);
         if (!string.IsNullOrWhiteSpace(containerName))
         {
             // A detected container counts as available even when its nginx check did not answer (a sole LANCache-named
@@ -500,9 +557,15 @@ public class NginxLogRotationService
 
     private async Task<HostProbeResult> ProbeHostSignalAsync()
     {
-        var result = await RunProcessAsync(
+        ProcessCommandResult result = await RunLimitedAsync(
             CreateHostProbeStartInfo(),
-            "host nginx signal probe");
+            "host nginx signal probe",
+            CancellationToken.None);
+        if (result.TimedOut)
+        {
+            return new HostProbeResult(false, HostProbeFailure.Unknown);
+        }
+
         if (result.ExitCode == 0)
         {
             return HostProbeResult.AvailableResult;
@@ -527,11 +590,6 @@ public class NginxLogRotationService
     private static bool IndicatesSignalPermissionDenied(string error) =>
         error.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase) ||
         error.Contains("Permission denied", StringComparison.OrdinalIgnoreCase);
-
-    private static NginxReopenHint GetLayoutFallbackHint(string? datasourceLayout) =>
-        datasourceLayout is LogSourceLayout.LayoutBareMetal or LogSourceLayout.LayoutMixed
-            ? NginxReopenHint.EnablePidHost
-            : NginxReopenHint.MountDockerSocket;
 
     public static IReadOnlyList<string> GetAffectedLogPaths(ResolvedDatasource datasource)
     {
@@ -798,29 +856,13 @@ public class NginxLogRotationService
                     partialPhysicalEffects: physicalChange);
         }
 
-        foreach (var writer in check.Writers)
+        List<string> failures = await SignalWritersAsync(check.Writers, cancellationToken);
+        if (failures.Count > 0)
         {
-            using var signalTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            signalTimeout.CancelAfter(_writerSignalTimeout);
-            ProcessCommandResult signal;
-            try
-            {
-                signal = await SignalWriterAsync(writer, signalTimeout.Token);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                return LogRotationResult.Failed(
-                    $"Failed to reopen nginx writer '{writer.Name}' within {_writerSignalTimeout.TotalSeconds:0} seconds",
-                    NginxReopenRequirement.Required,
-                    partialPhysicalEffects: physicalChange);
-            }
-            if (signal.ExitCode != 0)
-            {
-                return LogRotationResult.Failed(
-                    GetSignalError(writer, signal),
-                    NginxReopenRequirement.Required,
-                    partialPhysicalEffects: physicalChange);
-            }
+            return LogRotationResult.Failed(
+                string.Join("; ", failures),
+                NginxReopenRequirement.Required,
+                partialPhysicalEffects: physicalChange);
         }
 
         return completionError is null
@@ -926,13 +968,9 @@ public class NginxLogRotationService
         var unanswered = affectedPaths.ToDictionary(path => path, _ => new List<string>(), pathComparer);
         if (_pathResolver.IsDockerSocketAvailable())
         {
-            var configured = _configuration.GetValue<string>("NginxLogRotation:ContainerName")
-                ?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(containerName => !string.Equals(containerName, "auto", StringComparison.OrdinalIgnoreCase))
-                .Distinct(StringComparer.Ordinal)
-                .ToList() ?? new List<string>();
+            List<string> configured = ReadConfiguredContainerNames();
 
-            var listed = await RunLimitedAsync(
+            ProcessCommandResult listed = await RunLimitedAsync(
                 CreateDockerStartInfo("ps --filter status=running --format \"{{.Names}}\""),
                 "docker nginx writer list",
                 cancellationToken);
@@ -946,169 +984,87 @@ public class NginxLogRotationService
             }
             else
             {
-                var message = $"docker nginx writer list failed with exit code {listed.ExitCode}";
-                var error = listed.Error.Trim();
-                foreach (var path in affectedPaths)
+                string failure = BuildDockerCommandFailure("docker nginx writer list", listed);
+                foreach (string path in affectedPaths)
                 {
-                    discoveryErrors[path].Add(string.IsNullOrEmpty(error) ? message : $"{message}: {error}");
+                    discoveryErrors[path].Add(failure);
+                    if (listed.TimedOut && configured.Count > 0)
+                    {
+                        foreach (string configuredName in configured)
+                        {
+                            unanswered[path].Add($"Container '{configuredName}': {listed.Error}");
+                        }
+                    }
                 }
             }
 
-            var names = configured.Count == 0 ? running : configured;
-            var inspectionNames = running
+            List<string> names = configured.Count == 0 ? running : configured;
+            List<string> inspectionNames = running
                 .Concat(configured)
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
             var mounts = new Dictionary<string, IReadOnlyList<(string Source, string Destination)>>(StringComparer.Ordinal);
+            var inspectedIds = new Dictionary<string, string>(StringComparer.Ordinal);
             var timedOutInspections = new List<(string Name, string Error)>();
-            if (inspectionNames.Count > 0)
+            if (inspectionNames.Count > 0 && !listed.TimedOut)
             {
                 // Inspect every candidate container in one docker process instead of spawning one per container.
-                ProcessStartInfo inspectStart = CreateDockerStartInfo(string.Empty);
-                inspectStart.ArgumentList.Add("inspect");
-                inspectStart.ArgumentList.Add("--format");
-                inspectStart.ArgumentList.Add(
-                    $"{{{{println \"{InspectContainerHeaderPrefix}\" .Name}}}}{{{{range .Mounts}}}}{{{{println .Source \"|\" .Destination}}}}{{{{end}}}}");
-                foreach (string name in inspectionNames)
-                {
-                    inspectStart.ArgumentList.Add(name);
-                }
-
                 ProcessCommandResult inspect = await RunLimitedAsync(
-                    inspectStart,
+                    CreateMountInspectionProcess(inspectionNames),
                     "docker nginx mount inspection",
                     cancellationToken);
                 if (inspect.TimedOut)
                 {
-                    // Their mounts are unknown here; the container list below, which answers while a stuck container's
-                    // own commands hang, decides which logs each container may write.
-                    foreach (string name in inspectionNames)
+                    if (inspectionNames.Count == 1)
                     {
-                        timedOutInspections.Add((name, inspect.Error));
+                        timedOutInspections.Add((inspectionNames[0], inspect.Error));
+                    }
+                    else
+                    {
+                        // Batch inspect timed out: inspect each container on its own concurrently so one hung
+                        // container does not block or mask the mounts of the remaining containers.
+                        Task<ProcessCommandResult>[] perNameTasks = inspectionNames
+                            .Select(name => RunLimitedAsync(
+                                CreateMountInspectionProcess(new[] { name }),
+                                "docker nginx mount inspection",
+                                cancellationToken))
+                            .ToArray();
+                        ProcessCommandResult[] perNameResults = await Task.WhenAll(perNameTasks);
+                        for (int index = 0; index < inspectionNames.Count; index++)
+                        {
+                            string name = inspectionNames[index];
+                            ProcessCommandResult single = perNameResults[index];
+                            if (single.TimedOut)
+                            {
+                                timedOutInspections.Add((name, single.Error));
+                            }
+                            else
+                            {
+                                ReadMountInspection(
+                                    single,
+                                    new[] { name },
+                                    affectedPaths,
+                                    mounts,
+                                    inspectedIds,
+                                    discoveryErrors);
+                            }
+                        }
                     }
                 }
                 else
                 {
-                    // docker inspect exits non-zero when one requested container stopped between ps and
-                    // inspect, while still printing the formatted sections for the remaining containers.
-                    string? currentContainer = null;
-                    List<(string Source, string Destination)>? currentMounts = null;
-                    bool currentMalformed = false;
-                    bool headerSeen = false;
-                    bool outputMalformed = false;
-                    var seenContainers = new HashSet<string>(StringComparer.Ordinal);
-
-                    void CommitCurrentContainer()
-                    {
-                        if (currentContainer is null)
-                        {
-                            return;
-                        }
-
-                        if (currentMalformed)
-                        {
-                            foreach (string path in affectedPaths)
-                            {
-                                discoveryErrors[path].Add(
-                                    $"docker nginx mount inspection for '{currentContainer}' returned invalid output with exit code {inspect.ExitCode}");
-                            }
-                        }
-                        else
-                        {
-                            mounts[currentContainer] = currentMounts!;
-                        }
-                    }
-
-                    foreach (string line in inspect.Output.Split(
-                        '\n',
-                        StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    {
-                        if (line.StartsWith(InspectContainerHeaderPrefix, StringComparison.Ordinal))
-                        {
-                            CommitCurrentContainer();
-                            headerSeen = true;
-                            // Docker prints .Name with a leading slash; strip it so keys match names from docker ps.
-                            string containerKey = line[InspectContainerHeaderPrefix.Length..].Trim().TrimStart('/');
-                            if (string.IsNullOrEmpty(containerKey))
-                            {
-                                currentContainer = null;
-                                currentMounts = null;
-                                currentMalformed = false;
-                                outputMalformed = true;
-                                break;
-                            }
-
-                            seenContainers.Add(containerKey);
-                            currentContainer = containerKey;
-                            currentMounts = new List<(string Source, string Destination)>();
-                            currentMalformed = false;
-                            continue;
-                        }
-
-                        if (currentContainer is null)
-                        {
-                            outputMalformed = true;
-                            break;
-                        }
-
-                        if (currentMalformed)
-                        {
-                            continue;
-                        }
-
-                        string[] parts = line.Split('|', 2, StringSplitOptions.TrimEntries);
-                        if (parts.Length != 2 || string.IsNullOrEmpty(parts[0]) || string.IsNullOrEmpty(parts[1]))
-                        {
-                            currentMalformed = true;
-                            continue;
-                        }
-
-                        currentMounts!.Add((parts[0], parts[1]));
-                    }
-
-                    if (outputMalformed || (!headerSeen && inspect.ExitCode == 0))
-                    {
-                        mounts.Clear();
-                        seenContainers.Clear();
-                        if (inspect.ExitCode == 0)
-                        {
-                            foreach (string name in inspectionNames)
-                            {
-                                foreach (string path in affectedPaths)
-                                {
-                                    discoveryErrors[path].Add(
-                                        $"docker nginx mount inspection for '{name}' returned invalid output with exit code {inspect.ExitCode}");
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        CommitCurrentContainer();
-                    }
-
-                    if (inspect.ExitCode != 0)
-                    {
-                        string error = inspect.Error.Trim();
-                        foreach (string name in inspectionNames)
-                        {
-                            if (seenContainers.Contains(name))
-                            {
-                                continue;
-                            }
-
-                            string message = $"docker nginx mount inspection for '{name}' failed with exit code {inspect.ExitCode}";
-                            foreach (string path in affectedPaths)
-                            {
-                                discoveryErrors[path].Add(string.IsNullOrEmpty(error) ? message : $"{message}: {error}");
-                            }
-                        }
-                    }
+                    ReadMountInspection(
+                        inspect,
+                        inspectionNames,
+                        affectedPaths,
+                        mounts,
+                        inspectedIds,
+                        discoveryErrors);
                 }
             }
 
-            var hostPaths = affectedPaths.ToDictionary(path => path, _ => (string?)null, pathComparer);
-            var managerMappingUnknown = false;
+            Dictionary<string, string?> hostPaths = affectedPaths.ToDictionary(path => path, _ => (string?)null, pathComparer);
+            bool managerMappingUnknown = false;
             if (CanProbeHostWriters)
             {
                 var localNamespace = new ProcessStartInfo
@@ -1121,44 +1077,56 @@ public class NginxLogRotationService
                 };
                 localNamespace.ArgumentList.Add("-c");
                 localNamespace.ArgumentList.Add("readlink /proc/self/ns/mnt");
-                var local = await RunLimitedAsync(localNamespace, "host mount namespace", cancellationToken);
-                var currentNamespace = local.Output.Trim();
-                var namespaceNumber = currentNamespace.Length > 6 &&
+                ProcessCommandResult local = await RunLimitedAsync(localNamespace, "host mount namespace", cancellationToken);
+                string currentNamespace = local.Output.Trim();
+                bool namespaceNumber = currentNamespace.Length > 6 &&
                     currentNamespace.StartsWith("mnt:[", StringComparison.Ordinal) &&
                     currentNamespace.EndsWith(']') &&
                     ulong.TryParse(currentNamespace.AsSpan(5, currentNamespace.Length - 6), out _);
                 if (local.ExitCode != 0 || !namespaceNumber)
                 {
-                    var message = $"host mount namespace failed with exit code {local.ExitCode}";
-                    var error = local.Error.Trim();
-                    foreach (var path in affectedPaths)
+                    string failure = BuildDockerCommandFailure("host mount namespace", local);
+                    foreach (string path in affectedPaths)
                     {
-                        discoveryErrors[path].Add(string.IsNullOrEmpty(error) ? message : $"{message}: {error}");
+                        discoveryErrors[path].Add(failure);
                     }
                 }
                 else
                 {
-                    var managerFound = false;
-                    foreach (var (name, containerMounts) in mounts)
+                    var namespaceCandidates = new List<(string Name, IReadOnlyList<(string Source, string Destination)> Mounts, List<string> RelevantPaths)>();
+                    foreach (KeyValuePair<string, IReadOnlyList<(string Source, string Destination)>> entry in mounts)
                     {
-                        var relevantPaths = affectedPaths
-                            .Where(path => containerMounts.Any(mount =>
+                        List<string> relevantPaths = affectedPaths
+                            .Where(path => entry.Value.Any(mount =>
                                 IsWithinMount(path, mount.Destination, comparison)))
                             .ToList();
-                        if (relevantPaths.Count == 0)
+                        if (relevantPaths.Count > 0)
                         {
-                            continue;
+                            namespaceCandidates.Add((entry.Key, entry.Value, relevantPaths));
                         }
+                    }
 
-                        var process = CreateDockerStartInfo(string.Empty);
-                        process.ArgumentList.Add("exec");
-                        process.ArgumentList.Add(name);
-                        process.ArgumentList.Add("sh");
-                        process.ArgumentList.Add("-c");
-                        process.ArgumentList.Add("readlink /proc/self/ns/mnt");
-                        var candidate = await RunLimitedAsync(process, "docker manager mount namespace", cancellationToken);
-                        var candidateNamespace = candidate.Output.Trim();
-                        var candidateNumber = candidateNamespace.Length > 6 &&
+                    Task<ProcessCommandResult>[] namespaceTasks = namespaceCandidates
+                        .Select(candidateEntry =>
+                        {
+                            ProcessStartInfo process = CreateDockerStartInfo(string.Empty);
+                            process.ArgumentList.Add("exec");
+                            process.ArgumentList.Add(candidateEntry.Name);
+                            process.ArgumentList.Add("sh");
+                            process.ArgumentList.Add("-c");
+                            process.ArgumentList.Add("readlink /proc/self/ns/mnt");
+                            return RunLimitedAsync(process, "docker manager mount namespace", cancellationToken);
+                        })
+                        .ToArray();
+                    ProcessCommandResult[] namespaceResults = await Task.WhenAll(namespaceTasks);
+
+                    bool managerFound = false;
+                    for (int index = 0; index < namespaceCandidates.Count; index++)
+                    {
+                        (string name, IReadOnlyList<(string Source, string Destination)> containerMounts, List<string> relevantPaths) = namespaceCandidates[index];
+                        ProcessCommandResult candidate = namespaceResults[index];
+                        string candidateNamespace = candidate.Output.Trim();
+                        bool candidateNumber = candidateNamespace.Length > 6 &&
                             candidateNamespace.StartsWith("mnt:[", StringComparison.Ordinal) &&
                             candidateNamespace.EndsWith(']') &&
                             ulong.TryParse(candidateNamespace.AsSpan(5, candidateNamespace.Length - 6), out _);
@@ -1166,7 +1134,7 @@ public class NginxLogRotationService
                         {
                             // This may be the manager's own container: without its mapping a writer matched by host
                             // path could be missed, so the logs it mounts are not replaced.
-                            foreach (var path in relevantPaths)
+                            foreach (string path in relevantPaths)
                             {
                                 unanswered[path].Add($"Container '{name}': {candidate.Error}");
                             }
@@ -1174,13 +1142,10 @@ public class NginxLogRotationService
                         }
                         if (candidate.ExitCode != 0 || !candidateNumber)
                         {
-                            var message =
-                                $"docker manager mount namespace for '{name}' failed with exit code {candidate.ExitCode}";
-                            var error = candidate.Error.Trim();
-                            foreach (var path in relevantPaths)
+                            string failure = BuildDockerCommandFailure($"docker manager mount namespace for '{name}'", candidate);
+                            foreach (string path in relevantPaths)
                             {
-                                discoveryErrors[path].Add(
-                                    string.IsNullOrEmpty(error) ? message : $"{message}: {error}");
+                                discoveryErrors[path].Add(failure);
                             }
                             continue;
                         }
@@ -1190,13 +1155,13 @@ public class NginxLogRotationService
                         }
 
                         managerFound = true;
-                        foreach (var path in relevantPaths)
+                        foreach (string path in relevantPaths)
                         {
-                            var mount = containerMounts
+                            (string Source, string Destination) mount = containerMounts
                                 .Where(item => IsWithinMount(path, item.Destination, comparison))
                                 .OrderByDescending(item => item.Destination.Replace('\\', '/').TrimEnd('/').Length)
                                 .FirstOrDefault();
-                            var mapped = MapPath(path, mount.Destination, mount.Source);
+                            string? mapped = MapPath(path, mount.Destination, mount.Source);
                             if (mapped is null)
                             {
                                 continue;
@@ -1213,7 +1178,7 @@ public class NginxLogRotationService
 
                     if (!managerFound)
                     {
-                        foreach (var path in affectedPaths)
+                        foreach (string path in affectedPaths)
                         {
                             hostPaths[path] = path;
                         }
@@ -1223,7 +1188,7 @@ public class NginxLogRotationService
             }
             else
             {
-                foreach (var path in affectedPaths)
+                foreach (string path in affectedPaths)
                 {
                     hostPaths[path] = path;
                 }
@@ -1231,14 +1196,14 @@ public class NginxLogRotationService
 
             if (timedOutInspections.Count > 0)
             {
-                var mountList = await RunLimitedAsync(
+                ProcessCommandResult mountList = await RunLimitedAsync(
                     CreateDockerStartInfo("ps --no-trunc --filter status=running --format \"{{.Names}}|{{.Mounts}}\""),
                     "docker nginx mount list",
                     cancellationToken);
-                foreach (var (name, error) in timedOutInspections)
+                foreach ((string name, string error) in timedOutInspections)
                 {
                     // Each entry is a bind mount's host source or a named volume's name.
-                    var entries = mountList.ExitCode == 0
+                    List<string>? entries = mountList.ExitCode == 0
                         ? mountList.Output
                             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                             .Select(line => line.Split('|', 2, StringSplitOptions.TrimEntries))
@@ -1247,12 +1212,12 @@ public class NginxLogRotationService
                             .SelectMany(parts => parts[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                             .ToList()
                         : null;
-                    foreach (var path in affectedPaths)
+                    foreach (string path in affectedPaths)
                     {
                         // A configured writer, any container while Docker cannot list mounts, or any container while the manager's
                         // own mapping is unknown may write every log; a listed container otherwise only the logs under its
                         // mounts, so an unrelated one that hangs never stops a step.
-                        var mayWrite = configured.Contains(name, StringComparer.Ordinal) || entries is null || managerMappingUnknown ||
+                        bool mayWrite = configured.Contains(name, StringComparer.Ordinal) || entries is null || managerMappingUnknown ||
                             entries.Any(entry => Path.IsPathRooted(entry)
                                 ? IsWithinMount(path, entry, comparison) ||
                                   (hostPaths[path] is { } hostPath && IsWithinMount(hostPath, entry, comparison))
@@ -1268,13 +1233,23 @@ public class NginxLogRotationService
                 }
             }
 
-            foreach (var name in names)
+            var writerCandidates = new List<(string Name, bool IsConfigured, IReadOnlyList<(string Source, string Destination)> Mounts, List<string> CoveredPaths)>();
+            foreach (string container in names)
             {
-                if (!mounts.TryGetValue(name, out var containerMounts))
+                string? matchedKey = mounts.ContainsKey(container)
+                    ? container
+                    : mounts.Keys.FirstOrDefault(inspectedContainer =>
+                        MatchesInspectedContainer(
+                            container,
+                            inspectedContainer,
+                            inspectedIds.GetValueOrDefault(inspectedContainer)));
+                if (matchedKey is null)
                 {
                     continue;
                 }
-                bool isConfigured = configured.Contains(name, StringComparer.Ordinal);
+
+                IReadOnlyList<(string Source, string Destination)> containerMounts = mounts[matchedKey];
+                bool isConfigured = configured.Contains(container, StringComparer.Ordinal);
                 List<string> coveredPaths = affectedPaths
                     .Where(path => containerMounts.Any(mount =>
                         IsWithinMount(path, mount.Source, comparison) ||
@@ -1286,51 +1261,50 @@ public class NginxLogRotationService
                 {
                     continue;
                 }
-                NginxWriterIdentity? writer;
-                try
+
+                writerCandidates.Add((container, isConfigured, containerMounts, coveredPaths));
+            }
+
+            Task<(Exception? Failure, string? IdentityTimeout, List<(string Path, NginxWriterIdentity? MatchedWriter, string? TimeoutError, List<string> DiscoveryErrors)> PathResults)>[] writerTasks = writerCandidates
+                .Select(candidate => InspectContainerWriterAsync(
+                    candidate.Name,
+                    candidate.IsConfigured,
+                    candidate.Mounts,
+                    affectedPaths,
+                    hostPaths,
+                    cancellationToken))
+                .ToArray();
+            (Exception? Failure, string? IdentityTimeout, List<(string Path, NginxWriterIdentity? MatchedWriter, string? TimeoutError, List<string> DiscoveryErrors)> PathResults)[] writerResults =
+                await Task.WhenAll(writerTasks);
+
+            for (int index = 0; index < writerCandidates.Count; index++)
+            {
+                List<string> coveredPaths = writerCandidates[index].CoveredPaths;
+                (Exception? failure, string? identityTimeout, List<(string Path, NginxWriterIdentity? MatchedWriter, string? TimeoutError, List<string> DiscoveryErrors)> pathResults) = writerResults[index];
+                if (failure is not null)
                 {
-                    writer = await ReadDockerWriterIdentityAsync(name, cancellationToken);
+                    ExceptionDispatchInfo.Throw(failure);
                 }
-                catch (TimeoutException timeout) when (!isConfigured)
+
+                if (identityTimeout is not null)
                 {
                     foreach (string path in coveredPaths)
                     {
-                        unanswered[path].Add(timeout.Message);
-                    }
-                    continue;
-                }
-                if (writer is null)
-                {
-                    if (isConfigured)
-                    {
-                        throw new InvalidOperationException(
-                            $"Configured nginx writer '{name}' could not be verified for the selected logs");
+                        unanswered[path].Add(identityTimeout);
                     }
                     continue;
                 }
 
-                foreach (var path in affectedPaths)
+                foreach ((string path, NginxWriterIdentity? matchedWriter, string? timeoutError, List<string> pathErrors) in pathResults)
                 {
-                    NginxWriterMatch match;
-                    try
+                    discoveryErrors[path].AddRange(pathErrors);
+                    if (timeoutError is not null)
                     {
-                        match = await ReadDockerWriterAsync(
-                            name,
-                            path,
-                            hostPaths[path],
-                            containerMounts,
-                            writer,
-                            discoveryErrors[path],
-                            cancellationToken);
+                        unanswered[path].Add(timeoutError);
                     }
-                    catch (TimeoutException timeout)
+                    else if (matchedWriter is not null)
                     {
-                        unanswered[path].Add(timeout.Message);
-                        continue;
-                    }
-                    if (match.Matches)
-                    {
-                        writers[path].Add(match.Writer);
+                        writers[path].Add(matchedWriter);
                     }
                 }
             }
@@ -1367,6 +1341,244 @@ public class NginxLogRotationService
             pair => pair.Key,
             pair => (IReadOnlyList<NginxWriterIdentity>)pair.Value,
             pathComparer);
+    }
+
+    private static ProcessStartInfo CreateMountInspectionProcess(IReadOnlyList<string> containerNames)
+    {
+        ProcessStartInfo inspectStart = CreateDockerStartInfo(string.Empty);
+        inspectStart.ArgumentList.Add("inspect");
+        inspectStart.ArgumentList.Add("--format");
+        inspectStart.ArgumentList.Add(InspectFormatTemplate);
+        foreach (string name in containerNames)
+        {
+            inspectStart.ArgumentList.Add(name);
+        }
+
+        return inspectStart;
+    }
+
+    private static bool MatchesInspectedContainer(
+        string requestedContainer,
+        string inspectedContainer,
+        string? inspectedId)
+    {
+        string normalizedRequested = requestedContainer.TrimStart('/');
+        if (string.Equals(normalizedRequested, inspectedContainer, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return !string.IsNullOrEmpty(inspectedId) &&
+            !string.IsNullOrEmpty(requestedContainer) &&
+            inspectedId.StartsWith(requestedContainer, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ReadMountInspection(
+        ProcessCommandResult inspect,
+        IReadOnlyList<string> requestedNames,
+        IReadOnlyList<string> affectedPaths,
+        Dictionary<string, IReadOnlyList<(string Source, string Destination)>> mounts,
+        Dictionary<string, string> inspectedIds,
+        Dictionary<string, List<string>> discoveryErrors)
+    {
+        // docker inspect exits non-zero when one requested container stopped between ps and
+        // inspect, while still printing the formatted JSON lines for the remaining containers.
+        bool headerSeen = false;
+        bool outputMalformed = false;
+        var seenContainers = new List<(string Name, string Id)>();
+        var parsedMounts = new Dictionary<string, IReadOnlyList<(string Source, string Destination)>>(StringComparer.Ordinal);
+        var parsedIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        var malformedContainers = new List<string>();
+
+        foreach (string rawLine in inspect.Output.Split('\n'))
+        {
+            string line = rawLine.TrimEnd('\r');
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            InspectedContainer? inspected;
+            try
+            {
+                inspected = JsonSerializer.Deserialize<InspectedContainer>(line, _inspectJsonOptions);
+            }
+            catch (JsonException)
+            {
+                outputMalformed = true;
+                break;
+            }
+
+            if (inspected is null || string.IsNullOrWhiteSpace(inspected.Name))
+            {
+                outputMalformed = true;
+                break;
+            }
+
+            // Docker prints .Name with a leading slash; strip it so keys match names from docker ps.
+            string containerKey = inspected.Name.Trim().TrimStart('/');
+            if (string.IsNullOrEmpty(containerKey))
+            {
+                outputMalformed = true;
+                break;
+            }
+
+            headerSeen = true;
+            string containerId = inspected.Id?.Trim() ?? string.Empty;
+            seenContainers.Add((containerKey, containerId));
+
+            var containerMounts = new List<(string Source, string Destination)>();
+            bool containerMalformed = false;
+            if (inspected.Mounts is not null)
+            {
+                foreach (InspectedMount mount in inspected.Mounts)
+                {
+                    // Skip tmpfs and other mounts without a host or volume source.
+                    if (string.IsNullOrEmpty(mount.Source))
+                    {
+                        continue;
+                    }
+
+                    if (string.IsNullOrEmpty(mount.Destination))
+                    {
+                        containerMalformed = true;
+                        break;
+                    }
+
+                    containerMounts.Add((mount.Source, mount.Destination));
+                }
+            }
+
+            if (containerMalformed)
+            {
+                malformedContainers.Add(containerKey);
+            }
+            else
+            {
+                parsedMounts[containerKey] = containerMounts;
+                parsedIds[containerKey] = containerId;
+            }
+        }
+
+        if (outputMalformed || (!headerSeen && inspect.ExitCode == 0))
+        {
+            if (inspect.ExitCode == 0)
+            {
+                foreach (string name in requestedNames)
+                {
+                    foreach (string path in affectedPaths)
+                    {
+                        discoveryErrors[path].Add(
+                            $"docker nginx mount inspection for '{name}' returned invalid output with exit code {inspect.ExitCode}");
+                    }
+                }
+            }
+
+            seenContainers.Clear();
+        }
+        else
+        {
+            foreach (KeyValuePair<string, IReadOnlyList<(string Source, string Destination)>> entry in parsedMounts)
+            {
+                mounts[entry.Key] = entry.Value;
+            }
+
+            foreach (KeyValuePair<string, string> entry in parsedIds)
+            {
+                inspectedIds[entry.Key] = entry.Value;
+            }
+
+            foreach (string malformed in malformedContainers)
+            {
+                foreach (string path in affectedPaths)
+                {
+                    discoveryErrors[path].Add(
+                        $"docker nginx mount inspection for '{malformed}' returned invalid output with exit code {inspect.ExitCode}");
+                }
+            }
+        }
+
+        if (inspect.ExitCode != 0)
+        {
+            foreach (string name in requestedNames)
+            {
+                if (seenContainers.Any(seen => MatchesInspectedContainer(name, seen.Name, seen.Id)))
+                {
+                    continue;
+                }
+
+                string failure = BuildDockerCommandFailure($"docker nginx mount inspection for '{name}'", inspect);
+                foreach (string path in affectedPaths)
+                {
+                    discoveryErrors[path].Add(failure);
+                }
+            }
+        }
+    }
+
+    private async Task<(
+        Exception? Failure,
+        string? IdentityTimeout,
+        List<(string Path, NginxWriterIdentity? MatchedWriter, string? TimeoutError, List<string> DiscoveryErrors)> PathResults)>
+        InspectContainerWriterAsync(
+            string name,
+            bool isConfigured,
+            IReadOnlyList<(string Source, string Destination)> containerMounts,
+            IReadOnlyList<string> affectedPaths,
+            Dictionary<string, string?> hostPaths,
+            CancellationToken cancellationToken)
+    {
+        var pathResults = new List<(string Path, NginxWriterIdentity? MatchedWriter, string? TimeoutError, List<string> DiscoveryErrors)>();
+        NginxWriterIdentity? writer;
+        try
+        {
+            writer = await ReadDockerWriterIdentityAsync(name, cancellationToken);
+        }
+        catch (TimeoutException timeout)
+        {
+            return isConfigured
+                ? (timeout, null, pathResults)
+                : (null, timeout.Message, pathResults);
+        }
+        catch (InvalidOperationException failure)
+        {
+            return isConfigured
+                ? (failure, null, pathResults)
+                : (null, failure.Message, pathResults);
+        }
+
+        if (writer is null)
+        {
+            return isConfigured
+                ? (new InvalidOperationException($"Configured nginx writer '{name}' could not be verified for the selected logs"), null, pathResults)
+                : (null, null, pathResults);
+        }
+
+        foreach (string path in affectedPaths)
+        {
+            var pathErrors = new List<string>();
+            NginxWriterMatch match;
+            try
+            {
+                match = await ReadDockerWriterAsync(
+                    name,
+                    path,
+                    hostPaths[path],
+                    containerMounts,
+                    writer,
+                    pathErrors,
+                    cancellationToken);
+            }
+            catch (TimeoutException timeout)
+            {
+                pathResults.Add((path, null, timeout.Message, pathErrors));
+                continue;
+            }
+
+            pathResults.Add((path, match.Matches ? match.Writer : null, null, pathErrors));
+        }
+
+        return (null, null, pathResults);
     }
 
     private async Task<NginxWriterMatch> ReadDockerWriterAsync(
@@ -1433,10 +1645,8 @@ public class NginxLogRotationService
             }
             if (result.ExitCode != 0)
             {
-                var message =
-                    $"docker nginx file identity for '{containerName}' and '{affectedPaths}' failed with exit code {result.ExitCode}";
-                var error = result.Error.Trim();
-                discoveryErrors.Add(string.IsNullOrEmpty(error) ? message : $"{message}: {error}");
+                discoveryErrors.Add(
+                    BuildDockerCommandFailure($"docker nginx file identity for '{containerName}' and '{affectedPaths}'", result));
                 continue;
             }
 
@@ -1462,9 +1672,9 @@ public class NginxLogRotationService
         string containerName,
         CancellationToken cancellationToken)
     {
-        var identities = await RunLimitedAsync(
+        ProcessCommandResult identities = await RunLimitedAsync(
             CreateDockerStartInfo(
-                $"exec {containerName} sh -c \"pids=\\\"$(cat /run/nginx.pid 2>/dev/null; cat /var/run/nginx.pid 2>/dev/null; pgrep -f 'nginx[:] master' 2>/dev/null)\\\"; found=; for pid in $pids; do case \\\"$pid\\\" in ''|*[!0-9]*) continue;; esac; tr '\\0' ' ' </proc/$pid/cmdline 2>/dev/null | grep -q 'nginx: master' || continue; start=$(awk '{{print $22}}' /proc/$pid/stat 2>/dev/null) || continue; test -n \\\"$start\\\" || continue; printf '%s|%s\\n' \\\"$pid\\\" \\\"$start\\\"; found=1; done; test -n \\\"$found\\\"\""),
+                $"exec {containerName} sh -c \"pids=\\\"$(cat /run/nginx.pid 2>/dev/null; cat /var/run/nginx.pid 2>/dev/null; pgrep -f 'nginx[:] master' 2>/dev/null)\\\"; for pid in $pids; do case \\\"$pid\\\" in ''|*[!0-9]*) continue;; esac; tr '\\0' ' ' </proc/$pid/cmdline 2>/dev/null | grep -q 'nginx: master' || continue; start=$(awk '{{print $22}}' /proc/$pid/stat 2>/dev/null) || continue; test -n \\\"$start\\\" || continue; printf '%s|%s\\n' \\\"$pid\\\" \\\"$start\\\"; done; printf '{WriterIdentityCheckedMarker}\\n'\""),
             "docker nginx writer identity",
             cancellationToken);
         if (identities.TimedOut)
@@ -1472,32 +1682,57 @@ public class NginxLogRotationService
             // A container that does not answer may still be the writer, so it is never read as "no nginx".
             throw new TimeoutException($"Container '{containerName}': {identities.Error}");
         }
-        if (identities.ExitCode != 0)
+        if (identities.ExitCode is 126 or 127)
         {
+            // Docker exits 126/127 when the container cannot invoke or does not have sh.
             return null;
         }
+        if (identities.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                BuildDockerCommandFailure($"docker nginx writer identity for '{containerName}'", identities));
+        }
+        if (!HasOutputLine(identities.Output, WriterIdentityCheckedMarker))
+        {
+            throw new InvalidOperationException(
+                $"docker nginx writer identity for '{containerName}' returned unexpected output");
+        }
 
-        var candidates = identities.Output
+        IEnumerable<NginxWriterIdentity> candidates = identities.Output
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => !string.Equals(line, WriterIdentityCheckedMarker, StringComparison.Ordinal))
             .Select(line => ParseWriterIdentity(NginxWriterKind.Docker, containerName, line))
             .Where(writer => writer is not null)
             .Select(writer => writer!)
             .DistinctBy(writer => (writer.ProcessId, writer.StartIdentity));
-        foreach (var candidate in candidates)
+        foreach (NginxWriterIdentity candidate in candidates)
         {
-            var ownership = await RunLimitedAsync(
+            ProcessCommandResult ownership = await RunLimitedAsync(
                 CreateDockerStartInfo(
-                    $"exec {containerName} sh -c \"owner=$(readlink /proc/self/ns/mnt 2>/dev/null) || exit 5; test -n \\\"$owner\\\" || exit 5; candidate=$(readlink /proc/{candidate.ProcessId}/ns/mnt 2>/dev/null) || exit 6; test \\\"$candidate\\\" = \\\"$owner\\\" || exit 7; start=$(awk '{{print $22}}' /proc/{candidate.ProcessId}/stat 2>/dev/null) || exit 8; test \\\"$start\\\" = '{candidate.StartIdentity}'\""),
+                    $"exec {containerName} sh -c \"owner=$(readlink /proc/self/ns/mnt 2>/dev/null) || exit 5; test -n \\\"$owner\\\" || exit 5; candidate=$(readlink /proc/{candidate.ProcessId}/ns/mnt 2>/dev/null) || exit 6; test \\\"$candidate\\\" = \\\"$owner\\\" || exit 7; start=$(awk '{{print $22}}' /proc/{candidate.ProcessId}/stat 2>/dev/null) || exit 8; test \\\"$start\\\" = '{candidate.StartIdentity}' || exit 8; printf '{WriterOwnershipMatchedMarker}\\n'\""),
                 "docker nginx writer ownership",
                 cancellationToken);
             if (ownership.TimedOut)
             {
                 throw new TimeoutException($"Container '{containerName}': {ownership.Error}");
             }
-            if (ownership.ExitCode == 0)
+            if (ownership.ExitCode != 0)
             {
-                return candidate;
+                if (ownership.ExitCode is (>= 5 and <= 8) or 126 or 127)
+                {
+                    continue;
+                }
+
+                throw new InvalidOperationException(
+                    BuildDockerCommandFailure($"docker nginx writer ownership for '{containerName}'", ownership));
             }
+            if (!HasOutputLine(ownership.Output, WriterOwnershipMatchedMarker))
+            {
+                throw new InvalidOperationException(
+                    $"docker nginx writer ownership for '{containerName}' returned unexpected output");
+            }
+
+            return candidate;
         }
 
         return null;
@@ -1641,6 +1876,40 @@ public class NginxLogRotationService
         return await RunProcessAsync(process, "host nginx verified reopen", cancellationToken);
     }
 
+    private async Task<List<string>> SignalWritersAsync(
+        IReadOnlyList<NginxWriterIdentity> writers,
+        CancellationToken cancellationToken)
+    {
+        var failures = new List<string>();
+        foreach (NginxWriterIdentity writer in writers)
+        {
+            ProcessCommandResult signal;
+            try
+            {
+                using CancellationTokenSource limit = Limit(cancellationToken);
+                signal = await SignalWriterAsync(writer, limit.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The writers after it are still signaled; the failure list names this one.
+                failures.Add($"Failed to reopen nginx writer '{writer.Name}' within {_writerSignalTimeout.TotalSeconds:0} seconds");
+                continue;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                // A process start failure on one writer must not leave the remaining writers unsignaled.
+                failures.Add($"Failed to reopen nginx writer '{writer.Name}': {error.Message}");
+                continue;
+            }
+            if (signal.ExitCode != 0)
+            {
+                failures.Add(GetSignalError(writer, signal));
+            }
+        }
+
+        return failures;
+    }
+
     private static string GetSignalError(
         NginxWriterIdentity writer,
         ProcessCommandResult result)
@@ -1740,12 +2009,7 @@ public class NginxLogRotationService
                 return LogRotationResult.Failed("Log rotation is disabled in configuration");
             }
 
-            var configuredName = _configuration.GetValue<string>("NginxLogRotation:ContainerName");
-            var configuredNames = configuredName?
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(containerName => !string.Equals(containerName, "auto", StringComparison.OrdinalIgnoreCase))
-                .Distinct(StringComparer.Ordinal)
-                .ToList() ?? new List<string>();
+            List<string> configuredNames = ReadConfiguredContainerNames();
             var writers = new List<NginxWriterIdentity>();
             string? detectionError = null;
             if (configuredNames.Count > 0)
@@ -1802,26 +2066,7 @@ public class NginxLogRotationService
                 writers.AddRange(hosts);
             }
 
-            var failures = new List<string>();
-            foreach (var writer in writers)
-            {
-                ProcessCommandResult signal;
-                try
-                {
-                    using var limit = Limit(cancellationToken);
-                    signal = await SignalWriterAsync(writer, limit.Token);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    // The writers after it are still signaled; the partial result names this one.
-                    failures.Add($"Failed to reopen nginx writer '{writer.Name}' within {_writerSignalTimeout.TotalSeconds:0} seconds");
-                    continue;
-                }
-                if (signal.ExitCode != 0)
-                {
-                    failures.Add(GetSignalError(writer, signal));
-                }
-            }
+            List<string> failures = await SignalWritersAsync(writers, cancellationToken);
 
             if (failures.Count == writers.Count)
             {
@@ -1956,7 +2201,7 @@ public class NginxLogRotationService
             {
                 foreach (var candidate in monolithicCandidates)
                 {
-                    var hasNginx = await ContainerHasNginxAsync(candidate.Name, cancellationToken);
+                    (bool? hasNginx, _) = await ContainerHasNginxAsync(candidate.Name, cancellationToken);
                     if (hasNginx == true)
                     {
                         _logger.LogInformation("Auto-detected monolithic container: {ContainerName}", candidate.Name);
@@ -1977,7 +2222,8 @@ public class NginxLogRotationService
                 // it as the reopen target. If it is not, keep searching for a real nginx host.
                 // A LANCache-named container that did not answer stays the target: its writer read then names the
                 // timeout, and another container that runs nginx is never signaled in its place.
-                if (await ContainerHasNginxAsync(match.Name, cancellationToken) != false)
+                (bool? hasNginx, _) = await ContainerHasNginxAsync(match.Name, cancellationToken);
+                if (hasNginx != false)
                 {
                     _logger.LogInformation("Auto-detected monolithic container: {ContainerName}", match.Name);
                     return (match.Name, null);
@@ -1992,7 +2238,7 @@ public class NginxLogRotationService
             {
                 foreach (var candidate in candidates)
                 {
-                    var hasNginx = await ContainerHasNginxAsync(candidate.Name, cancellationToken);
+                    (bool? hasNginx, _) = await ContainerHasNginxAsync(candidate.Name, cancellationToken);
                     if (hasNginx == true)
                     {
                         _logger.LogInformation("Auto-detected monolithic container: {ContainerName}", candidate.Name);
@@ -2007,16 +2253,31 @@ public class NginxLogRotationService
 
             // Fall back to any container with nginx installed, but still skip the known
             // sidecars so a manager/dns/database container is never picked as the target.
+            string? lastCheckError = null;
             foreach (var container in containers)
             {
                 if (LooksLikeNonCache(container.Name) || LooksLikeNonCache(container.Image)) continue;
 
-                var hasNginx = await ContainerHasNginxAsync(container.Name, cancellationToken);
+                (bool? hasNginx, string? checkError) = await ContainerHasNginxAsync(container.Name, cancellationToken);
+                if (hasNginx is null)
+                {
+                    lastCheckError ??= checkError;
+                    continue;
+                }
+
                 if (hasNginx != true) continue;
 
                 // Found a container with nginx
                 _logger.LogInformation("Found container with nginx: {ContainerName}", container.Name);
                 return (container.Name, null);
+            }
+
+            if (lastCheckError is not null)
+            {
+                _logger.LogDebug(
+                    "Nginx container check did not finish: {Error}; trying host nginx signaling",
+                    lastCheckError);
+                return (null, lastCheckError);
             }
 
             // No suitable container found
@@ -2032,22 +2293,68 @@ public class NginxLogRotationService
     }
 
     /// <summary>
-    /// Whether a container runs nginx; null when it did not answer within the limit, which is not "no nginx".
+    /// Whether a container runs nginx; null when it did not answer within the limit or could not be checked, which is not "no nginx".
     /// </summary>
-    private async Task<bool?> ContainerHasNginxAsync(string containerName, CancellationToken cancellationToken)
+    private async Task<(bool? HasNginx, string? Error)> ContainerHasNginxAsync(string containerName, CancellationToken cancellationToken)
     {
         try
         {
-            var processStartInfo = CreateDockerStartInfo(
-                $"exec {containerName} sh -c \"which nginx || command -v nginx\"");
+            ProcessStartInfo processStartInfo = CreateDockerStartInfo(
+                $"exec {containerName} sh -c \"if which nginx >/dev/null 2>&1 || command -v nginx >/dev/null 2>&1; then printf '{NginxCheckFoundMarker}\\n'; else printf '{NginxCheckMissingMarker}\\n'; fi\"");
 
-            var result = await RunLimitedAsync(processStartInfo, "docker exec nginx-check", cancellationToken);
-            return result.TimedOut ? null : result.ExitCode == 0;
+            ProcessCommandResult result = await RunLimitedAsync(processStartInfo, "docker exec nginx-check", cancellationToken);
+            if (result.TimedOut)
+            {
+                return (null, result.Error);
+            }
+
+            if (result.ExitCode is 126 or 127)
+            {
+                // Docker exits 126/127 when the container cannot invoke or does not have sh.
+                return (false, null);
+            }
+
+            if (result.ExitCode != 0)
+            {
+                return (null, BuildDockerCommandFailure($"nginx-check for '{containerName}'", result));
+            }
+
+            if (HasOutputLine(result.Output, NginxCheckFoundMarker))
+            {
+                return (true, null);
+            }
+
+            if (HasOutputLine(result.Output, NginxCheckMissingMarker))
+            {
+                return (false, null);
+            }
+
+            return (null, $"nginx-check for '{containerName}' returned unexpected output");
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            return false;
+            return (null, "docker exec nginx-check");
         }
+    }
+
+    private static bool HasOutputLine(string output, string marker)
+    {
+        foreach (string line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (string.Equals(line, marker, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string BuildDockerCommandFailure(string commandDescription, ProcessCommandResult result)
+    {
+        string message = $"{commandDescription} failed with exit code {result.ExitCode}";
+        string error = result.Error.Trim();
+        return string.IsNullOrEmpty(error) ? message : $"{message}: {error}";
     }
 
     private static ProcessStartInfo CreateDockerStartInfo(string arguments) => new()
@@ -2093,6 +2400,6 @@ public class NginxLogRotationService
         ProcessStartInfo startInfo,
         string label,
         CancellationToken cancellationToken = default) =>
-        _processManager.RunAsync(startInfo, cancellationToken, label: label);
+        _processManager.RunAsync(startInfo, label: label, cancellationToken: cancellationToken);
 
 }

@@ -110,8 +110,7 @@ public sealed class ImportStoppedDuringStartupPlanReadMergeTests
 
             await writeGate.CloseAsync();
             var import = controller.ImportLancacheManagerAsync(
-                new DataMigrationImportRequest { ConnectionString = source, BatchSize = 2 },
-                CancellationToken.None);
+                new DataMigrationImportRequest { ConnectionString = source, BatchSize = 2 });
             await writeGate.WaitForBlockedWriteAsync(ForceStoppedOwnerHost.Timeout);
             var importId = Assert.Single(tracker.GetActiveOperations(OperationType.DataImport)).Id;
 
@@ -179,6 +178,7 @@ public sealed class ImportStoppedDuringStartupPlanReadMergeTests
                 && Interlocked.Exchange(ref _armed, 0) == 1)
             {
                 _held.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await _released.Task.WaitAsync(ForceStoppedOwnerHost.Timeout, cancellationToken);
             }
 

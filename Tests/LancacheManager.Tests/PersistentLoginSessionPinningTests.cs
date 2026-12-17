@@ -219,10 +219,10 @@ public class PersistentLoginSessionPinningTests
         var (controller, _, client) = CreateControllerWithActiveSession("session-A", cacheStatusClock: clock);
         using var caller = new CancellationTokenSource();
         var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.GamesWithToken = async token =>
+        client.GamesWithToken = async cancellationToken =>
         {
-            entered.TrySetResult(token);
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            entered.TrySetResult(cancellationToken);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return [];
         };
 
@@ -245,10 +245,10 @@ public class PersistentLoginSessionPinningTests
         var (controller, _, client) = CreateControllerWithActiveSession(
             "session-A",
             cacheStatusClock: clock,
-            configureCache: cache => cache.BeforeCreateAsync = async token =>
+            configureCache: cache => cache.BeforeCreateAsync = async cancellationToken =>
             {
-                entered.TrySetResult(token);
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                entered.TrySetResult(cancellationToken);
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             });
         client.Games = () => Task.FromResult(new List<OwnedGame> { new() { AppId = "10", Name = "Game" } });
         using var caller = new CancellationTokenSource();
@@ -273,10 +273,10 @@ public class PersistentLoginSessionPinningTests
         var (controller, _, client) = CreateControllerWithActiveSession("session-A", cacheStatusClock: clock);
         using var caller = new CancellationTokenSource();
         var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.GamesWithToken = async token =>
+        client.GamesWithToken = async cancellationToken =>
         {
-            entered.TrySetResult(token);
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            entered.TrySetResult(cancellationToken);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return [];
         };
 
@@ -343,7 +343,7 @@ public class PersistentLoginSessionPinningTests
             LoginId = Guid.NewGuid()
         };
 
-        var result = await controller.CancelLoginAsync(request, CancellationToken.None);
+        var result = await controller.CancelLoginAsync(request);
 
         Assert.IsType<OkObjectResult>(result.Result);
         Assert.DoesNotContain(nameof(IDaemonClient.CancelLoginAsync), activeClient.InvokedMethods);
@@ -372,7 +372,7 @@ public class PersistentLoginSessionPinningTests
             Credential = "123456"
         };
 
-        var result = await controller.ProvideCredentialAsync(request, CancellationToken.None);
+        var result = await controller.ProvideCredentialAsync(request);
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
     }
@@ -384,7 +384,7 @@ public class PersistentLoginSessionPinningTests
 
         var request = new PersistentCancelLoginRequest { Service = PrefillPlatform.Steam, SessionId = null };
 
-        var result = await controller.CancelLoginAsync(request, CancellationToken.None);
+        var result = await controller.CancelLoginAsync(request);
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
     }
@@ -395,8 +395,7 @@ public class PersistentLoginSessionPinningTests
         var (controller, _, client) = CreateControllerWithActiveSession(activeSessionId: "session-B");
 
         var result = await controller.LogoutAsync(
-            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = " " },
-            CancellationToken.None);
+            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = " " });
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
         Assert.DoesNotContain(nameof(IDaemonClient.LogoutWithReasonAsync), client.InvokedMethods);
@@ -408,8 +407,7 @@ public class PersistentLoginSessionPinningTests
         var (controller, _, client) = CreateControllerWithActiveSession(activeSessionId: "session-B");
 
         var result = await controller.LogoutAsync(
-            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" },
-            CancellationToken.None);
+            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" });
 
         var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
         var body = Assert.IsType<PersistentLoginConflictResponse>(conflict.Value);
@@ -426,8 +424,7 @@ public class PersistentLoginSessionPinningTests
         session.AuthState = DaemonAuthState.Authenticated;
 
         var result = await controller.LogoutAsync(
-            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" },
-            CancellationToken.None);
+            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" });
 
         var response = Assert.IsType<PersistentLogoutResponseDto>(
             Assert.IsType<OkObjectResult>(result.Result).Value);
@@ -448,8 +445,7 @@ public class PersistentLoginSessionPinningTests
         session.AuthState = DaemonAuthState.Authenticated;
 
         var thrown = await Assert.ThrowsAsync<ConflictException>(() => controller.LogoutAsync(
-            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" },
-            CancellationToken.None));
+            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" }));
 
         Assert.Equal("management.auth.errors.logoutFailed", thrown.StageKey);
         Assert.Contains("did not confirm logout", thrown.Message, StringComparison.OrdinalIgnoreCase);
@@ -461,20 +457,26 @@ public class PersistentLoginSessionPinningTests
     }
 
     [Fact]
-    public async Task Logout_CallerCancellation_PropagatesForHttp499WithoutRestartInstruction()
+    public async Task Logout_ADaemonSideCancelAnswersNotConfirmedWithoutRestartInstruction()
     {
         var (controller, daemon, client) = CreateControllerWithActiveSession(activeSessionId: "session-A");
-        using var cancellation = new CancellationTokenSource();
-        client.Logout = token => Task.FromCanceled<LogoutOutcome>(token);
+        // A request token that can be canceled, so a logout handed the request's token would show it.
+        using var request = new CancellationTokenSource();
+        controller.HttpContext.RequestAborted = request.Token;
+        bool logoutTokenCanBeCanceled = true;
+        client.Logout = cancellationToken =>
+        {
+            logoutTokenCanBeCanceled = cancellationToken.CanBeCanceled;
+            return Task.FromException<LogoutOutcome>(new OperationCanceledException());
+        };
         var session = daemon.GetSession("session-A")!;
         session.AuthState = DaemonAuthState.Authenticated;
-        await cancellation.CancelAsync();
 
-        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.LogoutAsync(
-            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" },
-            cancellation.Token));
+        var thrown = await Assert.ThrowsAsync<ConflictException>(() => controller.LogoutAsync(
+            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" }));
 
-        Assert.Equal(cancellation.Token, thrown.CancellationToken);
+        Assert.False(logoutTokenCanBeCanceled, "The logout reached the daemon with a token a request could cancel.");
+        Assert.DoesNotContain("restart", thrown.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Same(session, daemon.GetSession("session-A"));
         Assert.Same(client, session.Client);
         Assert.Equal(DaemonSessionStatus.Active, session.Status);
@@ -509,8 +511,7 @@ public class PersistentLoginSessionPinningTests
         };
 
         var result = await controller.LogoutAsync(
-            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" },
-            CancellationToken.None);
+            new PersistentLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-A" });
 
         var response = Assert.IsType<PersistentLogoutResponseDto>(
             Assert.IsType<OkObjectResult>(result.Result).Value);
@@ -529,7 +530,7 @@ public class PersistentLoginSessionPinningTests
             new PersistentCancelLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-B", LoginId = Guid.Empty }
         })
         {
-            var result = await controller.CancelLoginAsync(request, CancellationToken.None);
+            var result = await controller.CancelLoginAsync(request);
             Assert.IsType<BadRequestObjectResult>(result.Result);
         }
         Assert.DoesNotContain(nameof(IDaemonClient.CancelLoginWithOutcomeAsync), client.InvokedMethods);
@@ -545,7 +546,7 @@ public class PersistentLoginSessionPinningTests
             Service = PrefillPlatform.Steam,
             SessionId = "session-B",
             LoginId = loginId
-        }, CancellationToken.None);
+        });
         Assert.IsType<OkObjectResult>(cancel.Result);
         Assert.DoesNotContain(nameof(IDaemonClient.CancelLoginWithOutcomeAsync), client.InvokedMethods);
 
@@ -591,7 +592,7 @@ public class PersistentLoginSessionPinningTests
             Service = PrefillPlatform.Steam,
             SessionId = "session-B",
             LoginId = oldId
-        }, CancellationToken.None);
+        });
         await controller.StartLoginAsync(new PersistentLoginRequest
         {
             Service = PrefillPlatform.Steam,
@@ -608,7 +609,7 @@ public class PersistentLoginSessionPinningTests
             new PersistentCancelLoginRequest { Service = PrefillPlatform.Steam, SessionId = "session-B", LoginId = newId, LoginAttempt = firstAttempt }
         })
         {
-            var result = await controller.CancelLoginAsync(request, CancellationToken.None);
+            var result = await controller.CancelLoginAsync(request);
             Assert.IsType<OkObjectResult>(result.Result);
         }
 
@@ -667,7 +668,7 @@ public class PersistentLoginSessionPinningTests
             jsonOptions)!;
 
         var loginResult = await controller.StartLoginAsync(login, CancellationToken.None);
-        var credentialResult = await controller.ProvideCredentialAsync(credential, CancellationToken.None);
+        var credentialResult = await controller.ProvideCredentialAsync(credential);
 
         Assert.Equal("c1", Assert.IsType<CredentialChallenge>(Assert.IsType<OkObjectResult>(loginResult.Result).Value).ChallengeId);
         Assert.IsType<OkObjectResult>(credentialResult.Result);
@@ -694,7 +695,7 @@ public class PersistentLoginSessionPinningTests
             Service = PrefillPlatform.Steam,
             SessionId = "session-B",
             LoginId = loginId
-        }, CancellationToken.None);
+        });
         Assert.False(cancel.IsCompleted);
         client.ReleaseLoginDispatch.SetResult();
         await Assert.ThrowsAsync<IOException>(() => start);
@@ -722,7 +723,7 @@ public class PersistentLoginSessionPinningTests
             Service = PrefillPlatform.Steam,
             SessionId = "session-B",
             LoginId = loginId
-        }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        }).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.IsType<OkObjectResult>(cancel.Result);
         Assert.False(start.IsCompleted);
         Assert.Contains(nameof(IDaemonClient.CancelLoginWithOutcomeAsync), client.InvokedMethods);
@@ -978,7 +979,7 @@ public class PersistentLoginSessionPinningTests
             Service = PrefillPlatform.Steam,
             SessionId = "session-B",
             LoginId = loginId
-        }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        }).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.IsType<OkObjectResult>(cancel.Result);
         Assert.False(start.IsCompleted);
         Assert.Equal(cancelsBefore + 1,
@@ -1247,7 +1248,7 @@ public class PersistentLoginSessionPinningTests
             SessionId = sessionId,
             Challenge = challenge,
             Credential = credential
-        }, CancellationToken.None);
+        });
 
     private static TestableSteamDaemonService CreateDaemon(TimeProvider? cacheStatusClock = null)
     {

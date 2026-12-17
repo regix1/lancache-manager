@@ -60,7 +60,7 @@ export const CacheSizeProvider: React.FC<CacheSizeProviderProps> = ({ children }
     setDenialReason(null);
 
     try {
-      const size = await ApiService.getCacheSize(undefined, force, controller.signal);
+      const size = await ApiService.getCacheSize(force, controller.signal);
       // Mark fetched even for a scanning/waiting response. hasFetched gates only the CONSUMER's
       // one-shot mount fetch; leaving it false while a scan runs makes that effect re-fire every
       // time isLoading toggles back, spinning GET /cache/size for the scan's whole duration. The

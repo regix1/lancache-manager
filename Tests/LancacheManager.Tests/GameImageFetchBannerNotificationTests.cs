@@ -375,6 +375,7 @@ public sealed class GameImageFetchBannerNotificationTests
             if (request.RequestUri!.AbsoluteUri.Contains("440", StringComparison.Ordinal))
             {
                 _entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await _released.Task.WaitAsync(cancellationToken);
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             }

@@ -16,9 +16,9 @@ public static class RepositoryExtensions
         this ICrudRepository<TEntity, TKey> repository,
         TKey id,
         string entityName,
-        CancellationToken ct = default) where TEntity : class
+        CancellationToken cancellationToken = default) where TEntity : class
     {
-        return await repository.GetByIdAsync(id, ct)
+        return await repository.GetByIdAsync(id, cancellationToken)
             ?? throw new NotFoundException(entityName);
     }
 
@@ -28,9 +28,9 @@ public static class RepositoryExtensions
     public static async Task<TEntity> GetByIdOrThrowAsync<TEntity, TKey>(
         this ICrudRepository<TEntity, TKey> repository,
         TKey id,
-        CancellationToken ct = default) where TEntity : class
+        CancellationToken cancellationToken = default) where TEntity : class
     {
-        var entity = await repository.GetByIdAsync(id, ct);
+        TEntity? entity = await repository.GetByIdAsync(id, cancellationToken);
         if (entity != null)
         {
             return entity;

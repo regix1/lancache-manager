@@ -53,7 +53,7 @@ public sealed class FullDiskDeleteRoutesTests : IDisposable
     {
         var (controller, _) = CacheRoutes(cacheFull: true, logsFull: false);
 
-        var answer = await controller.ClearAllCacheAsync(CancellationToken.None);
+        var answer = await controller.ClearAllCacheAsync();
 
         Assert.True(answer is AcceptedResult { Value: CacheOperationResponse },
             $"Clear All Cache on a full cache disk answered {Describe(answer)} instead of starting; deleting the cache "
@@ -66,7 +66,7 @@ public sealed class FullDiskDeleteRoutesTests : IDisposable
     {
         var (controller, _) = CacheRoutes(cacheFull: true, logsFull: false);
 
-        var answer = await controller.ClearDatasourceCacheAsync(DatasourceName, CancellationToken.None);
+        var answer = await controller.ClearDatasourceCacheAsync(DatasourceName);
 
         Assert.True(answer is AcceptedResult { Value: CacheOperationResponse },
             $"Clearing datasource {DatasourceName} on a full cache disk answered {Describe(answer)} instead of starting");
@@ -79,7 +79,7 @@ public sealed class FullDiskDeleteRoutesTests : IDisposable
         var (controller, _) = CacheRoutes(cacheFull: true, logsFull: false);
 
         var answer = await controller.ClearServiceCacheAsync(
-            "wsus", CancellationToken.None, scope: CacheRemovalScope.CacheFiles);
+            "wsus", scope: CacheRemovalScope.CacheFiles);
 
         Assert.True(answer is AcceptedResult { Value: CacheOperationResponse },
             $"A service removal on a full cache disk answered {Describe(answer)} instead of starting; it only deletes "
@@ -94,7 +94,7 @@ public sealed class FullDiskDeleteRoutesTests : IDisposable
         var (controller, _) = CacheRoutes(cacheFull: false, logsFull: true);
 
         var answer = await controller.ClearServiceCacheAsync(
-            "wsus", CancellationToken.None, scope: CacheRemovalScope.CacheFiles);
+            "wsus", scope: CacheRemovalScope.CacheFiles);
 
         Assert.True(answer is BadRequestObjectResult { Value: ErrorResponse { StageKey: DiskFullKey } },
             $"A service removal on a full logs disk answered {Describe(answer)} instead of the {DiskFullKey} refusal");
@@ -117,9 +117,10 @@ public sealed class FullDiskDeleteRoutesTests : IDisposable
             conflictChecker: null!,
             _queue,
             operationStateService: null!,
-            cacheManagementService: null!);
+            cacheManagementService: null!,
+            notifications: null!);
 
-        var answer = await controller.RemoveServiceLogsFromDatasourceAsync(DatasourceName, "wsus", CancellationToken.None);
+        var answer = await controller.RemoveServiceLogsFromDatasourceAsync(DatasourceName, "wsus");
 
         Assert.True(answer is BadRequestObjectResult { Value: ErrorResponse { StageKey: DiskFullKey } },
             $"A log removal on a full logs disk answered {Describe(answer)} instead of the {DiskFullKey} refusal; "

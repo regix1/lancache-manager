@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using LancacheManager.Configuration;
 using LancacheManager.Core.Interfaces;
@@ -43,14 +42,19 @@ public sealed class KeptRemovalCachedRecordTests
         using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
         try
         {
-            var manager = Manager(database, root, processManager);
+            await using var repairs = await OperationRepairTests.RepairHarness.CreateAsync(
+                Path.Combine(root, "state"), processManager: processManager);
+            var manager = Manager(database, root, processManager, repairs);
+            var notifications = DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
             var removals = new (string Name, PrefillPlatform Platform, string AppId,
                 Func<Task<CacheManagementService.GameCacheRemovalReport>> Run)[]
             {
                 ("named Xbox game Halo (9N1)", PrefillPlatform.Xbox, "9N1",
-                    () => manager.RemoveNamedGameFromCacheAsync("xbox", "Halo", "9N1")),
+                    () => RemovalRepairHarness.RemoveNamedGameTrackedAsync(
+                        manager, repairs.Tracker, notifications, "xbox", "Halo", "9N1")),
                 ("Epic game Fortnite (fn-app)", PrefillPlatform.Epic, "fn-app",
-                    () => manager.RemoveEpicGameFromCacheAsync("Fortnite", "fn-app"))
+                    () => RemovalRepairHarness.RemoveEpicGameTrackedAsync(
+                        manager, repairs.Tracker, notifications, "Fortnite", "fn-app"))
             };
             var wrong = new List<string>();
             foreach (var (name, platform, appId, run) in removals)
@@ -104,16 +108,21 @@ public sealed class KeptRemovalCachedRecordTests
         using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
         try
         {
-            var manager = Manager(database, root, processManager, ["alpha"]);
+            await using var repairs = await OperationRepairTests.RepairHarness.CreateAsync(
+                Path.Combine(root, "state"), processManager: processManager);
+            var manager = Manager(database, root, processManager, repairs, ["alpha"]);
+            var notifications = DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
             var removals = new (string Name, PrefillPlatform Platform, string AppId,
                 Func<CancellationTokenSource, Task<CacheManagementService.GameCacheRemovalReport>> Run)[]
             {
                 ("named Xbox game Halo (9N1)", PrefillPlatform.Xbox, "9N1",
-                    cancel => manager.RemoveNamedGameFromCacheAsync("xbox", "Halo", "9N1", cancel.Token,
-                        CancelAtTheLastDatasourceEnd(cancel))),
+                    cancel => RemovalRepairHarness.RemoveNamedGameTrackedAsync(
+                        manager, repairs.Tracker, notifications, "xbox", "Halo", "9N1",
+                        CancelAtTheLastDatasourceEnd(cancel, repairs.Tracker))),
                 ("Epic game Fortnite (fn-app)", PrefillPlatform.Epic, "fn-app",
-                    cancel => manager.RemoveEpicGameFromCacheAsync("Fortnite", "fn-app", cancel.Token,
-                        CancelAtTheLastDatasourceEnd(cancel)))
+                    cancel => RemovalRepairHarness.RemoveEpicGameTrackedAsync(
+                        manager, repairs.Tracker, notifications, "Fortnite", "fn-app",
+                        CancelAtTheLastDatasourceEnd(cancel, repairs.Tracker)))
             };
             var wrong = new List<string>();
             foreach (var (name, platform, appId, run) in removals)
@@ -125,10 +134,10 @@ public sealed class KeptRemovalCachedRecordTests
                 }
                 catch (OperationCanceledException) when (cancel.IsCancellationRequested)
                 {
-                    // Started without an operation, the removal refreshes the disk summary on the caller's token
-                    // after the record delete; only the record is under test here.
+                    // A step after the record delete can stop on the Cancel; only the record is under test here.
                 }
-                Assert.True(cancel.IsCancellationRequested, $"{name}: the Cancel never landed, so the test proves nothing");
+                Assert.True(cancel.IsCancellationRequested,
+                    $"{name}: the tracker Cancel never reached the running removal, so the test proves nothing");
                 await using var check = database.Factory.CreateDbContext();
                 if (await check.PrefillCachedApps.AnyAsync(app => app.Platform == platform && app.AppId == appId))
                     wrong.Add($"{name}: canceled after its files were removed, but its prefill Cached record stayed");
@@ -145,23 +154,32 @@ public sealed class KeptRemovalCachedRecordTests
     }
 
     // The removal reports each datasource's end with an empty stage key; with one datasource that is its last
-    // report before the removal's own cleanup.
+    // report before the removal's own cleanup. The Cancel lands as a person's Cancel does, through the tracker.
     private static Func<double, string, Dictionary<string, object?>?, int, long, Task> CancelAtTheLastDatasourceEnd(
-        CancellationTokenSource cancel) =>
+        CancellationTokenSource cancel, UnifiedOperationTracker tracker) =>
         (_, stageKey, _, _, _) =>
         {
-            if (stageKey.Length == 0) cancel.Cancel();
+            if (stageKey.Length == 0)
+            {
+                // Marks the case only when the tracker Cancel reached a running removal, the Cancel the removal
+                // itself runs on; the test's own source reaches nothing in the removal.
+                foreach (OperationInfo removal in tracker.GetActiveOperations(OperationType.GameRemoval))
+                {
+                    if (tracker.CancelOperation(removal.Id) == OperationCancelResult.Requested)
+                        cancel.Cancel();
+                }
+            }
             return Task.CompletedTask;
         };
 
     /// <summary>
     /// The cache manager over the datasources alpha and beta in <paramref name="root"/>, or over
-    /// <paramref name="datasources"/> when given. Its named and Epic removers
-    /// are one script: it writes one deleted file to the output file its arguments name, or fails when the cache
-    /// folder it is handed is beta's.
+    /// <paramref name="datasources"/> when given, with the repair owner and tracker of <paramref name="repairs"/>.
+    /// Its named and Epic removers are one script: it writes one deleted file to the output file its arguments
+    /// name, or fails when the cache folder it is handed is beta's.
     /// </summary>
     private static CacheManagementService Manager(TestDatabase database, string root, ProcessManager processManager,
-        string[]? datasources = null)
+        OperationRepairTests.RepairHarness repairs, string[]? datasources = null)
     {
         var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)pathResolver).Root = root;
@@ -201,11 +219,10 @@ public sealed class KeptRemovalCachedRecordTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var datasourceService = new DatasourceService(configuration, pathResolver, NullLogger<DatasourceService>.Instance);
         var capabilityService = new DatasourceCapabilityService(datasourceService);
-        var operationTracker = new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
+        UnifiedOperationTracker operationTracker = repairs.Tracker;
         var stateService = DispatchProxy.Create<IStateService, NullReturningProxy>();
         var notifications = DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
-        // A removal started without an operation id records no repair and runs no log step.
-        var operationState = (OperationStateService)RuntimeHelpers.GetUninitializedObject(typeof(OperationStateService));
+        OperationStateService operationState = repairs.Owner;
         var rust = new RustProcessHelper(NullLogger<RustProcessHelper>.Instance, processManager, pathResolver, operationTracker)
         {
             OomGroupPath = Path.Combine(root, "memory.oom.group")
@@ -249,6 +266,6 @@ public sealed class KeptRemovalCachedRecordTests
             capabilityService,
             CacheScanGateHarness.Idle(),
             operationState,
-            logProcessor: null!);
+            logProcessor: new UnmappedFileRemovalTests.ScriptedImporter());
     }
 }

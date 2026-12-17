@@ -954,7 +954,7 @@ public class OperationConflictCheckerTests
                 return Task.FromResult<Guid?>(RegisterBulkOperation(
                     tracker.Tracker, OperationType.UnmappedFileRemoval, "Unmapped File Removal"));
             },
-            CancellationToken.None, new UnmappedFileRemovalRequestKey(new UnmappedFilesLimits(MaxFiles: 1000, MaxBytes: 0)));
+            new UnmappedFileRemovalRequestKey(new UnmappedFilesLimits(MaxFiles: 1000, MaxBytes: 0)));
         Assert.Equal(OperationStartStatus.Queued, parked.Status);
 
         // Each step's end runs a promotion pass, and the run still holds its services there.
@@ -981,7 +981,7 @@ public class OperationConflictCheckerTests
             ConflictScope.Service("steam"),
             "Corruption Removal (all services)",
             StartCheckingEveryService(tracker.Checker, started, "steam", "epicgames"),
-            CancellationToken.None, new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
+            new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
         var epicBlocker = RegisterServiceRemoval(tracker.Tracker, "epicgames");
 
         tracker.Tracker.CompleteOperation(steamBlocker, success: true);
@@ -1006,7 +1006,7 @@ public class OperationConflictCheckerTests
             ConflictScope.Service("steam"),
             "Corruption Removal (all services)",
             StartCheckingEveryService(tracker.Checker, started, "steam", "epicgames"),
-            CancellationToken.None, new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
+            new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
 
         Assert.Equal(OperationStartStatus.Queued, parked.Status);
         Assert.Equal("Service removal: epicgames", tracker.Tracker.GetOperation(parked.OperationId)?.BlockedByName);
@@ -1026,7 +1026,7 @@ public class OperationConflictCheckerTests
             ConflictScope.Service("steam"),
             "Corruption Removal (all services)",
             StartCheckingEveryService(tracker.Checker, started, "steam", "epicgames"),
-            CancellationToken.None, new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
+            new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
         var epicBlocker = RegisterServiceRemoval(tracker.Tracker, "epicgames");
         tracker.Tracker.CompleteOperation(steamBlocker, success: true);
         var waitingId = parked.OperationId;
@@ -1060,7 +1060,6 @@ public class OperationConflictCheckerTests
                 tracker.Tracker.CancelOperation(waitingId);
                 throw new OperationBlockedException(scope, conflict!);
             },
-            CancellationToken.None,
             new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
         waitingId = parked.OperationId;
         var epicBlocker = RegisterServiceRemoval(tracker.Tracker, "epicgames");
@@ -1106,7 +1105,6 @@ public class OperationConflictCheckerTests
                 removeAllStarted.TrySetResult(stepId);
                 return stepId;
             },
-            CancellationToken.None,
             new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
         Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
 
@@ -1120,7 +1118,6 @@ public class OperationConflictCheckerTests
                 epicCountStarted.TrySetResult();
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Fortnite");
         Assert.Equal(OperationStartStatus.Queued, epicCount.Status);
@@ -1131,7 +1128,6 @@ public class OperationConflictCheckerTests
             ConflictScope.Bulk(),
             "Cache File Count (unmapped)",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            CancellationToken.None,
             OperationRequestKey.Plain);
         Assert.Equal(OperationStartStatus.Started, unmappedCount.Status);
 
@@ -1155,7 +1151,6 @@ public class OperationConflictCheckerTests
             ConflictScope.Service("steam"),
             "Corruption Removal (steam)",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            CancellationToken.None,
             new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss),
             target: "steam");
         Assert.Equal(OperationStartStatus.Queued, singleService.Status);
@@ -1165,7 +1160,6 @@ public class OperationConflictCheckerTests
             ConflictScope.NamedGame("riot", "valorant"),
             "Cache File Count (Valorant)",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Valorant");
         Assert.Equal(OperationStartStatus.Queued, unrelatedRiotCount.Status);
@@ -1175,7 +1169,6 @@ public class OperationConflictCheckerTests
             ConflictScope.SteamGame(440),
             "Cache File Count (Team Fortress 2)",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Team Fortress 2");
         Assert.Equal(OperationStartStatus.Queued, sameServiceSteamCount.Status);
@@ -1217,7 +1210,6 @@ public class OperationConflictCheckerTests
                     removalStarted.TrySetResult(id);
                     return Task.FromResult<Guid?>(id);
                 },
-                CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Team Fortress 2");
             Assert.Equal(OperationStartStatus.Queued, removal.Status);
@@ -1234,7 +1226,6 @@ public class OperationConflictCheckerTests
                     secondCountStarted.TrySetResult();
                     return Task.FromResult<Guid?>(Guid.NewGuid());
                 },
-                CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Valorant");
             Assert.Equal(OperationStartStatus.Queued, secondCount.Status);
@@ -1274,7 +1265,6 @@ public class OperationConflictCheckerTests
                     removalStarted.TrySetResult(id);
                     return Task.FromResult<Guid?>(id);
                 },
-                CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Team Fortress 2");
             Assert.Equal(OperationStartStatus.Queued, removal.Status);
@@ -1295,7 +1285,6 @@ public class OperationConflictCheckerTests
                     firstCountStarted.TrySetResult(id);
                     return Task.FromResult<Guid?>(id);
                 },
-                CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Valorant");
             Assert.Equal(OperationStartStatus.Queued, firstCount.Status);
@@ -1310,7 +1299,6 @@ public class OperationConflictCheckerTests
                     laterCountStarted.TrySetResult();
                     return Task.FromResult<Guid?>(Guid.NewGuid());
                 },
-                CancellationToken.None,
                 OperationRequestKey.Plain,
                 target: "Diablo IV");
             Assert.Equal(OperationStartStatus.Queued, laterCount.Status);
@@ -1530,7 +1518,6 @@ public class OperationConflictCheckerTests
                 removeAllStarted.TrySetResult(stepId);
                 return stepId;
             },
-            CancellationToken.None,
             new CorruptionRemovalRequestKey(CorruptionDetectionMethod.RepeatedMiss));
         Assert.Equal(OperationStartStatus.Queued, removeAll.Status);
 
@@ -1544,7 +1531,6 @@ public class OperationConflictCheckerTests
                 secondCountStarted.TrySetResult();
                 return Task.FromResult<Guid?>(Guid.NewGuid());
             },
-            CancellationToken.None,
             OperationRequestKey.Plain,
             target: "Fortnite");
 
@@ -1721,6 +1707,7 @@ public class OperationConflictCheckerTests
                     apply: async (_, cancellationToken) =>
                     {
                         _repairEntered.TrySetResult(true);
+                        // TaskCompletionSource.Task takes no token
                         await _releaseRepair.Task.WaitAsync(cancellationToken);
                     })
                 .GetAwaiter().GetResult();

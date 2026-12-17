@@ -189,7 +189,7 @@ public sealed class CacheRemovalModeTests : IDisposable
             return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
         };
 
-        await harness.Service.RemoveGameFromCacheAsync(730);
+        await RemovalRepairHarness.RemoveSteamGameTrackedAsync(harness.Service, harness.Tracker, harness.Notifications, 730);
 
         Assert.Equal(2, harness.Rust.Launches.Count);
         foreach (var (launch, datasourceName) in harness.Rust.Launches.Zip(["alpha-raw", "beta-raw"]))
@@ -215,7 +215,7 @@ public sealed class CacheRemovalModeTests : IDisposable
             return Task.FromResult(new ProcessExecutionResult { ExitCode = 0 });
         };
 
-        await harness.Service.RemoveServiceFromCacheAsync("riot");
+        await RemovalRepairHarness.RemoveServiceTrackedAsync(harness.Service, harness.Tracker, harness.Notifications, "riot");
 
         Assert.Equal(2, harness.Rust.Launches.Count);
         Assert.All(harness.Rust.Launches, launch => Assert.Equal("fast", FlagValue(launch, "--removal-mode")));

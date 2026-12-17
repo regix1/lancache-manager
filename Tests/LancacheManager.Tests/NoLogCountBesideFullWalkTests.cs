@@ -23,7 +23,7 @@ public sealed class NoLogCountBesideFullWalkTests
 
         // No log row names epic, so its count takes the whole-cache unmapped walk.
         var answer = Assert.IsType<AcceptedResult>(
-            await harness.Controller.StartServiceCacheFileCountAsync("epic", CancellationToken.None));
+            await harness.Controller.StartServiceCacheFileCountAsync("epic"));
 
         Assert.True(
             answer.Value is OperationStartResponse { Status: OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning },

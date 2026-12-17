@@ -318,13 +318,14 @@ public class ScheduledBackgroundServiceManualRunTests
         protected override TimeSpan StartupDelay => TimeSpan.Zero;
         public override bool DefaultRunOnStartup => false;
 
-        protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
         {
             var run = Interlocked.Increment(ref _runs);
             if (run == 1)
             {
                 _firstRunStarted.TrySetResult();
-                await _releaseFirstRun.Task.WaitAsync(stoppingToken);
+                // TaskCompletionSource.Task takes no token
+                await _releaseFirstRun.Task.WaitAsync(cancellationToken);
             }
             else if (run == 2)
             {
@@ -365,7 +366,7 @@ public class ScheduledBackgroundServiceManualRunTests
         protected override TimeSpan StartupDelay => TimeSpan.Zero;
         public override bool DefaultRunOnStartup => false;
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
         {
             var run = Interlocked.Increment(ref _runs);
             if (run == 2) _secondRun.TrySetResult();
@@ -414,13 +415,14 @@ public class ScheduledBackgroundServiceManualRunTests
         protected override TimeSpan StartupDelay => TimeSpan.Zero;
         public override bool DefaultRunOnStartup => false;
 
-        protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
         {
             var run = Interlocked.Increment(ref _runCount);
             if (run == 1)
             {
                 _firstRunStarted.TrySetResult();
-                await _releaseFirstRun.Task.WaitAsync(TimeSpan.FromSeconds(5), stoppingToken);
+                // TaskCompletionSource.Task takes no token
+                await _releaseFirstRun.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
             }
             else if (run == 2)
             {
@@ -715,12 +717,12 @@ public class ConfigurableScheduledServiceManualRunTests
         // Set, a person cancels the first run's card and the run ends by throwing the cancel.
         public bool CancelFirstRun { get; init; }
         public new Task<bool> HasPendingRunAsync() => base.HasPendingRunAsync();
-        public Task<bool> SleepAsync(TimeSpan delay, CancellationToken token) => InterruptibleDelayAsync(delay, token);
+        public Task<bool> SleepAsync(TimeSpan delay, CancellationToken cancellationToken) => InterruptibleDelayAsync(delay, cancellationToken);
         public int RunCount => Volatile.Read(ref _runCount);
         public Task<(bool ShuttingDown, bool RunFailed)> InvokeRunAsync(
-            RunNotice? notice, CancellationToken token = default)
-            => RunScheduledWorkAsync(ServiceName, RunTrigger.Scheduled, ExecuteWorkAsync, token,
-                "{ServiceName} failed", () => { }, notice);
+            RunNotice? notice, CancellationToken cancellationToken = default)
+            => RunScheduledWorkAsync(ServiceName, RunTrigger.Scheduled, ExecuteWorkAsync,
+                "{ServiceName} failed", () => { }, notice, cancellationToken: cancellationToken);
 
         public Task FirstRunStarted => _firstRunStarted.Task;
         public Task SecondRunCompleted => _secondRunCompleted.Task;
@@ -735,7 +737,7 @@ public class ConfigurableScheduledServiceManualRunTests
         protected override TimeSpan StartupDelay => TimeSpan.Zero;
         public override bool DefaultRunOnStartup => false;
 
-        protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
         {
             var run = Interlocked.Increment(ref _runCount);
             if (run == 1)
@@ -747,7 +749,8 @@ public class ConfigurableScheduledServiceManualRunTests
                     CurrentRunNotice.Cancel(null, Guid.Empty);
                     throw new OperationCanceledException();
                 }
-                await _releaseFirstRun.Task.WaitAsync(TimeSpan.FromSeconds(5), stoppingToken);
+                // TaskCompletionSource.Task takes no token
+                await _releaseFirstRun.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
             }
             else if (run == 2)
             {

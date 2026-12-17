@@ -137,10 +137,10 @@ public sealed class GlobalNotificationDisplayModeTests : IDisposable
         Assert.IsType<NoContentResult>(await controller.SetGlobalNotificationDisplayModeAsync(NotificationDisplayMode.Full));
 
         Assert.Equal(NotificationDisplayMode.Full, state.GetGlobalNotificationDisplayMode());
-        var pushed = Assert.Single(Sent(notifications, SignalREvents.NotificationDisplayModeChanged));
+        var pushed = Assert.Single(notifications.Sent(SignalREvents.NotificationDisplayModeChanged));
         Assert.Equal(new GlobalNotificationDisplayMode(NotificationDisplayMode.Full), pushed);
         var schedules = Assert.IsAssignableFrom<IReadOnlyList<ServiceScheduleInfo>>(
-            Assert.Single(Sent(notifications, SignalREvents.SchedulesUpdated)));
+            Assert.Single(notifications.Sent(SignalREvents.SchedulesUpdated)));
         Assert.All(schedules, schedule => Assert.Equal(NotificationDisplayMode.Full, schedule.NotificationDisplayMode));
     }
 
@@ -174,8 +174,8 @@ public sealed class GlobalNotificationDisplayModeTests : IDisposable
         Assert.False(schedules.Get("logRotation")!.NotificationDisplayModeOverridden);
         Assert.Equal(
             new GlobalNotificationDisplayMode(NotificationDisplayMode.Condensed),
-            Assert.Single(Sent(notifications, SignalREvents.NotificationDisplayModeChanged)));
-        Assert.Single(Sent(notifications, SignalREvents.SchedulesUpdated));
+            Assert.Single(notifications.Sent(SignalREvents.NotificationDisplayModeChanged)));
+        Assert.Single(notifications.Sent(SignalREvents.SchedulesUpdated));
     }
 
     [Fact]
@@ -187,21 +187,15 @@ public sealed class GlobalNotificationDisplayModeTests : IDisposable
             CreateSchedules(state, notifications), ScheduleExecutionTestService.Create());
 
         Assert.IsType<NotFoundObjectResult>(await controller.ClearNotificationDisplayModeAsync("does-not-exist"));
-        Assert.Empty(Sent(notifications, SignalREvents.SchedulesUpdated));
+        Assert.Empty(notifications.Sent(SignalREvents.SchedulesUpdated));
 
         Assert.IsType<NoContentResult>(await controller.ClearNotificationDisplayModeAsync("logRotation"));
-        Assert.Single(Sent(notifications, SignalREvents.SchedulesUpdated));
+        Assert.Single(notifications.Sent(SignalREvents.SchedulesUpdated));
     }
 
     private static RecordingNotificationProxy CreateNotifications()
         => (RecordingNotificationProxy)(object)DispatchProxy
             .Create<ISignalRNotificationService, RecordingNotificationProxy>();
-
-    private static List<object?> Sent(RecordingNotificationProxy notifications, string eventName)
-        => notifications.Invocations
-            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAllAsync) && (string?)call.Args[0] == eventName)
-            .Select(call => call.Args[1])
-            .ToList();
 
     private ServiceScheduleRegistry CreateSchedules(StateService state, RecordingNotificationProxy notifications)
     {
@@ -240,7 +234,7 @@ public sealed class GlobalNotificationDisplayModeTests : IDisposable
         protected override TimeSpan Interval => TimeSpan.FromHours(1);
         public override bool DefaultRunOnStartup => false;
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class ProbeConfigurableService : ConfigurableScheduledService
@@ -253,6 +247,6 @@ public sealed class GlobalNotificationDisplayModeTests : IDisposable
         public string ScheduleServiceKey => "depotMapping";
         protected override string ServiceName => ScheduleServiceKey;
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken) => Task.CompletedTask;
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

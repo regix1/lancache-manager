@@ -232,6 +232,7 @@ test('an app id the library no longer lists is not counted and is not saved', as
   const handleSave = bindLifted(
     liftHookCallback(modalPath, 'useCallback', 'onSave(games.length > 0'),
     {
+      isSaving: false,
       setIsSaving: () => undefined,
       openedRef: { current: true },
       openEpochRef: { current: 1 },
@@ -263,6 +264,7 @@ test('a library that came back empty does not turn the whole selection into orph
   const handleSave = bindLifted(
     liftHookCallback(modalPath, 'useCallback', 'onSave(games.length > 0'),
     {
+      isSaving: false,
       setIsSaving: () => undefined,
       openedRef: { current: true },
       openEpochRef: { current: 1 },
@@ -721,6 +723,7 @@ test('a save completing after close and reopen cannot close the replacement pick
   const save = bindLifted(liftHookCallback(modalPath, 'useCallback', 'await onSave'), {
     openEpochRef,
     openedRef: { current: true },
+    isSaving: false,
     setIsSaving: () => undefined,
     games: library,
     selectedInLibrary: ['1'],

@@ -115,8 +115,9 @@ public sealed class ForceStoppedCrawlReloadStartTests
             else
             {
                 await host.Service.ImportFromLocalFileAsync(
-                    CancellationToken.None, new RunNotice(NotificationMode.All, RunTrigger.Manual),
-                    new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously)).WaitAsync(timeout);
+                    new RunNotice(NotificationMode.All, RunTrigger.Manual),
+                    new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously),
+                    CancellationToken.None).WaitAsync(timeout);
             }
         }
 

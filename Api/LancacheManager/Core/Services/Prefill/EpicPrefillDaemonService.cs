@@ -79,7 +79,7 @@ public class EpicPrefillDaemonService : PrefillDaemonServiceBase
         IntegrationLease? lease = null)
     {
         if (lease is null) IntegrationLease.Refuse("attempt-required");
-        var refreshToken = await _mappingService.CreatePrefillRefreshTokenAsync(accountId, cancellationToken, lease);
+        string refreshToken = await _mappingService.CreatePrefillRefreshTokenAsync(accountId, lease, cancellationToken);
         EnsureCurrentSession(session);
         lease!.Validate();
         return await session.Client.ProvideEpicAutoLoginWithDispatchAsync(

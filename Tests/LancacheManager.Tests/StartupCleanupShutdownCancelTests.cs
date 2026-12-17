@@ -109,7 +109,7 @@ public sealed class StartupCleanupShutdownCancelTests
                     .GetMethod("OnStartupAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .Invoke(cleanup, [shutdown.Token])!;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
             {
                 // Ending the start-up work on the shutdown's own cancel is what a shutdown asks for.
             }

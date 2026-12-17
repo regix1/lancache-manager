@@ -211,7 +211,7 @@ public partial class CacheManagementService
                                     (Task<bool> abandoned) => _logger.LogWarning(
                                         abandoned.Exception,
                                         "[UnmappedRemoval] Log import failed after a download stopped the run"),
-                                    CancellationToken.None,
+                                    token,
                                     TaskContinuationOptions.OnlyOnFaulted,
                                     TaskScheduler.Default);
                                 throw await download;
@@ -302,7 +302,7 @@ public partial class CacheManagementService
                     "[UnmappedRemoval] Run refused with {StageKey}: {Reason}", refusal.StageKey, refusal.Message);
                 _operationTracker.CompleteOperation(operationId, false, refusal.StageKey);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 _logger.LogInformation("[UnmappedRemoval] Run canceled");
                 _operationTracker.CompleteOperation(operationId, false, canceled: true);

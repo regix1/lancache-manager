@@ -154,7 +154,7 @@ test('a refused sign-in names the installation key in copy of its own', () => {
 
 test('only a refused sign-in raises the rotation notice', () => {
   assert.ok(
-    signInHandler.includes('setSignInRefused(true)'),
+    signInHandler.includes('setSignInRefused(result.refused)'),
     'a refused sign-in leaves the notice hidden'
   );
   assert.ok(

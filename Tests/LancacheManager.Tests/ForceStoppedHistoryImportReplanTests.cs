@@ -104,8 +104,7 @@ public sealed class ForceStoppedHistoryImportReplanTests
             };
 
             var import = controller.ImportLancacheManagerAsync(
-                new DataMigrationImportRequest { ConnectionString = source, BatchSize = 1 },
-                CancellationToken.None);
+                new DataMigrationImportRequest { ConnectionString = source, BatchSize = 1 });
             await held.Task.WaitAsync(ForceStoppedOwnerHost.Timeout);
             var importId = Assert.Single(tracker.GetActiveOperations(OperationType.DataImport)).Id;
 

@@ -38,9 +38,10 @@ public sealed class ServiceRemovalBesideEvictedRecoveryTests
             {
                 var removed = await harness.Manager.RemoveServiceFromCacheAsync(
                     Service,
-                    cancellationToken,
                     RemovalLogStepTests.Progress(report),
-                    operationId);
+                    operationId,
+                    removalMode: null,
+                    cancellationToken);
                 return (removed.CacheFilesDeleted, checked((long)removed.TotalBytesFreed));
             });
 

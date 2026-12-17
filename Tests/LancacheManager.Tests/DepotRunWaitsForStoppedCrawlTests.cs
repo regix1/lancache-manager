@@ -51,8 +51,9 @@ public sealed class DepotRunWaitsForStoppedCrawlTests
         Task Import() => asked == DirectGitHubImport
             ? host.Service.ImportFromGitHubAsync(notice: new RunNotice(NotificationMode.All, RunTrigger.Manual))
             : host.Service.ImportFromLocalFileAsync(
-                CancellationToken.None, new RunNotice(NotificationMode.All, RunTrigger.Manual),
-                new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously));
+                new RunNotice(NotificationMode.All, RunTrigger.Manual),
+                new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously),
+                CancellationToken.None);
 
         Exception? refusal = null;
         try

@@ -1,7 +1,7 @@
 <Project>
 
   <!--
-    Applies to Tests/LancacheManager.Tests ONLY. MSBuild stops at the first Directory.Build.props it
+    Applies to Tests/LancacheManager.Tests and scripts/check-cancellation-tokens. MSBuild stops at the first Directory.Build.props it
     finds walking up from a project, and Api/Directory.Build.props sits closer to
     Api/LancacheManager/LancacheManager.csproj - so nothing in this file reaches the API.
 
@@ -22,6 +22,8 @@
     are all things a test author should fix rather than push. Style rules stay out of it because
     EnforceCodeStyleInBuild is off, so this does not drag in IDE1006. The API cannot do the same:
     it is compiled inside the Docker image builds, so it promotes named rules instead.
+    CA2016 (forward the CancellationToken) and CA1068 (CancellationToken last) are warnings in
+    .editorconfig, so they fail the build here too.
   -->
   <PropertyGroup>
     <AnalysisMode>Recommended</AnalysisMode>

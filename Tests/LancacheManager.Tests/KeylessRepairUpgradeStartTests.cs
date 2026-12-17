@@ -4,6 +4,8 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace LancacheManager.Tests;
 
@@ -130,6 +132,80 @@ public sealed class KeylessRepairUpgradeStartTests : IDisposable
             $"The dropped removal's unfinalized scan checkpoint is still in the database after the restart ({order}).");
     }
 
+    // The host stops just before the start deletes a dropped removal's scan checkpoint. A stop is not a failed
+    // delete: nothing is logged as one, and the checkpoint stays for the next start to delete.
+    [Fact]
+    public async Task AHostStopBeforeTheDroppedRemovalCheckpointDeleteLogsNoFailureAndKeepsTheCheckpointAsync()
+    {
+        await using OperationRepairTests.DispatchHarness harness = await OperationRepairTests.DispatchHarness.CreateAsync(
+            Path.Combine(_root, "stop-before-checkpoint-delete"),
+            start: false);
+        Guid scanId = Guid.NewGuid();
+        var removal = new OperationRepair
+        {
+            Id = Guid.NewGuid(),
+            Type = OperationType.GameRemoval,
+            Name = "Cache removal",
+            StartedAt = harness.Now.AddHours(-1),
+            Phase = OperationRepairPhase.Repairing,
+            Outcome = OperationStatus.Failed,
+            EvictionScanId = scanId,
+            Sources = [harness.RemovalSource()],
+            Target = new CacheRepairTarget { EpicGame = "Fortnite" },
+            Removal = new RemovalRepair
+            {
+                EntityKey = "selected",
+                EntityName = "Selected cache",
+                EntityKind = "game"
+            }
+        };
+        OperationRepairTests.WriteKeylessRepairFile(
+            OperationRepairTests.RepairFilePath(Path.Combine(harness.Root, "state")),
+            [removal],
+            [0]);
+        await using (AppDbContext seed = harness.CreateContext())
+        {
+            seed.EvictionScanCheckpoints.Add(new EvictionScanCheckpoint
+            {
+                OperationId = scanId,
+                StartedAtUtc = harness.Now.AddHours(-1)
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var log = new CapturingLogger<OperationStateService>();
+        OperationRepairTests.RepairHarness? started = null;
+        await using OperationRepairTests.RepairHarness restarted = await OperationRepairTests.RepairHarness.CreateAsync(
+            Path.Combine(harness.Root, "state"),
+            start: false,
+            registrations: services =>
+            {
+                services.AddScoped(_ => harness.CreateContext());
+                services.AddSingleton(harness.Datasources);
+                services.AddSingleton(harness.Capabilities);
+            },
+            logger: log,
+            // The step right before the checkpoint delete: the host starts stopping here.
+            clearOrphaned: _ =>
+            {
+                started!.Lifetime.StopApplication();
+                return Task.CompletedTask;
+            });
+        started = restarted;
+        using IHost host = restarted.CreateHost();
+        await host.StartAsync(CancellationToken.None);
+
+        Exception? outcome = await Record.ExceptionAsync(() => WaitForRecoveryAsync(restarted.Owner));
+        Assert.True(outcome is null or OperationCanceledException, outcome?.ToString());
+        Assert.DoesNotContain(
+            log.Entries,
+            entry => entry.Level >= LogLevel.Warning && entry.Exception is OperationCanceledException);
+        await using AppDbContext check = harness.CreateContext();
+        Assert.True(
+            await check.EvictionScanCheckpoints.AnyAsync(checkpoint => checkpoint.OperationId == scanId),
+            "the host stopped before the start deleted the dropped removal's scan checkpoint, and the start deleted it anyway");
+    }
+
     [Fact]
     public async Task AnUpgradeStartQueuesNoSecondFullRepairForADatasourceWhoseSavedFileAlreadyHoldsOneAsync()
     {
@@ -210,7 +286,7 @@ public sealed class KeylessRepairUpgradeStartTests : IDisposable
     // Waits for the start's whole recovery step, its cleanup of dropped records and the repairs it resumed,
     // which runs in the background after the host has started. Saved records alone cannot show this: after a
     // start whose repairs all finished, every record is already Completed before the next recovery begins.
-    private static async Task WaitForRecoveryAsync(OperationStateService owner)
+    internal static async Task WaitForRecoveryAsync(OperationStateService owner)
     {
         var field = typeof(OperationStateService).GetField("_recoveryTask", BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.NotNull(field);

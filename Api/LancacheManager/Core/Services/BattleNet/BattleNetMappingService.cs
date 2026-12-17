@@ -58,12 +58,12 @@ public class BattleNetMappingService
     /// SteamAppId NULL, persists, and emits <see cref="SignalREvents.DownloadsRefresh"/> so the
     /// renamed rows are re-pulled. Returns the number of downloads that were resolved.
     /// </summary>
-    public async Task<int> ResolveDownloadsAsync(RunNotice notice, CancellationToken ct = default)
+    public async Task<int> ResolveDownloadsAsync(RunNotice notice, CancellationToken cancellationToken = default)
     {
-        await _resolveGate.WaitAsync(ct);
+        await _resolveGate.WaitAsync(cancellationToken);
         try
         {
-            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            await using AppDbContext db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
             // The SQL form of BannerSource.NormalizeService's Blizzard test (`blizzard-eu`,
             // `battlenet` and `battle.net` are Blizzard too).
             const string blizzardServicePattern = "%blizzard%";
@@ -87,7 +87,7 @@ public class BattleNetMappingService
                     IdSum = g.Sum(d => d.Id),
                     MaxInactiveEnd = g.Max(d => d.IsActive ? (DateTime?)null : d.EndTimeUtc)
                 })
-                .SingleOrDefaultAsync(ct);
+                .SingleOrDefaultAsync(cancellationToken);
 
             var unresolvedCount = candidates?.Count ?? 0;
 
@@ -116,7 +116,7 @@ public class BattleNetMappingService
                              || EF.Functions.Like(d.Service, battleServicePattern))
                             && d.GameName == null
                             && d.LastUrl != null)
-                .ToListAsync(ct);
+                .ToListAsync(cancellationToken);
 
             if (unresolvedDownloads.Count == 0)
             {
@@ -128,7 +128,7 @@ public class BattleNetMappingService
             var unmatchedSampleLogged = false;
             foreach (var download in unresolvedDownloads)
             {
-                ct.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrEmpty(download.LastUrl))
                 {
                     continue;
@@ -192,8 +192,8 @@ public class BattleNetMappingService
                 _operationTracker,
                 MappingOperations.BattleNet,
                 notice,
-                ct,
-                _logger);
+                _logger,
+                cancellationToken: cancellationToken);
             await reporter.StartAsync(Context());
 
             try

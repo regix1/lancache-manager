@@ -310,7 +310,7 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
     {
         internal override Task<CredentialsAuthPollOutcome> PollCredentialsAuthAsync(
             string username, string password, string? twoFactorCode, string? emailCode,
-            bool allowMobileConfirmation, CancellationToken ct) =>
+            bool allowMobileConfirmation, CancellationToken cancellationToken) =>
             Task.FromResult(new CredentialsAuthPollOutcome
             {
                 Success = false,

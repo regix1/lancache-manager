@@ -141,12 +141,12 @@ public sealed class ProcessKillAfterDisposeTests
         var run = helper.RunTrackedProcessAsync(
             start,
             operationId: null,
-            cts.Token,
             async process =>
             {
                 await process.WaitForExitAsync(cts.Token);
                 return process.ExitCode;
-            });
+            },
+            cancellationToken: cts.Token);
         await cts.CancelAsync();
 
         // Without the post-kill wait the run releases the child and completes first.
@@ -191,12 +191,12 @@ public sealed class ProcessKillAfterDisposeTests
         var exitCode = await helper.RunTrackedProcessAsync(
             start,
             operationId,
-            cts.Token,
             async process =>
             {
                 await process.WaitForExitAsync(cts.Token);
                 return process.ExitCode;
-            });
+            },
+            cancellationToken: cts.Token);
 
         Assert.Equal(0, exitCode);
     }
@@ -260,13 +260,15 @@ public sealed class ProcessKillAfterDisposeTests
         var manager = new ProcessManager(NullLogger<ProcessManager>.Instance);
         using var process = Process.Start(child.Start)!;
         manager.Track(process);
-        using (var tracked = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+        using (CancellationTokenSource tracked = new())
         {
+            tracked.CancelAfter(TimeSpan.FromSeconds(2));
             await manager.WaitForProcessesExitAsync([child.Name], tracked.Token);
         }
 
         manager.Untrack(process);
-        using var untracked = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using CancellationTokenSource untracked = new();
+        untracked.CancelAfter(TimeSpan.FromSeconds(2));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => manager.WaitForProcessesExitAsync([child.Name], untracked.Token));
     }
@@ -288,9 +290,9 @@ public sealed class ProcessKillAfterDisposeTests
             () => helper.ExecuteTrackedProcessWithProgressEventsAsync(
                     child.Start,
                     operationId: null,
-                    CancellationToken.None,
                     onProgressEvent: null,
-                    "silent")
+                    "silent",
+                    CancellationToken.None)
                 .WaitAsync(TimeSpan.FromSeconds(15)));
 
         Assert.StartsWith("silent wrote no progress", stopped.Message);
@@ -329,9 +331,9 @@ public sealed class ProcessKillAfterDisposeTests
             var run = helper.ExecuteTrackedProcessWithProgressEventsAsync(
                 start,
                 operationId: null,
-                CancellationToken.None,
                 onProgressEvent: null,
-                "progress");
+                "progress",
+                CancellationToken.None);
             await pipe.ConnectAsync();
             // Each step makes the child print one progress event; together they outlast the limit
             // three times over.
@@ -374,10 +376,10 @@ public sealed class ProcessKillAfterDisposeTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     570,
-                    cancellationToken,
                     (percent, stage, context, files, bytes) =>
                         report(new RemovalProgressUpdate(percent, stage, context, files, bytes)),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -490,24 +492,24 @@ public sealed class ProcessKillAfterDisposeTests
         public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
-            CancellationToken cancellationToken,
             Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust")
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
         {
             // The job's own purge fails, so the second purge is the repair's redo.
             return processLabel == "cache_purge_log_entries" && Interlocked.Increment(ref _purges) == 2
                 ? base.ExecuteTrackedProcessWithProgressEventsAsync(
                     _child.Start,
                     operationId,
-                    cancellationToken,
                     onProgressEvent,
-                    processLabel)
+                    processLabel,
+                    cancellationToken)
                 : _launches.ExecuteTrackedProcessWithProgressEventsAsync(
                     start,
                     operationId,
-                    cancellationToken,
                     onProgressEvent,
-                    processLabel);
+                    processLabel,
+                    cancellationToken);
         }
     }
 

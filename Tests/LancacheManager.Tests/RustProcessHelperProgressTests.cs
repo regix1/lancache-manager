@@ -26,7 +26,7 @@ public sealed class RustProcessHelperProgressTests
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, pollCts.Token);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (pollCts.Token.IsCancellationRequested)
             {
                 // Model a poll that already read an older snapshot and entered its callback.
             }
@@ -98,13 +98,13 @@ public sealed class RustProcessHelperProgressTests
             var exitCode = await helper.RunTrackedProcessAsync(
                 launch,
                 operationId: null,
-                CancellationToken.None,
                 async process =>
                 {
                     await process.WaitForExitAsync();
                     return process.ExitCode;
                 },
-                "test");
+                "test",
+                CancellationToken.None);
 
             Assert.Equal(137, exitCode);
         }
@@ -143,7 +143,6 @@ public sealed class RustProcessHelperProgressTests
             var score = await helper.RunTrackedProcessAsync(
                 launch,
                 operationId: null,
-                CancellationToken.None,
                 async process =>
                 {
                     var read = await File.ReadAllTextAsync($"/proc/{process.Id}/oom_score_adj");
@@ -151,7 +150,8 @@ public sealed class RustProcessHelperProgressTests
                     await process.WaitForExitAsync();
                     return read.Trim();
                 },
-                "test");
+                "test",
+                CancellationToken.None);
 
             Assert.Equal("1000", score);
         }
@@ -194,13 +194,13 @@ public sealed class RustProcessHelperProgressTests
             await helper.RunTrackedProcessAsync(
                 helper.CreateProcessStartInfo(script, string.Empty),
                 operationId: null,
-                CancellationToken.None,
                 async process =>
                 {
                     await process.WaitForExitAsync();
                     return process.ExitCode;
                 },
-                "test");
+                "test",
+                CancellationToken.None);
 
             Assert.Equal("0", File.ReadAllText(groupSwitch).Trim());
         }
@@ -253,13 +253,13 @@ public sealed class RustProcessHelperProgressTests
                 result = await helper.ExecuteTrackedProcessWithProgressEventsAsync(
                     helper.CreateProcessStartInfo(script, string.Empty),
                     operationId: null,
-                    CancellationToken.None,
                     progressEvent =>
                     {
                         delivered.Enqueue(progressEvent.PercentComplete);
                         return Task.CompletedTask;
                     },
-                    "test");
+                    "test",
+                    CancellationToken.None);
             }
             finally
             {
@@ -318,9 +318,9 @@ public sealed class RustProcessHelperProgressTests
                 result = await helper.ExecuteTrackedProcessWithProgressEventsAsync(
                     helper.CreateProcessStartInfo(script, string.Empty),
                     operationId: null,
-                    CancellationToken.None,
                     _ => Task.CompletedTask,
-                    "test");
+                    "test",
+                    CancellationToken.None);
             }
             finally
             {
@@ -381,13 +381,13 @@ public sealed class RustProcessHelperProgressTests
                 result = await helper.ExecuteTrackedProcessWithProgressEventsAsync(
                     helper.CreateProcessStartInfo(script, string.Empty),
                     operationId: Guid.NewGuid(),
-                    cts.Token,
                     async _ =>
                     {
                         await proxy.AssociatedProcess!.WaitForExitAsync();
                         await cts.CancelAsync();
                     },
-                    "test");
+                    "test",
+                    cts.Token);
             }
             finally
             {
@@ -441,9 +441,9 @@ public sealed class RustProcessHelperProgressTests
                 helper.ExecuteTrackedProcessWithProgressEventsAsync(
                     helper.CreateProcessStartInfo(script, string.Empty),
                     operationId: null,
-                    cts.Token,
                     async _ => await cts.CancelAsync(),
-                    "test"));
+                    "test",
+                    cts.Token));
         }
         finally
         {

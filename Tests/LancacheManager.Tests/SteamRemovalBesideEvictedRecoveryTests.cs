@@ -71,9 +71,9 @@ public sealed class SteamRemovalBesideEvictedRecoveryTests
             Task<CacheManagementService.GameCacheRemovalReport>> removeFunc =
             (operationId, cancellationToken, onProgress) => harness.Manager.RemoveGameFromCacheAsync(
                 SteamAppId,
-                cancellationToken,
                 onProgress,
-                operationId);
+                operationId,
+                cancellationToken);
         Func<CancellationToken, Task> preflightAsync = _ => Task.CompletedTask;
         // The removal's own detection-row delete is the one under test, so the controller's later delete does nothing.
         Func<long, Task> onSuccess = _ => Task.CompletedTask;

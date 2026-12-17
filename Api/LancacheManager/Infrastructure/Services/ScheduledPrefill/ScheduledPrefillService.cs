@@ -73,7 +73,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     /// </summary>
     private CancellationToken _stopBudget;
 
-    internal void SetStopBudget(CancellationToken budget) => _stopBudget = budget;
+    internal void SetStopBudget(CancellationToken cancellationToken) => _stopBudget = cancellationToken;
 
     /// <summary>
     /// Stable service key used by <see cref="ServiceScheduleRegistry"/> (read via reflection)
@@ -236,7 +236,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 cts, state, notice: state.Notice);
             var operationIdString = operationId.Value.ToString();
             var run = new ScheduledPrefillServiceRun(
-                serviceConfig, operationId.Value, operationIdString, operationIdString, state, token, ClaimId: claimId);
+                serviceConfig, operationId.Value, operationIdString, operationIdString, state, ClaimId: claimId) { Token = token };
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _detachedRuns[operationId.Value] = RunOneServiceAsync(
                 run, config, scope, tracker, notifications, ready.Task);
@@ -286,9 +286,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 scope.ServiceProvider,
                 notifications,
                 config,
-                _detachedRunLifetime.Token,
                 admitted: true,
-                tickAdopt: null);
+                tickAdopt: null,
+                cancellationToken: _detachedRunLifetime.Token);
         }
         catch (OperationCanceledException) when (_detachedRunLifetime.IsCancellationRequested)
         {
@@ -351,7 +351,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         await base.StopAsync(cancellationToken);
     }
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         var config = _stateService.GetScheduledPrefillConfig();
         var schedules = config.GetSchedulesInRunOrder();
@@ -417,13 +417,13 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 continue;
             }
 
-            var adopt = daemon.AdoptRunningPersistentSessionAsync(stoppingToken);
+            Task<DaemonSession?> adopt = daemon.AdoptRunningPersistentSessionAsync(cancellationToken);
             tickAdopts[serviceId] = adopt;
             try
             {
                 await adopt;
             }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 // The run's own adopt meets the same failure and reports it on the card.
                 _logger.LogDebug(ex, "[ScheduledPrefill] Could not adopt the {Service} container before the tick", serviceId);
@@ -432,7 +432,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
 
         var tickId = Guid.NewGuid();
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var work = RunDueServicesAsync(dueSchedules, config, _detachedRunLifetime.Token, parentNotice, tickAdopts);
+        Task work = RunDueServicesAsync(dueSchedules, config, parentNotice, tickAdopts, _detachedRunLifetime.Token);
         _detachedRuns[tickId] = WatchTickAsync(work, tickId, ready.Task);
         ready.SetResult();
     }
@@ -469,16 +469,16 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     private async Task RunDueServicesAsync(
         List<ScheduledPrefillServiceConfigDto> dueServices,
         ScheduledPrefillConfigDto config,
-        CancellationToken stoppingToken,
         RunNotice parentNotice,
-        Dictionary<PrefillPlatform, Task<DaemonSession?>> tickAdopts)
+        Dictionary<PrefillPlatform, Task<DaemonSession?>> tickAdopts,
+        CancellationToken cancellationToken)
     {
         var trigger = parentNotice.Trigger;
         _logger.LogInformation("[ScheduledPrefill] Starting run for {Count} due service(s)", dueServices.Count);
         using var scope = _scopeFactory.CreateScope();
         var tracker = scope.ServiceProvider.GetRequiredService<IUnifiedOperationTracker>();
         var notifications = scope.ServiceProvider.GetRequiredService<ISignalRNotificationService>();
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var runToken = cts.Token;
         var serviceRuns = new List<ScheduledPrefillServiceRun>(dueServices.Count);
         var claimedPlatforms = new Dictionary<Guid, Guid>();
@@ -550,7 +550,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
 
                     serviceRuns.Add(new ScheduledPrefillServiceRun(
                         dueService, serviceOperationId, serviceOperationId.ToString(),
-                        operationIdString, serviceState, serviceToken, ClaimId: claimedPlatforms.GetValueOrDefault(dueService.ScheduleId)));
+                        operationIdString, serviceState, ClaimId: claimedPlatforms.GetValueOrDefault(dueService.ScheduleId)) { Token = serviceToken });
                 }
             }
 
@@ -568,9 +568,10 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             {
                 dispatched.Add(serviceRun.OperationId);
                 tasks.Add(RunAndStampServiceAsync(
-                    serviceRun, tracker, scope.ServiceProvider, notifications, config, runToken,
+                    serviceRun, tracker, scope.ServiceProvider, notifications, config,
                     claimedPlatforms.ContainsKey(serviceRun.ServiceConfig.ScheduleId),
-                    tickAdopts.GetValueOrDefault(serviceRun.ServiceConfig.ServiceId)));
+                    tickAdopts.GetValueOrDefault(serviceRun.ServiceConfig.ServiceId),
+                    runToken));
             }
             var results = await Task.WhenAll(tasks);
             var tally = ScheduledPrefillRunGates.TallyRunResults(results);
@@ -589,7 +590,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 errorStageKey = outcome.StageKey;
             }
 
-            if (runToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+            if (runToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 StampScheduleBasis(dueServices);
         }
         catch (OperationCanceledException) when (runToken.IsCancellationRequested)
@@ -597,7 +598,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             success = false;
             canceled = true;
             error = "Scheduled prefill run canceled";
-            if (!stoppingToken.IsCancellationRequested) StampScheduleBasis(dueServices);
+            if (!cancellationToken.IsCancellationRequested) StampScheduleBasis(dueServices);
             _logger.LogInformation("[ScheduledPrefill] Scheduled run was canceled");
         }
         catch (Exception ex)
@@ -710,9 +711,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         IServiceProvider serviceProvider,
         ISignalRNotificationService notifications,
         ScheduledPrefillConfigDto config,
-        CancellationToken runToken,
         bool admitted,
-        Task<DaemonSession?>? tickAdopt)
+        Task<DaemonSession?>? tickAdopt,
+        CancellationToken cancellationToken)
     {
         var serviceConfig = serviceRun.ServiceConfig;
         var result = ScheduledPrefillServiceRunResult.Skipped;
@@ -809,7 +810,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 // retries on its next interval rather than spamming a Started/Completed cycle every
                 // minute. A canceled run is exempt here and handled once by the run itself, which is the
                 // only place that can tell a user's stop (stamp, so it sticks) from app shutdown.
-                if (!runToken.IsCancellationRequested && !serviceRun.State.Detached)
+                if (!cancellationToken.IsCancellationRequested && !serviceRun.State.Detached)
                 {
                     StampScheduleBasis([serviceConfig]);
                 }
@@ -932,7 +933,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                         }
                     };
                     var serviceRun = new ScheduledPrefillServiceRun(schedule, status.RunId, status.RunId.ToString(),
-                        (status.ParentOperationId ?? status.RunId).ToString(), state, cts.Token, run, claimId);
+                        (status.ParentOperationId ?? status.RunId).ToString(), state, run, claimId) { Token = cts.Token };
                     var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     _detachedRuns[status.RunId] = RunOneServiceAsync(serviceRun, config, scope, tracker, notifications, ready.Task);
                     ready.SetResult();
@@ -1373,8 +1374,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                         // A cancel the person sent is theirs even when the limit passed before this pass saw it.
                         try
                         {
-                            await daemon.CancelPrefillRunAsync(session.Id, run.PrefillRunId, true, _stopBudget,
-                                expired && !serviceRun.Token.IsCancellationRequested ? "runtime-exceeded" : null);
+                            await daemon.CancelPrefillRunAsync(session.Id, run.PrefillRunId, true,
+                                expired && !serviceRun.Token.IsCancellationRequested ? "runtime-exceeded" : null,
+                                _stopBudget);
                         }
                         // A reset removes only finished runs, so a watched run that is gone has ended; its
                         // completion, set when its finish is published, carries the outcome this watch reports.

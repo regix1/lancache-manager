@@ -32,8 +32,9 @@ public sealed class DepotImportEndedBeforeReloadTests
         Task import = importKind == GitHubImport
             ? host.Service.ImportFromGitHubAsync(notice: new RunNotice(NotificationMode.All, RunTrigger.Manual))
             : host.Service.ImportFromLocalFileAsync(
-                CancellationToken.None, new RunNotice(NotificationMode.All, RunTrigger.Manual),
-                new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously));
+                new RunNotice(NotificationMode.All, RunTrigger.Manual),
+                new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously),
+                CancellationToken.None);
         await Task.WhenAny(host.ReadGate.Entered.Task, import).WaitAsync(timeout);
 
         // Without the reload this test reads an import that ended some other way and proves nothing.

@@ -74,9 +74,9 @@ public sealed class SharedUrlPurgePerDatasourceTests
                 Service,
                 GameName,
                 GameKey,
-                cancellationToken,
                 (percent, stage, context, files, bytes) => report(new RemovalProgressUpdate(percent, stage, context, files, bytes)),
-                operationId);
+                operationId,
+                cancellationToken);
             return (removal.CacheFilesDeleted, checked((long)removal.TotalBytesFreed));
         });
         if (redo)

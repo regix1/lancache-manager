@@ -48,19 +48,19 @@ public class CacheSizeScanScheduledService : ScheduledBackgroundService
         LoadStateOverrides(stateService);
     }
 
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
-        await ScanAsync("Startup", stoppingToken);
+        await ScanAsync("Startup", cancellationToken);
     }
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
-        await ScanAsync("Scheduled", stoppingToken);
+        await ScanAsync("Scheduled", cancellationToken);
     }
 
-    private async Task ScanAsync(string trigger, CancellationToken stoppingToken)
+    private async Task ScanAsync(string trigger, CancellationToken cancellationToken)
     {
-        stoppingToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         var rustBinaryPath = _pathResolver.GetRustCacheSizePath();
         if (!File.Exists(rustBinaryPath))
@@ -86,10 +86,11 @@ public class CacheSizeScanScheduledService : ScheduledBackgroundService
                 ConflictScope.Bulk(),
                 "Cache File Scan",
                 StartScanAsync,
-                stoppingToken,
                 OperationRequestKey.Plain,
                 reportRefusal: true,
-                notice: notice);
+                notice: notice,
+                target: null,
+                cancellationToken);
 
             if (outcome.Status == OperationStartStatus.Queued)
             {
@@ -113,7 +114,7 @@ public class CacheSizeScanScheduledService : ScheduledBackgroundService
                     outcome.OperationId);
             }
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("[CacheSizeScan] Scan request canceled (trigger: {Trigger})", trigger);
         }

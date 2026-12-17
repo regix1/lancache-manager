@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LancacheManager.Infrastructure.Utilities;
 
 namespace LancacheManager.Models;
 
@@ -81,7 +82,7 @@ public static class RefreshRateExtensions
             return null;
         }
 
-        if (Enum.TryParse<RefreshRate>(value, ignoreCase: true, out var parsed))
+        if (EnumNames.TryParse<RefreshRate>(value, out var parsed))
         {
             return parsed;
         }

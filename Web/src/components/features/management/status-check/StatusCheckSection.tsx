@@ -10,7 +10,6 @@ import { GroupHeading } from '@components/ui/GroupHeading';
 import { TabPanel } from '@components/features/management/TabPanel';
 import ApiService, {
   type StatusCheckDomainGroup,
-  type StatusCheckDomainsSource,
   type StatusCheckResolverMode,
   type StatusCheckServiceResult,
   type StatusCheckStatusResponse
@@ -100,12 +99,14 @@ const StatusCheckSection: React.FC = () => {
   const statusVersionRef = useRef(0);
   const { state: probeState, retry: retryProbe, retrying: retryingProbe } = useClientProbe();
 
-  const reloadDomains = useCallback(async (domainsSource: StatusCheckDomainsSource) => {
-    statusVersionRef.current += 1;
-    setStatus((previous) => (previous ? { ...previous, domainsSource } : previous));
+  const reloadDomains = useCallback(async () => {
     try {
       const domains = await ApiService.getCacheDomains();
+      statusVersionRef.current += 1;
       setDomainGroups(domains.services);
+      setStatus((previous) =>
+        previous ? { ...previous, domainsSource: domains.domainsSource } : previous
+      );
       setReloadError(null);
     } catch (error) {
       setReloadError(getErrorMessage(error));
@@ -139,6 +140,11 @@ const StatusCheckSection: React.FC = () => {
       ]);
       if (signal?.aborted) return;
       if (statusVersionRef.current !== version) return loadAll(signal);
+      const domainsSourceFromList =
+        domainsResult.status === 'fulfilled' && domainsResult.value.domainsSource
+          ? domainsResult.value.domainsSource
+          : null;
+      let statusApplied = false;
       if (statusResult.status === 'fulfilled') {
         // Read before that sweep's completion arrived and answered after it: the completion is newer.
         if (
@@ -148,7 +154,12 @@ const StatusCheckSection: React.FC = () => {
             finishedOperationIdsRef.current.has(statusResult.value.operationId)
           )
         ) {
-          setStatus(statusResult.value);
+          setStatus(
+            domainsSourceFromList
+              ? { ...statusResult.value, domainsSource: domainsSourceFromList }
+              : statusResult.value
+          );
+          statusApplied = true;
           setIsRunning(statusResult.value.isRunning);
           currentOperationRef.current = statusResult.value.operationId;
           clearCancel(statusResult.value.operationId);
@@ -160,6 +171,11 @@ const StatusCheckSection: React.FC = () => {
       // A failed domain list is non-fatal: the test dropdown renders its unavailable state.
       if (domainsResult.status === 'fulfilled') {
         setDomainGroups(domainsResult.value.services);
+        if (domainsSourceFromList && !statusApplied) {
+          setStatus((previous) =>
+            previous ? { ...previous, domainsSource: domainsSourceFromList } : previous
+          );
+        }
         setReloadError(null);
       }
       setIsLoading(false);
@@ -218,8 +234,8 @@ const StatusCheckSection: React.FC = () => {
         );
       }
     };
-    const handleDomainsRefreshed = (event: CacheDomainsRefreshedEvent): void => {
-      void reloadDomains(event.domainsSource);
+    const handleDomainsRefreshed: (event: CacheDomainsRefreshedEvent) => void = () => {
+      void reloadDomains();
     };
     on('StatusCheckProgress', handleProgress);
     on('StatusCheckComplete', handleComplete);
@@ -423,9 +439,9 @@ const StatusCheckSection: React.FC = () => {
   const handleRefreshDomains = useCallback(async () => {
     setRefreshingDomains(true);
     try {
-      const result = await ApiService.refreshCacheDomains();
+      await ApiService.refreshCacheDomains();
       setRefreshError(null);
-      await reloadDomains(result.domainsSource);
+      await reloadDomains();
     } catch (error) {
       setRefreshError(getErrorMessage(error));
     } finally {

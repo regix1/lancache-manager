@@ -491,6 +491,7 @@ public class GameDetectionVisibilityRaceTests
                 stateService: run.State,
                 waitUntil: (_, cancellationToken) => run.RetryRelease.WaitAsync(cancellationToken),
                 apply: (repair, cancellationToken) => repair.Id == run.BlockedRepair
+                    // TaskCompletionSource.Task takes no token
                     ? run._blockerRelease.Task.WaitAsync(cancellationToken)
                     : Task.CompletedTask);
 
@@ -614,9 +615,9 @@ public class GameDetectionVisibilityRaceTests
             public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
                 ProcessStartInfo process,
                 Guid? operationId,
-                CancellationToken cancellationToken,
                 Func<RustProgressEvent, Task>? onProgressEvent,
-                string processLabel = "rust")
+                string processLabel = "rust",
+                CancellationToken cancellationToken = default)
             {
                 // The report path the detection reads back for its one default datasource.
                 var output = Path.Combine(reportDirectory, $"game_detection_{operationId}_default.json");

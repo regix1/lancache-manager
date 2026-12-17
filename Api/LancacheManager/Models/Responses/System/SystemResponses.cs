@@ -172,6 +172,11 @@ public class DatasourceInfoDto
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public NginxReopenHint? NginxReopenHint { get; set; }
+
+    /// <summary>
+    /// Whether this datasource's log mount did not answer in time.
+    /// </summary>
+    public bool LogsNotAnswering { get; set; }
 }
 
 /// <summary>

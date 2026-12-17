@@ -5,6 +5,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -104,8 +105,7 @@ public class CorruptionDetectionService
         }
 
         // The check lists every datasource's sources on the log mount, which a stalled mount never answers.
-        var capabilityDenial = await LogMount.AskAsync(
-            _capabilityService.CheckAllCanMapLogicalObjects, _capabilityService.EnabledLogPaths(), cancellationToken);
+        string? capabilityDenial = await _capabilityService.CheckAllCanMapLogicalObjectsAsync(cancellationToken);
         if (capabilityDenial != null)
         {
             throw new ValidationException(capabilityDenial) { StageKey = "errors.corruption.keySchemeUnavailable" };
@@ -215,7 +215,7 @@ public class CorruptionDetectionService
                 var token = cts.Token;
                 // The worker releases the hold when it ends.
                 _ = StartDetectionWorker(
-                    async workerToken =>
+                    async _ =>
                     {
                         try
                         {
@@ -227,7 +227,7 @@ public class CorruptionDetectionService
                                 scanMode,
                                 metadata,
                                 startedAtUtc,
-                                workerToken);
+                                token);
                         }
                         finally
                         {
@@ -258,7 +258,7 @@ public class CorruptionDetectionService
     internal static Task StartDetectionWorker(
         Func<CancellationToken, Task> worker,
         CancellationToken cancellationToken) =>
-        Task.Run(() => worker(cancellationToken));
+        Task.Run(() => worker(cancellationToken), CancellationToken.None);
 
     internal static IReadOnlyList<string> BuildStructuralProcessArguments(
         string cacheDir,
@@ -428,19 +428,20 @@ public class CorruptionDetectionService
             return;
         }
 
-        // Execution-time revalidation: this can run from queue promotion long after the
-        // start-time check, and the evidence may have changed in between.
-        var executionDenial = _capabilityService.CheckAllCanMapLogicalObjects();
-        if (executionDenial != null)
-        {
-            _logger.LogWarning("[CorruptionDetection] Aborting scan: {Reason}", executionDenial);
-            // The denial is English; the card says the scan did not run and points at this log line.
-            _operationTracker.CompleteOperation(operationId, false, "signalr.corruptionDetect.capabilityRefused");
-            return;
-        }
-
         try
         {
+            // Execution-time revalidation: this can run from queue promotion long after the
+            // start-time check, and the evidence may have changed in between. Running it inside
+            // try ensures a stalled log mount refusal completes the operation on its own key.
+            string? executionDenial = await _capabilityService.CheckAllCanMapLogicalObjectsAsync(cancellationToken);
+            if (executionDenial != null)
+            {
+                _logger.LogWarning("[CorruptionDetection] Aborting scan: {Reason}", executionDenial);
+                // The denial is English; the card says the scan did not run and points at this log line.
+                _operationTracker.CompleteOperation(operationId, false, "signalr.corruptionDetect.capabilityRefused");
+                return;
+            }
+
             var datasourceReports = new List<DatasourceCorruptionReport>();
             var datasources = _datasourceService.GetDatasources();
             // The same answer /api/system/config publishes, so scan times read on the clock the rest of
@@ -540,10 +541,11 @@ public class CorruptionDetectionService
                     rustFailure.Stderr!.Trim());
             }
             _logger.LogError(ex, "[CorruptionDetection] Detection failed for operation {OperationId}", operationId);
-            _operationTracker.CompleteOperation(operationId, success: false, error: "signalr.corruptionDetect.failed",
-                onCompleting: operation => operation.FailureReason = new RunWarning(
-                    "signalr.corruptionDetect.failed",
-                    new Dictionary<string, object?> { ["errorDetail"] = ex.Message }));
+            RunWarning failure = ScheduledServiceBase.RefusalReason(ex) ?? new RunWarning(
+                "signalr.corruptionDetect.failed",
+                new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
+            _operationTracker.CompleteOperation(operationId, success: false, error: failure.StageKey,
+                onCompleting: operation => operation.FailureReason = failure);
         }
     }
 
@@ -663,7 +665,6 @@ public class CorruptionDetectionService
                 result = await _rustProcessHelper.ExecuteTrackedProcessWithProgressAsync<CorruptionDetectionProgressData>(
                     startInfo,
                     operationId,
-                    cancellationToken,
                     progressFile,
                     async progressData =>
                     {
@@ -684,7 +685,8 @@ public class CorruptionDetectionService
                     },
                     "corruption_manager",
                     onStderrLine: stderrLineObserver,
-                    maxRetainedStderrChars: stderrLineObserver == null ? null : 256 * 1024);
+                    maxRetainedStderrChars: stderrLineObserver == null ? null : 256 * 1024,
+                    cancellationToken: cancellationToken);
             }
             finally
             {
@@ -1611,8 +1613,8 @@ public class CorruptionDetectionService
             scanId,
             candidateIds,
             "The stored corruption scan changed before removal completed",
-            cancellationToken,
-            captured: null);
+            captured: null,
+            cancellationToken);
 
     /// <summary>
     /// Replays candidate cleanup against the exact captured scan. Accepted IDs that are already
@@ -1626,15 +1628,15 @@ public class CorruptionDetectionService
             captured.ScanId,
             candidateIds,
             "The captured corruption scan identity changed",
-            cancellationToken,
-            captured);
+            captured,
+            cancellationToken);
 
     private async Task ApplyCandidateCleanupSuccessAsync(
         Guid scanId,
         IReadOnlyCollection<string> candidateIds,
         string changedMessage,
-        CancellationToken cancellationToken,
-        CorruptionRepair? captured)
+        CorruptionRepair? captured,
+        CancellationToken cancellationToken)
     {
         if (candidateIds.Count == 0)
         {
@@ -1817,175 +1819,197 @@ public class CorruptionDetectionService
         Func<CorruptionRemovalProgressData, Task>? onProgress,
         CancellationToken cancellationToken)
     {
-        await using var logLock = await _operationStateService.LockLogFilesAsync(
+        LogFileLock logLock = await _operationStateService.LockLogFilesAsync(
             operationId,
             OperationType.CorruptionRemoval,
             LogFileLockKind.Rewrite,
             cancellationToken);
-        var progressFilePath = Path.Combine(
-            _pathResolver.GetOperationsDirectory(),
-            $"corruption_removal_logs_{operationId}_{datasource.Name}.json");
-        string? stemPositionsPath = null;
         try
         {
-            // Prepared under the lock, so it binds the log files as they are after any step that ran first.
-            // With no log file left the check binds none: the child still deletes the rows and refuses a log
-            // file that appears before it scans the folder. Its reads of the log mount have the mount limit and
-            // end on cancel, so a stalled mount does not hold the lock.
-            var affectedPaths = await LogMount.AskAsync(
-                () => NginxLogRotationService.GetAffectedLogPaths(datasource),
-                datasource.LogPath,
-                cancellationToken);
-            await using var reopenCheck = await _nginxLogRotationService.PrepareReopenCheckAsync(
-                new[] { datasource },
-                affectedPaths,
-                expectsPublication: true,
-                cancellationToken);
-            await LogMount.AskAsync(
-                () =>
-                {
-                    _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
-                    return true;
-                },
-                datasource.LogPath,
-                cancellationToken);
-            stemPositionsPath = await _stateService.WriteStemPositionsTempFileAsync(datasource.Name);
-
-            // A cancel before this line leaves the log untouched; one after it is finished by the repair.
-            cancellationToken.ThrowIfCancellationRequested();
-            await _operationStateService.MarkLogRewriteStartedAsync(operationId, datasource.Name);
-            RustExecutionResult result;
-            try
+            await using (logLock)
             {
-                result = await _rustProcessHelper.RunCorruptionManagerAsync(
-                    "remove-logs",
-                    datasource.LogPath,
-                    datasource.CachePath,
-                    service: service,
-                    evidenceFile: evidenceFilePath,
-                    progressFile: progressFilePath,
-                    stemPositionsFile: stemPositionsPath,
-                    resumeFile: RustLogProcessorService.ResumePath(_pathResolver, datasource.Name),
-                    keyScheme: keyScheme,
-                    sliceSizeBytes: _stateService.GetCacheSliceSizeBytes(),
-                    cancellationToken: cancellationToken,
-                    operationId: operationId,
-                    onProgressEvent: onProgress == null
-                        ? null
-                        : async _ =>
+                string progressFilePath = Path.Combine(
+                    _pathResolver.GetOperationsDirectory(),
+                    $"corruption_removal_logs_{operationId}_{datasource.Name}.json");
+                string? stemPositionsPath = null;
+                try
+                {
+                    // Prepared under the lock, so it binds the log files as they are after any step that ran first.
+                    // With no log file left the check binds none: the child still deletes the rows and refuses a log
+                    // file that appears before it scans the folder. Its reads of the log mount have the mount limit and
+                    // end on cancel, so a stalled mount does not hold the lock.
+                    var affectedPaths = await LogMount.AskAsync(
+                        () => NginxLogRotationService.GetAffectedLogPaths(datasource),
+                        datasource.LogPath,
+                        cancellationToken);
+                    await using var reopenCheck = await _nginxLogRotationService.PrepareReopenCheckAsync(
+                        new[] { datasource },
+                        affectedPaths,
+                        expectsPublication: true,
+                        cancellationToken);
+                    await LogMount.AskAsync(
+                        () =>
                         {
-                            var progress = await _rustProcessHelper.ReadProgressFileAsync<CorruptionRemovalProgressData>(progressFilePath);
-                            if (progress != null)
-                            {
-                                await onProgress(progress);
-                            }
+                            _nginxLogRotationService.ValidateReopenCheck(reopenCheck);
+                            return true;
                         },
-                    configureProcess: process => NginxLogRotationService.AttachPublicationCheck(reopenCheck, process));
-            }
-            catch (Exception error)
-            {
-                // The child may have replaced a log file before it stopped.
-                var failedReopen = await _nginxLogRotationService.CompleteReopenCheckAsync(
-                    reopenCheck,
-                    physicalChange: true,
-                    CancellationToken.None);
-                if (!failedReopen.Success)
-                {
-                    // A canceled child stops before it publishes. The record already holds the
-                    // started step, so the repair redoes it and reopens nginx then.
-                    if (error is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        datasource.LogPath,
+                        cancellationToken);
+                    stemPositionsPath = await _stateService.WriteStemPositionsTempFileAsync(datasource.Name);
+
+                    // A cancel before this line leaves the log untouched; one after it is finished by the repair.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await _operationStateService.MarkLogRewriteStartedAsync(operationId, datasource.Name);
+                    RustExecutionResult result;
+                    try
                     {
-                        _logger.LogWarning(
-                            "[CorruptionDetection] Could not reopen nginx after a canceled log step: {Error}",
-                            failedReopen.ErrorMessage);
+                        result = await _rustProcessHelper.RunCorruptionManagerAsync(
+                            "remove-logs",
+                            datasource.LogPath,
+                            datasource.CachePath,
+                            service: service,
+                            evidenceFile: evidenceFilePath,
+                            progressFile: progressFilePath,
+                            stemPositionsFile: stemPositionsPath,
+                            resumeFile: RustLogProcessorService.ResumePath(_pathResolver, datasource.Name),
+                            keyScheme: keyScheme,
+                            sliceSizeBytes: _stateService.GetCacheSliceSizeBytes(),
+                            cancellationToken: cancellationToken,
+                            operationId: operationId,
+                            onProgressEvent: onProgress == null
+                                ? null
+                                : async _ =>
+                                {
+                                    var progress = await _rustProcessHelper.ReadProgressFileAsync<CorruptionRemovalProgressData>(progressFilePath);
+                                    if (progress != null)
+                                    {
+                                        await onProgress(progress);
+                                    }
+                                },
+                            configureProcess: process => NginxLogRotationService.AttachPublicationCheck(reopenCheck, process));
+                    }
+                    catch (Exception error)
+                    {
+                        // The child may have replaced a log file before it stopped.
+                        var failedReopen = await _nginxLogRotationService.CompleteReopenCheckAsync(
+                            reopenCheck,
+                            physicalChange: true,
+                            CancellationToken.None);
+                        if (!failedReopen.Success)
+                        {
+                            // A canceled child stops before it publishes. The record already holds the
+                            // started step, so the repair redoes it and reopens nginx then.
+                            if (error is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                            {
+                                _logger.LogWarning(
+                                    "[CorruptionDetection] Could not reopen nginx after a canceled log step: {Error}",
+                                    failedReopen.ErrorMessage);
+                                throw;
+                            }
+                            throw new AggregateException(error, new IOException(failedReopen.ErrorMessage!));
+                        }
                         throw;
                     }
-                    throw new AggregateException(error, new IOException(failedReopen.ErrorMessage!));
-                }
-                throw;
-            }
 
-            // nginx reopens before the checkpoint is read, so it stops writing into a replaced file
-            // as early as possible.
-            var reopenResult = await _nginxLogRotationService.CompleteReopenCheckAsync(
-                reopenCheck,
-                physicalChange: true,
-                CancellationToken.None);
-            if (!result.Success)
-            {
-                // The repair card shows the silence stop in the reader's language. A child stopped before it
-                // published fails the reopen check too; the redone step reopens nginx again.
-                if (result.Error == RustProcessHelper.SilenceStopStageKey)
-                {
+                    // nginx reopens before the checkpoint is read, so it stops writing into a replaced file
+                    // as early as possible.
+                    var reopenResult = await _nginxLogRotationService.CompleteReopenCheckAsync(
+                        reopenCheck,
+                        physicalChange: true,
+                        CancellationToken.None);
+                    if (!result.Success)
+                    {
+                        // The repair card shows the silence stop in the reader's language. A child stopped before it
+                        // published fails the reopen check too; the redone step reopens nginx again.
+                        if (result.Error == RustProcessHelper.SilenceStopStageKey)
+                        {
+                            if (!reopenResult.Success)
+                            {
+                                _logger.LogWarning(
+                                    "[CorruptionDetection] Could not reopen nginx after a log step stopped without progress: {Error}",
+                                    reopenResult.ErrorMessage);
+                            }
+                            throw new ServiceUnavailableException("corruption_manager remove-logs was stopped without progress")
+                            {
+                                StageKey = RustProcessHelper.SilenceStopStageKey
+                            };
+                        }
+                        if (!reopenResult.Success)
+                        {
+                            throw new AggregateException(
+                                new InvalidOperationException(result.Error),
+                                new IOException(reopenResult.ErrorMessage!));
+                        }
+                        throw new InvalidOperationException(result.Error);
+                    }
+
+                    var finalProgress = await _rustProcessHelper.ReadProgressFileAsync<CorruptionRemovalProgressData>(progressFilePath);
+                    if (finalProgress is not { Status: "completed", Context: not null })
+                    {
+                        throw new InvalidDataException(
+                            "Corruption log removal exited without a completed outcome checkpoint");
+                    }
+                    _stateService.ReduceLogPositionsAfterPurge(
+                        datasource.Name,
+                        ReadContextStemCounts(finalProgress.Context, "logLinesBeforePositionBySource"),
+                        ReadContextStemCounts(finalProgress.Context, "logLinesBySource"));
                     if (!reopenResult.Success)
                     {
-                        _logger.LogWarning(
-                            "[CorruptionDetection] Could not reopen nginx after a log step stopped without progress: {Error}",
-                            reopenResult.ErrorMessage);
+                        throw new IOException(reopenResult.ErrorMessage!);
                     }
-                    throw new ServiceUnavailableException("corruption_manager remove-logs was stopped without progress")
+
+                    var logCounts = new CorruptionRemovalCounts
                     {
-                        StageKey = RustProcessHelper.SilenceStopStageKey
+                        LogLinesRemoved = ReadContextCount(finalProgress.Context, "logLines"),
+                        DownloadsDeleted = ReadContextCount(finalProgress.Context, "downloads"),
+                        LogEntriesDeleted = ReadContextCount(finalProgress.Context, "logEntries")
                     };
+                    // The log counts are written once, with the kept positions.
+                    await _operationStateService.SaveRepairAsync(
+                        operationId,
+                        repair =>
+                        {
+                            var source = repair.Sources.Single(candidate => string.Equals(
+                                candidate.Datasource,
+                                datasource.Name,
+                                StringComparison.OrdinalIgnoreCase));
+                            source.LogPositionsKept = true;
+                            source.CorruptionCounts!.LogLinesRemoved = logCounts.LogLinesRemoved;
+                            source.CorruptionCounts.DownloadsDeleted = logCounts.DownloadsDeleted;
+                            source.CorruptionCounts.LogEntriesDeleted = logCounts.LogEntriesDeleted;
+
+                            var removal = repair.Removal
+                                ?? throw new InvalidDataException(
+                                    $"Corruption removal repair {operationId} omitted removal metrics");
+                            removal.LogEntriesRemoved = checked((ulong)AggregateRemovalCounts(repair.Sources).LogEntriesDeleted);
+                        },
+                        CancellationToken.None);
+                    return logCounts;
                 }
-                if (!reopenResult.Success)
+                finally
                 {
-                    throw new AggregateException(
-                        new InvalidOperationException(result.Error),
-                        new IOException(reopenResult.ErrorMessage!));
+                    await _rustProcessHelper.DeleteTempFileAsync(progressFilePath);
+                    if (stemPositionsPath != null)
+                    {
+                        await _rustProcessHelper.DeleteTempFileAsync(stemPositionsPath);
+                    }
                 }
-                throw new InvalidOperationException(result.Error);
             }
-
-            var finalProgress = await _rustProcessHelper.ReadProgressFileAsync<CorruptionRemovalProgressData>(progressFilePath);
-            if (finalProgress is not { Status: "completed", Context: not null })
-            {
-                throw new InvalidDataException(
-                    "Corruption log removal exited without a completed outcome checkpoint");
-            }
-            _stateService.ReduceLogPositionsAfterPurge(
-                datasource.Name,
-                ReadContextStemCounts(finalProgress.Context, "logLinesBeforePositionBySource"),
-                ReadContextStemCounts(finalProgress.Context, "logLinesBySource"));
-            if (!reopenResult.Success)
-            {
-                throw new IOException(reopenResult.ErrorMessage!);
-            }
-
-            var logCounts = new CorruptionRemovalCounts
-            {
-                LogLinesRemoved = ReadContextCount(finalProgress.Context, "logLines"),
-                DownloadsDeleted = ReadContextCount(finalProgress.Context, "downloads"),
-                LogEntriesDeleted = ReadContextCount(finalProgress.Context, "logEntries")
-            };
-            // The log counts are written once, with the kept positions.
-            await _operationStateService.SaveRepairAsync(
-                operationId,
-                repair =>
-                {
-                    var source = repair.Sources.Single(candidate => string.Equals(
-                        candidate.Datasource,
-                        datasource.Name,
-                        StringComparison.OrdinalIgnoreCase));
-                    source.LogPositionsKept = true;
-                    source.CorruptionCounts!.LogLinesRemoved = logCounts.LogLinesRemoved;
-                    source.CorruptionCounts.DownloadsDeleted = logCounts.DownloadsDeleted;
-                    source.CorruptionCounts.LogEntriesDeleted = logCounts.LogEntriesDeleted;
-
-                    var removal = repair.Removal
-                        ?? throw new InvalidDataException(
-                            $"Corruption removal repair {operationId} omitted removal metrics");
-                    removal.LogEntriesRemoved = checked((ulong)AggregateRemovalCounts(repair.Sources).LogEntriesDeleted);
-                },
-                CancellationToken.None);
-            return logCounts;
         }
         finally
         {
-            await _rustProcessHelper.DeleteTempFileAsync(progressFilePath);
-            if (stemPositionsPath != null)
+            // Broadcast after the Rewrite lock releases so count pages that saw Unknown while the lock
+            // was held refresh immediately on both success and failure.
+            try
             {
-                await _rustProcessHelper.DeleteTempFileAsync(stemPositionsPath);
+                await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+            }
+            catch (Exception countsException)
+            {
+                _logger.LogError(
+                    countsException,
+                    "[CorruptionDetection] Failed to broadcast service counts change after log step for operation {OperationId}",
+                    operationId);
             }
         }
     }

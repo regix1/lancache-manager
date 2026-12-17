@@ -178,16 +178,16 @@ public sealed partial class PrefillContainerOrchestrationTests
 
     /// <summary>
     /// A daemon that accepts each connection, reads its first request (the client's authentication) and closes it,
-    /// until <paramref name="stop"/> is canceled.
+    /// until <paramref name="cancellationToken"/> is canceled.
     /// </summary>
     private static async Task CloseEachDuringAuthenticationAsync(
-        DaemonClientConnectionLifecycleTests.LoopbackEndpoint endpoint, CancellationToken stop)
+        DaemonClientConnectionLifecycleTests.LoopbackEndpoint endpoint, CancellationToken cancellationToken)
     {
-        while (!stop.IsCancellationRequested)
+        while (!cancellationToken.IsCancellationRequested)
         {
-            using var connection = await endpoint.AcceptAsync(stop);
+            using Socket connection = await endpoint.AcceptAsync(cancellationToken);
             await using var stream = new NetworkStream(connection, ownsSocket: false);
-            await DaemonClientConnectionLifecycleTests.ReadRequestWithBodyAsync(stream, stop);
+            await DaemonClientConnectionLifecycleTests.ReadRequestWithBodyAsync(stream, cancellationToken);
         }
     }
 

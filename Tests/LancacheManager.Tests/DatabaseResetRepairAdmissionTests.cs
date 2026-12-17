@@ -109,6 +109,7 @@ public sealed class DatabaseResetRepairAdmissionTests
                         item => item.OperationId == repair.EvictionScanId,
                         cancellationToken);
                     applyEntered.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
                     await releaseApply.Task.WaitAsync(cancellationToken);
                     checkpoint.FinalizedAtUtc = DateTime.UtcNow;
                     await context.SaveChangesAsync(cancellationToken);
@@ -125,10 +126,10 @@ public sealed class DatabaseResetRepairAdmissionTests
                 start: false,
                 stateService: state,
                 apply: ApplyAsync,
-                onRestore: (operationId, stoppingToken) =>
+                onRestore: (operationId, cancellationToken) =>
                 {
                     restoreEntered.TrySetResult(operationId);
-                    releaseRestore.Wait(stoppingToken);
+                    releaseRestore.Wait(cancellationToken);
                 });
             var tracker = harness.Tracker;
             var conflictChecker = new OperationConflictChecker(
@@ -203,10 +204,9 @@ public sealed class DatabaseResetRepairAdmissionTests
                 queue);
 
             Task<IActionResult> InvokeResetAsync() => fullReset
-                ? controller.ResetDatabaseAsync(CancellationToken.None)
+                ? controller.ResetDatabaseAsync()
                 : controller.ResetSelectedTablesAsync(
-                    new ResetTablesRequest { Tables = ["EvictionScanCheckpoints"] },
-                    CancellationToken.None);
+                    new ResetTablesRequest { Tables = ["EvictionScanCheckpoints"] });
 
             async Task AssertCheckpointsAsync()
             {
@@ -474,10 +474,9 @@ public sealed class DatabaseResetRepairAdmissionTests
                 queue);
 
             Task<IActionResult> ResetAsync() => fullReset
-                ? controller.ResetDatabaseAsync(CancellationToken.None)
+                ? controller.ResetDatabaseAsync()
                 : controller.ResetSelectedTablesAsync(
-                    new ResetTablesRequest { Tables = ["EvictionScanCheckpoints"] },
-                    CancellationToken.None);
+                    new ResetTablesRequest { Tables = ["EvictionScanCheckpoints"] });
 
             var answers = await Task.WhenAll(ResetAsync(), ResetAsync());
             try
@@ -527,6 +526,7 @@ public sealed class DatabaseResetRepairAdmissionTests
             CancellationToken cancellationToken = default)
         {
             _entered.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await _release.Task.WaitAsync(cancellationToken);
             return CreateDbContext();
         }

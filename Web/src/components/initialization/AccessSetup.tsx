@@ -38,7 +38,7 @@ import {
   type LoginService
 } from '@utils/loginService';
 import { copyText } from '@utils/clipboard';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { getApiUrl } from '@utils/constants';
 import '@/styles/features/access-setup.css';
@@ -419,6 +419,11 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
       await refreshSetupStatus();
       onClose?.();
     } catch (failure: unknown) {
+      // The server keeps going after the browser stops waiting, so it may have saved the change.
+      if (isTimeoutError(failure)) {
+        await refreshAuth();
+        await refreshSetupStatus();
+      }
       // The server asks for the confirm, with the count it will delete, before it deletes anything.
       const count = failure instanceof ApiError ? failure.body?.context?.count : undefined;
       if (

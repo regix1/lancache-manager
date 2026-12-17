@@ -779,7 +779,7 @@ Access: requires a signed-in session
 
 Reads the cached cache size, or asks the operation queue for a rescan when force is true.
 
-Parameters: `datasource`? (query): string, `force`? (query): boolean
+Parameters: `force`? (query): boolean
 Response 200 (`CacheSizeUnavailableResponse`): `available?: boolean`
 
 ### GET /api/cache/size/scan/status

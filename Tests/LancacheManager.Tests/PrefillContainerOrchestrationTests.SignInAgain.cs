@@ -227,8 +227,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             serviceConfig, Guid.Empty, "op-1", "run-1",
             new ScheduledPrefillServiceRunState(
                 serviceConfig.ServiceId, serviceConfig.ScheduleId, serviceConfig.ScheduleName,
-                new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled)),
-            CancellationToken.None);
+                new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled)))
+            { Token = CancellationToken.None };
         using var schedulerServices = new ServiceCollection().BuildServiceProvider();
         using var scheduler = new ScheduledPrefillService(NullLogger<ScheduledPrefillService>.Instance,
             schedulerServices.GetRequiredService<IServiceScopeFactory>(), deps.StateService);
@@ -2441,7 +2441,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             var loginId = Guid.NewGuid();
             using var abort = new CancellationTokenSource();
             var login = s.Daemon.StartPersistentLoginAsync(
-                s.Session.Id, null, () => { }, Guid.NewGuid(), abort.Token, loginId);
+                s.Session.Id, null, () => { }, Guid.NewGuid(), loginId, abort.Token);
             await WaitForRecordedLoginAsync(s.Session, loginId);
 
             await abort.CancelAsync();
@@ -2653,8 +2653,9 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var request = new CancellationTokenSource();
 
         var login = s.Daemon.ReusePersistentIntegrationLoginAsync(
-            s.Session.Id, null, () => { }, Guid.NewGuid(), request.Token,
-            lease: new IntegrationLease(s.Daemon, 0, null, () => { }, () => { }));
+            s.Session.Id, null, () => { }, Guid.NewGuid(),
+            lease: new IntegrationLease(s.Daemon, 0, null, () => { }, () => { }),
+            cancellationToken: request.Token);
         await s.Daemon.SavedLoginEntered.Task.WaitAsync(TestTimeout);
         await request.CancelAsync();
 
@@ -3396,6 +3397,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             {
                 Armed = false;
                 Entered.TrySetResult();
+                // TaskCompletionSource.Task takes no token
                 await Release.Task.WaitAsync(cancellationToken);
             }
             return result;

@@ -72,7 +72,7 @@ test('a switch flipped twice keeps the second click until the second save answer
     const shown = [];
     const steps = {
       'first save answers': async () => {
-        answers[0](true);
+        answers[0]('saved');
         await firstWrite;
       },
       'first broadcast lands': async () => undefined
@@ -89,7 +89,7 @@ test('a switch flipped twice keeps the second click until the second save answer
       `with the second save (off) still unanswered, the switch went back on after ${order.join(' then ')}`
     );
 
-    answers[1](true);
+    answers[1]('saved');
     await secondWrite;
   }
 });

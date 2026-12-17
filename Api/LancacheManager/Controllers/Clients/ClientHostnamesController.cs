@@ -58,7 +58,7 @@ public class ClientHostnamesController : ControllerBase
     /// </remarks>
     [HttpGet("")]
     [ProducesResponseType(typeof(ClientHostnamesResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ClientHostnamesResponse>> GetHostnamesAsync(CancellationToken ct)
+    public async Task<ActionResult<ClientHostnamesResponse>> GetHostnamesAsync(CancellationToken cancellationToken)
     {
         // The gate is here rather than in the browser: a guest that may not see names is answered
         // as though the lookup were off, so nothing has to be hidden client-side and no request
@@ -105,9 +105,9 @@ public class ClientHostnamesController : ControllerBase
             // answering as though every client on the network had been asked about.
             .Take(MaxClientsResolved + 1)
             .Select(c => c.ClientIp)
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
-        var outcome = await _hostnameService.ResolveAsync(clientIps, ct);
+        ClientHostnameLookupOutcome outcome = await _hostnameService.ResolveAsync(clientIps, cancellationToken);
 
         return Ok(new ClientHostnamesResponse
         {
@@ -131,7 +131,7 @@ public class ClientHostnamesController : ControllerBase
     [ProducesResponseType(typeof(ResolveClientAddressResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<ResolveClientAddressResponse>> ResolveAddressesAsync(
         [FromBody] ResolveClientAddressRequest request,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         // The trailing dot is the root label and is accepted, because a name copied out of a zone
         // file carries one. Anything that is not a name is turned down here rather than sent on:
@@ -144,7 +144,7 @@ public class ClientHostnamesController : ControllerBase
             return BadRequest(ApiResponse.Invalid("hostname is not a valid host name."));
         }
 
-        var outcome = await _hostnameService.ResolveAddressesAsync(hostname, ct);
+        ClientAddressLookupOutcome outcome = await _hostnameService.ResolveAddressesAsync(hostname, cancellationToken);
 
         return Ok(new ResolveClientAddressResponse
         {

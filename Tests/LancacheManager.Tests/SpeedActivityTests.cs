@@ -14,7 +14,7 @@ namespace LancacheManager.Tests;
 [Collection(nameof(DownloadsEndedEventCollection))]
 public sealed class SpeedActivityTests
 {
-    private static readonly DateTime Now = new(2026, 9, 30, 18, 0, 0, DateTimeKind.Utc);
+    internal static readonly DateTime Now = new(2026, 9, 30, 18, 0, 0, DateTimeKind.Utc);
     private static readonly string FixtureRoot = Path.Combine(
         Path.GetTempPath(),
         nameof(SpeedActivityTests),
@@ -977,7 +977,7 @@ public sealed class SpeedActivityTests
         await loop.WaitAsync(TimeSpan.FromSeconds(20));
     }
 
-    private static Task BeginChildAsync(RustSpeedTrackerService tracker, Guid runId, DatasourceService datasources) =>
+    internal static Task BeginChildAsync(RustSpeedTrackerService tracker, Guid runId, DatasourceService datasources) =>
         (Task)typeof(RustSpeedTrackerService)
             .GetMethod("BeginRunAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(tracker, [runId, CacheScanGateHarness.CaptureRoots(datasources), Now, CancellationToken.None])!;
@@ -994,11 +994,11 @@ public sealed class SpeedActivityTests
 
     // Runs the tracker's real restart loop against a stand-in executable rather than the native
     // binary, taking turns on the logs with the given owner.
-    private static (RustSpeedTrackerService Tracker, Task Loop) StartLoop(
+    internal static (RustSpeedTrackerService Tracker, Task Loop) StartLoop(
         OperationStateService owner,
         string executable,
         CapturingLogger<RustSpeedTrackerService> logger,
-        CancellationToken stoppingToken,
+        CancellationToken cancellationToken,
         Action<RustSpeedTrackerService>? prepare = null)
     {
         var tracker = CacheScanGateHarness.TrackerWith(
@@ -1012,7 +1012,7 @@ public sealed class SpeedActivityTests
         prepare?.Invoke(tracker);
         var loop = (Task)typeof(RustSpeedTrackerService)
             .GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(tracker, [stoppingToken])!;
+            .Invoke(tracker, [cancellationToken])!;
         return (tracker, loop);
     }
 

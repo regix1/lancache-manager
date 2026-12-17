@@ -49,8 +49,9 @@ public sealed class EpicSignInMappingTests
         // Account B's mapping is canceled after its sign-in is saved and before its library is read.
         rig.Handler.AccountId = "account-b";
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) => request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal)
-            ? held.Task.WaitAsync(token)
+        rig.Handler.Before = (request, cancellationToken) => request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal)
+            // TaskCompletionSource.Task takes no token
+            ? held.Task.WaitAsync(cancellationToken)
             : Task.CompletedTask;
         var start = await rig.SignInAsync();
         Assert.True(await rig.Service.CancelRefreshAsync(rig.Fixture.Owner, start.AttemptId));
@@ -77,11 +78,11 @@ public sealed class EpicSignInMappingTests
             .GetField("_startupAutoReconnectCompleted", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(rig.Service)!)
             .TrySetResult(true);
         var renewing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = async (request, token) =>
+        rig.Handler.Before = async (request, cancellationToken) =>
         {
             if (request.Method != HttpMethod.Post) return;
             renewing.TrySetResult();
-            await Task.Delay(Timeout.Infinite, token);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
         };
         using var run = new CancellationTokenSource();
 
@@ -121,9 +122,9 @@ public sealed class EpicSignInMappingTests
     {
         using var rig = new Rig();
         rig.Handler.Assets = TwoGames;
-        rig.Handler.Before = (request, token) => request.RequestUri!.AbsolutePath.StartsWith("/catalog/", StringComparison.Ordinal)
+        rig.Handler.Before = (request, cancellationToken) => request.RequestUri!.AbsolutePath.StartsWith("/catalog/", StringComparison.Ordinal)
             && request.RequestUri.Query.Contains("id=cb", StringComparison.Ordinal)
-            ? Task.Delay(Timeout.Infinite, token)
+            ? Task.Delay(Timeout.Infinite, cancellationToken)
             : Task.CompletedTask;
         var start = await rig.BeginAsync();
         var login = rig.Fixture.Epic.ContinueIntegrationLogin(rig.Fixture.Owner, start.AttemptId);
@@ -173,11 +174,12 @@ public sealed class EpicSignInMappingTests
         using var rig = new Rig();
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.Method != HttpMethod.Post) return Task.CompletedTask;
             reached.TrySetResult();
-            return gate.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            return gate.Task.WaitAsync(cancellationToken);
         };
         var start = await rig.BeginAsync();
         var submit = rig.SubmitAsync(start.AttemptId);
@@ -237,12 +239,13 @@ public sealed class EpicSignInMappingTests
         using var rig = new Rig();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
             {
                 reached.TrySetResult();
-                return gate.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                return gate.Task.WaitAsync(cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -265,13 +268,14 @@ public sealed class EpicSignInMappingTests
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var assetReads = 0;
         // The second assets request is the CDN step's; the mapping is canceled while it waits.
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal)
                 && Interlocked.Increment(ref assetReads) == 2)
             {
                 reached.TrySetResult();
-                return gate.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                return gate.Task.WaitAsync(cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -293,12 +297,12 @@ public sealed class EpicSignInMappingTests
     {
         using var rig = new Rig();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.StartsWith("/catalog/api/", StringComparison.Ordinal))
             {
                 reached.TrySetResult();
-                return Task.Delay(Timeout.Infinite, token);
+                return Task.Delay(Timeout.Infinite, cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -318,12 +322,12 @@ public sealed class EpicSignInMappingTests
     {
         using var rig = new Rig();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.StartsWith("/catalog/api/", StringComparison.Ordinal))
             {
                 reached.TrySetResult();
-                return Task.Delay(Timeout.Infinite, token);
+                return Task.Delay(Timeout.Infinite, cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -346,7 +350,7 @@ public sealed class EpicSignInMappingTests
     public async Task TheCountWriteKeepsARefreshTokenSavedDuringTheMappingAsync()
     {
         using var rig = new Rig();
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.StartsWith("/catalog/", StringComparison.Ordinal))
             {
@@ -394,12 +398,13 @@ public sealed class EpicSignInMappingTests
         using var rig = new Rig();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
             {
                 reached.TrySetResult();
-                return gate.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                return gate.Task.WaitAsync(cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -422,12 +427,13 @@ public sealed class EpicSignInMappingTests
         using var rig = new Rig();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
             {
                 reached.TrySetResult();
-                return gate.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                return gate.Task.WaitAsync(cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -448,12 +454,13 @@ public sealed class EpicSignInMappingTests
         using var rig = new Rig();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
             {
                 reached.TrySetResult();
-                return gate.Task.WaitAsync(token);
+                // TaskCompletionSource.Task takes no token
+                return gate.Task.WaitAsync(cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -474,11 +481,12 @@ public sealed class EpicSignInMappingTests
         using var rig = new Rig();
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.Method != HttpMethod.Post) return Task.CompletedTask;
             reached.TrySetResult();
-            return gate.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            return gate.Task.WaitAsync(cancellationToken);
         };
         var start = await rig.BeginAsync();
         var first = rig.SubmitAsync(start.AttemptId);
@@ -569,12 +577,12 @@ public sealed class EpicSignInMappingTests
     {
         using var rig = new Rig();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
             {
                 reached.TrySetResult();
-                return Task.Delay(Timeout.Infinite, token);
+                return Task.Delay(Timeout.Infinite, cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -593,12 +601,12 @@ public sealed class EpicSignInMappingTests
     {
         using var rig = new Rig();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
             {
                 reached.TrySetResult();
-                return Task.Delay(Timeout.Infinite, token);
+                return Task.Delay(Timeout.Infinite, cancellationToken);
             }
             return Task.CompletedTask;
         };
@@ -631,11 +639,12 @@ public sealed class EpicSignInMappingTests
         var first = await rig.BeginAsync();
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var exchange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (request.Method != HttpMethod.Post) return Task.CompletedTask;
             reached.TrySetResult();
-            return exchange.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            return exchange.Task.WaitAsync(cancellationToken);
         };
         // A prefill lease keeps the store's admission gate; the second begin passes the service's check and waits for it.
         await rig.AdmissionGate.WaitAsync();
@@ -667,11 +676,12 @@ public sealed class EpicSignInMappingTests
         var first = await rig.BeginAsync();
         var mappingReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var mappingGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = (request, token) =>
+        rig.Handler.Before = (request, cancellationToken) =>
         {
             if (!request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal)) return Task.CompletedTask;
             mappingReached.TrySetResult();
-            return mappingGate.Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            return mappingGate.Task.WaitAsync(cancellationToken);
         };
         // The second begin passes the service's check before any code is sent, then waits for the store's admission gate.
         await rig.AdmissionGate.WaitAsync();

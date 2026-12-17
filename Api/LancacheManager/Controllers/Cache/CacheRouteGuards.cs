@@ -26,9 +26,8 @@ internal static class CacheRouteGuards
         DatasourceCapabilityService capabilityService,
         CancellationToken cancellationToken)
     {
-        // The check lists every datasource's sources on the log mount, which a stalled mount never answers.
-        var denial = await LogMount.AskAsync(
-            capabilityService.CheckAllCanMapLogicalObjects, capabilityService.EnabledLogPaths(), cancellationToken);
+        // Each datasource's log-mount ask runs side by side under its own limit, so slow mounts do not stack.
+        string? denial = await capabilityService.CheckAllCanMapLogicalObjectsAsync(cancellationToken);
         return denial == null
             ? null
             : new BadRequestObjectResult(new ErrorResponse
@@ -53,16 +52,26 @@ internal static class CacheRouteGuards
         CancellationToken cancellationToken)
     {
         // The path resolvers tell a full disk from a permission denial; a resolver without the typed probe
-        // answers only whether each directory is writable.
+        // answers only whether each directory is writable. Both mount probes run side by side under their own
+        // mount kind so a stalled cache mount never hangs and two stalls still finish within one limit.
         var typed = pathResolver as PathResolverBase;
-        var cacheAccess = typed?.GetDirectoryWriteAccess(typed.GetCacheDirectory())
-            ?? (pathResolver.IsCacheWritable() ? DirectoryWriteAccess.Writable : DirectoryWriteAccess.Indeterminate);
-        // The probe writes into the log mount, which a stalled mount never answers.
-        var logsAccess = await LogMount.AskAsync(
-            () => typed?.GetDirectoryWriteAccess(typed.GetLogsDirectory())
-                ?? (pathResolver.IsLogsWritable() ? DirectoryWriteAccess.Writable : DirectoryWriteAccess.Indeterminate),
-            pathResolver.GetLogsDirectory(),
+        string cacheDirectory = pathResolver.GetCacheDirectory();
+        string logsDirectory = pathResolver.GetLogsDirectory();
+        Task<DirectoryWriteAccess> cacheAccessTask = LogMount.AskAsync(
+            () => typed?.GetDirectoryWriteAccess(cacheDirectory)
+                ?? (pathResolver.IsCacheWritable() ? DirectoryWriteAccess.Writable : DirectoryWriteAccess.Indeterminate),
+            cacheDirectory,
+            MountKind.Cache,
             cancellationToken);
+        Task<DirectoryWriteAccess> logsAccessTask = LogMount.AskAsync(
+            () => typed?.GetDirectoryWriteAccess(logsDirectory)
+                ?? (pathResolver.IsLogsWritable() ? DirectoryWriteAccess.Writable : DirectoryWriteAccess.Indeterminate),
+            logsDirectory,
+            MountKind.Logs,
+            cancellationToken);
+        await Task.WhenAll(cacheAccessTask, logsAccessTask);
+        DirectoryWriteAccess cacheAccess = await cacheAccessTask;
+        DirectoryWriteAccess logsAccess = await logsAccessTask;
         var cacheWritable = cacheAccess == DirectoryWriteAccess.Writable;
         var logsWritable = logsAccess == DirectoryWriteAccess.Writable;
         // Every route behind this check only deletes in the cache folder, which a full disk allows and needs to get

@@ -48,19 +48,6 @@ public partial class GameCacheDetectionService
         using var passCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         DownloadInProgressException? downloadStop = null;
 
-        async Task StopOnDownloadAsync(CancellationToken watchToken)
-        {
-            try
-            {
-                downloadStop = await _cacheScanGate.WaitForDownloadAsync(downloadWatchStart, watchToken);
-                await passCancellation.CancelAsync();
-            }
-            catch (OperationCanceledException)
-            {
-                // The child reached its report, or the pass ended.
-            }
-        }
-
         // A remove child that ends without a report may have deleted files before it stopped.
         var removeChildUnreported = false;
         var savedListCleared = false;
@@ -123,13 +110,25 @@ public partial class GameCacheDetectionService
                     removeChildUnreported = removeLimits != null;
                     // The watch also covers the claim queries, which send no progress while they run.
                     using var childWatch = CancellationTokenSource.CreateLinkedTokenSource(passCancellation.Token);
-                    var watch = removeLimits == null ? Task.CompletedTask : StopOnDownloadAsync(childWatch.Token);
+                    async Task StopOnDownloadAsync()
+                    {
+                        try
+                        {
+                            downloadStop = await _cacheScanGate.WaitForDownloadAsync(downloadWatchStart, childWatch.Token);
+                            await passCancellation.CancelAsync();
+                        }
+                        catch (OperationCanceledException) when (childWatch.Token.IsCancellationRequested)
+                        {
+                            // The child reached its report, or the pass ended.
+                        }
+                    }
+
+                    Task watch = removeLimits == null ? Task.CompletedTask : StopOnDownloadAsync();
                     try
                     {
                         result = await _rustProcessHelper.ExecuteTrackedProcessWithProgressEventsAsync(
                             detector,
                             operationId,
-                            passCancellation.Token,
                             async progressEvent =>
                             {
                                 // The child sends these after its last delete, and writes its report before
@@ -178,7 +177,8 @@ public partial class GameCacheDetectionService
                                     stageKey,
                                     AddEarlierDatasourceWalks(progress.Context, earlierWalkFiles, earlierWalkBytes));
                             },
-                            "cache_game_detect");
+                            "cache_game_detect",
+                            passCancellation.Token);
                     }
                     catch (OperationCanceledException) when (
                         downloadStop is not null && !cancellationToken.IsCancellationRequested && File.Exists(outputJson))

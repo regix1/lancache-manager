@@ -113,7 +113,8 @@ public sealed class AccountResetStartupTests
             await context.Database.OpenConnectionAsync();
             await using var command = context.Database.GetDbConnection().CreateCommand();
             command.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = ((hashtextextended(current_database() || ':' || current_schema() || ':account-reset', 0) >> 32) & 4294967295)::oid AND objid = (hashtextextended(current_database() || ':' || current_schema() || ':account-reset', 0) & 4294967295)::oid)";
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using CancellationTokenSource timeout = new();
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             while (await command.ExecuteScalarAsync(timeout.Token) is not true)
                 await Task.Delay(10, timeout.Token);
             Assert.False(first.IsCompleted);
@@ -140,7 +141,7 @@ public sealed class AccountResetStartupTests
         var pause = new ResetPause();
         var options = new DbContextOptionsBuilder<AppDbContext>(database.Options).AddInterceptors(pause).Options;
         using var cancellation = new CancellationTokenSource();
-        var running = AccountResetTests.RunAsync(database, files, options, cancellation.Token);
+        Task running = AccountResetTests.RunAsync(database, files, options, cancellationToken: cancellation.Token);
         await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
@@ -180,6 +181,7 @@ internal sealed class ResetPause : DbTransactionInterceptor
         if (++_commits == 1)
         {
             Entered.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await Resume.Task.WaitAsync(cancellationToken);
         }
         await base.TransactionCommittedAsync(transaction, evt, cancellationToken);

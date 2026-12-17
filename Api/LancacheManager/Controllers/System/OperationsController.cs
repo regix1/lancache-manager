@@ -43,7 +43,7 @@ public class OperationsController : ControllerBase
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(OperationStatusResponse), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
-    public async Task<ActionResult<OperationStatusResponse>> GetOperationStatus(Guid id)
+    public async Task<ActionResult<OperationStatusResponse>> GetOperationStatus(Guid id, CancellationToken cancellationToken = default)
     {
         var maySeeMainAdmin = MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext));
         var active = _operationTracker.GetActiveOperations().Any(o => o.Id == id);
@@ -100,7 +100,7 @@ public class OperationsController : ControllerBase
     [HttpGet("waiting")]
     [ProducesResponseType(typeof(List<WaitingOperationResponse>), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
-    public async Task<ActionResult<List<WaitingOperationResponse>>> GetWaitingOperations()
+    public async Task<ActionResult<List<WaitingOperationResponse>>> GetWaitingOperations(CancellationToken cancellationToken = default)
     {
         var maySeeMainAdmin = MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext));
         var waiting = _operationTracker.GetWaitingOperations()
@@ -136,7 +136,7 @@ public class OperationsController : ControllerBase
     [HttpGet("runs")]
     [ProducesResponseType(typeof(OperationRunsSnapshot), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
-    public async Task<ActionResult<OperationRunsSnapshot>> GetRuns() =>
+    public async Task<ActionResult<OperationRunsSnapshot>> GetRuns(CancellationToken cancellationToken = default) =>
         Ok(_operationTracker.GetRuns(includeMainAdminOnly: MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext))));
 
     /// <summary>

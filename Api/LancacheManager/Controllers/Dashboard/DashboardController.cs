@@ -71,14 +71,14 @@ public class DashboardController : ControllerBase
         [FromQuery] string? timeZoneId = null,
         [FromQuery] string? service = null,
         [FromQuery] string? client = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         // A deleted event matches no downloads, so an unknown id would
         // otherwise flow through as an empty (but 200 OK) result instead of a clear signal
         // that the id is gone.
         if (eventId.HasValue)
         {
-            await _eventsService.GetByIdOrThrowAsync(eventId.Value, "Event", ct);
+            await _eventsService.GetByIdOrThrowAsync(eventId.Value, "Event", cancellationToken);
         }
 
         Response.Headers["Cache-Control"] = "no-store, private";
@@ -94,7 +94,7 @@ public class DashboardController : ControllerBase
 
         var response = await _dashboardBatchService.GetBatchAsync(
             startTime, endTime, eventId, timeZoneId, includeClientHostnames,
-            includeClientNicknames: includeClientNicknames, ct, service, client);
+            includeClientNicknames: includeClientNicknames, cancellationToken, service, client);
         return Ok(response);
     }
 
@@ -106,12 +106,12 @@ public class DashboardController : ControllerBase
     [ProducesResponseType(typeof(EventCompareResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<EventCompareResponse>> GetEventCompareAsync(
         [FromQuery] List<long>? eventIds,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         Response.Headers["Cache-Control"] = "no-store, private";
         var response = await _dashboardBatchService.GetEventCompareAsync(
             eventIds ?? [],
-            ct);
+            cancellationToken);
         return Ok(response);
     }
 }

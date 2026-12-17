@@ -60,7 +60,7 @@ public class GameDetectionService : ScheduledBackgroundService
     /// This closes the conflict-check/start race and gives a blocked scheduled run a cancelable
     /// purple waiting card in the universal notification menu instead of silently skipping it.
     /// </summary>
-    private async Task QueueDetectionAsync(string runKind, CancellationToken ct)
+    private async Task QueueDetectionAsync(string runKind, CancellationToken cancellationToken)
     {
         // The effective mode and the trigger that produced this run; the tracker draws the run from it.
         var notice = CurrentRunNotice;
@@ -97,10 +97,11 @@ public class GameDetectionService : ScheduledBackgroundService
             ConflictScope.Bulk(),
             "Game Detection",
             StartDetectionAsync,
-            ct,
             new GameDetectionRequestKey(scanType),
             reportRefusal: true,
-            notice: notice);
+            notice: notice,
+            target: null,
+            cancellationToken);
 
         var disposition = outcome.Status switch
         {
@@ -127,7 +128,7 @@ public class GameDetectionService : ScheduledBackgroundService
 
     public override string ServiceKey => "gameDetection";
 
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -149,13 +150,13 @@ public class GameDetectionService : ScheduledBackgroundService
             // Wait for setup/initialization to complete before running detection.
             // Uses async signaling - resumes instantly when setup completes, no polling.
             _logger.LogInformation("[GameDetection] Waiting for setup to complete...");
-            await _stateService.WaitForSetupCompletedAsync(stoppingToken);
+            await _stateService.WaitForSetupCompletedAsync(cancellationToken);
             _logger.LogInformation("[GameDetection] Setup completed");
 
             // Wait for log processing to complete before running detection.
             // Detection needs LogEntries in the database to map games to downloads.
             _logger.LogInformation("[GameDetection] Waiting for logs to be processed...");
-            await _stateService.WaitForLogsProcessedAsync(stoppingToken);
+            await _stateService.WaitForLogsProcessedAsync(cancellationToken);
             _logger.LogInformation("[GameDetection] Logs processed");
 
             // Wait for CacheReconciliationService to complete its first startup eviction scan.
@@ -163,7 +164,7 @@ public class GameDetectionService : ScheduledBackgroundService
             // so GetCachedDetectionAsync sees a consistent state even in "Remove" eviction mode.
             _logger.LogInformation("[GameDetection] Waiting for CacheReconciliationService first startup scan to complete...");
             var completionTask = _cacheReconciliationService.FirstStartupScanComplete;
-            var timeoutTask = Task.Delay(TimeSpan.FromSeconds(60), stoppingToken);
+            Task timeoutTask = Task.Delay(TimeSpan.FromSeconds(60), cancellationToken);
             if (await Task.WhenAny(completionTask, timeoutTask) == timeoutTask)
             {
                 _logger.LogWarning("[GameDetection] Timed out waiting for CacheReconciliationService first scan; proceeding anyway");
@@ -180,7 +181,7 @@ public class GameDetectionService : ScheduledBackgroundService
             // Skip detection if there are no downloads in the database yet
             using var scope = _scopeFactory.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            if (!askedFor && !await context.Downloads.AnyAsync(stoppingToken))
+            if (!askedFor && !await context.Downloads.AnyAsync(cancellationToken))
             {
                 _logger.LogInformation("[GameDetection] No downloads in database, skipping startup detection scan");
                 return;
@@ -194,20 +195,20 @@ public class GameDetectionService : ScheduledBackgroundService
             // LoadDetectionAsync may return response-only partial-eviction synthetics with no
             // CachedGameDetection/CachedServiceDetection rows; those must not suppress a real scan.
             var hasPersistedDetections =
-                await context.CachedGameDetections.AnyAsync(stoppingToken)
-                || await context.CachedServiceDetections.AnyAsync(stoppingToken);
+                await context.CachedGameDetections.AnyAsync(cancellationToken)
+                || await context.CachedServiceDetections.AnyAsync(cancellationToken);
             if (!askedFor && hasPersistedDetections)
             {
                 _logger.LogInformation("[GameDetection] Game detection data already cached, skipping startup scan");
                 // Warm the in-memory detection cache for subsequent dashboard reads.
-                await _detectionService.GetCachedDetectionAsync();
+                await _detectionService.GetCachedDetectionAsync(cancellationToken);
                 return;
             }
 
             _logger.LogInformation("[GameDetection] Requesting a detection scan at startup");
-            await QueueDetectionAsync("Startup", stoppingToken);
+            await QueueDetectionAsync("Startup", cancellationToken);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("[GameDetection] Canceled during startup wait");
         }
@@ -222,12 +223,12 @@ public class GameDetectionService : ScheduledBackgroundService
         }
     }
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         try
         {
             _logger.LogInformation("[GameDetection] Requesting scheduled game detection scan");
-            await QueueDetectionAsync("Scheduled", stoppingToken);
+            await QueueDetectionAsync("Scheduled", cancellationToken);
         }
         // A download that began after the gate said yes: the queue has already recorded the decline, and
         // the schedule holds the run until downloads stop, so it is not a failure of this run.
@@ -236,7 +237,7 @@ public class GameDetectionService : ScheduledBackgroundService
             _logger.LogInformation("[GameDetection] Detection held for a download: {Reason}", ex.Message);
         }
         // A shutdown, or this run's card dismissed: the schedule loop ends the run as that, not as an error.
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }

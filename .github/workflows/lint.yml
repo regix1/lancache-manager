@@ -76,6 +76,12 @@ jobs:
           -p:SkipRustBuild=true
           -warnaserror:CS8600,CS8601,CS8602,CS8603,CS8604
 
+      - name: Self-test cancellation token checker
+        run: dotnet run --project scripts/check-cancellation-tokens -- --self-test
+
+      - name: Check cancellation tokens
+        run: dotnet run --project scripts/check-cancellation-tokens
+
       - name: Run backend tests
         run: dotnet test lancache-manager.sln --no-restore -p:SkipRustBuild=true
 

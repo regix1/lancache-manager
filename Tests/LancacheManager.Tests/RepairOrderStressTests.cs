@@ -466,7 +466,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
 
             try
             {
-                _first = await StartRemovalAsync(RemoveAsync);
+                _first = await StartRemovalAsync((operationId, cancellationToken, report) => RemoveAsync(operationId, report, cancellationToken));
                 events.Add(
                     $"start {_type} {_first}: beta cache step {(betaSucceeds ? "succeeds" : "waits for a release")}, "
                     + $"first purge {(heldPurges > 0 ? "runs until a cancel" : "ends")}, {_targets.Count} target rows");
@@ -595,7 +595,8 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
             // Read under the import's lock, as an import reads them, so a purge that shortened
             // access.log has also brought the position back. A step that keeps the logs longer, such
             // as a purge held until a cancel, leaves the positions to a later check.
-            using var wait = new CancellationTokenSource(final ? Bound : TimeSpan.FromMilliseconds(200));
+            using CancellationTokenSource wait = new();
+            wait.CancelAfter(final ? Bound : TimeSpan.FromMilliseconds(200));
             LogFileLock? logs = null;
             try
             {
@@ -715,8 +716,8 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
 
         private async Task<(int Files, long Bytes)> RemoveAsync(
             Guid operationId,
-            CancellationToken cancellationToken,
-            Func<RemovalProgressUpdate, Task> report)
+            Func<RemovalProgressUpdate, Task> report,
+            CancellationToken cancellationToken)
         {
             Task Progress(double percent, string stage, Dictionary<string, object?>? context, int files, long bytes) =>
                 report(new RemovalProgressUpdate(percent, stage, context, files, bytes));
@@ -724,16 +725,17 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
             {
                 var game = await _harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     Progress,
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             }
             var service = await _harness.Manager.RemoveServiceFromCacheAsync(
                 "steam",
-                cancellationToken,
                 Progress,
-                operationId);
+                operationId,
+                removalMode: null,
+                cancellationToken);
             return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
         }
 

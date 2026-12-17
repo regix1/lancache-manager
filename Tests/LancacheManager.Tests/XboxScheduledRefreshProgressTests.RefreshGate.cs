@@ -34,7 +34,7 @@ public partial class XboxScheduledRefreshProgressTests
         {
             var startedUtc = DateTime.UtcNow;
             tick = (Task)runScheduledWork.Invoke(harness.Service,
-                [harness.Service.ScheduleServiceKey, RunTrigger.Scheduled, work, stopping.Token, "{ServiceName} run failed", (Action)(() => { }), null, true])!;
+                [harness.Service.ScheduleServiceKey, RunTrigger.Scheduled, work, "{ServiceName} run failed", (Action)(() => { }), null, true, stopping.Token])!;
             Assert.True(await Task.WhenAny(ended.Task, Task.Delay(TimeSpan.FromSeconds(10))) == ended.Task,
                 "the scheduled Xbox refresh still waits for the gate a stalled title read holds, long past its limit");
 
@@ -69,7 +69,7 @@ public partial class XboxScheduledRefreshProgressTests
         try
         {
             // The daemon sign-in nudge refreshes with the manual trigger and no limit (XboxCatalogMappingService.HandleDaemonAuthenticated).
-            nudge = harness.Service.RefreshNowAsync(CancellationToken.None, RunTrigger.Manual);
+            nudge = harness.Service.RefreshNowAsync(RunTrigger.Manual);
             await Task.Delay(TimeSpan.FromSeconds(1));
             Assert.False(nudge.IsCompleted,
                 "the sign-in nudge's refresh ended while the gate was still held, so its catalog refresh was dropped");
@@ -159,7 +159,7 @@ public partial class XboxScheduledRefreshProgressTests
         });
         StateTestMethods.SignIn(harness.Service);
 
-        var refresh = harness.Service.RefreshNowAsync(CancellationToken.None, trigger);
+        Task<XboxCatalogRefreshResult> refresh = harness.Service.RefreshNowAsync(trigger);
         await auth.FirstHarvestReached.WaitAsync(TimeSpan.FromSeconds(20));
         return refresh;
     }

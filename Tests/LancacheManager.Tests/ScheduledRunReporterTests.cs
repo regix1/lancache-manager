@@ -83,7 +83,7 @@ public class ScheduledRunReporterTests
         var notifications = new CapturingNotificationService();
         var tracker = CreateTracker();
         using var parent = new CancellationTokenSource();
-        await using var reporter = CreateReporter(notifications, tracker, stoppingToken: parent.Token);
+        await using ScheduledRunReporter reporter = CreateReporter(notifications, tracker, cancellationToken: parent.Token);
         await reporter.StartAsync("probe.starting");
         parent.Cancel();
         var committed = false;
@@ -109,9 +109,9 @@ public class ScheduledRunReporterTests
     private static ScheduledRunReporter CreateReporter(
         CapturingNotificationService notifications,
         UnifiedOperationTracker tracker,
-        CancellationToken stoppingToken = default,
         Action? onTerminalCleanup = null,
-        RunNotice? notice = null)
+        RunNotice? notice = null,
+        CancellationToken cancellationToken = default)
         => new(
             notifications,
             tracker,
@@ -120,7 +120,7 @@ public class ScheduledRunReporterTests
             Events,
             "probe.complete",
             notice ?? new RunNotice(NotificationMode.All, RunTrigger.Manual),
-            stoppingToken,
+            cancellationToken,
             onTerminalCleanup: onTerminalCleanup);
 
     [Theory]
@@ -131,7 +131,7 @@ public class ScheduledRunReporterTests
         var tracker = CreateTracker();
         var notifications = new CapturingNotificationService();
         var notice = new RunNotice(NotificationMode.Silent, RunTrigger.Manual);
-        var pendingCts = new CancellationTokenSource();
+        using var pendingCts = new CancellationTokenSource();
         var pendingId = tracker.RegisterOperation(OperationType.GameDetection, "pending", pendingCts,
             initialStatus: OperationStatus.Queued, notice: notice);
         notice.Attach(tracker, pendingId);
@@ -376,7 +376,7 @@ public class ScheduledRunReporterTests
         await using var reporter = CreateReporter(
             notifications,
             tracker,
-            stoppingToken: stoppingCts.Token);
+            cancellationToken: stoppingCts.Token);
 
         await reporter.StartAsync("probe.starting");
         await reporter.ReportAsync(45, "probe.running");

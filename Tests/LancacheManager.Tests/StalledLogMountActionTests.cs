@@ -6,16 +6,17 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// Reset to end and Delete log file each list the datasource's log files on the log mount while the person
-/// waits. On a stalled mount that listing blocks; a request the person has left must still end instead of
-/// waiting as long as the mount does. The stall is a listing of the same datasource already stuck on the
-/// mount, which holds the listing's lock, so the request's own listing waits behind it.
+/// waits. On a stalled mount that listing blocks; the request must still end within the mount's answer
+/// limit instead of waiting as long as the mount does, whether or not the person is still there. The stall
+/// is a listing of the same datasource already stuck on the mount, which holds the listing's lock, so the
+/// request's own listing waits behind it.
 /// </summary>
 public sealed class StalledLogMountActionTests
 {
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ALeftRequestEndsWhileTheLogMountStaysStalledAsync(bool deleteLogFile)
+    public async Task ARequestEndsWhileTheLogMountStaysStalledAsync(bool deleteLogFile)
     {
         using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture();
         await File.WriteAllTextAsync(Path.Combine(fixture.AlphaLogPath, "access.log"), "line\n");
@@ -30,16 +31,14 @@ public sealed class StalledLogMountActionTests
             fixture.Datasources.GetDatasource("alpha")!,
             mountAnswers);
 
-        using var leave = new CancellationTokenSource();
         var request = Task.Run(() => deleteLogFile
-            ? fixture.Controller.DeleteLogFileAsync("alpha", leave.Token)
-            : fixture.Controller.ResetDatasourceLogPositionAsync("alpha", request: null, leave.Token));
+            ? fixture.Controller.DeleteLogFileAsync("alpha")
+            : fixture.Controller.ResetDatasourceLogPositionAsync("alpha", request: null));
         if (!deleteLogFile)
         {
             // Reset to end lists the files right after its count, with no wait in between.
             await Task.WhenAny(counted.Task, request);
         }
-        leave.Cancel();
 
         bool ended;
         try
@@ -56,7 +55,7 @@ public sealed class StalledLogMountActionTests
         Assert.True(
             ended,
             (deleteLogFile ? "Delete log file" : "Reset to end")
-            + " was still waiting on the stalled log mount 15 s after the person left the request, so its button and"
+            + " was still waiting on the stalled log mount after 15 s, so its button and"
             + " the log locks it holds wait as long as the mount does");
     }
 

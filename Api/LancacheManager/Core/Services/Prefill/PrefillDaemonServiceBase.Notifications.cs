@@ -237,7 +237,17 @@ public abstract partial class PrefillDaemonServiceBase
                 {
                     session.Username = accountName;
                     session.AccountUsername = accountName;
-                    await _sessionService.SetUsernameAsync(session.Id, accountName);
+                    // A failed write keeps the name in memory; the sign-in steps below still run.
+                    try
+                    {
+                        await _sessionService.SetUsernameAsync(session.Id, accountName);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex,
+                            "Failed to save the account name for session {SessionId}",
+                            session.Id);
+                    }
 
                     // Late name capture while already Authenticated: KickBanned skips empty Username, so
                     // re-enforce now that a ban key exists. Awaited (not fire-and-forget) so the ban
@@ -386,6 +396,10 @@ public abstract partial class PrefillDaemonServiceBase
                 && run.DaemonInstanceId == socketProgress.DaemonInstanceId
                 && socketProgress.Sequence > run.Snapshot.Sequence && run.TerminalCompletedFlag == 0)
                 await ReconcileRunAsync(session, run, session.CancellationTokenSource.Token);
+        }
+        catch (OperationCanceledException) when (session.CancellationTokenSource.IsCancellationRequested)
+        {
+            // Teardown canceled the session mid-reconcile; the run's ending belongs to that teardown.
         }
         catch (Exception ex)
         {
@@ -767,8 +781,8 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
-    public async Task RefreshRunsAsync(string sessionId, CancellationToken cancellationToken = default,
-        TimeSpan? readLimit = null)
+    public async Task RefreshRunsAsync(string sessionId,
+        TimeSpan? readLimit = null, CancellationToken cancellationToken = default)
     {
         if (!_sessions.TryGetValue(sessionId, out var session) || !IsSessionLive(session)) return;
         // This read comes after every read a pass skipped before it, so it answers their request. A read that
@@ -779,12 +793,17 @@ public abstract partial class PrefillDaemonServiceBase
         // The 10 s check gives its status read and every daemon call of its pass until the next check is due; a call
         // still waiting then (a stopped daemon's connect waits 30 s) is a check the daemon did not answer. Only that
         // check counts a failed check: any other read marks the runs reconnecting and leaves the counting to it.
-        using var checkDeadline = readLimit is { } limit ? new CancellationTokenSource(limit, CacheStatusClock) : null;
-        using var checkToken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,
-            checkDeadline?.Token ?? CancellationToken.None);
-        var check = checkDeadline is null ? null : new RecoveryCheck(checkToken.Token);
+        CancellationTokenSource? checkDeadline = null;
+        CancellationTokenSource? checkToken = null;
         try
         {
+            if (readLimit is { } limit)
+            {
+                checkDeadline = new CancellationTokenSource(limit, CacheStatusClock);
+                checkToken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, checkDeadline.Token);
+            }
+            CancellationToken statusToken = checkToken?.Token ?? cancellationToken;
+            RecoveryCheck? check = checkToken is null ? null : new RecoveryCheck(checkToken.Token);
             int signInCount;
             int signOutCount;
             lock (session.PrefillLock)
@@ -795,7 +814,8 @@ public abstract partial class PrefillDaemonServiceBase
             DaemonStatus? status;
             try
             {
-                status = await session.Client.GetStatusAsync(checkToken.Token).WaitAsync(checkToken.Token);
+                // IDaemonClient.GetStatusAsync implementations may ignore the token while blocked on a connect or read.
+                status = await session.Client.GetStatusAsync(statusToken).WaitAsync(statusToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -873,6 +893,11 @@ public abstract partial class PrefillDaemonServiceBase
             session.NextRecoveryAtUtc = reconcileFailNowUtc + _recoveryCheckInterval;
             _logger.LogWarning(ex, "Could not reconcile prefill runs for session {SessionId}", sessionId);
             await SendRecoveryUpdateAsync(session, reconcileFailNowUtc);
+        }
+        finally
+        {
+            checkToken?.Dispose();
+            checkDeadline?.Dispose();
         }
     }
 
@@ -1071,7 +1096,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             session.RecoveryWork.Release();
             if (session.RecoveryRequested)
-                FireAndForgetAsync(() => RefreshRunsAsync(session.Id), nameof(RefreshRunsAsync));
+                FireAndForgetAsync(() => RefreshRunsAsync(session.Id, cancellationToken: CancellationToken.None), nameof(RefreshRunsAsync));
             // A reconnect or a restart leaves restored runs and runs whose send failed at an unknown value, and a
             // pass skips a session while it recovers, so the shares are sent again once recovery ends.
             FireAndForgetAsync(() => RebalanceAutoRunsAsync(), nameof(RebalanceAutoRunsAsync));
@@ -1108,9 +1133,9 @@ public abstract partial class PrefillDaemonServiceBase
     /// The 10 s check's token for its pass's daemon calls, and whether its deadline passed while the database was
     /// being read or written.
     /// </summary>
-    internal sealed class RecoveryCheck(CancellationToken token)
+    internal sealed class RecoveryCheck(CancellationToken cancellationToken)
     {
-        public CancellationToken Token { get; } = token;
+        public CancellationToken Token { get; } = cancellationToken;
         public bool RanOutInDatabase { get; set; }
     }
 

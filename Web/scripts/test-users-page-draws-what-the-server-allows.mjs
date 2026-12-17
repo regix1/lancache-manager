@@ -185,6 +185,7 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
     },
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
+    isTimeoutError: () => false,
     useReaderClock: () => ({}),
     formatTimestamp: (value) => String(value ?? ''),
     authService: { authMode: 'authenticated' },

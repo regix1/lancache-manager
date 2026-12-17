@@ -185,8 +185,8 @@ public class CacheSizeScanNotificationFlagTests
             ScheduleRunGate = null;
             try
             {
-                await RunScheduledWorkAsync(ServiceKey, notice.Trigger, ExecuteWorkAsync, CancellationToken.None,
-                    "{ServiceName} run failed", () => { }, notice);
+                await RunScheduledWorkAsync(ServiceKey, notice.Trigger, ExecuteWorkAsync,
+                    "{ServiceName} run failed", () => { }, notice, cancellationToken: CancellationToken.None);
             }
             finally
             {

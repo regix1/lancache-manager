@@ -1537,9 +1537,9 @@ test('integration authentication starts mapping only after acceptance', () => {
     ),
     'utf8'
   );
-  assert.ok(
-    epicSource.indexOf('ExchangeAuthCodeAsync(') < epicSource.indexOf('reporter.StartAsync(')
-  );
+  const epicAuthAt = epicSource.indexOf('ExchangeAuthCodeAsync(');
+  const epicStartAt = epicSource.indexOf('reporter.StartAsync(');
+  assert.ok(epicAuthAt >= 0 && epicStartAt >= 0 && epicAuthAt < epicStartAt);
 
   const xboxSource = readFileSync(
     new URL(
@@ -1548,9 +1548,9 @@ test('integration authentication starts mapping only after acceptance', () => {
     ),
     'utf8'
   );
-  assert.ok(
-    xboxSource.indexOf('HarvestCatalogAsync(') < xboxSource.indexOf('reporter.StartAsync(')
-  );
+  const xboxAuthAt = xboxSource.indexOf('_authClient.AuthenticateAccountAsync(');
+  const xboxStartAt = xboxSource.indexOf('reporter.StartAsync(');
+  assert.ok(xboxAuthAt >= 0 && xboxStartAt >= 0 && xboxAuthAt < xboxStartAt);
 });
 
 test('every ownership reason has matching copy and Steam actions retain one-line tracks', () => {

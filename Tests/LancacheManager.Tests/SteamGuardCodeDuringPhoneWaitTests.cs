@@ -176,14 +176,15 @@ public sealed class SteamGuardCodeDuringPhoneWaitTests : IDisposable
         var reader = typeof(SteamKit2Service)
             .GetProperty("PhoneApprovalCodes", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(service);
         if (reader is null) return null;
-        using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource wait = new();
+        wait.CancelAfter(TimeSpan.FromSeconds(10));
         var read = reader.GetType().GetMethod("ReadAsync", [typeof(CancellationToken)])!.Invoke(reader, [wait.Token])!;
         var next = (Task)read.GetType().GetMethod("AsTask")!.Invoke(read, null)!;
         try
         {
             await next;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (wait.IsCancellationRequested)
         {
             return null;
         }
@@ -209,7 +210,8 @@ public sealed class SteamGuardCodeDuringPhoneWaitTests : IDisposable
 
         internal override Task<CredentialsAuthPollOutcome> PollCredentialsAuthAsync(
             string username, string password, string? twoFactorCode, string? emailCode,
-            bool allowMobileConfirmation, CancellationToken ct) =>
-            (Interlocked.Increment(ref _polls) > 1 && NextSession is { } next ? next : PhoneWait).Task.WaitAsync(ct);
+            bool allowMobileConfirmation, CancellationToken cancellationToken) =>
+            // TaskCompletionSource.Task takes no token
+            (Interlocked.Increment(ref _polls) > 1 && NextSession is { } next ? next : PhoneWait).Task.WaitAsync(cancellationToken);
     }
 }

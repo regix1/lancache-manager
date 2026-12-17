@@ -43,9 +43,9 @@ public sealed class RemovalLogStepOutcomeTests
             {
                 var game = await harness.Manager.RemoveGameFromCacheAsync(
                     SteamAppId,
-                    cancellationToken,
                     RemovalLogStepTests.Progress(report),
-                    operationId);
+                    operationId,
+                    cancellationToken);
                 return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
             });
 
@@ -94,9 +94,9 @@ public sealed class RemovalLogStepOutcomeTests
             Task<CacheManagementService.GameCacheRemovalReport>> removeFunc =
             (operationId, cancellationToken, onProgress) => harness.Manager.RemoveGameFromCacheAsync(
                 SteamAppId,
-                cancellationToken,
                 onProgress,
-                operationId);
+                operationId,
+                cancellationToken);
         Func<long, Task> onSuccess = _ => Task.CompletedTask;
         Func<CancellationToken, Task> preflightAsync = _ => Task.CompletedTask;
 
@@ -169,9 +169,10 @@ public sealed class RemovalLogStepOutcomeTests
             {
                 var service = await harness.Manager.RemoveServiceFromCacheAsync(
                     "steam",
-                    cancellationToken,
                     RemovalLogStepTests.Progress(report),
-                    operationId);
+                    operationId,
+                    removalMode: null,
+                    cancellationToken);
                 return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
             });
 

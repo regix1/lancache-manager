@@ -15,9 +15,9 @@ public partial class SteamKit2Service
     /// propagates to the caller, whose own operation lifecycle reports the failure.
     /// Returns the session version captured under the gate so a job can identify its connection.
     /// </summary>
-    private async Task<long> EnsureSessionAsync(CancellationToken ct, bool forceReconnect = false, long? expectedVersion = null)
+    private async Task<long> EnsureSessionAsync(CancellationToken cancellationToken, bool forceReconnect = false, long? expectedVersion = null)
     {
-        await _sessionGate.WaitAsync(ct);
+        await _sessionGate.WaitAsync(cancellationToken);
         try
         {
             lock (_loginOwnerLock)
@@ -52,10 +52,10 @@ public partial class SteamKit2Service
             {
                 // The caller saw the CM drop its job while the socket stayed up. The session
                 // looks healthy but the server is bad - rotate instead of reusing it.
-                await ResetConnectionLockedAsync(ct);
+                await ResetConnectionLockedAsync(cancellationToken);
             }
 
-            await LogonLockedAsync(details: null, ct);
+            await LogonLockedAsync(details: null, cancellationToken);
             return Interlocked.Read(ref _sessionVersion);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -79,7 +79,7 @@ public partial class SteamKit2Service
     /// A disconnect that lands mid-handshake faults the pending wait with
     /// SteamConnectionLostException, which is just another transient failure here.
     /// </summary>
-    private async Task LogonLockedAsync(SteamUser.LogOnDetails? details, CancellationToken ct, TimeSpan? logonTimeout = null)
+    private async Task LogonLockedAsync(SteamUser.LogOnDetails? details, CancellationToken cancellationToken, TimeSpan? logonTimeout = null)
     {
         await RetryOnBusyCmLockedAsync(async () =>
         {
@@ -88,7 +88,7 @@ public partial class SteamKit2Service
                 _connectedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _logger.LogInformation("Connecting to Steam...");
                 _steamClient!.Connect();
-                await WaitWithTimeoutAsync(_connectedTcs, TimeSpan.FromSeconds(60), ct, "Connecting to Steam");
+                await WaitWithTimeoutAsync(_connectedTcs, TimeSpan.FromSeconds(60), cancellationToken, "Connecting to Steam");
             }
 
             _loggedOnTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -108,10 +108,10 @@ public partial class SteamKit2Service
                 Login();
             }
 
-            await WaitWithTimeoutAsync(_loggedOnTcs, logonTimeout ?? TimeSpan.FromSeconds(60), ct, "Logging into Steam");
+            await WaitWithTimeoutAsync(_loggedOnTcs, logonTimeout ?? TimeSpan.FromSeconds(60), cancellationToken, "Logging into Steam");
             Interlocked.Increment(ref _sessionVersion);
             return true;
-        }, "Steam logon", ct);
+        }, "Steam logon", cancellationToken);
     }
 
     /// <summary>
@@ -119,7 +119,7 @@ public partial class SteamKit2Service
     /// rotating to a different CM server between attempts when the current one fails transiently.
     /// Must be called while holding _sessionGate.
     /// </summary>
-    private async Task<T> RetryOnBusyCmLockedAsync<T>(Func<Task<T>> step, string stepName, CancellationToken ct)
+    private async Task<T> RetryOnBusyCmLockedAsync<T>(Func<Task<T>> step, string stepName, CancellationToken cancellationToken)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -132,7 +132,7 @@ public partial class SteamKit2Service
                 _logger.LogWarning(ex,
                     "{Step} hit a busy Steam server (attempt {Attempt}/{MaxAttempts}) - rotating to a different CM server",
                     stepName, attempt, MaxLogonAttempts);
-                await ResetConnectionLockedAsync(ct);
+                await ResetConnectionLockedAsync(cancellationToken);
             }
         }
     }
@@ -160,9 +160,9 @@ public partial class SteamKit2Service
     /// Must be called while holding _sessionGate. After TryAnotherCM the CM usually disconnects
     /// us itself; after a dropped auth job we are still connected to the same bad server.
     /// </summary>
-    private async Task ResetConnectionLockedAsync(CancellationToken ct)
+    private async Task ResetConnectionLockedAsync(CancellationToken cancellationToken)
     {
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _sessionVersion);
         if (_steamClient?.IsConnected == true)
         {
@@ -171,7 +171,7 @@ public partial class SteamKit2Service
         }
 
         // Give the disconnect a moment to settle before the next attempt reconnects
-        await Task.Delay(TimeSpan.FromSeconds(2), ct);
+        await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
     }
 
     /// <summary>
@@ -285,9 +285,9 @@ public partial class SteamKit2Service
     private bool HasSessionMode(bool anonymous) =>
         _steamClient?.SteamID?.AccountType == (anonymous ? EAccountType.AnonUser : EAccountType.Individual);
 
-    private async Task WaitWithTimeoutAsync(TaskCompletionSource source, TimeSpan timeout, CancellationToken ct, string operationName = "Steam operation")
+    private async Task WaitWithTimeoutAsync(TaskCompletionSource source, TimeSpan timeout, CancellationToken cancellationToken, string operationName = "Steam operation")
     {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
 
         var completedTask = await Task.WhenAny(source.Task, Task.Delay(Timeout.Infinite, cts.Token));
@@ -296,10 +296,10 @@ public partial class SteamKit2Service
         {
             // A wait given up on cancels its source, so the callbacks that would have answered it stop counting as
             // a connect's own (HasCurrentSteamSession).
-            source.TrySetCanceled();
+            source.TrySetCanceled(cancellationToken);
 
             // The caller canceled (request aborted / rebuild canceled) - report that, not a timeout
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
             var errorMessage = $"{operationName} timed out after {timeout.TotalSeconds} seconds. This may indicate Steam servers are busy or your network connection is unstable.";
             _logger.LogWarning("{Operation} timed out after {Seconds}s", operationName, timeout.TotalSeconds);

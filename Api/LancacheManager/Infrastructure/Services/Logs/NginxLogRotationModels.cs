@@ -292,3 +292,12 @@ internal sealed record AvailabilityCacheEntry(
 internal sealed record DatasourceAvailabilityCacheEntry(
     NginxReopenAvailability Availability,
     DateTimeOffset CheckedAt);
+
+internal sealed record InspectedMount(
+    string? Source,
+    string? Destination);
+
+internal sealed record InspectedContainer(
+    string? Id,
+    string? Name,
+    IReadOnlyList<InspectedMount>? Mounts);

@@ -330,7 +330,7 @@ public class ScheduledPrefillConfigController : ControllerBase
     [ProducesResponseType(StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ConflictResponse), StatusCodes.Status409Conflict)]
     [SuppressMessage("Style", "IDE1006", Justification = "The existing API action name remains stable.")]
-    public async Task<ActionResult> RunService(PrefillPlatform platform, Guid scheduleId)
+    public async Task<ActionResult> RunService(PrefillPlatform platform, Guid scheduleId, CancellationToken cancellationToken = default)
     {
         var schedule = _stateService.GetScheduledPrefillConfig()
             .GetSchedulesInRunOrder()
@@ -350,7 +350,7 @@ public class ScheduledPrefillConfigController : ControllerBase
 
         var actor = await _scheduleExecutions.ResolveActorAsync(
             HttpContext.GetUserSession()?.AccountId,
-            HttpContext.RequestAborted);
+            cancellationToken);
         var operationId = _scheduledPrefill.TriggerServiceRun(platform, scheduleId, actor);
         if (operationId is null)
         {

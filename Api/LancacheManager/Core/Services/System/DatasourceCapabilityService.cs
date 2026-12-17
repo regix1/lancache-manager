@@ -24,13 +24,35 @@ public class DatasourceCapabilityService
     /// </summary>
     public DatasourceCapabilities GetCapabilities(ResolvedDatasource datasource)
     {
-        var stems = LogMount.Ask(() =>
+        IReadOnlyList<string> stems = LogMount.Ask(() =>
         {
             datasource.RefreshLogSources();
             return datasource.LogSourceStems;
         }, datasource.LogPath);
-        var hasMonolithic = stems.Contains(LogSourceLayout.MonolithicStem);
-        var hasPerService = stems.Any(LogSourceLayout.IsPerServiceStem);
+        return BuildCapabilities(datasource, stems);
+    }
+
+    /// <summary>
+    /// Asynchronous capabilities read for one datasource under the log mount's answer limit.
+    /// </summary>
+    public async Task<DatasourceCapabilities> GetCapabilitiesAsync(
+        ResolvedDatasource datasource,
+        CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<string> stems = await LogMount.AskAsync(() =>
+        {
+            datasource.RefreshLogSources();
+            return datasource.LogSourceStems;
+        }, datasource.LogPath, cancellationToken);
+        return BuildCapabilities(datasource, stems);
+    }
+
+    private static DatasourceCapabilities BuildCapabilities(
+        ResolvedDatasource datasource,
+        IReadOnlyList<string> stems)
+    {
+        bool hasMonolithic = stems.Contains(LogSourceLayout.MonolithicStem);
+        bool hasPerService = stems.Any(LogSourceLayout.IsPerServiceStem);
 
         // Explicit configuration is authoritative for the key recipe. Auto retains the existing
         // evidence inference and its mixed/unknown default-deny behavior.
@@ -60,7 +82,7 @@ public class DatasourceCapabilityService
             scheme = CacheKeyScheme.Unknown;
         }
 
-        var canUseObjectScopedDiskFeatures = scheme is
+        bool canUseObjectScopedDiskFeatures = scheme is
             CacheKeyScheme.SupportedMonolithic or CacheKeyScheme.ObservedBareMetal;
 
         return new DatasourceCapabilities
@@ -123,21 +145,42 @@ public class DatasourceCapabilityService
         return datasource == null ? null : GetCapabilities(datasource);
     }
 
-    /// <summary>Capabilities for every enabled datasource.</summary>
+    /// <summary>Capabilities for every enabled datasource, asked side by side when more than one is enabled.</summary>
     public List<DatasourceCapabilities> GetAllCapabilities()
+    {
+        return GetAllCapabilitiesAsync().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Asynchronous capabilities read for every enabled datasource, running each datasource's log-mount ask
+    /// side by side without blocking pool threads.
+    /// </summary>
+    public async Task<List<DatasourceCapabilities>> GetAllCapabilitiesAsync(CancellationToken cancellationToken = default)
+    {
+        List<ResolvedDatasource> enabled = _datasourceService.GetDatasources()
+            .Where(ds => ds.Enabled)
+            .ToList();
+        if (enabled.Count == 0)
+        {
+            return [];
+        }
+
+        Task<DatasourceCapabilities>[] tasks = enabled
+            .Select(ds => GetCapabilitiesAsync(ds, cancellationToken))
+            .ToArray();
+        DatasourceCapabilities[] all = await Task.WhenAll(tasks);
+        return all.ToList();
+    }
+
+    /// <summary>
+    /// Names of every enabled datasource, read from configuration without touching any log mount.
+    /// </summary>
+    public List<string> GetEnabledDatasourceNames()
     {
         return _datasourceService.GetDatasources()
             .Where(ds => ds.Enabled)
-            .Select(GetCapabilities)
+            .Select(ds => ds.Name)
             .ToList();
-    }
-
-    /// <summary>The enabled datasources' log folders, joined for a message; reads nothing on disk.</summary>
-    public string EnabledLogPaths()
-    {
-        return string.Join(", ", _datasourceService.GetDatasources()
-            .Where(ds => ds.Enabled)
-            .Select(ds => ds.LogPath));
     }
 
     /// <summary>
@@ -146,12 +189,26 @@ public class DatasourceCapabilityService
     /// </summary>
     public string? CheckAllCanMapLogicalObjects()
     {
-        var all = GetAllCapabilities();
+        return SelectDenial(GetAllCapabilities());
+    }
+
+    /// <summary>
+    /// Asynchronous guard for object-scoped mutations that span every datasource, running each
+    /// datasource's log-mount ask side by side so slow mounts do not stack past one limit.
+    /// </summary>
+    public async Task<string?> CheckAllCanMapLogicalObjectsAsync(CancellationToken cancellationToken = default)
+    {
+        return SelectDenial(await GetAllCapabilitiesAsync(cancellationToken));
+    }
+
+    private static string? SelectDenial(List<DatasourceCapabilities> all)
+    {
         if (all.Count == 0)
         {
             return "No datasources configured";
         }
-        var blocked = all.FirstOrDefault(c => !c.CanMapLogicalObjects);
+
+        DatasourceCapabilities? blocked = all.FirstOrDefault(c => !c.CanMapLogicalObjects);
         return blocked?.DenialReason;
     }
 

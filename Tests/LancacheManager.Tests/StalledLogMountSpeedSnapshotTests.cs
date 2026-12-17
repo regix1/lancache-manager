@@ -5,6 +5,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -63,14 +64,22 @@ public sealed class StalledLogMountSpeedSnapshotTests
             .GetField("_nginxLogRotationService", Private)!.GetValue(controller)!;
         var probeLock = (SemaphoreSlim)typeof(NginxLogRotationService)
             .GetField("_availabilityProbeLock", Private)!.GetValue(nginx)!;
-        var held = TimeSpan.FromSeconds(12);
+        TimeSpan held = TimeSpan.FromSeconds(12);
         await probeLock.WaitAsync();
-        _ = Task.Delay(held).ContinueWith(_ => probeLock.Release(), TaskScheduler.Default);
+        try
+        {
+            Stopwatch clock = Stopwatch.StartNew();
+            ActionResult<SystemConfigResponse> result = await controller.GetConfigAsync();
 
-        var clock = Stopwatch.StartNew();
-        var result = await controller.GetConfigAsync();
-
-        Assert.True(clock.Elapsed >= held - TimeSpan.FromSeconds(1), "the reopen check did not wait on its probe lock, so this test proves nothing");
-        Assert.IsType<OkObjectResult>(result.Result);
+            // Cold config reads bound their wait on the background reopen check rather than blocking on the
+            // probe lock or misreporting the wait as a stalled log mount.
+            Assert.True(clock.Elapsed < held - TimeSpan.FromSeconds(1), $"the config route blocked for {clock.Elapsed.TotalSeconds:0.0} s on the probe lock");
+            Assert.Equal(0, probeLock.CurrentCount);
+            Assert.IsType<OkObjectResult>(result.Result);
+        }
+        finally
+        {
+            probeLock.Release();
+        }
     }
 }

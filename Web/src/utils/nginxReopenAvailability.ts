@@ -5,6 +5,7 @@ type NginxReopenMessageKey =
   | 'management.nginxReopen.grantSignalPrivilege'
   | 'management.nginxReopen.enablePidHost'
   | 'management.nginxReopen.dockerUnavailable'
+  | 'management.nginxReopen.logsNotAnswering'
   | 'management.nginxReopen.writerUnknown'
   | 'management.nginxReopen.checkOnAction';
 
@@ -54,6 +55,13 @@ export function getNginxReopenGate(
     return {
       available: true,
       messageKey: checkOnAction ? 'management.nginxReopen.checkOnAction' : null
+    };
+  }
+
+  if (unavailable.some((datasource) => datasource?.logsNotAnswering)) {
+    return {
+      available: false,
+      messageKey: 'management.nginxReopen.logsNotAnswering'
     };
   }
 

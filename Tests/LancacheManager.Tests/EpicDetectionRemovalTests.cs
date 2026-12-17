@@ -154,7 +154,7 @@ public class EpicDetectionRemovalTests
                     "Fortnite", "A1", Guid.NewGuid(), (_, _) => Task.CompletedTask, CancellationToken.None);
                 // DELETE /api/games/epic/Fortnite?scope=cacheFiles&epicAppId=A1
                 var answer = await controller.RemoveEpicGameFromCacheAsync(
-                    "Fortnite", CancellationToken.None, CacheRemovalScope.CacheFiles, "A1");
+                    "Fortnite", CacheRemovalScope.CacheFiles, "A1");
                 Assert.Equal(StatusCodes.Status202Accepted, Assert.IsAssignableFrom<ObjectResult>(answer).StatusCode);
                 var removed = await notifications.Ended.Task.WaitAsync(TimeSpan.FromSeconds(30));
 

@@ -50,9 +50,9 @@ public sealed class RemovalFinishStateSaveFailureTests
                 BuildErrorProgress: (id, _) => id,
                 BuildErrorComplete: (id, _) => new SignalRNotifications.ServiceRemovalComplete(
                     false, "steam", id, "signalr.serviceRemove.error.fatal"),
-                ExecuteAsync: async (id, ct, _) =>
+                ExecuteAsync: async (id, cancellationToken, _) =>
                 {
-                    await harness.Owner.StartWorkAsync(id, "alpha", ct);
+                    await harness.Owner.StartWorkAsync(id, "alpha", cancellationToken);
                     harness.State.FailStateWrites = true;
                     return 4;
                 },

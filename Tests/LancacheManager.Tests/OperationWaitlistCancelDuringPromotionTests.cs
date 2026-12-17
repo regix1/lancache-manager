@@ -307,7 +307,7 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
                 ConflictScope.Bulk(),
                 "Game Detection",
                 StartAsync,
-                CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+                new GameDetectionRequestKey(DetectionScanType.Full));
 
             Assert.Equal(OperationStartStatus.Queued, waitingRun.Status);
             return waitingRun;
@@ -322,7 +322,7 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
             _blockerId = Tracker.RegisterOperation(
                 OperationType.CacheClearing, "Cache Clear", new CancellationTokenSource());
 
-            var waiting = await _queue.EnqueueAsync(type, ConflictScope.Bulk(), displayName, start, CancellationToken.None,
+            OperationStartResponse waiting = await _queue.EnqueueAsync(type, ConflictScope.Bulk(), displayName, start,
                 OperationConflictTestServices.RequestKeyFor(type));
 
             Assert.Equal(OperationStartStatus.Queued, waiting.Status);
@@ -355,7 +355,7 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
             ConflictScope.Bulk(),
             "Promotion barrier",
             () => Task.FromResult<Guid?>(Guid.NewGuid()),
-            CancellationToken.None, OperationRequestKey.Plain);
+            OperationRequestKey.Plain);
 
         private async Task<Guid?> StartAsync()
         {

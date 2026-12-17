@@ -61,7 +61,7 @@ public sealed class ScheduleRunQueueTests
             pathResolver: null!,
             scopeFactory: null!,
             cacheReconciliationService: null!,
-            operationQueue: CacheScanGateHarness.CreateProxy<IOperationWaitlist>((_, args) => DeclineAsync((RunNotice)args![7]!)),
+            operationQueue: CacheScanGateHarness.CreateProxy<IOperationWaitlist>((_, args) => DeclineAsync((RunNotice)args![6]!)),
             logger: NullLogger<GameDetectionService>.Instance,
             configuration: new ConfigurationBuilder().Build());
         using var schedules = Install([loop], CacheScanGateHarness.With(snapshot), tracker);
@@ -198,7 +198,7 @@ public sealed class ScheduleRunQueueTests
 
         var response = await queue.EnqueueAsync(
             OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(null), CancellationToken.None, new GameDetectionRequestKey(requested));
+            () => Task.FromResult<Guid?>(null), new GameDetectionRequestKey(requested));
 
         Assert.Equal(joins ? OperationStartStatus.AlreadyRunning : OperationStartStatus.Queued, response.Status);
     }
@@ -217,7 +217,7 @@ public sealed class ScheduleRunQueueTests
             cacheReconciliationService: null!,
             operationQueue: CacheScanGateHarness.CreateProxy<IOperationWaitlist>((_, args) =>
             {
-                requestedScanType.TrySetResult(((GameDetectionRequestKey)args![5]!).ScanType);
+                requestedScanType.TrySetResult(((GameDetectionRequestKey)args![4]!).ScanType);
                 return Task.FromResult(new OperationStartResponse { OperationId = Guid.NewGuid(), Status = OperationStartStatus.Started });
             }),
             logger: NullLogger<GameDetectionService>.Instance,
@@ -397,10 +397,10 @@ public sealed class ScheduleRunQueueTests
 
         var parked = await queue.EnqueueAsync(
             OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(null), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full), notice: scheduled);
+            () => Task.FromResult<Guid?>(null), new GameDetectionRequestKey(DetectionScanType.Full), notice: scheduled);
         var joined = await queue.EnqueueAsync(
             OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(null), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full), notice: person);
+            () => Task.FromResult<Guid?>(null), new GameDetectionRequestKey(DetectionScanType.Full), notice: person);
 
         Assert.Equal(OperationStartStatus.Queued, parked.Status);
         Assert.Equal(OperationStartStatus.Queued, joined.Status);
@@ -803,7 +803,7 @@ public sealed class ScheduleRunQueueTests
 
         var response = await queue.EnqueueAsync(
             OperationType.GameDetection, ConflictScope.Bulk(), "Game Detection",
-            () => Task.FromResult<Guid?>(null), CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full));
+            () => Task.FromResult<Guid?>(null), new GameDetectionRequestKey(DetectionScanType.Full));
 
         Assert.NotEqual(OperationStartStatus.AlreadyRunning, response.Status);
         Assert.Equal(OperationStartStatus.Queued, response.Status);
@@ -858,7 +858,7 @@ public sealed class ScheduleRunQueueTests
             ConflictScope.Bulk(),
             "Game Detection",
             RefuseAsync,
-            CancellationToken.None, new GameDetectionRequestKey(DetectionScanType.Full),
+            new GameDetectionRequestKey(DetectionScanType.Full),
             reportRefusal: true,
             notice: notice));
 
@@ -1192,7 +1192,7 @@ public sealed class ScheduleRunQueueTests
                 initialStatus: OperationStatus.Queued, notice: notice);
             notice.Attach(tracker, holdCard);
             return Task.FromResult<Guid?>(scan);
-        }, CancellationToken.None, OperationRequestKey.Plain, notice: notice);
+        }, OperationRequestKey.Plain, notice: notice);
 
         Assert.Equal(holdCard, notice.OperationId);
         Assert.Equal(OperationStatus.Queued, tracker.GetOperation(holdCard)!.Status);
@@ -1949,12 +1949,12 @@ public sealed class ScheduleRunQueueTests
             {
                 WorkRuns++;
                 return work?.Invoke() ?? Task.CompletedTask;
-            }, CancellationToken.None, "{ServiceName} probe run failed", () => { }, notice);
+            }, "{ServiceName} probe run failed", () => { }, notice, cancellationToken: CancellationToken.None);
 
-        protected override Task OnStartupAsync(CancellationToken stoppingToken)
-            => Startup?.Invoke(stoppingToken) ?? Task.CompletedTask;
+        protected override Task OnStartupAsync(CancellationToken cancellationToken)
+            => Startup?.Invoke(cancellationToken) ?? Task.CompletedTask;
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
         {
             WorkRuns++;
             return Work?.Invoke() ?? Task.CompletedTask;

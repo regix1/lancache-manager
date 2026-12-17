@@ -20,7 +20,7 @@ import {
 const SECTION = 'src/components/features/management/status-check/StatusCheckSection.tsx';
 
 test('the refresh failure line changes only when a refresh answers', async () => {
-  const page = { refreshError: 'earlier failure', refreshing: false, reloadedWith: null };
+  const page = { refreshError: 'earlier failure', refreshing: false, reloaded: 0 };
   const answers = [];
   const handleRefreshDomains = bindLifted(
     liftHookCallback(SECTION, 'useCallback', 'refreshCacheDomains'),
@@ -37,8 +37,8 @@ test('the refresh failure line changes only when a refresh answers', async () =>
             answers.push({ resolve, reject });
           })
       },
-      reloadDomains: async (source) => {
-        page.reloadedWith = source;
+      reloadDomains: async () => {
+        page.reloaded += 1;
       },
       getErrorMessage: (error) => error.message
     }
@@ -59,7 +59,7 @@ test('the refresh failure line changes only when a refresh answers', async () =>
   answers[1].resolve({ domainsSource: 'uklans' });
   await succeeding;
   assert.equal(page.refreshError, null, 'a successful refresh removes the failure line');
-  assert.equal(page.reloadedWith, 'uklans');
+  assert.equal(page.reloaded, 1);
   assert.equal(page.refreshing, false);
 });
 
@@ -105,14 +105,15 @@ test('a list reload that fails after a refresh that worked shows its own line', 
   assert.equal(page.refreshError, null, 'the refresh worked, so no refresh failure is shown');
   assert.equal(page.reloadError, 'list read failed', 'the reload failure is shown as its own');
   assert.deepEqual(page.domainGroups, ['steam'], 'the earlier list stays on screen');
-  assert.deepEqual(page.status, { domainsSource: 'uklans' });
+  assert.deepEqual(page.status, { domainsSource: 'old' });
   assert.equal(page.refreshing, false);
 
   // The push sent after a refresh reloads the list again; a read that works clears the line.
-  listAnswer = async () => ({ services: ['steam', 'epic'] });
-  await reloadDomains('uklans');
+  listAnswer = async () => ({ services: ['steam', 'epic'], domainsSource: 'uklans' });
+  await reloadDomains();
   assert.equal(page.reloadError, null);
   assert.deepEqual(page.domainGroups, ['steam', 'epic']);
+  assert.deepEqual(page.status, { domainsSource: 'uklans' });
 
   // A reconnect read that loads the list makes the shown list current, so the line goes too.
   page.reloadError = 'list read failed';
@@ -181,4 +182,19 @@ test('the footer names a failed list reload apart from a failed refresh', () => 
   assert.match(reloadFailed, /The domain list could not be reloaded: list read failed/);
   assert.doesNotMatch(reloadFailed, /Refresh failed/);
   assert.doesNotMatch(render({}), /could not be reloaded/);
+
+  const unknownSource = render({
+    source: {
+      repoUrl: '',
+      branch: '',
+      envFilePath: null,
+      envSource: 'defaults',
+      noFetch: true,
+      fetchedAtUtc: '2026-11-10T09:00:00Z',
+      fromCache: true,
+      error: null
+    }
+  });
+  assert.match(unknownSource, /Domain list from an unknown source/);
+  assert.doesNotMatch(unknownSource, /Domain list from @/);
 });

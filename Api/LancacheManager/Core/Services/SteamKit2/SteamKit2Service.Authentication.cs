@@ -127,8 +127,8 @@ public partial class SteamKit2Service
                     // Never started: the reporter is only the sign-in's cancellation handle, so the
                     // sign-in has no run of its own and draws nothing.
                     reporter = CreateDepotMappingReporter(
-                        _cancellationTokenSource.Token,
-                        new RunNotice(EffectiveNotificationMode, RunTrigger.Manual));
+                        new RunNotice(EffectiveNotificationMode, RunTrigger.Manual),
+                        _cancellationTokenSource.Token);
                     _loginReporter = reporter;
                     admitted = true;
                 })) IntegrationLease.Refuse("attempt-expired");
@@ -483,9 +483,9 @@ public partial class SteamKit2Service
         string? emailCode,
         bool allowMobileConfirmation,
         string stepName,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        await _sessionGate.WaitAsync(ct);
+        await _sessionGate.WaitAsync(cancellationToken);
         try
         {
             lock (_loginOwnerLock)
@@ -511,7 +511,7 @@ public partial class SteamKit2Service
                     twoFactorCode,
                     emailCode,
                     allowMobileConfirmation,
-                    ct);
+                    cancellationToken);
             }
 
             // Codes typed before the last Steam session ended; the retry's new session never saw them.
@@ -528,7 +528,7 @@ public partial class SteamKit2Service
                             twoFactorCode,
                             emailCode,
                             allowMobileConfirmation,
-                            ct);
+                            cancellationToken);
                     }
                     catch
                     {
@@ -539,7 +539,7 @@ public partial class SteamKit2Service
                     }
                 },
                 stepName,
-                ct);
+                cancellationToken);
         }
         finally
         {
@@ -630,14 +630,14 @@ public partial class SteamKit2Service
         string? twoFactorCode,
         string? emailCode,
         bool allowMobileConfirmation,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         // Connect if not already connected
         if (_steamClient?.IsConnected != true)
         {
             _connectedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _steamClient!.Connect();
-            await WaitWithTimeoutAsync(_connectedTcs, TimeSpan.FromSeconds(30), ct);
+            await WaitWithTimeoutAsync(_connectedTcs, TimeSpan.FromSeconds(30), cancellationToken);
         }
 
         var authenticator = new WebAuthenticator(twoFactorCode, emailCode, allowMobileConfirmation);
@@ -653,18 +653,18 @@ public partial class SteamKit2Service
         global::SteamKit2.Authentication.AuthPollResult pollResponse;
         // While Steam waits for the phone approval it also takes a Steam Guard code into the same session; the next poll
         // then returns the tokens.
-        using var codesDone = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using CancellationTokenSource codesDone = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var codes = allowMobileConfirmation && string.IsNullOrEmpty(twoFactorCode) ? PhoneApprovalCodes : null;
         var sendingCodes = codes is null ? Task.CompletedTask : SendPhoneApprovalCodesAsync(authSession, codes, codesDone.Token);
         try
         {
-            pollResponse = await authSession.PollingWaitForResultAsync(ct);
+            pollResponse = await authSession.PollingWaitForResultAsync(cancellationToken);
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // SteamKit2 fails in-flight jobs with TaskCanceledException on a LOCAL failure (the
             // connection dropped mid-poll) - distinct from AsyncJobFailedException (the remote CM
-            // dropped the job) and from a genuine caller cancellation (ct). Map it so the
+            // dropped the job) and from a genuine caller cancellation (cancellationToken). Map it so the
             // CM-rotation retry treats it like any other transient connection loss.
             throw new SteamConnectionLostException("Steam connection dropped during sign-in");
         }
@@ -759,11 +759,11 @@ public partial class SteamKit2Service
     /// until the poll ends.
     /// </summary>
     private static async Task SendPhoneApprovalCodesAsync(
-        CredentialsAuthSession session, ChannelReader<PhoneApprovalCode> codes, CancellationToken ct)
+        CredentialsAuthSession session, ChannelReader<PhoneApprovalCode> codes, CancellationToken cancellationToken)
     {
         try
         {
-            await foreach (var code in codes.ReadAllAsync(ct))
+            await foreach (var code in codes.ReadAllAsync(cancellationToken))
             {
                 // Answered already: dropped when an earlier session ended, or its sign-in is over.
                 if (code.Accepted.Task.IsCompleted || code.Dropped.Task.IsCompleted) continue;
@@ -780,13 +780,13 @@ public partial class SteamKit2Service
                 // The send's job failed the way the poll's own jobs do (see the poll's catches above), so Steam gave no
                 // answer about the code.
                 catch (Exception ex) when (ex is AsyncJobFailedException
-                    || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+                    || (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
                 {
                     code.Dropped.TrySetResult();
                 }
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // The poll ended.
         }

@@ -1193,7 +1193,7 @@ public class PrefillLoginRunTests
         var secondRunId = Assert.IsType<Guid>(session.LoginOperationId);
         var cancelCallsBefore = client.CancelLoginCallCount;
 
-        Assert.False(await daemon.CancelLoginAsync(session.Id, CancellationToken.None, loginAttempt: firstAttempt));
+        Assert.False(await daemon.CancelLoginAsync(session.Id, loginAttempt: firstAttempt, cancellationToken: CancellationToken.None));
 
         Assert.Equal(secondRunId, session.LoginOperationId);
         Assert.Equal(OperationStatus.Running, tracker.GetOperation(secondRunId)!.Status);

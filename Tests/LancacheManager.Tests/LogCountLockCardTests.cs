@@ -34,7 +34,7 @@ public sealed class LogCountLockCardTests
         Assert.True(countRunning.Wait(Bound), "The service log count never started, so this test proves nothing");
         var launchesBefore = harness.Rust.Launches.Count;
 
-        var request = harness.Controller.ClearServiceCacheAsync("riot", CancellationToken.None, CacheRemovalScope.CacheFiles);
+        var request = harness.Controller.ClearServiceCacheAsync("riot", CacheRemovalScope.CacheFiles);
         var answered = await Task.WhenAny(request, Task.Delay(Bound)) == request;
         var waitsOnACard = answered && await request is AcceptedResult { Value: OperationStartResponse { Status: OperationStartStatus.Queued } };
         var reachedItsWork = waitsOnACard || SpinWait.SpinUntil(() => harness.Rust.Launches.Count > launchesBefore, Bound);

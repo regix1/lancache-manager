@@ -188,7 +188,9 @@ test('setup secrets opt out of autofill while local account fields retain their 
     accessSource.indexOf('const changeStep'),
     accessSource.indexOf('const copyCallback')
   );
-  assert.ok(changeStep.indexOf('heading.current?.focus()') < changeStep.indexOf('setStep(next)'));
+  const focusAt = changeStep.indexOf('heading.current?.focus()');
+  const setStepAt = changeStep.indexOf('setStep(next)');
+  assert.ok(focusAt >= 0 && setStepAt >= 0 && focusAt < setStepAt);
   for (const path of [
     'src/components/features/auth/AuthenticateTab.tsx',
     'src/components/modals/auth/AuthenticationModal.tsx'
@@ -459,10 +461,9 @@ test('callback guidance shows address requirements before the URLs and keeps tes
   assert.ok(accessSource.includes('<p>{t(`accessSetup.services.${kind}.addresses`)}</p>'));
   assert.ok(accessSource.includes("<p>{t('accessSetup.privateHosting')}</p>"));
   assert.ok(accessSource.includes('t(`accessSetup.services.${kind}.testing`)'));
-  assert.ok(
-    accessSource.indexOf('t(`accessSetup.services.${kind}.addresses`)') <
-      accessSource.indexOf("renderCallback('callback', callback)")
-  );
+  const addressesAt = accessSource.indexOf('t(`accessSetup.services.${kind}.addresses`)');
+  const callbackAt = accessSource.indexOf("renderCallback('callback', callback)");
+  assert.ok(addressesAt >= 0 && callbackAt >= 0 && addressesAt < callbackAt);
   assert.ok(accessSource.includes('const [addressHelp, setAddressHelp] = useState(false)'));
   assert.ok(accessSource.includes('{!window.isSecureContext && ('));
   assert.ok(

@@ -44,10 +44,10 @@ public partial class CacheManagementService
         string outputReadLabel,
         RemovalSelection removalSelection,
         GameCacheRemovalReport aggregatedReport,
-        CancellationToken cancellationToken,
         Func<double, string, Dictionary<string, object?>?, int, long, Task>? onProgress,
-        Guid? operationId,
-        Action<GameCacheRemovalReport, GameCacheRemovalReport>? aggregateExtras = null)
+        Guid operationId,
+        Action<GameCacheRemovalReport, GameCacheRemovalReport>? aggregateExtras = null,
+        CancellationToken cancellationToken = default)
     {
         _logger.LogInformation("{LogTag} Starting removal for {Target}", logTag, targetDescription);
 
@@ -77,13 +77,10 @@ public partial class CacheManagementService
             var datasource = execution.Datasource;
             try
             {
-                if (operationId.HasValue)
-                {
-                    await _operationStateService.StartWorkAsync(
-                        operationId.Value,
-                        datasource.Name,
-                        cancellationToken);
-                }
+                await _operationStateService.StartWorkAsync(
+                    operationId,
+                    datasource.Name,
+                    cancellationToken);
 
                 var newestLogEntryIdBefore = await ReadNewestLogEntryIdAsync(cancellationToken);
 
@@ -97,12 +94,10 @@ public partial class CacheManagementService
                             List<string> arguments =
                             [
                                 .. RemoverArguments(datasource, mode),
-                                "--skip-db-delete"
+                                "--skip-db-delete",
+                                "--operation-id",
+                                operationId.ToString()
                             ];
-                            if (operationId.HasValue)
-                            {
-                                arguments.AddRange(["--operation-id", operationId.Value.ToString()]);
-                            }
                             // The named remover takes a key and the Epic remover an app id; the Steam remover rejects both flags.
                             // `--flag=value` keeps a key that begins with "-" the flag's value.
                             // The named remover also takes the service the rows name, so it removes the
@@ -128,7 +123,6 @@ public partial class CacheManagementService
                             return process;
                         },
                         rustProcessName,
-                        cancellationToken,
                         operationId,
                         async progress =>
                         {
@@ -150,7 +144,8 @@ public partial class CacheManagementService
                         },
                         result => _rustProcessHelper.ReadOutputJsonAsync<GameCacheRemovalReport>(
                             result.OutputJsonPath,
-                            outputReadLabel));
+                            outputReadLabel),
+                        cancellationToken);
 
                     // Accepted before anything else can throw, so a failure after the cache step rolls
                     // this datasource's log step forward in the repair.
@@ -180,10 +175,10 @@ public partial class CacheManagementService
                 failedCacheDatasources.Add(datasource.Name);
                 firstFailure ??= failure;
             }
-            catch (OperationCanceledException) when (failedCacheDatasources.Count > 0 && operationId.HasValue)
+            catch (OperationCanceledException) when (failedCacheDatasources.Count > 0)
             {
                 // A datasource that already failed keeps its files and history; the canceled card names it.
-                await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
+                await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
                     "common.notifications.warnings.datasourcesFailed",
                     new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedCacheDatasources) }));
                 throw;
@@ -197,48 +192,45 @@ public partial class CacheManagementService
             var datasourceName = datasource.Name;
             try
             {
-                if (operationId.HasValue)
+                await _operationStateService.StartWorkAsync(
+                    operationId,
+                    datasource: null,
+                    cancellationToken);
+                if (!workCommitted)
                 {
-                    await _operationStateService.StartWorkAsync(
-                        operationId.Value,
-                        datasource: null,
-                        cancellationToken);
-                    if (!workCommitted)
-                    {
-                        // Marked before the log step's purge and history commit: a force stop after this line becomes a
-                        // cancel, which stops a log child that has not published and lets one that has finish with the
-                        // tail; one that came first canceled the token the step checks.
-                        _operationTracker.MarkWorkCommitted(operationId.Value);
-                        workCommitted = true;
-                    }
-                    aggregatedReport.LogEntriesRemoved += await RunRemovalLogStepAsync(
-                        operationId.Value,
-                        datasource,
-                        removalSelection with
-                        {
-                            DatasourceNames = [datasourceName],
-                            NewestLogEntryIdBefore = newestLogEntryIdBefore
-                        },
-                        dsReport.PurgeUrls,
-                        async purgeProgress =>
-                        {
-                            if (onProgress != null)
-                            {
-                                await onProgress(
-                                    ScaleRemovalProgress(
-                                        execution.ExecutionIndex,
-                                        execution.TotalConfiguredDatasources,
-                                        purgeProgress.PercentComplete,
-                                        rangeStart: 50d,
-                                        rangeEnd: 100d),
-                                    "signalr.gameRemove.logs.removing",
-                                    null,
-                                    aggregatedReport.CacheFilesDeleted,
-                                    checked((long)aggregatedReport.TotalBytesFreed));
-                            }
-                        },
-                        cancellationToken);
+                    // Marked before the log step's purge and history commit: a force stop after this line becomes a
+                    // cancel, which stops a log child that has not published and lets one that has finish with the
+                    // tail; one that came first canceled the token the step checks.
+                    _operationTracker.MarkWorkCommitted(operationId);
+                    workCommitted = true;
                 }
+                aggregatedReport.LogEntriesRemoved += await RunRemovalLogStepAsync(
+                    operationId,
+                    datasource,
+                    removalSelection with
+                    {
+                        DatasourceNames = [datasourceName],
+                        NewestLogEntryIdBefore = newestLogEntryIdBefore
+                    },
+                    dsReport.PurgeUrls,
+                    async purgeProgress =>
+                    {
+                        if (onProgress != null)
+                        {
+                            await onProgress(
+                                ScaleRemovalProgress(
+                                    execution.ExecutionIndex,
+                                    execution.TotalConfiguredDatasources,
+                                    purgeProgress.PercentComplete,
+                                    rangeStart: 50d,
+                                    rangeEnd: 100d),
+                                "signalr.gameRemove.logs.removing",
+                                null,
+                                aggregatedReport.CacheFilesDeleted,
+                                checked((long)aggregatedReport.TotalBytesFreed));
+                        }
+                    },
+                    cancellationToken);
 
                 datasourcesProcessed++;
 
@@ -278,10 +270,10 @@ public partial class CacheManagementService
                     firstKeyedLogFailure ??= failure;
                 }
             }
-            catch (OperationCanceledException) when ((failedCacheDatasources.Count > 0 || failedLogDatasources.Count > 0) && operationId.HasValue)
+            catch (OperationCanceledException) when (failedCacheDatasources.Count > 0 || failedLogDatasources.Count > 0)
             {
                 var failedOnCancel = failedCacheDatasources.Concat(failedLogDatasources);
-                await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
+                await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
                     "common.notifications.warnings.datasourcesFailed",
                     new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedOnCancel) }));
                 throw;
@@ -314,9 +306,9 @@ public partial class CacheManagementService
             aggregatedReport.EntityKept = true;
         }
 
-        if (failedDatasources.Count > 0 && operationId.HasValue)
+        if (failedDatasources.Count > 0)
         {
-            await _operationStateService.SetRunWarningAsync(operationId.Value, new RunWarning(
+            await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
                 "common.notifications.warnings.datasourcesFailed",
                 new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
         }
@@ -347,20 +339,5 @@ public partial class CacheManagementService
         {
             _logger.LogError(failure, "{LogTag} Detection row delete failed after the removal finished", logTag);
         }
-    }
-
-    /// <summary>
-    /// The shared tail of every game removal, run after the Rust phase and the per-service
-    /// detection cleanup: refresh the persisted disk summary, invalidate the service counts the
-    /// log purge changed, and signal nginx to reopen its log files.
-    /// </summary>
-    private async Task FinalizeGameRemovalAsync(CancellationToken cancellationToken)
-    {
-        // Refresh persisted disk-summary totals so dashboard reads reflect post-removal state
-        await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(cancellationToken);
-
-        // Invalidate service counts cache since logs were modified
-        await InvalidateServiceCountsAsync();
-
     }
 }

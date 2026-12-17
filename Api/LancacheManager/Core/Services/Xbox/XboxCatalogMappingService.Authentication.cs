@@ -104,18 +104,18 @@ public partial class XboxCatalogMappingService
     /// <see cref="SignalREvents.XboxMappingAuthStateChanged"/>; catalog mapping starts only after the
     /// Xbox authentication chain succeeds.
     /// </summary>
-    public Task<XboxDeviceCodeChallenge> StartLoginAsync(CancellationToken ct = default)
-        => StartLoginAsync(null, ct);
+    public Task<XboxDeviceCodeChallenge> StartLoginAsync(CancellationToken cancellationToken = default)
+        => StartLoginAsync(null, null, null, false, cancellationToken);
 
     public async Task<XboxDeviceCodeChallenge> StartLoginAsync(
         Guid? ownerAccountId,
-        CancellationToken ct = default,
         IntegrationCaller? caller = null,
         Guid? attemptId = null,
-        bool recover = false)
+        bool recover = false,
+        CancellationToken cancellationToken = default)
     {
         caller ??= new(ownerAccountId, ownerAccountId, ownerAccountId is not null);
-        var login = await _authStorage.BeginIntegrationLoginAsync(caller, attemptId, recover, ct);
+        IntegrationLogin login = await _authStorage.BeginIntegrationLoginAsync(caller, attemptId, recover, cancellationToken);
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
         // The device code's limit bounds only the steps before the account is saved; the sign-in's own source (shutdown,
         // and the person's cancel through the reporter) bounds the rest.
@@ -125,20 +125,20 @@ public partial class XboxCatalogMappingService
         var startHeld = false;
         try
         {
-            await _loginStartLock.WaitAsync(ct);
+            await _loginStartLock.WaitAsync(cancellationToken);
             startHeld = true;
             if (!_authStorage.RunIntegrationLogin(login, () =>
             {
                 // A fresh manual notice: sign-in is a user action and must not inherit the last
                 // scheduled refresh's notice.
                 reporter = new MappingOperationReporter(_notifications, _operationTracker, MappingOperations.Xbox,
-                    new RunNotice(EffectiveNotificationMode, RunTrigger.Manual), lifetime.Token, _logger);
+                    new RunNotice(EffectiveNotificationMode, RunTrigger.Manual), _logger, cancellationToken: lifetime.Token);
                 _loginAttempt = login;
                 _loginReporter = reporter;
             })) throw new OperationCanceledException();
 
             XboxDeviceCodeResponse deviceCode;
-            using (var requestCts = CancellationTokenSource.CreateLinkedTokenSource(reporter!.Token, ct))
+            using (CancellationTokenSource requestCts = CancellationTokenSource.CreateLinkedTokenSource(reporter!.Token, cancellationToken))
             {
                 deviceCode = await _authClient.RequestDeviceCodeAsync(requestCts.Token);
                 requestCts.Token.ThrowIfCancellationRequested();
@@ -255,7 +255,7 @@ public partial class XboxCatalogMappingService
             await reporter.StartAsync(CreateXboxMappingContext(), login: login);
 
             long releaseVersion = 0;
-            await _authSessionLock.WaitAsync(CancellationToken.None);
+            await _authSessionLock.WaitAsync(attempt.Token);
             try
             {
                 // A concurrent logout cancels this login's CTS and clears credentials while holding the
@@ -601,7 +601,7 @@ public partial class XboxCatalogMappingService
         finally { _authSessionLock.Release(); }
     }
 
-    private async Task<int> HarvestManagerCatalogAsync(Func<int, int, Task> onProgress, CancellationToken ct)
+    private async Task<int> HarvestManagerCatalogAsync(Func<int, int, Task> onProgress, CancellationToken cancellationToken)
     {
         var snapshot = _authStorage.GetIntegrationSnapshot();
         var version = snapshot.Version;
@@ -611,8 +611,8 @@ public partial class XboxCatalogMappingService
         XblRequestSigner? signer = null;
         try
         {
-            var msaToken = await _authClient.RefreshAccessTokenAsync(credentials.RefreshToken, ct);
-            ct.ThrowIfCancellationRequested();
+            XboxMsaTokenResponse msaToken = await _authClient.RefreshAccessTokenAsync(credentials.RefreshToken, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var updated = _authStorage.TryUpdateAuth(version, auth =>
             {
                 if (!string.IsNullOrEmpty(msaToken.RefreshToken)) auth.RefreshToken = msaToken.RefreshToken;
@@ -620,14 +620,14 @@ public partial class XboxCatalogMappingService
             if (updated is null) return 0;
             version = updated.Value;
             signer = XblRequestSigner.FromPkcs8Base64(credentials.DeviceKeyPkcs8);
-            var account = await _authClient.AuthenticateAccountAsync(msaToken.AccessToken!, signer, ct);
-            var mappedTitles = await _authClient.HarvestTitlesAsync(account, signer, onProgress, ct);
-            ct.ThrowIfCancellationRequested();
+            XboxAccountTokens account = await _authClient.AuthenticateAccountAsync(msaToken.AccessToken!, signer, cancellationToken);
+            List<CdnInfo> mappedTitles = await _authClient.HarvestTitlesAsync(account, signer, onProgress, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (!_authStorage.IsIntegrationCurrent(version)) return 0;
             var newPatterns = mappedTitles.Count > 0
-                ? await _mappingService.MergeDaemonCatalogAsync(mappedTitles, ct)
+                ? await _mappingService.MergeDaemonCatalogAsync(mappedTitles, cancellationToken)
                 : 0;
-            await _authSessionLock.WaitAsync(ct);
+            await _authSessionLock.WaitAsync(cancellationToken);
             try
             {
                 _authStorage.TryUpdateAuth(version, auth =>

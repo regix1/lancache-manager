@@ -45,7 +45,7 @@ public class UserSessionActivityReconciler : BackgroundService
         {
             await Task.Delay(_startupDelay, stoppingToken);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             return;
         }
@@ -70,7 +70,7 @@ public class UserSessionActivityReconciler : BackgroundService
             {
                 await Task.Delay(_interval, stoppingToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
@@ -85,7 +85,7 @@ public class UserSessionActivityReconciler : BackgroundService
     internal static async Task ReconcileOnceAsync(
         IDbContextFactory<AppDbContext> dbContextFactory,
         IActivityRegistry activityRegistry,
-        CancellationToken stoppingToken)
+        CancellationToken cancellationToken)
     {
         // Read before the sessions: a sign-in, sign-out or delete reported after this point is newer than what the
         // query below returns, and the replace leaves the set to it.
@@ -96,12 +96,12 @@ public class UserSessionActivityReconciler : BackgroundService
             .AsNoTracking()
             .Where(a => a.IsMainAdmin)
             .Select(a => (Guid?)a.Id)
-            .FirstOrDefaultAsync(stoppingToken);
+            .FirstOrDefaultAsync(cancellationToken);
         var activeSessions = await context.UserSessions
             .AsNoTracking()
             .Where(s => !s.IsRevoked && s.ExpiresAtUtc > now)
             .Select(s => new { s.Id, s.AccountId })
-            .ToListAsync(stoppingToken);
+            .ToListAsync(cancellationToken);
 
         var active = new Dictionary<string, int>(StringComparer.Ordinal);
         HashSet<string>? mainAdminOnlyKeys = null;

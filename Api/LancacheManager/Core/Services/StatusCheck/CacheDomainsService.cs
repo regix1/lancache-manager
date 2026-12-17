@@ -6,6 +6,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
+using CachedDomains = System.Tuple<LancacheManager.Models.CacheDomainsList, LancacheManager.Models.DomainsSource>;
 
 namespace LancacheManager.Core.Services.StatusCheck;
 
@@ -35,24 +36,32 @@ public sealed class CacheDomainsService : ICacheDomainsService
     private readonly ILancacheEnvironmentSource _environmentSource;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ISignalRNotificationService _notifications;
+    private readonly TimeProvider _clock;
     private readonly string _domainsDirectory;
 
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
-    private CacheDomainsList? _cachedList;
-    private DomainsSource? _cachedSource;
-    // After a failed fetch, automatic loads wait the same interval as after a successful one before
-    // asking GitHub again; a user's Refresh still fetches at once.
-    private DateTime? _lastFailedFetchUtc;
+    private CachedDomains? _cachedSnapshot;
+    // Absolute UTC time and target repo/branch when an automatic load may ask GitHub again after a
+    // failed fetch: 5 minutes after a transient failure (timeout, connection error with no HTTP
+    // status, or 5xx) and 24 hours after any other failure; a user's Refresh still fetches at once.
+    private RetryWait? _fetchRetryWait;
 
     // The commit-history lookup that dates newly listed names. GitHub answers anonymous API requests
     // 60 times an hour per address and a commit never changes, so each commit's added lines are read
-    // once. A failed lookup waits the same interval as a failed archive fetch unless a user's Refresh
-    // clears the wait. The environment reads and the GitHub requests each get their own short budget,
-    // because the sweep waits on the lookup before its heartbeat and a slow environment read must not
-    // shorten GitHub's.
+    // once. A transient failure (budget timeout, connection failure with no HTTP status, or 5xx)
+    // waits 5 minutes before asking again (at most 12 retries an hour, staying under the 60/hour
+    // anonymous limit because read commits stay in _commitAdditions); a rate-limit, other 4xx, or
+    // unreadable JSON waits 24 hours. A user's Refresh clears the wait and invalidates any in-flight
+    // failure. The environment reads and the GitHub requests each get their own short budget, because
+    // the sweep waits on the lookup before its heartbeat and a slow environment read must not shorten
+    // GitHub's.
     private static readonly TimeSpan _historyBudget = TimeSpan.FromSeconds(5);
+    // 5 minutes bounds worst-case retries to 12/hour, leaving headroom under GitHub's 60/hour limit.
+    private static readonly TimeSpan _historyTransientRetryAfter = TimeSpan.FromMinutes(5);
     private readonly ConcurrentDictionary<string, HashSet<string>> _commitAdditions = new(StringComparer.OrdinalIgnoreCase);
-    private DateTime? _lastFailedHistoryUtc;
+    // Absolute UTC time and target repo/branch when the next commit-history lookup may ask GitHub again; cleared by Refresh.
+    private RetryWait? _historyRetryWait;
+    private long _historyRefreshGeneration;
 
     public CacheDomainsService(
         ILogger<CacheDomainsService> logger,
@@ -61,21 +70,31 @@ public sealed class CacheDomainsService : ICacheDomainsService
         ILancacheEnvironmentSource environmentSource,
         IHttpClientFactory httpClientFactory,
         ISignalRNotificationService notifications)
+        : this(logger, pathResolver, envReader, environmentSource, httpClientFactory, notifications, TimeProvider.System)
+    {
+    }
+
+    internal CacheDomainsService(
+        ILogger<CacheDomainsService> logger,
+        IPathResolver pathResolver,
+        ILancacheEnvFileReader envReader,
+        ILancacheEnvironmentSource environmentSource,
+        IHttpClientFactory httpClients,
+        ISignalRNotificationService notifications,
+        TimeProvider clock)
     {
         _logger = logger;
         _pathResolver = pathResolver;
         _envReader = envReader;
         _environmentSource = environmentSource;
-        _httpClientFactory = httpClientFactory;
+        _httpClientFactory = httpClients;
         _notifications = notifications;
+        _clock = clock;
         _domainsDirectory = Path.Combine(_pathResolver.GetDataDirectory(), "cache-domains");
     }
 
-    public async Task<CacheDomainsList> GetDomainsAsync(bool forceRefresh, CancellationToken cancellationToken)
-    {
-        var (list, _) = await LoadAsync(forceRefresh, cancellationToken);
-        return list;
-    }
+    public Task<(CacheDomainsList List, DomainsSource Source)> GetDomainsAsync(bool forceRefresh, CancellationToken cancellationToken) =>
+        LoadAsync(forceRefresh, cancellationToken);
 
     public async Task<CacheDomainsRefreshOutcome> RefreshDomainsAsync(CancellationToken cancellationToken)
     {
@@ -96,7 +115,8 @@ public sealed class CacheDomainsService : ICacheDomainsService
             };
         }
 
-        _lastFailedHistoryUtc = null;
+        Interlocked.Increment(ref _historyRefreshGeneration);
+        ClearHistoryFailure();
         var (refreshedList, refreshedSource) = await LoadAsync(forceRefresh: true, cancellationToken);
         return new CacheDomainsRefreshOutcome { Success = true, Domains = refreshedList, Source = refreshedSource };
     }
@@ -105,11 +125,12 @@ public sealed class CacheDomainsService : ICacheDomainsService
     {
         // Sync convenience path for a cold-start GET before anything has ever triggered LoadAsync -
         // deliberately file-tier-only (no Docker round trip on a plain status read); once LoadAsync
-        // has run at least once (sweep, dropdown fetch, or refresh), _cachedSource (tiered, via
+        // has run at least once (sweep, dropdown fetch, or refresh), _cachedSnapshot (tiered, via
         // LoadAsync) is returned instead and this branch is never hit again.
-        if (_cachedSource != null)
+        CachedDomains? cached = _cachedSnapshot;
+        if (cached != null)
         {
-            return _cachedSource;
+            return cached.Item2;
         }
 
         var repoFromFile = _envReader.TryGetValue("CACHE_DOMAINS_REPO");
@@ -130,12 +151,26 @@ public sealed class CacheDomainsService : ICacheDomainsService
     public async Task<Dictionary<string, DateTime>> GetAddedDatesAsync(
         IReadOnlyCollection<string> failingEntries,
         IReadOnlyCollection<string> knownEntries,
+        DomainsSource source,
         CancellationToken cancellationToken)
     {
         var noDates = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         if (failingEntries.Count == 0 || knownEntries.Count == 0 ||
-            (_lastFailedFetchUtc is { } fetchFailedAt && DateTime.UtcNow - fetchFailedAt <= _staleAfter) ||
-            (_lastFailedHistoryUtc is { } historyFailedAt && DateTime.UtcNow - historyFailedAt <= _staleAfter))
+            string.IsNullOrWhiteSpace(source.RepoUrl) || string.IsNullOrWhiteSpace(source.Branch))
+        {
+            return noDates;
+        }
+
+        string repoUrl = source.RepoUrl;
+        string branch = source.Branch;
+        long refreshGeneration = Interlocked.Read(ref _historyRefreshGeneration);
+
+        if (Volatile.Read(ref _historyRetryWait)?.IsActive(_clock.GetUtcNow().UtcDateTime, repoUrl, branch) == true)
+        {
+            return noDates;
+        }
+
+        if (TryParseGitHubRepo(repoUrl) is not { } repo)
         {
             return noDates;
         }
@@ -143,29 +178,20 @@ public sealed class CacheDomainsService : ICacheDomainsService
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(_historyBudget);
         // A lookup that never reached GitHub has no GitHub failure to wait out.
-        var askedGitHub = false;
+        bool askedGitHub = false;
         try
         {
-            var noFetchResult = await _environmentSource.GetValueAsync("NOFETCH", budget.Token);
+            EnvValueResult noFetchResult = await _environmentSource.GetValueAsync("NOFETCH", budget.Token);
             if (EnvValueParsing.ParseBool(noFetchResult.Value) ?? DefaultNoFetch)
-            {
-                return noDates;
-            }
-
-            var repoResult = await _environmentSource.GetValueAsync("CACHE_DOMAINS_REPO", budget.Token);
-            var branchResult = await _environmentSource.GetValueAsync("CACHE_DOMAINS_BRANCH", budget.Token);
-            var repoUrl = FirstNonEmpty(repoResult.Value, DefaultRepoUrl);
-            var branch = FirstNonEmpty(branchResult.Value, DefaultBranch);
-            if (TryParseGitHubRepo(repoUrl) is not { } repo)
             {
                 return noDates;
             }
 
             var failing = new HashSet<string>(failingEntries, StringComparer.OrdinalIgnoreCase);
             var known = new HashSet<string>(knownEntries, StringComparer.OrdinalIgnoreCase);
-            var commitsUrl = $"https://api.github.com/repos/{repo.Owner}/{repo.Repo}/commits";
+            string commitsUrl = $"https://api.github.com/repos/{repo.Owner}/{repo.Repo}/commits";
 
-            using var httpClient = _httpClientFactory.CreateClient(GitHubMappingHttpClient.ClientName);
+            using HttpClient httpClient = _httpClientFactory.CreateClient(GitHubMappingHttpClient.ClientName);
             httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("LancacheManager/1.0");
             httpClient.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
@@ -175,12 +201,12 @@ public sealed class CacheDomainsService : ICacheDomainsService
             using var gitHubBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             gitHubBudget.CancelAfter(_historyBudget);
             askedGitHub = true;
-            var commits = ParseCommitList(await httpClient.GetStringAsync(
+            List<(string Sha, DateTime CommittedAtUtc)> commits = ParseCommitList(await httpClient.GetStringAsync(
                 $"{commitsUrl}?sha={Uri.EscapeDataString(branch)}", gitHubBudget.Token));
             var dates = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
             foreach (var (sha, committedAtUtc) in commits)
             {
-                if (!_commitAdditions.TryGetValue(sha, out var added))
+                if (!_commitAdditions.TryGetValue(sha, out HashSet<string>? added))
                 {
                     added = ParseAddedEntries(await httpClient.GetStringAsync($"{commitsUrl}/{sha}", gitHubBudget.Token));
                     _commitAdditions[sha] = added;
@@ -191,7 +217,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
                     return dates;
                 }
 
-                foreach (var entry in added.Where(failing.Contains))
+                foreach (string entry in added.Where(failing.Contains))
                 {
                     dates.TryAdd(entry, committedAtUtc);
                 }
@@ -205,14 +231,24 @@ public sealed class CacheDomainsService : ICacheDomainsService
         catch (Exception ex) when ((ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
             || ex is HttpRequestException or JsonException)
         {
-            if (askedGitHub)
+            if (askedGitHub &&
+                Interlocked.Read(ref _historyRefreshGeneration) == refreshGeneration)
             {
-                _lastFailedHistoryUtc = DateTime.UtcNow;
+                Volatile.Write(
+                    ref _historyRetryWait,
+                    new RetryWait(_clock.GetUtcNow().UtcDateTime + RetryWaitForFailure(ex), repoUrl, branch));
             }
 
             _logger.LogWarning(ex, "Status Check: failed to read the commit history of the domain list");
             return noDates;
         }
+    }
+
+    private static TimeSpan RetryWaitForFailure(Exception ex)
+    {
+        bool transientFailure = ex is OperationCanceledException
+            || (ex is HttpRequestException httpEx && (httpEx.StatusCode is null || (int)httpEx.StatusCode >= 500));
+        return transientFailure ? _historyTransientRetryAfter : _staleAfter;
     }
 
     /// <summary>Reads a GitHub commits list (newest first) into each commit's sha and commit time.
@@ -269,11 +305,11 @@ public sealed class CacheDomainsService : ICacheDomainsService
         return added;
     }
 
-    private async Task<(CacheDomainsList List, DomainsSource Source)> LoadAsync(bool forceRefresh, CancellationToken ct)
+    private async Task<(CacheDomainsList List, DomainsSource Source)> LoadAsync(bool forceRefresh, CancellationToken cancellationToken)
     {
-        var repoResult = await _environmentSource.GetValueAsync("CACHE_DOMAINS_REPO", ct);
-        var branchResult = await _environmentSource.GetValueAsync("CACHE_DOMAINS_BRANCH", ct);
-        var noFetchResult = await _environmentSource.GetValueAsync("NOFETCH", ct);
+        EnvValueResult repoResult = await _environmentSource.GetValueAsync("CACHE_DOMAINS_REPO", cancellationToken);
+        EnvValueResult branchResult = await _environmentSource.GetValueAsync("CACHE_DOMAINS_BRANCH", cancellationToken);
+        EnvValueResult noFetchResult = await _environmentSource.GetValueAsync("NOFETCH", cancellationToken);
 
         var repoUrl = FirstNonEmpty(repoResult.Value, DefaultRepoUrl);
         var branch = FirstNonEmpty(branchResult.Value, DefaultBranch);
@@ -284,107 +320,132 @@ public sealed class CacheDomainsService : ICacheDomainsService
 
         // A load that already has a list answers with it rather than queueing behind a running
         // fetch, which can hang for the client's 30 s timeout.
-        if (forceRefresh || _cachedList == null)
+        CachedDomains? current = _cachedSnapshot;
+        if (forceRefresh || current == null)
         {
-            await _refreshLock.WaitAsync(ct);
+            await _refreshLock.WaitAsync(cancellationToken);
         }
-        else if (!await _refreshLock.WaitAsync(0, ct))
+        else if (!await _refreshLock.WaitAsync(0, cancellationToken))
         {
-            return (_cachedList, _cachedSource!);
+            CachedDomains held = _cachedSnapshot ?? current;
+            return (held.Item1, held.Item2);
         }
 
         try
         {
-            var isStale = _cachedSource?.FetchedAtUtc is null ||
-                          DateTime.UtcNow - _cachedSource.FetchedAtUtc.Value > _staleAfter;
+            current = _cachedSnapshot;
+            CacheDomainsList? cachedList = current?.Item1;
+            DomainsSource? cachedSource = current?.Item2;
+            DateTime utcNow = _clock.GetUtcNow().UtcDateTime;
+            bool hasHeldList = cachedList != null && cachedSource?.FetchedAtUtc is not null;
+            bool sourceChanged = hasHeldList &&
+                                 !SameRepoAndBranch(cachedSource!.RepoUrl, cachedSource.Branch, repoUrl, branch);
+            bool isStale = cachedSource?.FetchedAtUtc is null ||
+                           sourceChanged ||
+                           utcNow - cachedSource.FetchedAtUtc.Value > _staleAfter;
 
             // A held list with no fetch time is the empty list from a failed first start, so it
             // keeps retrying on every load.
-            var recentFailure = _cachedSource?.FetchedAtUtc is not null &&
-                                _lastFailedFetchUtc is { } failedAt &&
-                                DateTime.UtcNow - failedAt <= _staleAfter;
+            bool recentFailure = cachedSource?.FetchedAtUtc is not null &&
+                                 _fetchRetryWait?.IsActive(utcNow, repoUrl, branch) == true;
 
-            var attemptFetch = !noFetch && (forceRefresh || _cachedList == null || (isStale && !recentFailure));
+            bool attemptFetch = !noFetch && (forceRefresh || cachedList == null || (isStale && !recentFailure));
 
             if (attemptFetch)
             {
-                var fetched = await TryFetchFromGitHubAsync(repoUrl, branch, ct);
+                (CacheDomainsList? fetched, TimeSpan retryAfter) = await TryFetchFromGitHubAsync(repoUrl, branch, cancellationToken);
                 if (fetched == null)
                 {
-                    _lastFailedFetchUtc = DateTime.UtcNow;
+                    _fetchRetryWait = new RetryWait(_clock.GetUtcNow().UtcDateTime + retryAfter, repoUrl, branch);
                 }
                 else
                 {
-                    _lastFailedFetchUtc = null;
-                    _cachedList = fetched;
-                    _cachedSource = new DomainsSource
+                    _fetchRetryWait = null;
+                    if (sourceChanged)
+                    {
+                        Interlocked.Increment(ref _historyRefreshGeneration);
+                        ClearHistoryFailure();
+                    }
+
+                    var freshSource = new DomainsSource
                     {
                         RepoUrl = repoUrl,
                         Branch = branch,
                         EnvFilePath = envFilePath,
                         EnvSource = envSource,
                         NoFetch = noFetch,
-                        FetchedAtUtc = DateTime.UtcNow,
+                        FetchedAtUtc = _clock.GetUtcNow().UtcDateTime,
                         FromCache = false
                     };
+                    _cachedSnapshot = Tuple.Create(fetched, freshSource);
 
-                    _notifications.NotifyAllFireAndForget(SignalREvents.CacheDomainsRefreshed, new { domainsSource = _cachedSource });
-                    return (_cachedList, _cachedSource);
+                    _notifications.NotifyAllFireAndForget(SignalREvents.CacheDomainsRefreshed, new { domainsSource = freshSource });
+                    return (fetched, freshSource);
                 }
             }
 
-            if (_cachedList == null)
+            // A held list with no fetch time is the empty fallback, so the disk is read again: a saved list that
+            // could not be read once is not hidden until a restart.
+            if (cachedList == null || cachedSource?.FetchedAtUtc is null)
             {
-                var disk = LoadFromDisk();
-                if (disk != null)
+                (CacheDomainsList List, string? RepoUrl, string? Branch, DateTime FetchedAtUtc)? disk = LoadFromDisk();
+                if (disk is { } saved)
                 {
-                    _cachedList = disk;
-                    _cachedSource = new DomainsSource
+                    var diskSource = new DomainsSource
                     {
-                        RepoUrl = repoUrl,
-                        Branch = branch,
+                        RepoUrl = saved.RepoUrl ?? string.Empty,
+                        Branch = saved.Branch ?? string.Empty,
                         EnvFilePath = envFilePath,
                         EnvSource = envSource,
                         NoFetch = noFetch,
-                        FetchedAtUtc = GetDiskManifestWriteTimeUtc(),
-                        FromCache = true
+                        FetchedAtUtc = saved.FetchedAtUtc,
+                        FromCache = true,
+                        Error = !noFetch && (attemptFetch || recentFailure)
+                            ? "Fetch failed; serving the last known domain list."
+                            : null
                     };
+                    _cachedSnapshot = Tuple.Create(saved.List, diskSource);
+                    return (saved.List, diskSource);
                 }
-                else
-                {
-                    _cachedList = new CacheDomainsList();
-                    _cachedSource = new DomainsSource
-                    {
-                        RepoUrl = repoUrl,
-                        Branch = branch,
-                        EnvFilePath = envFilePath,
-                        EnvSource = envSource,
-                        NoFetch = noFetch,
-                        FetchedAtUtc = null,
-                        FromCache = false,
-                        Error = noFetch
-                            ? "NOFETCH is enabled and no cached cache-domains list exists on disk yet."
-                            : "Unable to fetch the cache-domains list and no cached copy exists on disk."
-                    };
-                }
-            }
-            else
-            {
-                // Serving the in-memory cache (fetch skipped by NOFETCH/freshness, or fetch failed).
-                _cachedSource = new DomainsSource
+
+                var emptyList = new CacheDomainsList();
+                var emptySource = new DomainsSource
                 {
                     RepoUrl = repoUrl,
                     Branch = branch,
                     EnvFilePath = envFilePath,
                     EnvSource = envSource,
                     NoFetch = noFetch,
-                    FetchedAtUtc = _cachedSource?.FetchedAtUtc,
-                    FromCache = true,
-                    Error = !noFetch && (attemptFetch || recentFailure) ? "Fetch failed; serving the last known domain list." : null
+                    FetchedAtUtc = null,
+                    FromCache = false,
+                    Error = noFetch
+                        ? "NOFETCH is enabled and no cached cache-domains list exists on disk yet."
+                        : "Unable to fetch the cache-domains list and no cached copy exists on disk."
                 };
+                _cachedSnapshot = Tuple.Create(emptyList, emptySource);
+                return (emptyList, emptySource);
             }
 
-            return (_cachedList, _cachedSource);
+            // Serving the in-memory cache (fetch skipped by NOFETCH/freshness, or fetch failed).
+            var retainedSource = new DomainsSource
+            {
+                RepoUrl = hasHeldList ? cachedSource!.RepoUrl : repoUrl,
+                Branch = hasHeldList ? cachedSource!.Branch : branch,
+                EnvFilePath = envFilePath,
+                EnvSource = envSource,
+                NoFetch = noFetch,
+                FetchedAtUtc = cachedSource?.FetchedAtUtc,
+                FromCache = hasHeldList,
+                Error = !hasHeldList
+                    ? (noFetch
+                        ? "NOFETCH is enabled and no cached cache-domains list exists on disk yet."
+                        : "Unable to fetch the cache-domains list and no cached copy exists on disk.")
+                    : !noFetch && (attemptFetch || recentFailure)
+                        ? "Fetch failed; serving the last known domain list."
+                        : null
+            };
+            _cachedSnapshot = Tuple.Create(cachedList, retainedSource);
+            return (cachedList, retainedSource);
         }
         finally
         {
@@ -409,13 +470,13 @@ public sealed class CacheDomainsService : ICacheDomainsService
         return "defaults";
     }
 
-    private async Task<CacheDomainsList?> TryFetchFromGitHubAsync(string repoUrl, string branch, CancellationToken ct)
+    private async Task<(CacheDomainsList? List, TimeSpan RetryAfter)> TryFetchFromGitHubAsync(string repoUrl, string branch, CancellationToken cancellationToken)
     {
         var archiveUrl = TryConvertToArchiveUrl(repoUrl, branch);
         if (archiveUrl == null)
         {
             _logger.LogWarning("Status Check: CACHE_DOMAINS_REPO '{RepoUrl}' is not a recognizable GitHub URL; skipping fetch", repoUrl);
-            return null;
+            return (null, _staleAfter);
         }
 
         try
@@ -425,20 +486,20 @@ public sealed class CacheDomainsService : ICacheDomainsService
             httpClient.Timeout = TimeSpan.FromSeconds(30);
             httpClient.MaxResponseContentBufferSize = MaxArchiveBytes;
 
-            var archiveBytes = await httpClient.GetByteArrayAsync(archiveUrl, ct);
+            var archiveBytes = await httpClient.GetByteArrayAsync(archiveUrl, cancellationToken);
             var files = ExtractArchiveFiles(new MemoryStream(archiveBytes));
 
             if (!files.TryGetValue("cache_domains.json", out var manifestJson))
             {
                 _logger.LogWarning("Status Check: archive from {RepoUrl}@{Branch} contained no cache_domains.json", repoUrl, branch);
-                return null;
+                return (null, _staleAfter);
             }
 
             var services = ParseCacheDomainsJson(manifestJson);
             if (services.Count == 0)
             {
                 _logger.LogWarning("Status Check: cache_domains.json from {RepoUrl}@{Branch} had no recognizable service entries", repoUrl, branch);
-                return null;
+                return (null, _staleAfter);
             }
 
             var result = new CacheDomainsList();
@@ -477,7 +538,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 // list - serving it would cache an all-"none resolving" sweep for 24 hours. Fall
                 // through to the disk copy instead.
                 _logger.LogWarning("Status Check: archive from {RepoUrl}@{Branch} yielded no domains for any service; ignoring it", repoUrl, branch);
-                return null;
+                return (null, _staleAfter);
             }
 
             // Persist only after the archive proved usable, so a bad fetch can never clobber a
@@ -500,6 +561,8 @@ public sealed class CacheDomainsService : ICacheDomainsService
                     await File.WriteAllTextAsync(Path.Combine(listFolder, fileName), fileContent, CancellationToken.None);
                 }
                 await File.WriteAllTextAsync(Path.Combine(listFolder, "cache_domains.json"), manifestJson, CancellationToken.None);
+                string sourceJson = JsonSerializer.Serialize(new { repoUrl, branch });
+                await File.WriteAllTextAsync(Path.Combine(listFolder, "source.json"), sourceJson, CancellationToken.None);
                 await File.WriteAllTextAsync(pointerPath + ".tmp", listFolderName, CancellationToken.None);
                 File.Move(pointerPath + ".tmp", pointerPath, overwrite: true);
                 switched = true;
@@ -556,22 +619,22 @@ public sealed class CacheDomainsService : ICacheDomainsService
             _logger.LogInformation(
                 "Status Check: fetched cache-domains archive from {RepoUrl}@{Branch} ({ServiceCount} services, {DomainCount} domains)",
                 repoUrl, branch, result.Services.Count, result.Services.Sum(s => s.Domains.Count));
-            return result;
+            return (result, TimeSpan.Zero);
         }
         // InvalidData/EndOfStream/Format cover a corrupt or truncated tarball (GZipStream and
         // TarReader throw all three) - a bad archive must degrade to the disk copy, never fail
         // the sweep. The caller's own cancel is not a failed fetch, so it propagates; the client timeout
         // still counts as one.
-        catch (Exception ex) when ((ex is OperationCanceledException && !ct.IsCancellationRequested)
+        catch (Exception ex) when ((ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
             || ex is HttpRequestException or InvalidDataException or EndOfStreamException or FormatException)
         {
             _logger.LogWarning(ex, "Status Check: failed to fetch cache-domains archive from {RepoUrl}@{Branch}", repoUrl, branch);
-            return null;
+            return (null, RetryWaitForFailure(ex));
         }
         catch (JsonException ex)
         {
             _logger.LogWarning(ex, "Status Check: cache_domains.json from {RepoUrl}@{Branch} was not valid JSON", repoUrl, branch);
-            return null;
+            return (null, _staleAfter);
         }
     }
 
@@ -612,20 +675,20 @@ public sealed class CacheDomainsService : ICacheDomainsService
         return files;
     }
 
-    private CacheDomainsList? LoadFromDisk()
+    private (CacheDomainsList List, string? RepoUrl, string? Branch, DateTime FetchedAtUtc)? LoadFromDisk()
     {
-        var manifestPath = Path.Combine(_domainsDirectory, "cache_domains.json");
+        string manifestPath = Path.Combine(_domainsDirectory, "cache_domains.json");
         try
         {
-            var listFolder = ListFolder();
+            string listFolder = ListFolder();
             manifestPath = Path.Combine(listFolder, "cache_domains.json");
             if (!File.Exists(manifestPath))
             {
                 return null;
             }
 
-            var manifestJson = File.ReadAllText(manifestPath);
-            var services = ParseCacheDomainsJson(manifestJson);
+            string manifestJson = File.ReadAllText(manifestPath);
+            List<(string Name, string Description, List<string> DomainFiles)> services = ParseCacheDomainsJson(manifestJson);
             var result = new CacheDomainsList();
 
             foreach (var (name, description, files) in services)
@@ -633,7 +696,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 var domains = new List<string>();
                 foreach (var file in files)
                 {
-                    var filePath = Path.Combine(listFolder, SanitizeFileName(file));
+                    string filePath = Path.Combine(listFolder, SanitizeFileName(file));
                     if (File.Exists(filePath))
                     {
                         domains.AddRange(ParseDomainFile(File.ReadAllText(filePath)));
@@ -655,7 +718,38 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 return null;
             }
 
-            return result;
+            string? diskRepoUrl = null;
+            string? diskBranch = null;
+            string sourcePath = Path.Combine(listFolder, "source.json");
+            if (File.Exists(sourcePath))
+            {
+                try
+                {
+                    using JsonDocument sourceDoc = JsonDocument.Parse(File.ReadAllText(sourcePath));
+                    if (sourceDoc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        if (sourceDoc.RootElement.TryGetProperty("repoUrl", out JsonElement repoEl)
+                            && repoEl.ValueKind == JsonValueKind.String
+                            && !string.IsNullOrWhiteSpace(repoEl.GetString()))
+                        {
+                            diskRepoUrl = repoEl.GetString();
+                        }
+                        if (sourceDoc.RootElement.TryGetProperty("branch", out JsonElement branchEl)
+                            && branchEl.ValueKind == JsonValueKind.String
+                            && !string.IsNullOrWhiteSpace(branchEl.GetString()))
+                        {
+                            diskBranch = branchEl.GetString();
+                        }
+                    }
+                }
+                // A refused read is left to the outer catch, so this load holds nothing and the next one reads again.
+                catch (JsonException ex)
+                {
+                    _logger.LogWarning(ex, "Status Check: failed to read saved cache-domains source at {Path}; treating saved list source as unknown", sourcePath);
+                }
+            }
+
+            return (result, diskRepoUrl, diskBranch, File.GetLastWriteTimeUtc(manifestPath));
         }
         catch (Exception ex)
         {
@@ -664,10 +758,16 @@ public sealed class CacheDomainsService : ICacheDomainsService
         }
     }
 
-    private DateTime? GetDiskManifestWriteTimeUtc()
+    private void ClearHistoryFailure() => Volatile.Write(ref _historyRetryWait, null);
+
+    private static bool SameRepoAndBranch(string? leftRepoUrl, string? leftBranch, string rightRepoUrl, string rightBranch) =>
+        string.Equals(leftRepoUrl?.Trim(), rightRepoUrl.Trim(), StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(leftBranch?.Trim(), rightBranch.Trim(), StringComparison.Ordinal);
+
+    private sealed record RetryWait(DateTime RetryAtUtc, string RepoUrl, string Branch)
     {
-        var manifestPath = Path.Combine(ListFolder(), "cache_domains.json");
-        return File.Exists(manifestPath) ? File.GetLastWriteTimeUtc(manifestPath) : (DateTime?)null;
+        public bool IsActive(DateTime utcNow, string repoUrl, string branch) =>
+            utcNow < RetryAtUtc && SameRepoAndBranch(RepoUrl, Branch, repoUrl, branch);
     }
 
     /// <summary>The folder current.txt names, or cache-domains itself when current.txt is absent:

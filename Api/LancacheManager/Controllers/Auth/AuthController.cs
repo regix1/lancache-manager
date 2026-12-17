@@ -85,7 +85,8 @@ public class AuthController : ControllerBase
     [HttpGet("status")]
     [ProducesResponseType(typeof(AuthStatusResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<AuthStatusResponse>> GetStatusAsync(
-        [FromServices] AntiforgeryToken antiforgeryToken)
+        [FromServices] AntiforgeryToken antiforgeryToken,
+        CancellationToken cancellationToken = default)
     {
         Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0";
         Response.Headers["Pragma"] = "no-cache";
@@ -111,10 +112,10 @@ public class AuthController : ControllerBase
 
         try
         {
-            using var context = _dbContextFactory.CreateDbContext();
-            hasData = await context.Downloads.AnyAsync();
+            using AppDbContext context = _dbContextFactory.CreateDbContext();
+            hasData = await context.Downloads.AnyAsync(cancellationToken);
         }
-        catch (Exception ex) { _logger.LogWarning(ex, "Failed to check if database has data"); }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested) { _logger.LogWarning(ex, "Failed to check if database has data"); }
 
         try { hasBeenInitialized = _stateService.GetSetupCompleted(); }
         catch (Exception ex) { _logger.LogWarning(ex, "Failed to check if setup has been completed"); }
@@ -131,10 +132,10 @@ public class AuthController : ControllerBase
         {
             try
             {
-                using var context = _dbContextFactory.CreateDbContext();
-                isMainAdmin = await MainAdminVisibility.OwnsInstallationAsync(context, accountId);
+                using AppDbContext context = _dbContextFactory.CreateDbContext();
+                isMainAdmin = await MainAdminVisibility.OwnsInstallationAsync(context, accountId, cancellationToken);
             }
-            catch (Exception ex) { _logger.LogWarning(ex, "Failed to check if the session's account is the main admin"); }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested) { _logger.LogWarning(ex, "Failed to check if the session's account is the main admin"); }
         }
 
         if (_accessService is not null)

@@ -19,7 +19,8 @@ public sealed class TopCountPerPlatformTests
     {
         using var endpoint = DaemonClientConnectionLifecycleTests.LoopbackEndpoint.Create(true);
         using var client = endpoint.CreateClient();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var runId = Guid.NewGuid();
         var instanceId = Guid.NewGuid().ToString();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -40,6 +41,7 @@ public sealed class TopCountPerPlatformTests
                     daemonInstanceId = instanceId,
                     state = "started"
                 }));
+            // TaskCompletionSource.Task takes no token
             await release.Task.WaitAsync(timeout.Token);
             return prefill;
         }, timeout.Token);

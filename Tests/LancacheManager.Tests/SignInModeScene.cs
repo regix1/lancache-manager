@@ -198,12 +198,13 @@ internal sealed class SignInModeScene : IAsyncDisposable
     internal ApiKeysController Rotation(
         UserSession caller,
         EpicMappingService? epicMapping = null,
-        XboxCatalogMappingService? xboxMapping = null)
+        XboxCatalogMappingService? xboxMapping = null,
+        IDbContextFactory<AppDbContext>? contexts = null)
     {
         var request = new DefaultHttpContext { RequestServices = App };
         request.Items["Session"] = caller;
         return new ApiKeysController(
-            Database.Factory,
+            contexts ?? Database.Factory,
             ApiKey,
             steamKit2Service: Processes.Steam,
             xboxCatalogMappingService: xboxMapping ?? Processes.Xbox,
@@ -236,6 +237,38 @@ internal sealed class SignInModeScene : IAsyncDisposable
             new AuthenticationScheme(SessionAuthenticationHandler.SchemeName, null, typeof(SessionAuthenticationHandler)),
             request);
         return (await handler.AuthenticateAsync(), request);
+    }
+
+    /// <summary>Another request deletes the account.</summary>
+    internal async Task DeleteElsewhereAsync(Guid accountId)
+    {
+        await using AppDbContext other = await Database.Factory.CreateDbContextAsync();
+        await other.UserAccounts.Where(account => account.Id == accountId).ExecuteDeleteAsync();
+    }
+
+    /// <summary>
+    /// A database context source on the scene's database that runs <paramref name="loaded"/> after each
+    /// account query is sent, with the query's 1-based number, before its rows are read; <c>Loads</c> reads
+    /// how many queries ran.
+    /// </summary>
+    internal (IDbContextFactory<AppDbContext> Contexts, Func<int> Loads) WatchAccountLoads(Func<int, Task> loaded)
+    {
+        int count = 0;
+        var gate = new CleanupCommandGate
+        {
+            ReaderFinished = async (command, _) =>
+            {
+                if (command.CommandText.TrimStart().StartsWith("SELECT", StringComparison.Ordinal)
+                    && command.CommandText.Contains("FROM \"UserAccounts\"", StringComparison.Ordinal))
+                {
+                    await loaded(++count);
+                }
+            }
+        };
+        DbContextOptions<AppDbContext> intercepted = new DbContextOptionsBuilder<AppDbContext>(Database.Options)
+            .AddInterceptors(gate)
+            .Options;
+        return (new TestDbContextFactory(intercepted), () => count);
     }
 
     /// <summary>The shared session is process memory, so a new process starts without it.</summary>

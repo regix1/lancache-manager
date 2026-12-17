@@ -7,9 +7,9 @@ namespace LancacheManager.Core.Interfaces;
 /// <typeparam name="TKey">The primary key type (usually int)</typeparam>
 public interface ICrudRepository<TEntity, TKey> where TEntity : class
 {
-    Task<List<TEntity>> GetAllAsync(CancellationToken ct = default);
-    Task<TEntity?> GetByIdAsync(TKey id, CancellationToken ct = default);
-    Task<TEntity> CreateAsync(TEntity entity, CancellationToken ct = default);
-    Task<TEntity> UpdateAsync(TEntity entity, CancellationToken ct = default);
-    Task DeleteAsync(TEntity entity, CancellationToken ct = default);
+    Task<List<TEntity>> GetAllAsync(CancellationToken cancellationToken = default);
+    Task<TEntity?> GetByIdAsync(TKey id, CancellationToken cancellationToken = default);
+    Task<TEntity> CreateAsync(TEntity entity, CancellationToken cancellationToken = default);
+    Task<TEntity> UpdateAsync(TEntity entity, CancellationToken cancellationToken = default);
+    Task DeleteAsync(TEntity entity, CancellationToken cancellationToken = default);
 }

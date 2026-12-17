@@ -292,7 +292,7 @@ public sealed class DepotOwnerLockTests
            "source":"SteamKit2-PICS","discoveredAt":"2026-01-01T00:00:00Z"} } }
         """;
 
-    private static DbContextOptions<AppDbContext> RetryOptions(TestDatabase database, IInterceptor failure) =>
+    internal static DbContextOptions<AppDbContext> RetryOptions(TestDatabase database, IInterceptor failure) =>
         new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(database.ConnectionString, options => options.EnableRetryOnFailure(3, TimeSpan.Zero, null))
             .AddInterceptors(failure)
@@ -325,7 +325,8 @@ public sealed class DepotOwnerLockTests
 
     internal static async Task WaitForWaitersAsync(NpgsqlConnection connection, long count)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         while (await CountWaitersAsync(connection, PrefillCacheService.DepotOwnerLockKey) < count)
             await Task.Delay(10, timeout.Token);
     }
@@ -334,14 +335,16 @@ public sealed class DepotOwnerLockTests
     private static async Task WaitForWaiterOrCompletionAsync(TestDatabase database, Task task)
     {
         await using var reader = await OpenSecondPoolAsync(database);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource timeout = new();
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
         while (!task.IsCompleted && await CountWaitersAsync(reader, PrefillCacheService.DepotOwnerLockKey) < 1)
             await Task.Delay(10, timeout.Token);
     }
 
     internal static async Task<List<SteamDepotMapping>> WaitForMappingsAsync(TestDatabase database, int count)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using CancellationTokenSource deadline = new();
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
         while (true)
         {
             await using var context = database.Factory.CreateDbContext();
@@ -387,7 +390,7 @@ public sealed class DepotOwnerLockTests
             Func<int, Task>? progressCallback = null)
         {
             Pics.WritePicsJsonFile(snapshot);
-            return Pics.ImportToDatabaseAsync(cancellationToken, progressCallback);
+            return Pics.ImportToDatabaseAsync(progressCallback, cancellationToken);
         }
 
         public void Dispose()
@@ -414,6 +417,7 @@ public sealed class DepotOwnerLockTests
                 if (arrived == 2) _bothArrived.TrySetResult();
                 if (arrived <= 2)
                 {
+                    // TaskCompletionSource.Task takes no token
                     try { await _bothArrived.Task.WaitAsync(TimeSpan.FromSeconds(1), cancellationToken); }
                     catch (TimeoutException) { }
                 }
@@ -439,7 +443,7 @@ public sealed class DepotOwnerLockTests
         }
     }
 
-    private sealed class FirstSaveFails : SaveChangesInterceptor
+    internal sealed class FirstSaveFails : SaveChangesInterceptor
     {
         public bool Thrown { get; private set; }
 

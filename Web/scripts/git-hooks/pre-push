@@ -5,10 +5,10 @@ ROOT="$(git rev-parse --show-toplevel)"
 
 cd "$ROOT/Web"
 
-# Only the fast checks run here. The frontend tests and the backend build and tests run in CI
-# (lint.yml, called by docker-build-dev.yml on every push to main), so repeating them here only
-# delayed the push. The spelling check covers every tracked file, not just the push, so text that
-# predates the rule is caught too.
+# Runs the fast frontend/spelling checks, C# model placement, dotnet restore, and the
+# cancellation-token check. The full frontend tests and backend build and tests run in CI
+# (lint.yml, called by docker-build-dev.yml on every push to main). The spelling check covers
+# every tracked file, not just the push, so text that predates the rule is caught too.
 echo "pre-push: checking the LANCache spelling..."
 node scripts/validate-lancache-spelling.mjs
 
@@ -37,3 +37,29 @@ else
   echo "pre-push: PowerShell 7 not found - cannot check C# model placement." >&2
   exit 1
 fi
+
+SLN_PATH="$ROOT/lancache-manager.sln"
+CHECKER_PROJECT="$ROOT/scripts/check-cancellation-tokens"
+echo "pre-push: checking cancellation tokens..."
+if command -v dotnet >/dev/null 2>&1 && dotnet --version >/dev/null 2>&1; then
+  DOTNET_CMD="dotnet"
+elif command -v dotnet.exe >/dev/null 2>&1; then
+  DOTNET_CMD="dotnet.exe"
+  if command -v wslpath >/dev/null 2>&1; then
+    SLN_PATH="$(wslpath -w "$SLN_PATH")"
+    CHECKER_PROJECT="$(wslpath -w "$CHECKER_PROJECT")"
+  fi
+else
+  echo "pre-push: .NET SDK not found - cannot check cancellation tokens." >&2
+  exit 1
+fi
+
+env -u CustomAfterMicrosoftCommonTargets \
+  -u CustomAfterMicrosoftCommonCrossTargetingTargets \
+  -u CustomBeforeMicrosoftCommonTargets \
+  "$DOTNET_CMD" restore "$SLN_PATH" -p:SkipRustBuild=true
+
+env -u CustomAfterMicrosoftCommonTargets \
+  -u CustomAfterMicrosoftCommonCrossTargetingTargets \
+  -u CustomBeforeMicrosoftCommonTargets \
+  "$DOTNET_CMD" run --project "$CHECKER_PROJECT"

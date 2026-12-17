@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using LancacheManager.Core.Services.StatusCheck;
+using LancacheManager.Models;
 using Xunit;
 
 namespace LancacheManager.Tests;
@@ -16,6 +17,7 @@ namespace LancacheManager.Tests;
 public sealed class CacheDomainsAddedDatesTests : IDisposable
 {
     private const string CommitsUrl = "https://api.github.com/repos/uklans/cache-domains/commits";
+    private const string ArchiveUrl = "https://github.com/uklans/cache-domains/archive/master.tar.gz";
 
     private static readonly DateTime _blurAddedUtc = new(2026, 10, 30, 18, 31, 41, DateTimeKind.Utc);
     private static readonly DateTime _nintendoAddedUtc = new(2026, 10, 30, 17, 55, 58, DateTimeKind.Utc);
@@ -42,6 +44,7 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
     private readonly GitHubHandler _handler = new();
     private readonly CacheDomainsTestEnvironment _environment = new();
     private readonly CapturingLogger<CacheDomainsService> _logger = new();
+    private readonly MutableClock _clock = new(new DateTimeOffset(2026, 11, 1, 20, 0, 0, TimeSpan.Zero));
 
     public CacheDomainsAddedDatesTests()
     {
@@ -83,7 +86,8 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
             .Append(OlderFailingName)
             .ToList();
 
-        var dates = await NewService().GetAddedDatesAsync(failing, [KnownXboxName, "lancache.steamcontent.com"], CancellationToken.None);
+        CacheDomainsService service = NewService();
+        Dictionary<string, DateTime> dates = await service.GetAddedDatesAsync(failing, [KnownXboxName, "lancache.steamcontent.com"], service.GetCurrentSource(), CancellationToken.None);
 
         Assert.Equal(_blurAddedUtc, dates["blur-updates.lanparty.fyi"]);
         foreach (var name in _nintendoAdded.Concat(_xboxAdded))
@@ -100,10 +104,10 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
     public async Task SecondLookup_ReadsEachCommitOnce()
     {
         var service = NewService();
-        await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], CancellationToken.None);
+        await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
         var firstCount = _handler.Requests.Count;
 
-        var dates = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], CancellationToken.None);
+        Dictionary<string, DateTime> dates = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
 
         Assert.Equal(_blurAddedUtc, dates["blur-updates.lanparty.fyi"]);
         Assert.Equal(firstCount + 1, _handler.Requests.Count);
@@ -112,7 +116,8 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
     [Fact]
     public async Task NoKnownCommitOnThePage_GivesNoDate()
     {
-        var dates = await NewService().GetAddedDatesAsync(["blur-updates.lanparty.fyi"], ["not-on-the-page.example"], CancellationToken.None);
+        CacheDomainsService service = NewService();
+        Dictionary<string, DateTime> dates = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], ["not-on-the-page.example"], service.GetCurrentSource(), CancellationToken.None);
 
         Assert.Empty(dates);
     }
@@ -122,7 +127,8 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
     {
         _environment.NoFetch = "true";
 
-        var dates = await NewService().GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], CancellationToken.None);
+        CacheDomainsService service = NewService();
+        Dictionary<string, DateTime> dates = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
 
         Assert.Empty(dates);
         Assert.Empty(_handler.Requests);
@@ -134,13 +140,254 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
         _handler.Status = HttpStatusCode.Forbidden;
         var service = NewService();
 
-        var first = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], CancellationToken.None);
+        Dictionary<string, DateTime> first = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
         _handler.Status = HttpStatusCode.OK;
-        var second = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], CancellationToken.None);
+        Dictionary<string, DateTime> second = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
 
         Assert.Empty(first);
         Assert.Empty(second);
         Assert.Single(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task TimedOutLookup_WaitsFiveMinutesBeforeAskingAgainAsync()
+    {
+        _handler.Hang = true;
+        CacheDomainsService service = NewService();
+
+        Dictionary<string, DateTime> first = await service
+            .GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Empty(first);
+
+        _handler.Hang = false;
+        _clock.UtcNow += TimeSpan.FromMinutes(4);
+        Dictionary<string, DateTime> stillWaiting = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        Assert.Empty(stillWaiting);
+        Assert.Single(_handler.Requests);
+
+        _clock.UtcNow += TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(1);
+        Dictionary<string, DateTime> afterWait = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        Assert.Equal(_blurAddedUtc, afterWait["blur-updates.lanparty.fyi"]);
+    }
+
+    [Fact]
+    public async Task ConnectionFailureLookup_WaitsFiveMinutesBeforeAskingAgainAsync()
+    {
+        _handler.OnRequest = (_, _) => throw new HttpRequestException("connection refused");
+        CacheDomainsService service = NewService();
+
+        Dictionary<string, DateTime> first = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        Assert.Empty(first);
+
+        _handler.OnRequest = null;
+        _clock.UtcNow += TimeSpan.FromMinutes(4);
+        Dictionary<string, DateTime> stillWaiting = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        Assert.Empty(stillWaiting);
+        Assert.Single(_handler.Requests);
+
+        _clock.UtcNow += TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(1);
+        Dictionary<string, DateTime> afterWait = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        Assert.Equal(_blurAddedUtc, afterWait["blur-updates.lanparty.fyi"]);
+    }
+
+    [Fact]
+    public async Task ServerErrorLookup_WaitsFiveMinutesBeforeAskingAgainAsync()
+    {
+        _handler.Status = HttpStatusCode.ServiceUnavailable;
+        CacheDomainsService service = NewService();
+
+        Dictionary<string, DateTime> first = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        Assert.Empty(first);
+
+        _handler.Status = HttpStatusCode.OK;
+        _clock.UtcNow += TimeSpan.FromMinutes(4);
+        Dictionary<string, DateTime> stillWaiting = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        Assert.Empty(stillWaiting);
+        Assert.Single(_handler.Requests);
+
+        _clock.UtcNow += TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(1);
+        Dictionary<string, DateTime> afterWait = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        Assert.Equal(_blurAddedUtc, afterWait["blur-updates.lanparty.fyi"]);
+    }
+
+    [Fact]
+    public async Task FailedArchiveFetch_DoesNotSuppressAddedDatesAsync()
+    {
+        _handler.Status = HttpStatusCode.ServiceUnavailable;
+        CacheDomainsService service = NewService();
+
+        (_, DomainsSource source) = await service.GetDomainsAsync(forceRefresh: true, CancellationToken.None);
+
+        _handler.Status = HttpStatusCode.OK;
+        Dictionary<string, DateTime> dates = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], source, CancellationToken.None);
+
+        Assert.Equal(_blurAddedUtc, dates["blur-updates.lanparty.fyi"]);
+    }
+
+    [Fact]
+    public async Task RefreshDuringFailingLookup_AllowsNextCheckToAskGitHubAgainAsync()
+    {
+        byte[] archiveBytes = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
+            ("steam.txt", "lancache.steamcontent.com\n"));
+
+        var commitListHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCommitList = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int commitListRequests = 0;
+
+        _handler.OnRequest = async (url, cancellationToken) =>
+        {
+            if (url == ArchiveUrl)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(archiveBytes) };
+            }
+
+            if (url == $"{CommitsUrl}?sha=master" && Interlocked.Increment(ref commitListRequests) == 1)
+            {
+                commitListHeld.TrySetResult();
+                // TaskCompletionSource.Task takes no token
+                await releaseCommitList.Task.WaitAsync(cancellationToken);
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+
+            return null;
+        };
+
+        CacheDomainsService service = NewService();
+        Task<Dictionary<string, DateTime>> firstLookup = service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+        await commitListHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        CacheDomainsRefreshOutcome refreshOutcome = await service.RefreshDomainsAsync(CancellationToken.None);
+        Assert.True(refreshOutcome.Success);
+
+        releaseCommitList.TrySetResult();
+        Dictionary<string, DateTime> firstDates = await firstLookup.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(firstDates);
+
+        Dictionary<string, DateTime> nextDates = await service.GetAddedDatesAsync(
+            ["blur-updates.lanparty.fyi"], [KnownXboxName], refreshOutcome.Source, CancellationToken.None);
+        Assert.Equal(_blurAddedUtc, nextDates["blur-updates.lanparty.fyi"]);
+        Assert.Equal(2, _handler.Requests.Count(url => url == $"{CommitsUrl}?sha=master"));
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("connection")]
+    [InlineData("503")]
+    public async Task StaleAutomaticReloadTransientFailure_RetriesAfterFiveMinutesAsync(string failureMode)
+    {
+        using var testCancel = new CancellationTokenSource();
+        CancellationToken cancellationToken = testCancel.Token;
+        byte[] initialArchive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
+            ("steam.txt", "lancache.steamcontent.com\n"));
+        byte[] refreshedArchive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
+            ("steam.txt", "refreshed.steamcontent.com\n"));
+
+        _handler.OnRequest = (url, _) => url == ArchiveUrl
+            ? Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(initialArchive) })
+            : Task.FromResult<HttpResponseMessage?>(null);
+
+        CacheDomainsService service = NewService();
+        CacheDomainsList initial = (await service.GetDomainsAsync(forceRefresh: false, cancellationToken)).List;
+        Assert.Equal(["lancache.steamcontent.com"], Assert.Single(initial.Services).Domains);
+        Assert.Equal(1, _handler.Requests.Count(url => url == ArchiveUrl));
+
+        _clock.UtcNow += TimeSpan.FromHours(24) + TimeSpan.FromMinutes(1);
+        _handler.OnRequest = (url, _) =>
+        {
+            if (url != ArchiveUrl)
+            {
+                return Task.FromResult<HttpResponseMessage?>(null);
+            }
+
+            if (failureMode == "timeout")
+            {
+                throw new OperationCanceledException("request timed out");
+            }
+
+            if (failureMode == "connection")
+            {
+                throw new HttpRequestException("connection refused");
+            }
+
+            return Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        };
+
+        CacheDomainsList failedReload = (await service.GetDomainsAsync(forceRefresh: false, cancellationToken)).List;
+        Assert.Equal(["lancache.steamcontent.com"], Assert.Single(failedReload.Services).Domains);
+        Assert.Equal(2, _handler.Requests.Count(url => url == ArchiveUrl));
+
+        _handler.OnRequest = (url, _) => url == ArchiveUrl
+            ? Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(refreshedArchive) })
+            : Task.FromResult<HttpResponseMessage?>(null);
+
+        _clock.UtcNow += TimeSpan.FromMinutes(4);
+        CacheDomainsList stillWaiting = (await service.GetDomainsAsync(forceRefresh: false, cancellationToken)).List;
+        Assert.Equal(["lancache.steamcontent.com"], Assert.Single(stillWaiting.Services).Domains);
+        Assert.Equal(2, _handler.Requests.Count(url => url == ArchiveUrl));
+
+        _clock.UtcNow += TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(1);
+        CacheDomainsList retried = (await service.GetDomainsAsync(forceRefresh: false, cancellationToken)).List;
+        Assert.Equal(["refreshed.steamcontent.com"], Assert.Single(retried.Services).Domains);
+        Assert.Equal(3, _handler.Requests.Count(url => url == ArchiveUrl));
+        Assert.Null(service.GetCurrentSource().Error);
+    }
+
+    [Fact]
+    public async Task StaleAutomaticReloadClientError_WaitsTwentyFourHours_WhileRefreshFetchesImmediatelyAsync()
+    {
+        using var testCancel = new CancellationTokenSource();
+        CancellationToken cancellationToken = testCancel.Token;
+        byte[] initialArchive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
+            ("steam.txt", "lancache.steamcontent.com\n"));
+        byte[] refreshedArchive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
+            ("steam.txt", "refreshed.steamcontent.com\n"));
+
+        _handler.OnRequest = (url, _) => url == ArchiveUrl
+            ? Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(initialArchive) })
+            : Task.FromResult<HttpResponseMessage?>(null);
+
+        CacheDomainsService service = NewService();
+        await service.GetDomainsAsync(forceRefresh: false, cancellationToken);
+        Assert.Equal(1, _handler.Requests.Count(url => url == ArchiveUrl));
+
+        _clock.UtcNow += TimeSpan.FromHours(24) + TimeSpan.FromMinutes(1);
+        _handler.OnRequest = (url, _) => url == ArchiveUrl
+            ? Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.Forbidden))
+            : Task.FromResult<HttpResponseMessage?>(null);
+
+        await service.GetDomainsAsync(forceRefresh: false, cancellationToken);
+        Assert.Equal(2, _handler.Requests.Count(url => url == ArchiveUrl));
+
+        _handler.OnRequest = (url, _) => url == ArchiveUrl
+            ? Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(refreshedArchive) })
+            : Task.FromResult<HttpResponseMessage?>(null);
+
+        _clock.UtcNow += TimeSpan.FromMinutes(10);
+        CacheDomainsList stillWaiting = (await service.GetDomainsAsync(forceRefresh: false, cancellationToken)).List;
+        Assert.Equal(["lancache.steamcontent.com"], Assert.Single(stillWaiting.Services).Domains);
+        Assert.Equal(2, _handler.Requests.Count(url => url == ArchiveUrl));
+
+        CacheDomainsRefreshOutcome refreshOutcome = await service.RefreshDomainsAsync(cancellationToken);
+        Assert.True(refreshOutcome.Success);
+        Assert.Equal(["refreshed.steamcontent.com"], Assert.Single(refreshOutcome.Domains.Services).Domains);
+        Assert.Equal(3, _handler.Requests.Count(url => url == ArchiveUrl));
+        Assert.Null(refreshOutcome.Source.Error);
     }
 
     [Fact]
@@ -149,8 +396,9 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
         _handler.Hang = true;
         var stopwatch = Stopwatch.StartNew();
 
-        var dates = await NewService()
-            .GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], CancellationToken.None)
+        CacheDomainsService service = NewService();
+        Dictionary<string, DateTime> dates = await service
+            .GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Empty(dates);
@@ -167,10 +415,10 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
         Assert.Equal(new[] { "*.cdn.shop.wii.com" }, added);
     }
 
-    private static object Commit(string sha, string date) =>
+    internal static object Commit(string sha, string date) =>
         new { sha, commit = new { committer = new { date } } };
 
-    private static string Files(params (string Name, string? Patch)[] files) =>
+    internal static string Files(params (string Name, string? Patch)[] files) =>
         JsonSerializer.Serialize(new
         {
             files = files.Select(file => file.Patch is null
@@ -178,12 +426,12 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
                 : new { filename = file.Name, patch = file.Patch })
         });
 
-    private CacheDomainsService NewService() => _environment.NewService(_rootDirectory, _handler, _logger);
+    private CacheDomainsService NewService() => _environment.NewService(_rootDirectory, _handler, _logger, _clock);
 
     /// <summary>Answers GitHub API URLs from <see cref="Answers"/> with <see cref="Status"/>, or
     /// holds every request until it is canceled when <see cref="Hang"/> is set, and records each
     /// requested URL.</summary>
-    private sealed class GitHubHandler : HttpMessageHandler
+    internal sealed class GitHubHandler : HttpMessageHandler
     {
         public Dictionary<string, string> Answers { get; } = new();
 
@@ -193,6 +441,8 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
 
         public bool Hang { get; set; }
 
+        public Func<string, CancellationToken, Task<HttpResponseMessage?>>? OnRequest { get; set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -200,6 +450,15 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
             lock (Requests)
             {
                 Requests.Add(url);
+            }
+
+            if (OnRequest != null)
+            {
+                HttpResponseMessage? customResponse = await OnRequest(url, cancellationToken);
+                if (customResponse != null)
+                {
+                    return customResponse;
+                }
             }
 
             if (Hang)

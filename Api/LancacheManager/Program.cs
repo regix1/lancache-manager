@@ -462,6 +462,15 @@ if (string.IsNullOrEmpty(pgPassword) || (postgresMode == "external" && string.Is
                     pgDatabase = dbElement.GetString();
             }
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The file is there but the file system refused the read. Going on would boot without the stored
+            // credentials and the setup page would write new ones over the file, so startup stops and the
+            // next start reads it again.
+            Console.Error.WriteLine(
+                $"ERROR: Postgres credentials file '{configPath}' exists but could not be read ({ex.Message}). Stopping so the next start reads it again.");
+            throw;
+        }
         catch (Exception ex)
         {
             // No logger exists this early in startup (the host is not built yet), so this uses the

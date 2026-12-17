@@ -647,7 +647,7 @@ public sealed class PrefillRunTests
 
         // A reconcile holds the run's work; the person's browser stops waiting before it is free.
         await run.PrefillWork.WaitAsync();
-        var cancel = fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false, request.Token);
+        Task<bool> cancel = fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false, cancellationToken: request.Token);
         await request.CancelAsync();
         run.PrefillWork.Release();
 
@@ -667,7 +667,7 @@ public sealed class PrefillRunTests
         client.CancelHold = stop;
 
         // The cancel is stored, then the person's browser stops waiting while the daemon has not answered yet.
-        var cancel = fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false, request.Token);
+        Task<bool> cancel = fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false, cancellationToken: request.Token);
         await client.StopReached.Task.WaitAsync(Bound);
         await request.CancelAsync();
         stop.SetResult();
@@ -832,8 +832,7 @@ public sealed class PrefillRunTests
             new PrefillCacheService(new TestDbContextFactory(fixture.Options), NullLogger<PrefillCacheService>.Instance),
             NullLogger<PersistentPrefillController>.Instance);
 
-        var cancel = controller.CancelPrefillAsync(new PersistentServiceRequest { Service = PrefillPlatform.Steam },
-            CancellationToken.None);
+        var cancel = controller.CancelPrefillAsync(new PersistentServiceRequest { Service = PrefillPlatform.Steam });
 
         Assert.IsType<OkResult>(await cancel.WaitAsync(Bound));
         await start!.WaitAsync(Bound);
@@ -1105,7 +1104,9 @@ public sealed class PrefillRunTests
 
         var cancel = fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false);
         run.PrefillWork.Release();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => cancel.WaitAsync(Bound));
+        // The failed record does not stop the cancel: it is marked on the run and sent.
+        await cancel.WaitAsync(Bound);
+        Assert.True(run.CancelRequested);
         switchable.Recover(new TestDbContextFactory(fixture.Options));
         hold.SetResult();
 
@@ -1122,13 +1123,14 @@ public sealed class PrefillRunTests
         var start = fixture.Daemon.PrefillAsync(fixture.Session.Id, appIds: ["10"]);
         await client.PrefillEntered.Task.WaitAsync(Bound);
         var run = Assert.Single(fixture.Session.Runs.Values);
-        using var stopWaiting = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        using CancellationTokenSource stopWaiting = new();
+        stopWaiting.CancelAfter(TimeSpan.FromSeconds(1));
 
         Assert.False(await fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false,
-            stopWaiting.Token).WaitAsync(Bound));
+            cancellationToken: stopWaiting.Token).WaitAsync(Bound));
         // A later cancel with its own reason must not replace the first one's.
         Assert.False(await fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, false,
-            CancellationToken.None, "runtime-exceeded").WaitAsync(Bound));
+            "runtime-exceeded", CancellationToken.None).WaitAsync(Bound));
         // A recovery pass resends every recorded cancel, so the one that follows the Start is held off to count
         // only the cancel the Start sends.
         await fixture.Session.RecoveryWork.WaitAsync();
@@ -1336,7 +1338,7 @@ public sealed class PrefillRunTests
         try
         {
             var cancel = controller.CancelPrefillAsync(
-                new PersistentServiceRequest { Service = PrefillPlatform.Steam, RunId = secondId }, CancellationToken.None);
+                new PersistentServiceRequest { Service = PrefillPlatform.Steam, RunId = secondId });
 
             Assert.IsType<OkResult>(await cancel.WaitAsync(Bound));
             await first!.WaitAsync(Bound);
@@ -3334,16 +3336,16 @@ internal class ScriptedRunClient : RunClient
     {
         if (targetMethod?.Name == nameof(IDaemonClient.GetOperationAsync) && PageHold is { } hold)
             // The read's own token ends a held read, as it ends the daemon client's wait for an answer.
-            return HeldAsync<DaemonOperationPage>(hold, (CancellationToken)args![4]!, targetMethod, args);
+            return HeldAsync<DaemonOperationPage>(hold, targetMethod, args, (CancellationToken)args![4]!);
         if (targetMethod?.Name == nameof(IDaemonClient.PrefillAsync) && PrefillHold is { } admission)
         {
             PrefillEntered.TrySetResult();
-            return HeldAsync<PrefillResult>(admission, CancellationToken.None, targetMethod, args);
+            return HeldAsync<PrefillResult>(admission, targetMethod, args, CancellationToken.None);
         }
         if (targetMethod?.Name == nameof(IDaemonClient.CancelPrefillAsync) && CancelHold is { } stop)
         {
             StopReached.TrySetResult();
-            return HeldAsync<DaemonRunSnapshot>(stop, (CancellationToken)args![2]!, targetMethod, args);
+            return HeldAsync<DaemonRunSnapshot>(stop, targetMethod, args, (CancellationToken)args![2]!);
         }
         if (targetMethod?.Name == nameof(IDaemonClient.CancelPrefillAsync) && AfterCancel is { } after)
             return CancelThenAsync(after, targetMethod, args);
@@ -3357,8 +3359,9 @@ internal class ScriptedRunClient : RunClient
         return base.Invoke(targetMethod, args);
     }
 
-    private async Task<T> HeldAsync<T>(TaskCompletionSource hold, CancellationToken cancellationToken, MethodInfo method, object?[]? args)
+    private async Task<T> HeldAsync<T>(TaskCompletionSource hold, MethodInfo method, object?[]? args, CancellationToken cancellationToken)
     {
+        // TaskCompletionSource.Task takes no token
         await hold.Task.WaitAsync(cancellationToken);
         return await (Task<T>)base.Invoke(method, args)!;
     }
@@ -3393,6 +3396,7 @@ internal sealed class HeldRunEndSave(DbContextOptions<AppDbContext> options, Dae
         if (Volatile.Read(ref run.TerminalSavePending) == 1 && Interlocked.Exchange(ref _held, 1) == 0)
         {
             Entered.TrySetResult();
+            // TaskCompletionSource.Task takes no token
             await Release.Task.WaitAsync(cancellationToken);
         }
         return new AppDbContext(options);

@@ -1,7 +1,9 @@
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services;
@@ -20,6 +22,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
     private readonly IOperationConflictChecker _conflictChecker;
     private readonly RustProcessHelper _rustProcessHelper;
     private readonly OperationStateService _operationStateService;
+    private readonly ISignalRNotificationService _notifications;
     // Per-source watermarks keyed "<datasource>::<stem>": on-disk size of each stem's
     // CURRENT file at the last successful processing pass (rotations never grow).
     private readonly Dictionary<string, long> _lastFileSizes = new();
@@ -33,6 +36,10 @@ public class LiveLogMonitorService : ScheduledBackgroundService
     private readonly Dictionary<string, DateTime> _lastMissingSourcesWarnTime = new();
     private readonly HashSet<string> _missingSourcesWarned = new();
     private static readonly TimeSpan _missingSourcesWarnInterval = TimeSpan.FromMinutes(5);
+    private readonly HashSet<string> _seedMountStallWarned = new(StringComparer.OrdinalIgnoreCase);
+    // A seed count stopped by a stalled log mount is counted again at DueAt, not on the next tick, so it does not
+    // take the Rows log lock again at once; until then the tick reports the stall it ended with.
+    private readonly Dictionary<string, (DateTime DueAt, ServiceUnavailableException Stall)> _seedRetries = new(StringComparer.OrdinalIgnoreCase);
 
     // Configuration - optimized for real-time updates with minimal latency
     private readonly long _minFileSizeIncrease = 10_000; // 10 KB minimum increase to trigger processing (very responsive)
@@ -65,7 +72,8 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         DatasourceService datasourceService,
         IOperationConflictChecker conflictChecker,
         RustProcessHelper rustProcessHelper,
-        OperationStateService operationStateService)
+        OperationStateService operationStateService,
+        ISignalRNotificationService notifications)
         : base(logger, configuration)
     {
         _rustLogProcessorService = rustLogProcessorService;
@@ -74,12 +82,13 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         _conflictChecker = conflictChecker;
         _rustProcessHelper = rustProcessHelper;
         _operationStateService = operationStateService;
+        _notifications = notifications;
     }
 
-    protected override async Task OnStartupAsync(CancellationToken stoppingToken)
+    protected override async Task OnStartupAsync(CancellationToken cancellationToken)
     {
         // Wait for setup to complete so datasources are configured
-        await _stateService.WaitForSetupCompletedAsync(stoppingToken);
+        await _stateService.WaitForSetupCompletedAsync(cancellationToken);
 
         var datasources = _datasourceService.GetDatasources();
 
@@ -103,12 +112,53 @@ public class LiveLogMonitorService : ScheduledBackgroundService
             _logger.LogWarning(ex, "Failed to save the datasources still to seed");
         }
 
-        // Initialize per-source watermarks for each datasource
-        foreach (var ds in datasources)
+        bool heldLogLock = false;
+        try
         {
-            // Validate log directory exists before monitoring. The folder check, the listing and the sizes are one
-            // read of the log mount, which waits no longer than the mount answers. Null: no log directory.
-            var initialSizes = await LogMount.AskAsync<List<(string FilePath, long Size)>?>(() =>
+            // Initialize per-source watermarks for each datasource
+            foreach (ResolvedDatasource ds in datasources)
+            {
+                (bool datasourceHeldLogLock, _) = await InitializeDatasourceAsync(ds, cancellationToken);
+                if (datasourceHeldLogLock)
+                {
+                    heldLogLock = true;
+                }
+            }
+        }
+        finally
+        {
+            if (heldLogLock && !cancellationToken.IsCancellationRequested)
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+            }
+        }
+
+        _logger.LogInformation("LiveLogMonitorService started - monitoring {Count} datasource(s) for new entries as live ingest", datasources.Count);
+
+        await Task.CompletedTask;
+    }
+
+    private void WarnMountStallOnce(string datasourceName, ServiceUnavailableException ex)
+    {
+        if (_seedMountStallWarned.Add(datasourceName))
+        {
+            _logger.LogWarning(
+                ex,
+                "Datasource '{Name}': Log mount did not answer; skipping until the mount answers",
+                datasourceName);
+        }
+    }
+
+    private async Task<(bool HeldLogLock, ServiceUnavailableException? MountStall)> InitializeDatasourceAsync(
+        ResolvedDatasource ds,
+        CancellationToken cancellationToken)
+    {
+        // Validate log directory exists before monitoring. The folder check, the listing and the sizes are one
+        // read of the log mount, which waits no longer than the mount answers. Null: no log directory.
+        List<(string FilePath, long Size)>? measuredSizes;
+        try
+        {
+            measuredSizes = await LogMount.AskAsync<List<(string FilePath, long Size)>?>(() =>
             {
                 if (!Directory.Exists(ds.LogPath))
                 {
@@ -117,7 +167,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
 
                 ds.RefreshLogSources();
                 var sizes = new List<(string FilePath, long Size)>();
-                foreach (var filePath in ds.LogFilePaths)
+                foreach (string filePath in ds.LogFilePaths)
                 {
                     try
                     {
@@ -130,98 +180,132 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                     }
                 }
                 return sizes;
-            }, ds.LogPath, stoppingToken);
-            if (initialSizes is null)
-            {
-                _logger.LogWarning("Datasource '{Name}': Log directory does not exist at '{LogPath}', skipping monitoring for this datasource", ds.Name, ds.LogPath);
-            }
-            else
-            {
-                foreach (var (filePath, size) in initialSizes)
-                {
-                    _lastFileSizes[WatermarkKey(ds.Name, Path.GetFileName(filePath))] = size;
-                    _logger.LogInformation("Datasource '{Name}': Initial {Stem} size: {Size:N0} bytes",
-                        ds.Name, Path.GetFileName(filePath), size);
-                }
+            }, ds.LogPath, cancellationToken);
+        }
+        catch (ServiceUnavailableException ex)
+        {
+            // Log mount did not answer in time: leave the datasource pending so the monitor loop seeds it
+            // once the mount answers rather than importing existing log history from line 0.
+            WarnMountStallOnce(ds.Name, ex);
+            return (false, ex);
+        }
 
-                // Only a datasource still pending from the install's first start is set to the end of its
-                // logs. EOF-seed covers EVERY source stem (access.log AND per-service files), series-wide,
-                // at the last complete record of each stem.
-                var sourcePositions = _stateService.GetLogSourcePositions(ds.Name);
-                var legacyPosition = _stateService.GetLogPosition(ds.Name);
-                // Stem set, not current-file list: a source caught between rename and reopen
-                // (rotations only on disk) still needs its series seeded to EOF.
-                if (_stateService.IsLogSeedPending(ds.Name) && sourcePositions.Count == 0 && legacyPosition == 0 &&
-                    ds.LogSourceStems.Count > 0)
-                {
-                    try
-                    {
-                        // Held through the count and the writes, so a log delete or reset cannot land
-                        // between them and be overwritten with the old file's line counts.
-                        await using var logLock = await _operationStateService.LockLogFilesAsync(
-                            null,
-                            OperationType.LogProcessing,
-                            LogFileLockKind.Rows,
-                            stoppingToken);
-                        // Asked again under the lock: a "Process" pass for this datasource can hold the logs
-                        // first and save its own end positions, and a reset to the beginning settles the
-                        // datasource; a count taken after either would skip lines it kept.
-                        if (_stateService.IsLogSeedPending(ds.Name) &&
-                            _stateService.GetLogSourcePositions(ds.Name).Count == 0 &&
-                            _stateService.GetLogPosition(ds.Name) == 0)
-                        {
-                            var count = await _rustProcessHelper.CountLogLinesAsync(ds.LogPath, stoppingToken);
-                            // An empty series gets no key: the importer reads a missing key as 0, and a
-                            // stored 0 would read as a missing series once its empty file is gone.
-                            _stateService.SetLogSourcePositions(ds.Name, count.SourceLineCounts
-                                .Where(source => source.Value > 0)
-                                .ToDictionary(source => source.Key, source => source.Value));
-                            _stateService.SetLogTotalLines(ds.Name, count.LinesProcessed);
-                            _logger.LogInformation(
-                                "Datasource '{Name}': Fresh install - initialized {SourceCount} source position(s) to end of file ({LineCount} lines total)",
-                                ds.Name, count.SourceLineCounts.Count, count.LinesProcessed);
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // The app is stopping: the datasource stays pending, so the next start seeds it.
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex,
-                            "Datasource '{Name}': Failed to seed fresh-install positions; sources start at 0 (dedup absorbs any overlap)",
-                            ds.Name);
-                    }
-                }
+        _seedMountStallWarned.Remove(ds.Name);
+        bool heldLogLock = false;
+        if (measuredSizes is null)
+        {
+            _logger.LogWarning("Datasource '{Name}': Log directory does not exist at '{LogPath}', skipping monitoring for this datasource", ds.Name, ds.LogPath);
+        }
+        else
+        {
+            foreach ((string filePath, long size) in measuredSizes)
+            {
+                _lastFileSizes[WatermarkKey(ds.Name, Path.GetFileName(filePath))] = size;
+                _logger.LogInformation("Datasource '{Name}': Initial {Stem} size: {Size:N0} bytes",
+                    ds.Name, Path.GetFileName(filePath), size);
             }
 
-            // Reached and not seeded (no log folder, no logs yet, positions already saved, or a failed
-            // count): nothing on disk is skipped, so a later reset or import reads it from line 1.
-            try
+            // Only a datasource still pending from the install's first start is set to the end of its
+            // logs. EOF-seed covers EVERY source stem (access.log AND per-service files), series-wide,
+            // at the last complete record of each stem.
+            Dictionary<string, long> sourcePositions = _stateService.GetLogSourcePositions(ds.Name);
+            long legacyPosition = _stateService.GetLogPosition(ds.Name);
+            // Stem set, not current-file list: a source caught between rename and reopen
+            // (rotations only on disk) still needs its series seeded to EOF.
+            if (_stateService.IsLogSeedPending(ds.Name) && sourcePositions.Count == 0 && legacyPosition == 0 &&
+                ds.LogSourceStems.Count > 0)
             {
-                _stateService.RemoveLogSeedPending(ds.Name);
-            }
-            catch (Exception ex)
-            {
-                // Removed in memory; only a restart before the next save brings it back.
-                _logger.LogWarning(ex, "Failed to save the seed state of datasource '{Name}'", ds.Name);
+                try
+                {
+                    // Held through the count and the writes, so a log delete or reset cannot land
+                    // between them and be overwritten with the old file's line counts.
+                    await using LogFileLock logLock = await _operationStateService.LockLogFilesAsync(
+                        null,
+                        OperationType.LogProcessing,
+                        LogFileLockKind.Rows,
+                        cancellationToken);
+                    heldLogLock = true;
+                    // Asked again under the lock: a "Process" pass for this datasource can hold the logs
+                    // first and save its own end positions, and a reset to the beginning settles the
+                    // datasource; a count taken after either would skip lines it kept.
+                    if (_stateService.IsLogSeedPending(ds.Name) &&
+                        _stateService.GetLogSourcePositions(ds.Name).Count == 0 &&
+                        _stateService.GetLogPosition(ds.Name) == 0)
+                    {
+                        // Bound a silent seed count child so it cannot hold the Rows log lock indefinitely.
+                        RustProcessHelper.ChildSilenceLimit.Value = RustProcessHelper.LogCountSilenceLimit;
+                        LogLineCountResult count = await _rustProcessHelper.CountLogLinesAsync(ds.LogPath, cancellationToken: cancellationToken);
+                        // An empty series gets no key: the importer reads a missing key as 0, and a
+                        // stored 0 would read as a missing series once its empty file is gone.
+                        _stateService.SetLogSourcePositions(ds.Name, count.SourceLineCounts
+                            .Where(source => source.Value > 0)
+                            .ToDictionary(source => source.Key, source => source.Value));
+                        _stateService.SetLogTotalLines(ds.Name, count.LinesProcessed);
+                        _logger.LogInformation(
+                            "Datasource '{Name}': Fresh install - initialized {SourceCount} source position(s) to end of file ({LineCount} lines total)",
+                            ds.Name, count.SourceLineCounts.Count, count.LinesProcessed);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // The app is stopping: the datasource stays pending, so the next start seeds it.
+                    throw;
+                }
+                catch (ServiceUnavailableException ex)
+                {
+                    // The log mount stalled while counting lines: keep the datasource pending so the
+                    // monitor loop retries the seed once the mount answers.
+                    WarnMountStallOnce(ds.Name, ex);
+                    _seedRetries[ds.Name] = (DateTime.UtcNow + ErrorRetryDelay, ex);
+                    return (heldLogLock, ex);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex,
+                        "Datasource '{Name}': Failed to seed fresh-install positions; sources start at 0 (dedup absorbs any overlap)",
+                        ds.Name);
+                }
             }
         }
 
-        _logger.LogInformation("LiveLogMonitorService started - monitoring {Count} datasource(s) for new entries as live ingest", datasources.Count);
+        // Reached and not seeded (no log folder, no logs yet, positions already saved, or a failed
+        // count): nothing on disk is skipped, so a later reset or import reads it from line 1.
+        try
+        {
+            _stateService.RemoveLogSeedPending(ds.Name);
+        }
+        catch (Exception ex)
+        {
+            // Removed in memory; only a restart before the next save brings it back.
+            _logger.LogWarning(ex, "Failed to save the seed state of datasource '{Name}'", ds.Name);
+        }
 
-        await Task.CompletedTask;
+        return (heldLogLock, null);
     }
 
-    protected override async Task ExecuteWorkAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         // Monitor each datasource for access.log changes
-        var datasources = _datasourceService.GetDatasources();
-        foreach (var ds in datasources)
+        IReadOnlyList<ResolvedDatasource> datasources = _datasourceService.GetDatasources();
+        ServiceUnavailableException? mountStall = null;
+        bool anyAnswered = false;
+        foreach (ResolvedDatasource ds in datasources)
         {
             if (!ds.Enabled) continue;
-            await ProcessDatasourceAsync(ds, stoppingToken);
+            ServiceUnavailableException? stall = await ProcessDatasourceAsync(ds, cancellationToken);
+            if (stall is not null)
+            {
+                mountStall ??= stall;
+            }
+            else
+            {
+                anyAnswered = true;
+            }
+        }
+
+        if (!anyAnswered && mountStall is not null)
+        {
+            throw mountStall;
         }
     }
 
@@ -285,18 +369,48 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         return false;
     }
 
-    private async Task ProcessDatasourceAsync(ResolvedDatasource datasource, CancellationToken cancellationToken)
+    private async Task<ServiceUnavailableException?> ProcessDatasourceAsync(ResolvedDatasource datasource, CancellationToken cancellationToken)
     {
         // Skip if already processing
         if (_isProcessing)
         {
-            return;
+            return null;
         }
 
-        // The listing waits no longer than the log mount answers, so a stalled mount ends the run.
-        if (!await LogMount.AskAsync(() => CheckDatasourceSources(datasource), datasource.LogPath, cancellationToken))
+        // Complete any fresh-install seed deferred by a slow log mount during startup before live ingest reads from 0.
+        if (_stateService.IsLogSeedPending(datasource.Name))
         {
-            return;
+            if (_seedRetries.TryGetValue(datasource.Name, out (DateTime DueAt, ServiceUnavailableException Stall) seedRetry)
+                && DateTime.UtcNow < seedRetry.DueAt)
+            {
+                return seedRetry.Stall;
+            }
+
+            (bool heldLogLock, ServiceUnavailableException? seedStall) =
+                await InitializeDatasourceAsync(datasource, cancellationToken);
+            if (heldLogLock && !cancellationToken.IsCancellationRequested)
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+            }
+            return seedStall;
+        }
+
+        // The listing waits no longer than the log mount answers, so a stalled mount skips only this datasource.
+        bool hasSources;
+        try
+        {
+            hasSources = await LogMount.AskAsync(() => CheckDatasourceSources(datasource), datasource.LogPath, cancellationToken);
+        }
+        catch (ServiceUnavailableException ex)
+        {
+            WarnMountStallOnce(datasource.Name, ex);
+            return ex;
+        }
+
+        _seedMountStallWarned.Remove(datasource.Name);
+        if (!hasSources)
+        {
+            return null;
         }
 
         // Check if we should skip this datasource due to permission error backoff
@@ -307,7 +421,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
             var lastErrorTime = _lastPermissionErrorLogTime.GetValueOrDefault(datasource.Name, DateTime.MinValue);
             if ((DateTime.UtcNow - lastErrorTime).TotalSeconds < backoffSeconds)
             {
-                return; // Still in backoff period
+                return null; // Still in backoff period
             }
         }
 
@@ -317,13 +431,22 @@ public class LiveLogMonitorService : ScheduledBackgroundService
             // A shrunken current file means a rename rotation happened: its whole new
             // content is pending. Growth on ANY source triggers one processing pass.
             long sizeIncrease = 0;
-            // The sizes are read in one wait on the log mount.
-            var currentSizes = await LogMount.AskAsync(
-                () => datasource.LogFilePaths.ToDictionary(
-                    filePath => WatermarkKey(datasource.Name, Path.GetFileName(filePath)),
-                    filePath => new FileInfo(filePath).Length),
-                datasource.LogPath,
-                cancellationToken);
+            // The sizes are read in one wait on the log mount; a stalled mount skips only this datasource, as the listing does.
+            Dictionary<string, long> currentSizes;
+            try
+            {
+                currentSizes = await LogMount.AskAsync(
+                    () => datasource.LogFilePaths.ToDictionary(
+                        filePath => WatermarkKey(datasource.Name, Path.GetFileName(filePath)),
+                        filePath => new FileInfo(filePath).Length),
+                    datasource.LogPath,
+                    cancellationToken);
+            }
+            catch (ServiceUnavailableException ex)
+            {
+                WarnMountStallOnce(datasource.Name, ex);
+                return ex;
+            }
             foreach (var (key, currentFileSize) in currentSizes)
             {
                 var lastFileSize = _lastFileSizes.GetValueOrDefault(key, 0);
@@ -349,24 +472,24 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                 // Rate limiting: Don't process if we just processed recently
                 if (timeSinceLastProcess < _minSecondsBetweenProcessing)
                 {
-                    return;
+                    return null;
                 }
 
                 // Check if manual processing is already running
                 if (_rustLogProcessorService.IsProcessing)
                 {
                     _logger.LogDebug("Manual processing is already running, skipping live update for '{Name}'", datasource.Name);
-                    return;
+                    return null;
                 }
 
                 // Only another log processing run conflicts; other jobs' log steps take turns with a pass at the log file lock.
-                var conflict = await _conflictChecker.CheckForLogPassAsync(CancellationToken.None);
+                OperationConflictResponse? conflict = await _conflictChecker.CheckForLogPassAsync(cancellationToken);
                 if (conflict != null)
                 {
                     _logger.LogDebug(
                         "Active {ActiveType} operation holds the heavy-op slot, skipping live update for '{Name}'",
                         conflict.ActiveOperationType, datasource.Name);
-                    return;
+                    return null;
                 }
 
                 // Start processing
@@ -435,11 +558,13 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                 _lastPermissionErrorLogTime[datasource.Name] = DateTime.UtcNow;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error checking log file size for datasource '{Name}'", datasource.Name);
             _isProcessing = false;
         }
+
+        return null;
     }
 
     internal static double SecondsSinceLastProcess(

@@ -21,7 +21,7 @@ public static class OrphanedDownloadRecords
     /// </summary>
     private static readonly TimeSpan _settleWindow = TimeSpan.FromMinutes(5);
 
-    public static async Task<List<OrphanedDownloadGroup>> ListAsync(AppDbContext context, CancellationToken ct)
+    public static async Task<List<OrphanedDownloadGroup>> ListAsync(AppDbContext context, CancellationToken cancellationToken)
     {
         var rows = await Orphans(context)
             .Select(d => new OrphanRow
@@ -38,7 +38,7 @@ public static class OrphanedDownloadRecords
                 EndTimeUtc = d.EndTimeUtc,
                 TotalBytes = d.CacheHitBytes + d.CacheMissBytes
             })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         // The resolver writes a name into every row it fills, the bare service when nothing names
         // the row, so which rows were saved with a name is read before it runs.
@@ -47,7 +47,7 @@ public static class OrphanedDownloadRecords
         // Same read-time resolution as every Downloads view, run on each row before grouping: a
         // Steam row stored under its depot alone gets its app id here, so it joins the game its
         // depot belongs to, and a row whose stored name was wiped still lists under its title.
-        await GameNameResolver.ResolveAsync(context, rows, ct);
+        await GameNameResolver.ResolveAsync(context, rows, cancellationToken);
 
         // One entry per game, keyed by its store key, never its title: one game's rows can carry
         // several stored titles (a catalog rename, or Steam naming each row from whichever source
@@ -84,21 +84,21 @@ public static class OrphanedDownloadRecords
     /// Deletes the chosen rows, re-checking each one still has no log entries: a row that gained
     /// history between the listing and the click is a real download again and stays.
     /// </summary>
-    public static async Task<int> RemoveAsync(AppDbContext context, IReadOnlyCollection<long> downloadIds, CancellationToken ct)
+    public static async Task<int> RemoveAsync(AppDbContext context, IReadOnlyCollection<long> downloadIds, CancellationToken cancellationToken)
     {
         var removed = 0;
         foreach (var batch in downloadIds.Chunk(500))
         {
             var rows = await Orphans(context)
                 .Where(d => batch.Contains(d.Id))
-                .ToListAsync(ct);
+                .ToListAsync(cancellationToken);
             context.Downloads.RemoveRange(rows);
             removed += rows.Count;
         }
 
         if (removed > 0)
         {
-            await context.SaveChangesAsync(ct);
+            await context.SaveChangesAsync(cancellationToken);
         }
 
         return removed;

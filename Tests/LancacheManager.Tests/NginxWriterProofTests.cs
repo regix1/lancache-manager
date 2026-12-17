@@ -165,22 +165,18 @@ public sealed class NginxWriterProofTests : IDisposable
         Assert.Equal("originalbreak", File.ReadAllText(target));
     }
 
-    [Theory]
-    [InlineData("ONE")]
-    [InlineData("TWO")]
-    public async Task NativeHostWriters_ReopenPublishedLogsAsync(string caseName)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
+    [NativeHostWritersRun("ONE")]
+    public Task NativeHostWriters_ReopenPublishedLogs_OneWriterAsync() =>
+        ReopenNativeHostPublishedLogsAsync("ONE");
 
-        var pathsValue = Environment.GetEnvironmentVariable($"DS_IMPL_NATIVE_{caseName}_LOGS");
-        var portsValue = Environment.GetEnvironmentVariable($"DS_IMPL_NATIVE_{caseName}_PORTS");
-        if (string.IsNullOrWhiteSpace(pathsValue) || string.IsNullOrWhiteSpace(portsValue))
-        {
-            return;
-        }
+    [NativeHostWritersRun("TWO")]
+    public Task NativeHostWriters_ReopenPublishedLogs_TwoWritersAsync() =>
+        ReopenNativeHostPublishedLogsAsync("TWO");
+
+    private async Task ReopenNativeHostPublishedLogsAsync(string caseName)
+    {
+        string pathsValue = Environment.GetEnvironmentVariable($"DS_IMPL_NATIVE_{caseName}_LOGS")!;
+        string portsValue = Environment.GetEnvironmentVariable($"DS_IMPL_NATIVE_{caseName}_PORTS")!;
 
         var paths = pathsValue.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var ports = portsValue.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -231,21 +227,13 @@ public sealed class NginxWriterProofTests : IDisposable
             "nginx did not append to every published log after the verified reopen");
     }
 
-    [Fact]
+    [NativeHostRetryRun("LCM_EVICTION_REOPEN_NATIVE_LOG", "LCM_EVICTION_REOPEN_NATIVE_PORT")]
     public async Task NativeHostWriter_AlreadyUnlinkedLogReopensOnZeroChangeRetryAsync()
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        var path = Environment.GetEnvironmentVariable("LCM_EVICTION_REOPEN_NATIVE_LOG");
-        var portValue = Environment.GetEnvironmentVariable("LCM_EVICTION_REOPEN_NATIVE_PORT");
-        if (string.IsNullOrWhiteSpace(path) ||
-            !int.TryParse(portValue, out var port))
-        {
-            return;
-        }
+        string path = Environment.GetEnvironmentVariable("LCM_EVICTION_REOPEN_NATIVE_LOG")!;
+        int port = int.Parse(
+            Environment.GetEnvironmentVariable("LCM_EVICTION_REOPEN_NATIVE_PORT")!,
+            System.Globalization.CultureInfo.InvariantCulture);
 
         Assert.True(File.Exists(path));
         var replacement = path + ".reopen-new-" + Guid.NewGuid().ToString("N");
@@ -283,21 +271,13 @@ public sealed class NginxWriterProofTests : IDisposable
             "nginx did not append the retry request to the current log after reopen");
     }
 
-    [Fact]
+    [NativeHostRetryRun("LCM_EVICTION_REOPEN_ALIAS_LOG", "LCM_EVICTION_REOPEN_ALIAS_PORT")]
     public async Task NativeHostWriter_ProcessRootAliasReopensOnZeroChangeRetryAsync()
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        var path = Environment.GetEnvironmentVariable("LCM_EVICTION_REOPEN_ALIAS_LOG");
-        var portValue = Environment.GetEnvironmentVariable("LCM_EVICTION_REOPEN_ALIAS_PORT");
-        if (string.IsNullOrWhiteSpace(path) ||
-            !int.TryParse(portValue, out var port))
-        {
-            return;
-        }
+        string path = Environment.GetEnvironmentVariable("LCM_EVICTION_REOPEN_ALIAS_LOG")!;
+        int port = int.Parse(
+            Environment.GetEnvironmentVariable("LCM_EVICTION_REOPEN_ALIAS_PORT")!,
+            System.Globalization.CultureInfo.InvariantCulture);
 
         Assert.True(File.Exists(path));
         var replacement = path + ".reopen-new-" + Guid.NewGuid().ToString("N");
@@ -390,19 +370,10 @@ public sealed class NginxWriterProofTests : IDisposable
         Assert.Null(Environment.GetEnvironmentVariable("LANCACHE_LOG_RESULT"));
     }
 
-    [Fact]
+    [WindowsProofRun("DS_IMPL_RUST_BIN_DIR")]
     public async Task CachePurgeCaller_PublishesUnderHeldWindowsProofAsync()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        var binaryDirectory = Environment.GetEnvironmentVariable("DS_IMPL_RUST_BIN_DIR");
-        if (string.IsNullOrWhiteSpace(binaryDirectory))
-        {
-            return;
-        }
+        string binaryDirectory = Environment.GetEnvironmentVariable("DS_IMPL_RUST_BIN_DIR")!;
 
         var binary = Path.Combine(binaryDirectory, "cache_purge_log_entries.exe");
         Assert.True(File.Exists(binary));
@@ -506,24 +477,15 @@ public sealed class NginxWriterProofTests : IDisposable
         }
     }
 
-    [Fact]
+    [WindowsProofRun("DS_IMPL_RUST_BIN_DIR", "DS_IMPL_CORRUPTION_DATABASE_URL")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Security",
         "CA5351:Do Not Use Broken Cryptographic Algorithms",
         Justification = "The disposable test must reproduce nginx's fixed MD5 cache-key path.")]
     public async Task CorruptionCaller_PublishesUnderHeldWindowsProofAsync()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        var binaryDirectory = Environment.GetEnvironmentVariable("DS_IMPL_RUST_BIN_DIR");
-        var connectionUrl = Environment.GetEnvironmentVariable("DS_IMPL_CORRUPTION_DATABASE_URL");
-        if (string.IsNullOrWhiteSpace(binaryDirectory) || string.IsNullOrWhiteSpace(connectionUrl))
-        {
-            return;
-        }
+        string binaryDirectory = Environment.GetEnvironmentVariable("DS_IMPL_RUST_BIN_DIR")!;
+        string connectionUrl = Environment.GetEnvironmentVariable("DS_IMPL_CORRUPTION_DATABASE_URL")!;
 
         var binary = Path.Combine(binaryDirectory, "cache_corruption.exe");
         Assert.True(File.Exists(binary));
@@ -648,6 +610,58 @@ public sealed class NginxWriterProofTests : IDisposable
                     LancacheManager.Infrastructure.Utilities.ProcessManager>.Instance),
             new TestPathResolver(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance),
             TimeProvider.System);
+    }
+
+    public sealed class NativeHostWritersRun : FactAttribute
+    {
+        public NativeHostWritersRun(string caseName)
+        {
+            string logsVariable = $"DS_IMPL_NATIVE_{caseName}_LOGS";
+            string portsVariable = $"DS_IMPL_NATIVE_{caseName}_PORTS";
+            if (!OperatingSystem.IsLinux())
+            {
+                Skip = "Runs on Linux only.";
+            }
+            else if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(logsVariable))
+                || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(portsVariable)))
+            {
+                Skip = $"Set {logsVariable} and {portsVariable} to run.";
+            }
+        }
+    }
+
+    public sealed class NativeHostRetryRun : FactAttribute
+    {
+        public NativeHostRetryRun(string logVariable, string portVariable)
+        {
+            if (!OperatingSystem.IsLinux())
+            {
+                Skip = "Runs on Linux only.";
+            }
+            else if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(logVariable))
+                || !int.TryParse(
+                    Environment.GetEnvironmentVariable(portVariable),
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out _))
+            {
+                Skip = $"Set {logVariable} and {portVariable} to run.";
+            }
+        }
+    }
+
+    public sealed class WindowsProofRun : FactAttribute
+    {
+        public WindowsProofRun(params string[] variables)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Skip = "Runs on Windows only.";
+            }
+            else if (variables.Any(variable => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(variable))))
+            {
+                Skip = $"Set {string.Join(" and ", variables)} to run.";
+            }
+        }
     }
 
     private sealed class TestPathResolver(Microsoft.Extensions.Logging.ILogger logger)

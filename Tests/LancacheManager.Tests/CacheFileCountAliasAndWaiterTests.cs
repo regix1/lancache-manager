@@ -192,13 +192,14 @@ public sealed class CacheFileCountAliasAndWaiterTests
         var gates = new CountGates(
             new ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.OrdinalIgnoreCase),
             new ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.OrdinalIgnoreCase));
-        harness.Rust.OnLaunch = async (launch, _, token) =>
+        harness.Rust.OnLaunch = async (launch, _, cancellationToken) =>
         {
             var gameKey = launch.ArgumentList
                 .SingleOrDefault(argument => argument.StartsWith("--game-key=", StringComparison.Ordinal))?["--game-key=".Length..]
                 ?? string.Empty;
             GateFor(gates.Entered, gameKey).TrySetResult();
-            await GateFor(gates.Released, gameKey).Task.WaitAsync(token);
+            // TaskCompletionSource.Task takes no token
+            await GateFor(gates.Released, gameKey).Task.WaitAsync(cancellationToken);
             CacheFileCountBackgroundTests.WriteCountOutput(launch, 1);
             return new ProcessExecutionResult { ExitCode = 0 };
         };
@@ -209,7 +210,7 @@ public sealed class CacheFileCountAliasAndWaiterTests
         CacheFileCountBackgroundTests.CountRunHarness harness,
         CountedGame game) =>
         harness.Controller.StartNamedGameCacheFileCountAsync(
-            game.Service, game.GameName, CancellationToken.None, game.GameKey);
+            game.Service, game.GameName, game.GameKey);
 
     internal static Guid StartedId(IActionResult started) =>
         Assert.IsType<AcceptedResult>(started).Value switch
@@ -241,7 +242,6 @@ public sealed class CacheFileCountAliasAndWaiterTests
                 removalStarted.TrySetResult(removalId);
                 return Task.FromResult<Guid?>(removalId);
             },
-            CancellationToken.None,
             removal.RequestKey,
             target: removal.Target);
 
@@ -344,7 +344,7 @@ public sealed class CacheFileCountAliasAndWaiterTests
     private static Task<IActionResult> StartServiceCountAsync(
         CacheFileCountBackgroundTests.CountRunHarness harness,
         SharedService member) =>
-        harness.Controller.StartServiceCacheFileCountAsync(member.Service, CancellationToken.None);
+        harness.Controller.StartServiceCacheFileCountAsync(member.Service);
 
     private static bool IsJoinOf(IActionResult reopened, Guid finishedCountId) =>
         reopened is AcceptedResult { Value: CacheOperationResponse { Background: true } joined }

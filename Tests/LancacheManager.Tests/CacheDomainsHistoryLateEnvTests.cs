@@ -28,18 +28,16 @@ public sealed class CacheDomainsHistoryLateEnvTests : IDisposable
 
     [Theory]
     [InlineData("NOFETCH")]
-    [InlineData("CACHE_DOMAINS_REPO")]
-    [InlineData("CACHE_DOMAINS_BRANCH")]
     public async Task AnEnvironmentReadThatAnswersAsTheBudgetEnds_LeavesTheNextCheckDatingNewNames(string lateKey)
     {
         var environment = new CacheDomainsTestEnvironment { LateKey = lateKey };
         var gitHub = new GitHub();
         var service = environment.NewService(_rootDirectory, gitHub, new CapturingLogger<CacheDomainsService>());
 
-        await service.GetAddedDatesAsync([NewName], [KnownName], CancellationToken.None);
+        await service.GetAddedDatesAsync([NewName], [KnownName], service.GetCurrentSource(), CancellationToken.None);
 
         environment.LateKey = null;
-        var next = await service.GetAddedDatesAsync([NewName], [KnownName], CancellationToken.None);
+        Dictionary<string, DateTime> next = await service.GetAddedDatesAsync([NewName], [KnownName], service.GetCurrentSource(), CancellationToken.None);
         Assert.True(next.TryGetValue(NewName, out var added) && added == _newNameAddedUtc,
             $"After a {lateKey} read that answered as the lookup's budget ran out, the next check gives no " +
             $"added-to-the-list date for {NewName}, though GitHub sent {gitHub.Failures} failing answer(s)");

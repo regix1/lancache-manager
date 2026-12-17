@@ -13,9 +13,11 @@ import {
   parseSource,
   transpile
 } from './transpile-module.mjs';
+import { shippedUtils } from './lifted-handlers.mjs';
 
 const componentPath = 'src/components/features/prefill/PrefillHomePage.tsx';
 const panelPath = 'src/components/features/prefill/PrefillPanel.tsx';
+const panelUtil = await shippedUtils(panelPath);
 const eventPath = 'src/components/features/prefill/hooks/usePrefillEventHandlers.ts';
 const signalRPath = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
 const prefillTypes = await import(
@@ -367,6 +369,7 @@ test('a failed settings save raises one popup, and a guest sends no save', async
         }
       },
       notifyError: (...popup) => notified.push(popup),
+      isTimeoutError: panelUtil('isTimeoutError'),
       t: (key) => key
     });
 

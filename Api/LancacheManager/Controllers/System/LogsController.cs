@@ -1,5 +1,5 @@
 using System.Runtime.ExceptionServices;
-using System.Text.Json;
+using LancacheManager.Hubs;
 using LancacheManager.Models;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
@@ -33,10 +33,7 @@ public class LogsController : ControllerBase
     private readonly IOperationWaitlist _operationQueue;
     private readonly OperationStateService _operationStateService;
     private readonly CacheManagementService _cacheManagementService;
-
-    // A page read stops a count child that prints nothing and uses no CPU time for this long, as one blocked
-    // on a stalled log mount does; a long count of a healthy log keeps going.
-    private static readonly TimeSpan _countSilenceLimit = TimeSpan.FromMinutes(1);
+    private readonly ISignalRNotificationService _notifications;
 
     public LogsController(
         RustLogProcessorService rustLogProcessorService,
@@ -50,7 +47,8 @@ public class LogsController : ControllerBase
         IOperationConflictChecker conflictChecker,
         IOperationWaitlist operationQueue,
         OperationStateService operationStateService,
-        CacheManagementService cacheManagementService)
+        CacheManagementService cacheManagementService,
+        ISignalRNotificationService notifications)
     {
         _rustLogProcessorService = rustLogProcessorService;
         _rustLogRemovalService = rustLogRemovalService;
@@ -64,6 +62,7 @@ public class LogsController : ControllerBase
         _operationQueue = operationQueue;
         _operationStateService = operationStateService;
         _cacheManagementService = cacheManagementService;
+        _notifications = notifications;
     }
 
     /// <summary>
@@ -89,26 +88,43 @@ public class LogsController : ControllerBase
     [ProducesResponseType(typeof(Dictionary<string, ulong>), StatusCodes.Status200OK)]
     public async Task<ActionResult<Dictionary<string, ulong>>> GetServiceCountsAsync(CancellationToken cancellationToken)
     {
-        var datasources = _datasourceService.GetDatasources();
+        IReadOnlyList<ResolvedDatasource> datasources = _datasourceService.GetDatasources();
+        Dictionary<string, Dictionary<string, long>?>? countsByDatasource =
+            await _cacheManagementService.TryGetServiceLogCountsByDatasourceAsync(datasources, cancellationToken);
+        if (countsByDatasource == null)
+        {
+            throw new ServiceUnavailableException(
+                "Log counts are queued while another log operation is running. Try again once it finishes.")
+            {
+                StageKey = "errors.logs.countQueued"
+            };
+        }
+
         var aggregatedCounts = new Dictionary<string, ulong>();
 
-        foreach (var ds in datasources)
+        foreach (ResolvedDatasource ds in datasources)
         {
             // A total that leaves out a datasource it could not count would read as complete.
-            var counts = await GetServiceCountsForDatasourceAsync(ds, cancellationToken)
-                ?? throw new ServiceUnavailableException(
+            Dictionary<string, long>? counts = countsByDatasource.TryGetValue(ds.Name, out Dictionary<string, long>? dsCounts)
+                ? dsCounts
+                : null;
+            if (counts == null)
+            {
+                throw new ServiceUnavailableException(
                     $"The log count for datasource '{ds.Name}' could not be read.")
                 {
                     StageKey = "errors.logs.countFailed",
                     Context = new Dictionary<string, object?> { ["datasource"] = ds.Name }
                 };
+            }
 
-            foreach (var kvp in counts)
+            foreach (KeyValuePair<string, long> kvp in counts)
             {
+                ulong value = kvp.Value > 0 ? (ulong)kvp.Value : 0UL;
                 if (aggregatedCounts.ContainsKey(kvp.Key))
-                    aggregatedCounts[kvp.Key] += kvp.Value;
+                    aggregatedCounts[kvp.Key] += value;
                 else
-                    aggregatedCounts[kvp.Key] = kvp.Value;
+                    aggregatedCounts[kvp.Key] = value;
             }
         }
 
@@ -123,29 +139,65 @@ public class LogsController : ControllerBase
     public async Task<ActionResult<List<DatasourceServiceCountsResponse>>> GetServiceCountsByDatasourceAsync(
         CancellationToken cancellationToken)
     {
-        var datasources = _datasourceService.GetDatasources();
+        IReadOnlyList<ResolvedDatasource> datasources = _datasourceService.GetDatasources();
+        Dictionary<string, Dictionary<string, long>?>? countsByDatasource =
+            await _cacheManagementService.TryGetServiceLogCountsByDatasourceAsync(datasources, cancellationToken);
         var result = new List<DatasourceServiceCountsResponse>();
 
-        foreach (var ds in datasources)
+        if (countsByDatasource == null)
         {
-            var counts = await GetServiceCountsForDatasourceAsync(ds, cancellationToken);
-            // Asked only of a mount that answered the count; one that stops answering here is a row
-            // that could not be read, not a read-only one.
-            DirectoryWriteAccess? writeAccess = null;
-            if (counts != null)
+            foreach (ResolvedDatasource ds in datasources)
             {
-                try
+                result.Add(new DatasourceServiceCountsResponse
                 {
-                    writeAccess = await LogMount.AskAsync(
-                        () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.LogPath),
-                        ds.LogPath,
-                        cancellationToken);
-                }
-                catch (ServiceUnavailableException error)
-                {
-                    _logger.LogWarning("Log directory for datasource '{Name}' did not answer: {Error}", ds.Name, error.Message);
-                }
+                    Datasource = ds.Name,
+                    LogsPath = ds.LogPath,
+                    LogsWritable = ds.LogsWritable,
+                    LogsDiskFull = ds.LogsWriteAccess == DirectoryWriteAccess.DiskFull,
+                    Enabled = ds.Enabled,
+                    CountFailed = false,
+                    CountQueued = true,
+                    ServiceCounts = new Dictionary<string, ulong>()
+                });
             }
+
+            return Ok(result);
+        }
+
+        // Asked only of mounts that answered the count, side by side so several stalled mounts
+        // cost one limit instead of stacking.
+        DirectoryWriteAccess?[] writeAccesses = await Task.WhenAll(datasources.Select(async ds =>
+        {
+            Dictionary<string, long>? counts = countsByDatasource.TryGetValue(ds.Name, out Dictionary<string, long>? dsCounts)
+                ? dsCounts
+                : null;
+            if (counts == null)
+            {
+                return (DirectoryWriteAccess?)null;
+            }
+
+            try
+            {
+                return (DirectoryWriteAccess?)await LogMount.AskAsync(
+                    () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.LogPath),
+                    ds.LogPath,
+                    cancellationToken);
+            }
+            catch (ServiceUnavailableException error)
+            {
+                _logger.LogWarning("Log directory for datasource '{Name}' did not answer: {Error}", ds.Name, error.Message);
+                return null;
+            }
+        }));
+
+        foreach ((ResolvedDatasource ds, DirectoryWriteAccess? writeAccess) in datasources.Zip(writeAccesses))
+        {
+            Dictionary<string, long>? counts = countsByDatasource.TryGetValue(ds.Name, out Dictionary<string, long>? dsCounts)
+                ? dsCounts
+                : null;
+            Dictionary<string, ulong> serviceCounts = counts != null
+                ? counts.ToDictionary(kvp => kvp.Key, kvp => kvp.Value > 0 ? (ulong)kvp.Value : 0UL)
+                : new Dictionary<string, ulong>();
 
             result.Add(new DatasourceServiceCountsResponse
             {
@@ -155,7 +207,8 @@ public class LogsController : ControllerBase
                 LogsDiskFull = writeAccess == DirectoryWriteAccess.DiskFull,
                 Enabled = ds.Enabled,
                 CountFailed = writeAccess == null,
-                ServiceCounts = counts ?? new Dictionary<string, ulong>()
+                CountQueued = false,
+                ServiceCounts = serviceCounts
             });
         }
 
@@ -163,45 +216,7 @@ public class LogsController : ControllerBase
     }
 
     /// <summary>
-    /// Runs the log-manager count command for a single datasource and returns the deserialized
-    /// service_counts dictionary, or null if the directory is missing or the command fails.
-    /// </summary>
-    private async Task<Dictionary<string, ulong>?> GetServiceCountsForDatasourceAsync(
-        ResolvedDatasource datasource,
-        CancellationToken cancellationToken)
-    {
-        if (!await AskLogMountAsync(() => Directory.Exists(datasource.LogPath), datasource.LogPath, cancellationToken))
-        {
-            _logger.LogWarning("Log directory not found for datasource '{Name}': {Path}", datasource.Name, datasource.LogPath);
-            return null;
-        }
-
-        // Set inside this method, so only this count's child sees the limit.
-        RustProcessHelper.ChildSilenceLimit.Value = _countSilenceLimit;
-        var result = await _rustProcessHelper.RunLogManagerAsync(
-            "count",
-            datasource.LogPath,
-            progressFile: null,
-            cancellationToken: cancellationToken
-        );
-
-        if (!result.Success)
-        {
-            _logger.LogWarning("Failed to count logs for datasource '{Name}': {Error}", datasource.Name, result.Error);
-            return null;
-        }
-
-        if (result.Data is JsonElement jsonElement &&
-            jsonElement.TryGetProperty("service_counts", out var serviceCountsElement))
-        {
-            return JsonSerializer.Deserialize<Dictionary<string, ulong>>(serviceCountsElement.GetRawText());
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// Runs a call on the log mount through <see cref="LogMount.AskAsync"/>: on a stalled mount the page
+    /// Runs a call on the log mount through <see cref="LogMount.AskAsync{T}(Func{T}, string, CancellationToken)"/>: on a stalled mount the page
     /// read answers with false (the directory as missing) instead of waiting.
     /// </summary>
     private async Task<bool> AskLogMountAsync(Func<bool> check, string path, CancellationToken cancellationToken)
@@ -230,13 +245,11 @@ public class LogsController : ControllerBase
     [HttpPatch("position")]
     [ProducesResponseType(typeof(LogPositionResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> ResetLogPositionAsync(
-        [FromBody] UpdateLogPositionRequest? request,
-        CancellationToken cancellationToken = default)
+        [FromBody] UpdateLogPositionRequest? request)
     {
         return await ResetPositionCoreAsync(
             datasourceName: null,
-            requestedPosition: request?.Position,
-            cancellationToken);
+            requestedPosition: request?.Position);
     }
 
     /// <summary>
@@ -252,13 +265,17 @@ public class LogsController : ControllerBase
         CancellationToken cancellationToken = default)
     {
         // Set inside this action, so only its first-run line counts see the limit.
-        RustProcessHelper.ChildSilenceLimit.Value = _countSilenceLimit;
-        var datasources = _datasourceService.GetDatasources();
+        RustProcessHelper.ChildSilenceLimit.Value = RustProcessHelper.LogCountSilenceLimit;
+        // One wait budget for the whole request (mount listings plus any first-run lock wait and count)
+        // keeps the response inside the browser's 15 s abort regardless of datasource count.
+        using var countBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        countBudget.CancelAfter(LogMount.AnswerLimit);
+        IReadOnlyList<ResolvedDatasource> datasources = _datasourceService.GetDatasources();
         var positions = new List<DatasourceLogPositionResponse>();
 
         // The listing reads the log mount; on a stalled one the row keeps the sources listed last time. The
         // listings wait side by side, so stalled datasources cost one mount limit between them.
-        var listed = await Task.WhenAll(datasources.Select(ds => AskLogMountAsync(
+        bool[] listed = await Task.WhenAll(datasources.Select(ds => AskLogMountAsync(
             () =>
             {
                 ds.RefreshLogSources();
@@ -267,21 +284,99 @@ public class LogsController : ControllerBase
             ds.LogPath,
             cancellationToken)));
 
-        foreach (var (ds, listingAnswered) in datasources.Zip(listed))
+        bool storedFirstRunTotal = false;
+        foreach ((ResolvedDatasource ds, bool listingAnswered) in datasources.Zip(listed))
         {
-            var position = _stateRepository.GetLogPosition(ds.Name);
+            long position = _stateRepository.GetLogPosition(ds.Name);
 
             // Use saved totalLines from Rust processor (avoids recounting). On the first run,
-            // use the same focused Rust line-count command as reset-to-end; failures propagate
-            // instead of masquerading as a required zero value. A mount that did not answer the
-            // listing is not counted: the count would wait on it past the page's time limit.
-            var totalLines = _stateRepository.GetLogTotalLines(ds.Name);
-            if (totalLines == 0 && position == 0 && listingAnswered)
+            // count under the log Read lock and save conditionally when still 0/0 so concurrent
+            // log writes or deletes cannot race the save. A mount that did not answer the listing
+            // or a request whose budget ran out reports TotalLinesUnknown instead of a confirmed 0.
+            long totalLines = _stateRepository.GetLogTotalLines(ds.Name);
+            bool totalLinesUnknown = false;
+            if (totalLines == 0 && position == 0)
             {
-                var countResult = await _rustProcessHelper.CountLogLinesAsync(
-                    ds.LogPath,
-                    cancellationToken);
-                totalLines = countResult.LinesProcessed;
+                if (!listingAnswered || countBudget.IsCancellationRequested)
+                {
+                    totalLinesUnknown = true;
+                }
+                else
+                {
+                    try
+                    {
+                        await using LogFileLock? logReadLock = ds.Enabled
+                            ? await _operationStateService.LockLogFilesAsync(
+                                operationId: null,
+                                OperationType.LogProcessing,
+                                LogFileLockKind.Read,
+                                countBudget.Token)
+                            : null;
+
+                        if (ds.Enabled)
+                        {
+                            position = _stateRepository.GetLogPosition(ds.Name);
+                            totalLines = _stateRepository.GetLogTotalLines(ds.Name);
+                        }
+
+                        if (totalLines == 0 && position == 0)
+                        {
+                            LogLineCountResult countResult = await _rustProcessHelper.CountLogLinesAsync(
+                                ds.LogPath,
+                                cancellationToken: countBudget.Token);
+                            long countedLines = countResult.LinesProcessed;
+
+                            if (ds.Enabled && countedLines > 0)
+                            {
+                                string datasourceName = ds.Name;
+                                bool savedTotal = false;
+                                try
+                                {
+                                    _stateRepository.UpdateState(state =>
+                                    {
+                                        long currentPosition = state.LogProcessing.DatasourcePositions.TryGetValue(datasourceName, out long dsPos)
+                                            ? dsPos
+                                            : datasourceName == "default"
+                                                ? state.LogProcessing.Position
+                                                : 0;
+                                        long currentTotal = state.LogProcessing.DatasourceTotalLines.TryGetValue(datasourceName, out long dsTotal)
+                                            ? dsTotal
+                                            : 0;
+                                        if (currentPosition == 0 && currentTotal == 0)
+                                        {
+                                            state.LogProcessing.DatasourceTotalLines[datasourceName] = countedLines;
+                                            state.LogProcessing.LastUpdated = DateTime.UtcNow;
+                                            savedTotal = true;
+                                        }
+                                    });
+                                    if (savedTotal)
+                                    {
+                                        storedFirstRunTotal = true;
+                                    }
+                                    position = _stateRepository.GetLogPosition(datasourceName);
+                                    totalLines = _stateRepository.GetLogTotalLines(datasourceName);
+                                }
+                                catch (ServiceUnavailableException ex)
+                                {
+                                    // The lines were counted, so the read still answers them; nothing was saved, so the
+                                    // next read counts again.
+                                    _logger.LogWarning(ex, "Failed to save the first-run line count of datasource '{Name}'", datasourceName);
+                                    totalLines = countedLines;
+                                }
+                            }
+                            else
+                            {
+                                totalLines = countedLines;
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        position = _stateRepository.GetLogPosition(ds.Name);
+                        totalLines = _stateRepository.GetLogTotalLines(ds.Name);
+                        totalLinesUnknown = totalLines == 0 && position == 0;
+                    }
+                }
             }
 
             var diagnostics = _stateRepository.GetLogIngestDiagnostics(ds.Name);
@@ -292,6 +387,7 @@ public class LogsController : ControllerBase
                 Datasource = ds.Name,
                 Position = position,
                 TotalLines = totalLines,
+                TotalLinesUnknown = totalLinesUnknown,
                 LogPath = ds.LogPath,
                 Enabled = ds.Enabled,
                 Layout = ds.Layout,
@@ -308,6 +404,11 @@ public class LogsController : ControllerBase
             });
         }
 
+        if (storedFirstRunTotal)
+        {
+            await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+        }
+
         return Ok(positions);
     }
 
@@ -322,8 +423,7 @@ public class LogsController : ControllerBase
     [ProducesResponseType(typeof(LogPositionResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> ResetDatasourceLogPositionAsync(
         string datasourceName,
-        [FromBody] UpdateLogPositionRequest? request,
-        CancellationToken cancellationToken = default)
+        [FromBody] UpdateLogPositionRequest? request)
     {
         var datasource = _datasourceService.GetDatasource(datasourceName);
         if (datasource == null)
@@ -335,8 +435,7 @@ public class LogsController : ControllerBase
 
         return await ResetPositionCoreAsync(
             datasourceName,
-            request?.Position,
-            cancellationToken);
+            request?.Position);
     }
 
     /// <summary>
@@ -349,14 +448,15 @@ public class LogsController : ControllerBase
     [HttpPost("process")]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> ProcessAllLogsAsync(CancellationToken cancellationToken = default)
+    public async Task<IActionResult> ProcessAllLogsAsync()
     {
         // The queue checks and starts under one lock, so a log run never starts beside a cache clear,
         // database reset, history upgrade or another log run, in either order. A busy start parks
         // (visible waiting card); a refused one fails at once with its key.
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.LogProcessing, ConflictScope.Bulk(), "Log Processing",
-            () => _rustLogProcessorService.StartAllInBackgroundAsync(), cancellationToken, OperationRequestKey.Plain);
+            () => _rustLogProcessorService.StartAllInBackgroundAsync(), OperationRequestKey.Plain,
+            reportRefusal: false, notice: null, target: null);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -382,7 +482,7 @@ public class LogsController : ControllerBase
     [HttpPost("process/{datasourceName}")]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> ProcessDatasourceLogsAsync(string datasourceName, CancellationToken cancellationToken = default)
+    public async Task<IActionResult> ProcessDatasourceLogsAsync(string datasourceName)
     {
         var datasource = _datasourceService.GetDatasource(datasourceName);
         if (datasource == null)
@@ -398,7 +498,7 @@ public class LogsController : ControllerBase
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.LogProcessing, ConflictScope.Bulk(), $"Log Processing ({datasourceName})",
             () => _rustLogProcessorService.StartInBackgroundAsync(datasource.LogPath, datasourceName: datasourceName),
-            cancellationToken, OperationRequestKey.Plain, target: datasourceName);
+            OperationRequestKey.Plain, reportRefusal: false, notice: null, target: datasourceName);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -445,8 +545,7 @@ public class LogsController : ControllerBase
     /// </summary>
     private async Task<IActionResult> ResetPositionCoreAsync(
         string? datasourceName,
-        long? requestedPosition,
-        CancellationToken cancellationToken)
+        long? requestedPosition)
     {
         var isSingleDatasource = datasourceName != null;
         _operationStateService.EnsureNoUnmappedRemovalRunning();
@@ -463,11 +562,12 @@ public class LogsController : ControllerBase
             });
         }
 
+        bool logLockTaken = false;
         try
         {
             // A pass waiting at the log lock during a step already holds IsProcessing, so wait for
             // the step first; the refusal below then answers only for a pass that is really reading.
-            await _operationStateService.WaitForLogStepAsync(active: false, cancellationToken);
+            await _operationStateService.WaitForLogStepAsync(active: false, CancellationToken.None);
 
             // A reset while a processor is running would be silently undone when that run's
             // terminal checkpoint persists its snapshotted positions; make the user stop (or
@@ -486,9 +586,10 @@ public class LogsController : ControllerBase
                     null,
                     OperationType.LogProcessing,
                     LogFileLockKind.Rows,
-                    cancellationToken,
+                    CancellationToken.None,
                     personLogAction: true))
                 {
+                    logLockTaken = true;
                     if (isSingleDatasource)
                     {
                         await _rustLogProcessorService.ResetLogPosition(datasourceName!);
@@ -510,7 +611,7 @@ public class LogsController : ControllerBase
                 });
             }
 
-            var conflict = await _conflictChecker.CheckForLogPassAsync(cancellationToken);
+            var conflict = await _conflictChecker.CheckForLogPassAsync(CancellationToken.None);
             if (conflict != null)
             {
                 // Only another log processing run conflicts here, and this request does not wait on the queue.
@@ -525,15 +626,16 @@ public class LogsController : ControllerBase
 
             try
             {
-                // Inside the try, so a request abandoned while it waits still frees the reservation.
+                // Inside the try, so a failure while it waits still frees the reservation.
                 // The reservation keeps the live import out; the lock keeps another job's position
                 // reduction from landing between this count and its write.
                 await using var logLock = await _operationStateService.LockLogFilesAsync(
                     null,
                     OperationType.LogProcessing,
                     LogFileLockKind.Rows,
-                    cancellationToken,
+                    CancellationToken.None,
                     personLogAction: true);
+                logLockTaken = true;
 
                 IEnumerable<ResolvedDatasource> datasources = isSingleDatasource
                     ? new[] { _datasourceService.GetDatasource(datasourceName!)! }
@@ -541,6 +643,8 @@ public class LogsController : ControllerBase
 
                 // Every datasource is counted before any position is written, so a count that fails
                 // on a later datasource leaves the earlier ones where they were.
+                // Bound silent line counts while the Rows lock and processing gate are held.
+                RustProcessHelper.ChildSilenceLimit.Value = RustProcessHelper.LogCountSilenceLimit;
                 var counts = new List<(ResolvedDatasource Datasource, LogLineCountResult Count)>();
                 foreach (var ds in datasources)
                 {
@@ -548,8 +652,7 @@ public class LogsController : ControllerBase
                     // live pass from ingesting the lines being skipped and a purge from lowering positions
                     // before this older count writes them.
                     counts.Add((ds, await _rustProcessHelper.CountLogLinesAsync(
-                        ds.LogPath,
-                        cancellationToken)));
+                        ds.LogPath)));
                     // Listed here, still before any position is written, so a mount that stops
                     // answering ends the request with every datasource where it was.
                     await LogMount.AskAsync(
@@ -559,7 +662,7 @@ public class LogsController : ControllerBase
                             return true;
                         },
                         ds.LogPath,
-                        cancellationToken);
+                        CancellationToken.None);
                 }
 
                 long totalLines = 0;
@@ -611,6 +714,10 @@ public class LogsController : ControllerBase
         finally
         {
             _operationStateService.EndLogReset();
+            if (logLockTaken)
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+            }
         }
     }
 
@@ -625,7 +732,7 @@ public class LogsController : ControllerBase
     [HttpDelete("datasources/{datasourceName}/services/{service}")]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(LogRemovalStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> RemoveServiceLogsFromDatasourceAsync(string datasourceName, string service, CancellationToken cancellationToken = default)
+    public async Task<IActionResult> RemoveServiceLogsFromDatasourceAsync(string datasourceName, string service)
     {
         if (string.IsNullOrWhiteSpace(service))
         {
@@ -658,8 +765,8 @@ public class LogsController : ControllerBase
 
         var queueResponse = await _operationQueue.EnqueueAsync(
             OperationType.LogRemoval, ConflictScope.Service(service),
-            $"Log Removal ({service} @ {datasourceName})", StartDatasourceLogRemovalAsync, cancellationToken,
-                OperationRequestKey.Plain, target: $"{service} @ {datasourceName}");
+            $"Log Removal ({service} @ {datasourceName})", StartDatasourceLogRemovalAsync,
+            OperationRequestKey.Plain, reportRefusal: false, notice: null, target: $"{service} @ {datasourceName}");
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
             return Accepted(queueResponse);
@@ -688,8 +795,7 @@ public class LogsController : ControllerBase
     [HttpDelete("datasources/{datasourceName}/file")]
     [ProducesResponseType(typeof(LogFileDeleteResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> DeleteLogFileAsync(
-        string datasourceName,
-        CancellationToken cancellationToken = default)
+        string datasourceName)
     {
         var datasource = _datasourceService.GetDatasource(datasourceName);
         if (datasource == null)
@@ -714,7 +820,7 @@ public class LogsController : ControllerBase
                 return System.IO.File.Exists(Path.Combine(datasource.LogPath, "access.log"));
             },
             datasource.LogPath,
-            cancellationToken);
+            CancellationToken.None);
 
         // A monolithic-only datasource keeps the original single-file delete. When
         // per-service sources exist (bare-metal / mixed layouts), the whole source SET is
@@ -735,12 +841,23 @@ public class LogsController : ControllerBase
         _operationStateService.EnsureNoUnmappedRemovalRunning();
         // Held through the position update, so no import reads the files this deletes and no other
         // step rewrites them; the reopen check is prepared after this, against the files as they are now.
-        await using var logLock = await _operationStateService.LockLogFilesAsync(
+        LogFileLock logLock = await _operationStateService.LockLogFilesAsync(
             null,
             OperationType.LogProcessing,
             LogFileLockKind.Rewrite,
-            cancellationToken,
+            CancellationToken.None,
             personLogAction: true);
+        bool invalidateServiceCounts = false;
+        LogFileDeletionResult? deletion = null;
+        ExceptionDispatchInfo? deleteFailure = null;
+        bool chosenFileKept = false;
+        bool positionsNotSaved = false;
+        bool totalLinesNotSaved = false;
+        LogRotationResult reopen = default!;
+        try
+        {
+            await using (logLock)
+            {
         // Listed after the lock: a logrotate run during the wait renames and removes files.
         var logFiles = await LogMount.AskAsync(
             () =>
@@ -772,7 +889,7 @@ public class LogsController : ControllerBase
                 return listed;
             },
             datasource.LogPath,
-            cancellationToken);
+            CancellationToken.None);
         var affectedPaths = hasPerServiceSources ? logFiles : new[] { accessLogPath };
         // The delete removes only files it proved no other program writes to. When that proof cannot be
         // made (logrotate compressing or copying a log, a file logrotate moved or replaced with one this app
@@ -784,8 +901,7 @@ public class LogsController : ControllerBase
             prepared = await _nginxLogRotationService.PrepareReopenCheckAsync(
                 new[] { datasource },
                 affectedPaths,
-                expectsPublication: false,
-                cancellationToken);
+                expectsPublication: false);
         }
         catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException)
         {
@@ -813,7 +929,7 @@ public class LogsController : ControllerBase
                         return true;
                     },
                     datasource.LogPath,
-                    cancellationToken);
+                    CancellationToken.None);
             }
             catch (Exception changed) when (changed is InvalidOperationException or IOException or UnauthorizedAccessException)
             {
@@ -859,17 +975,26 @@ public class LogsController : ControllerBase
                 return remembered;
             },
             datasource.LogPath,
-            cancellationToken);
-        var counted = await _rustProcessHelper.CountLogLinesAsync(
-            datasource.LogPath,
-            cancellationToken,
-            RustLogProcessorService.ResumePath(_pathResolver, datasourceName));
+            CancellationToken.None);
+        // Bound the pre-delete count while the Rewrite lock is held, then clear the limit so the
+        // delete child below cannot be stopped mid-delete.
+        LogLineCountResult counted;
+        RustProcessHelper.ChildSilenceLimit.Value = RustProcessHelper.LogCountSilenceLimit;
+        try
+        {
+            counted = await _rustProcessHelper.CountLogLinesAsync(
+                datasource.LogPath,
+                RustLogProcessorService.ResumePath(_pathResolver, datasourceName));
+        }
+        finally
+        {
+            RustProcessHelper.ChildSilenceLimit.Value = null;
+        }
         // Checked again after the count: a logrotate run during a long count moves the files the user
         // chose, and the delete must not remove the new file nginx opened in their place.
         await RefuseIfFilesChanged();
 
-        LogFileDeletionResult? deletion = null;
-        ExceptionDispatchInfo? deleteFailure = null;
+        invalidateServiceCounts = true;
         try
         {
             // The delete cannot be undone, so once the logs are held it runs to the end.
@@ -880,10 +1005,6 @@ public class LogsController : ControllerBase
             deleteFailure = ExceptionDispatchInfo.Capture(error);
         }
 
-        var chosenFileKept = false;
-        var positionsNotSaved = false;
-        var totalLinesNotSaved = false;
-        LogRotationResult reopen;
         try
         {
             // A position counts the lines of a series, oldest file first, that were imported or skipped
@@ -1032,8 +1153,32 @@ public class LogsController : ControllerBase
                 reopenCheck,
                 physicalChange: true,
                 CancellationToken.None);
-            // Every open Log Removal panel and the cached counts still list the deleted files.
-            await _cacheManagementService.InvalidateServiceCountsAsync();
+        }
+            }
+        }
+        finally
+        {
+            // Broadcast after the Rewrite lock releases so count pages that saw Unknown while the lock
+            // was held refresh immediately on both success and failure. When deletion ran, invalidate
+            // the cached per-service counts before broadcasting.
+            try
+            {
+                if (invalidateServiceCounts)
+                {
+                    await _cacheManagementService.InvalidateServiceCountsAsync();
+                }
+                else
+                {
+                    await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+                }
+            }
+            catch (Exception countsException)
+            {
+                _logger.LogError(
+                    countsException,
+                    "Failed to broadcast service counts change after log file delete for datasource '{Datasource}'",
+                    datasourceName);
+            }
         }
 
         if (deleteFailure != null)

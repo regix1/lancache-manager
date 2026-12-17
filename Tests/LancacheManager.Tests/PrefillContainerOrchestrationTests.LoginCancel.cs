@@ -91,7 +91,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             {
                 holdRead = false;
                 readHeld.TrySetResult();
-                await releaseRead.Task.WaitAsync(TestTimeout);
+                // TaskCompletionSource.Task takes no token
+                await releaseRead.Task.WaitAsync(TestTimeout, CancellationToken.None);
             }
             var status = SteamStatus(s.Instance, false);
             status.ErrorCode = null;
@@ -178,13 +179,13 @@ public sealed partial class PrefillContainerOrchestrationTests
         TestSteamDaemon? owner = null;
         var client = new ScriptedLoginDaemonClient(challengeOnLogin: UsernameChallenge("persons-login"));
         // Only the startup try's first read is held; the adoption reads before it run as usual.
-        client.StatusHandler = async token =>
+        client.StatusHandler = async cancellationToken =>
         {
             if (holdRead && owner?.GetActivePersistentSession()?.StartupSignIn is { IsCompleted: false })
             {
                 holdRead = false;
                 readEntered.TrySetResult();
-                await Task.Delay(Timeout.Infinite, token);
+                await Task.Delay(Timeout.Infinite, cancellationToken);
             }
             return new DaemonStatus { Type = "status", Status = "awaiting-login", Timestamp = DateTime.UtcNow };
         };
@@ -684,7 +685,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         async Task<DaemonSessionDto> StartedSessionAsync()
         {
             var started = Assert.IsType<OkObjectResult>(
-                (await controller.StartAsync(new StartPersistentSessionRequest { Service = PrefillPlatform.Xbox }, CancellationToken.None)).Result);
+                (await controller.StartAsync(new StartPersistentSessionRequest { Service = PrefillPlatform.Xbox })).Result);
             return Assert.IsType<DaemonSessionDto>(started.Value);
         }
 
@@ -766,11 +767,11 @@ public sealed partial class PrefillContainerOrchestrationTests
         var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
         var started = clock.GetUtcNow();
         var client = new ScriptedLoginDaemonClient { NeverAuthenticates = true };
-        client.StatusHandler = async token =>
+        client.StatusHandler = async cancellationToken =>
         {
             if (Volatile.Read(ref dropped))
             {
-                await Task.Delay(TimeSpan.FromSeconds(30), clock, token);
+                await Task.Delay(TimeSpan.FromSeconds(30), clock, cancellationToken);
                 return null;
             }
             if (client.StartLoginCallCount > 0 && Interlocked.Increment(ref reads) == 3)
@@ -1200,11 +1201,11 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var readHeld = new ManualResetEventSlim(false);
         var reads = 0;
         // Each read after the drop waits for the test, then fails if the bound ended it meanwhile.
-        s.Client.StatusHandler = token =>
+        s.Client.StatusHandler = cancellationToken =>
         {
             Interlocked.Increment(ref reads);
-            readHeld.Wait(TestTimeout);
-            token.ThrowIfCancellationRequested();
+            readHeld.Wait(TestTimeout, CancellationToken.None);
+            cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult<DaemonStatus?>(null);
         };
         // Steps the clock through the 5 s pause before the next read.
@@ -1235,14 +1236,14 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var readHeld = new ManualResetEventSlim(false);
         var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
         var client = new ScriptedLoginDaemonClient { NeverAuthenticates = true };
-        client.StatusHandler = token =>
+        client.StatusHandler = cancellationToken =>
         {
             if (Volatile.Read(ref dropped))
             {
                 // Each read after the drop waits for the test, then fails if the bound ended it meanwhile.
                 Interlocked.Increment(ref heldReads);
-                readHeld.Wait(TestTimeout);
-                token.ThrowIfCancellationRequested();
+                readHeld.Wait(TestTimeout, CancellationToken.None);
+                cancellationToken.ThrowIfCancellationRequested();
                 return Task.FromResult<DaemonStatus?>(null);
             }
             if (client.StartLoginCallCount > 0 && Interlocked.Increment(ref reads) == 3)
@@ -1456,14 +1457,15 @@ public sealed partial class PrefillContainerOrchestrationTests
     {
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
-        client.StatusHandler = async token =>
+        client.StatusHandler = async cancellationToken =>
         {
             if (client.StartLoginCallCount > 0 && ++reads == 3)
             {
                 reached.TrySetResult();
                 if (release is not null)
                 {
-                    await release.WaitAsync(token);
+                    // the release Task takes no token
+                    await release.WaitAsync(cancellationToken);
                 }
             }
             return new DaemonStatus { Type = "status", Status = "awaiting-login", Timestamp = DateTime.UtcNow };

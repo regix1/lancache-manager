@@ -254,6 +254,7 @@ public partial class XboxScheduledRefreshProgressTests
                 if (Interlocked.Increment(ref _requests) == 2)
                 {
                     _secondReached.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
                     await _released.Task.WaitAsync(cancellationToken);
                 }
 

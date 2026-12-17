@@ -70,8 +70,8 @@ public sealed class EpicCatalogRefreshWarningTests
                 tracker,
                 MappingOperations.Epic,
                 new RunNotice(NotificationMode.Manual, RunTrigger.Manual),
-                source.Token,
-                NullLogger.Instance);
+                NullLogger.Instance,
+                cancellationToken: source.Token);
             await reporter.StartAsync();
 
             await (Task)typeof(EpicMappingService)

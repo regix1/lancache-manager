@@ -25,7 +25,7 @@ public static class ClientStatsAggregationHelper
     /// </summary>
     public static async Task<List<ClientIpAggregate>> QueryIpAggregatesAsync(
         IQueryable<Download> query,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var ipStats = await query
             .GroupBy(d => d.ClientIp)
@@ -41,7 +41,7 @@ public static class ClientStatsAggregationHelper
                 // One row spans the download session; an unset end falls back to its start.
                 LastActivityUtc = g.Max(d => d.EndTimeUtc > d.StartTimeUtc ? d.EndTimeUtc : d.StartTimeUtc)
             })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         return ipStats.Select(s => new ClientIpAggregate(
             s.ClientIp,

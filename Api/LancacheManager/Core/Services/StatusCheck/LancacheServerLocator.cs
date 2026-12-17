@@ -66,11 +66,19 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
     // candidates (each ~2s) can't stall the sweep.
     private const int MaxDnsCandidateProbes = 6;
 
+    // After a Docker read fails, the sweep reads skip Docker for this long, so a Docker that does not answer
+    // costs one wait per window instead of one per read.
+    private static readonly TimeSpan _failedDockerReadWindow = TimeSpan.FromSeconds(30);
+
     private readonly ILogger<LancacheServerLocator> _logger;
     private readonly IOptionsMonitor<PrefillNetworkOptions> _networkOptions;
     private readonly ILancacheEnvironmentSource _environmentSource;
     private readonly IStateService _stateService;
     private readonly DockerClient? _dockerClient;
+
+    // UTC ticks until which the sweep reads skip Docker; a long so a sweep and a prefill start can read and write it
+    // without a lock.
+    private long _dockerReadFailedUntilTicks;
 
     public LancacheServerLocator(
         ILogger<LancacheServerLocator> logger,
@@ -179,6 +187,10 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
 
             return ipv4;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Status Check: '{Value}' could not be resolved to an IP address", ipOrHostname);
@@ -218,7 +230,8 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         //     Needs Docker; skipped (null) when the socket is absent or the dns container is host-networked.
         //     "host" mode skips this path entirely (host-only candidates by request).
         string? dnsBridgeIp = null;
-        if (mode != StatusCheckResolverModes.Host && _dockerClient != null)
+        if (mode != StatusCheckResolverModes.Host && _dockerClient != null
+            && DateTime.UtcNow.Ticks >= Volatile.Read(ref _dockerReadFailedUntilTicks))
         {
             dnsBridgeIp = await TryDetectDnsBridgeIpAsync(cancellationToken);
         }
@@ -269,6 +282,10 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
             return SelectLanResolverIps(containers.Select(container => (
                 Ports: DnsPorts(container.Ports),
                 Ips: ResolverIps(container))));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -362,10 +379,12 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
     /// inspect fails. Host-networked dns is intentionally handled by the candidate probe instead.</summary>
     private async Task<string?> TryDetectDnsBridgeIpAsync(CancellationToken cancellationToken)
     {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(DockerContainerMatching.DockerReadLimit);
         try
         {
-            var containers = await _dockerClient!.Containers.ListContainersAsync(
-                new ContainersListParameters { All = false }, cancellationToken);
+            // ListContainersAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
+            IList<ContainerListResponse> containers = await _dockerClient!.Containers.ListContainersAsync(new ContainersListParameters { All = false }, limit.Token).WaitAsync(limit.Token);
 
             var dnsContainer = containers.FirstOrDefault(c => DockerContainerMatching.IsDnsContainer(c.Names ?? new List<string>()));
             if (dnsContainer == null)
@@ -373,7 +392,8 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
                 return null;
             }
 
-            var inspect = await _dockerClient.Containers.InspectContainerAsync(dnsContainer.ID, cancellationToken);
+            // InspectContainerAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
+            ContainerInspectResponse inspect = await _dockerClient.Containers.InspectContainerAsync(dnsContainer.ID, limit.Token).WaitAsync(limit.Token);
             var isHostNetworked = inspect.HostConfig?.NetworkMode == "host";
             var networkIps = inspect.NetworkSettings?.Networks?.Values.Select(n => n.IPAddress)
                              ?? Enumerable.Empty<string?>();
@@ -391,9 +411,14 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
 
             return bridgeIp;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Status Check: failed to inspect lancache-dns container for its bridge IP");
+            Volatile.Write(ref _dockerReadFailedUntilTicks, (DateTime.UtcNow + _failedDockerReadWindow).Ticks);
             return null;
         }
     }
@@ -421,6 +446,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         var hostDockerInternalIps = await ResolveHostDockerInternalIpsAsync(cancellationToken);
 
         var candidates = BuildDnsServerCandidates(mode, dnsBridgeIp, gatewayIp, knownCacheIps, hostDockerInternalIps);
+        cancellationToken.ThrowIfCancellationRequested();
         if (candidates.Count == 0)
         {
             return null;
@@ -428,10 +454,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
 
         foreach (var candidate in candidates.Take(MaxDnsCandidateProbes))
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (await VerifyDnsCandidateAsync(candidate, cancellationToken))
             {
@@ -563,7 +586,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return new List<string>();
+            throw;
         }
         catch (Exception ex)
         {
@@ -608,6 +631,10 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
                 .Select(a => a.ToString())
                 .Where(IsPrivateIp)
                 .ToList();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
@@ -654,7 +681,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return new HeartbeatResult { Reachable = false, ServedBy = null, CacheIp = ip, Error = "canceled" };
+            throw;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException)
         {
@@ -733,75 +760,26 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         var containerCacheCandidates = new List<(string Ip, string Source)>();
         var fallbackPeerCandidates = new List<(string Ip, string Source)>();
 
-        if (profile.InspectContainers && _dockerClient != null)
+        if (profile.InspectContainers && _dockerClient != null
+            && DateTime.UtcNow.Ticks >= Volatile.Read(ref _dockerReadFailedUntilTicks))
         {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(DockerContainerMatching.DockerReadLimit);
             try
             {
-                var containers = await _dockerClient.Containers.ListContainersAsync(
-                    new ContainersListParameters { All = false }, cancellationToken);
+                // ListContainersAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
+                IList<ContainerListResponse> containers = await _dockerClient.Containers.ListContainersAsync(new ContainersListParameters { All = false }, limit.Token).WaitAsync(limit.Token);
 
-                foreach (var c in containers)
-                {
-                    var image = c.Image ?? string.Empty;
-                    var names = c.Names ?? new List<string>();
-
-                    // The manager serves no CDN content; injecting its IP dead-ends the daemon's TACT
-                    // requests. (It also fails the heartbeat, but skip it up front regardless.)
-                    if (DockerContainerMatching.IsManagerContainer(names, image))
-                    {
-                        continue;
-                    }
-
-                    bool isDns = DockerContainerMatching.IsDnsContainer(names);
-
-                    ContainerInspectResponse inspect;
-                    try
-                    {
-                        inspect = await _dockerClient.Containers.InspectContainerAsync(c.ID, cancellationToken);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogDebug(ex, "Status Check: failed to inspect container {Name}; skipping", names.FirstOrDefault());
-                        continue;
-                    }
-
-                    if (inspect.HostConfig?.NetworkMode == "host")
-                    {
-                        continue;
-                    }
-
-                    var nets = inspect.NetworkSettings?.Networks;
-                    if (nets == null)
-                    {
-                        continue;
-                    }
-
-                    bool isLancacheContainer = DockerContainerMatching.IsLancacheCacheContainer(image, names);
-
-                    foreach (var ip in nets.Where(n => !string.IsNullOrEmpty(n.Value.IPAddress)).Select(n => n.Value.IPAddress!).Distinct())
-                    {
-                        if (isDns)
-                        {
-                            // Monolithic co-locates DNS+cache: keep the dns bridge IP as an H1 cache
-                            // candidate (heartbeat-gated in the builder) instead of discarding it.
-                            dnsBridgeIp ??= ip;
-                            continue;
-                        }
-
-                        if (isLancacheContainer)
-                        {
-                            containerCacheCandidates.Add((ip, $"container {names.FirstOrDefault()} (image {image})"));
-                        }
-                        else
-                        {
-                            fallbackPeerCandidates.Add((ip, $"network peer {names.FirstOrDefault()} (image {image})"));
-                        }
-                    }
-                }
+                (dnsBridgeIp, containerCacheCandidates, fallbackPeerCandidates) = ClassifyContainerCandidates(containers);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
                 _logger.LogDebug(ex, "Status Check: failed to enumerate containers for lancache cache auto-detection");
+                Volatile.Write(ref _dockerReadFailedUntilTicks, (DateTime.UtcNow + _failedDockerReadWindow).Ticks);
             }
         }
 
@@ -815,6 +793,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         var ordered = BuildCacheCandidates(
             profile, configuredDnsIp, dnsBridgeIp, containerCacheCandidates, fallbackPeerCandidates, gatewayIp, hostDockerInternalIps);
 
+        cancellationToken.ThrowIfCancellationRequested();
         if (ordered.Count == 0)
         {
             return null;
@@ -822,10 +801,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
 
         foreach (var (ip, source) in ordered)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             var probe = await ProbeHeartbeatAsync(ip, cancellationToken);
             if (probe.Reachable)
@@ -837,6 +813,70 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
 
         _logger.LogInformation("Status Check: none of the {Count} candidate IP(s) passed heartbeat verification", ordered.Count);
         return null;
+    }
+
+    /// <summary>
+    /// Classifies Docker container list entries into the DNS bridge IP, named cache candidates, and
+    /// fallback bridge peers directly from each entry's network map without per-container inspects.
+    /// Host-networked containers (whose network map contains a <c>host</c> entry) are skipped, and
+    /// containers without a bridge IP (such as <c>container:&lt;id&gt;</c> network sharing) add nothing.
+    /// </summary>
+    internal static (
+        string? DnsBridgeIp,
+        List<(string Ip, string Source)> ContainerCacheCandidates,
+        List<(string Ip, string Source)> FallbackPeerCandidates)
+        ClassifyContainerCandidates(IEnumerable<ContainerListResponse> containers)
+    {
+        string? dnsBridgeIp = null;
+        var containerCacheCandidates = new List<(string Ip, string Source)>();
+        var fallbackPeerCandidates = new List<(string Ip, string Source)>();
+
+        foreach (ContainerListResponse container in containers)
+        {
+            string image = container.Image ?? string.Empty;
+            IList<string> names = container.Names ?? new List<string>();
+
+            // The manager serves no CDN content; injecting its IP dead-ends the daemon's TACT
+            // requests. (It also fails the heartbeat, but skip it up front regardless.)
+            if (DockerContainerMatching.IsManagerContainer(names, image))
+            {
+                continue;
+            }
+
+            IDictionary<string, EndpointSettings>? nets = container.NetworkSettings?.Networks;
+            if (nets == null || nets.ContainsKey("host"))
+            {
+                continue;
+            }
+
+            bool isDns = DockerContainerMatching.IsDnsContainer(names);
+            bool isLancacheContainer = DockerContainerMatching.IsLancacheCacheContainer(image, names);
+
+            foreach (string ip in nets.Values
+                .Where(network => !string.IsNullOrEmpty(network.IPAddress))
+                .Select(network => network.IPAddress!)
+                .Distinct())
+            {
+                if (isDns)
+                {
+                    // Monolithic co-locates DNS+cache: keep the dns bridge IP as an H1 cache
+                    // candidate (heartbeat-gated in the builder) instead of discarding it.
+                    dnsBridgeIp ??= ip;
+                    continue;
+                }
+
+                if (isLancacheContainer)
+                {
+                    containerCacheCandidates.Add((ip, $"container {names.FirstOrDefault()} (image {image})"));
+                }
+                else
+                {
+                    fallbackPeerCandidates.Add((ip, $"network peer {names.FirstOrDefault()} (image {image})"));
+                }
+            }
+        }
+
+        return (dnsBridgeIp, containerCacheCandidates, fallbackPeerCandidates);
     }
 
     /// <summary>Ordered, deduped, private-only cache-server candidate list (first that heartbeat-verifies

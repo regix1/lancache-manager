@@ -66,10 +66,10 @@ public sealed class StrayStartupCancelTests
         protected override TimeSpan StartupDelay => TimeSpan.Zero;
         public override bool DefaultRunOnStartup => true;
 
-        protected override Task OnStartupAsync(CancellationToken stoppingToken)
+        protected override Task OnStartupAsync(CancellationToken cancellationToken)
             => throw new TaskCanceledException();
 
-        protected override Task ExecuteWorkAsync(CancellationToken stoppingToken)
+        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
         {
             _workRan.TrySetResult();
             return Task.CompletedTask;

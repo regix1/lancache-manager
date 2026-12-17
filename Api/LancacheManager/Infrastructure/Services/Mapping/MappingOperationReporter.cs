@@ -18,10 +18,10 @@ public sealed class MappingOperationReporter : IAsyncDisposable
         IUnifiedOperationTracker tracker,
         MappingOperationDefinition definition,
         RunNotice notice,
-        CancellationToken stoppingToken,
         ILogger logger,
         ScheduledRunPayloadFactories? payloadFactories = null,
-        Action? onTerminalCleanup = null)
+        Action? onTerminalCleanup = null,
+        CancellationToken cancellationToken = default)
     {
         _definition = definition;
         _inner = new ScheduledRunReporter(
@@ -32,7 +32,7 @@ public sealed class MappingOperationReporter : IAsyncDisposable
             definition.Events,
             $"{definition.StageKeyPrefix}.completed",
             notice,
-            stoppingToken,
+            cancellationToken,
             payloadFactories,
             onTerminalCleanup,
             logger,

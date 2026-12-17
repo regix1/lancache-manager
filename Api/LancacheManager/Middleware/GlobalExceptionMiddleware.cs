@@ -151,7 +151,7 @@ public class GlobalExceptionMiddleware
             _logger.LogError(ex, "IO error occurred");
             await WriteErrorAsync(context, ex, HttpStatusCode.InternalServerError, "A file system error occurred", "errors.http.fileSystem");
         }
-        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException)
         {
             _logger.LogError(ex, "Request timeout");
             await WriteErrorAsync(context, ex, HttpStatusCode.RequestTimeout, "Request timed out", "errors.http.timeout");

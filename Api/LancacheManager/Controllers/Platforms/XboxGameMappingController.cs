@@ -41,9 +41,9 @@ public class XboxGameMappingController : ControllerBase
     public async Task<ActionResult<List<XboxGameMappingDto>>> GetAllMappingsAsync(
         [FromQuery] int? skip = null,
         [FromQuery] int? take = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
-        await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         var query = db.XboxGameMappings
             .AsNoTracking()
@@ -64,7 +64,7 @@ public class XboxGameMappingController : ControllerBase
                 LastSeenAtUtc = m.LastSeenAtUtc,
                 ImageUrl = m.ImageUrl
             })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         return Ok(dtos);
     }
@@ -74,13 +74,13 @@ public class XboxGameMappingController : ControllerBase
     /// </summary>
     [HttpGet("stats")]
     [ProducesResponseType(typeof(XboxMappingStatsDto), StatusCodes.Status200OK)]
-    public async Task<ActionResult<XboxMappingStatsDto>> GetStatsAsync(CancellationToken ct = default)
+    public async Task<ActionResult<XboxMappingStatsDto>> GetStatsAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var totalGames = await db.XboxGameMappings.CountAsync(ct);
-        var lastUpdated = totalGames > 0
-            ? await db.XboxGameMappings.MaxAsync(m => m.LastSeenAtUtc, ct)
+        int totalGames = await db.XboxGameMappings.CountAsync(cancellationToken);
+        DateTime? lastUpdated = totalGames > 0
+            ? await db.XboxGameMappings.MaxAsync(m => m.LastSeenAtUtc, cancellationToken)
             : (DateTime?)null;
 
         return Ok(new XboxMappingStatsDto
@@ -100,7 +100,9 @@ public class XboxGameMappingController : ControllerBase
     [HttpGet("auth-status")]
     [ProducesResponseType(typeof(XboxMappingAuthStatus), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
-    public async Task<ActionResult<XboxMappingAuthStatus>> GetAuthStatus([FromQuery] Guid? attemptId = null)
+    public async Task<ActionResult<XboxMappingAuthStatus>> GetAuthStatus(
+        [FromQuery] Guid? attemptId = null,
+        CancellationToken cancellationToken = default)
     {
         return Ok(_xboxCatalogMappingService.GetAuthStatus(await IntegrationLease.ResolveCallerAsync(HttpContext), attemptId));
     }
@@ -117,13 +119,13 @@ public class XboxGameMappingController : ControllerBase
     /// </remarks>
     [HttpPost("auth/login")]
     [ProducesResponseType(typeof(XboxDeviceCodeChallenge), StatusCodes.Status200OK)]
-    public async Task<ActionResult<XboxDeviceCodeChallenge>> StartLoginAsync(CancellationToken ct = default, [FromBody] IntegrationLoginRequest? request = null)
+    public async Task<ActionResult<XboxDeviceCodeChallenge>> StartLoginAsync([FromBody] IntegrationLoginRequest? request = null)
     {
-        // Cancellation can come from the initiating request, a superseding login, logout, or
-        // modal close. Let the global exception middleware classify it as a quiet 499 instead of
+        // Cancellation can come from a superseding login, logout, closing the sign-in window, or
+        // shutdown. Let the global exception middleware classify it as a quiet 499 instead of
         // logging the expected TaskCanceledException as a failed login here.
         var challenge = await _xboxCatalogMappingService.StartLoginAsync(
-            null, ct, await IntegrationLease.ResolveCallerAsync(HttpContext), request?.AttemptId, request?.Recover ?? false);
+            null, await IntegrationLease.ResolveCallerAsync(HttpContext), request?.AttemptId, request?.Recover ?? false);
         return Ok(challenge);
     }
 
@@ -165,12 +167,12 @@ public class XboxGameMappingController : ControllerBase
     [ProducesResponseType(typeof(List<XboxGameMappingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<XboxGameMappingDto>>> SearchGamesAsync(
         [FromQuery] string q,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(q) || q.Length < 2)
             return BadRequest(ApiResponse.Error("Search query must be at least 2 characters"));
 
-        await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+        await using AppDbContext db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         var pattern = $"%{q}%";
         var dtos = await db.XboxGameMappings
@@ -185,7 +187,7 @@ public class XboxGameMappingController : ControllerBase
                 LastSeenAtUtc = m.LastSeenAtUtc,
                 ImageUrl = m.ImageUrl
             })
-            .ToListAsync(ct);
+            .ToListAsync(cancellationToken);
 
         return Ok(dtos);
     }
