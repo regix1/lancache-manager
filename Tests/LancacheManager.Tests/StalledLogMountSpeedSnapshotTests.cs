@@ -39,9 +39,15 @@ public sealed class StalledLogMountSpeedSnapshotTests
             services: null!);
         scene.HoldListing();
 
+        // Each read blocks its thread on the mount, so each gets its own thread: twenty blocked pool threads would
+        // delay the mount wait's own timer on a small runner and time the pool's thread injection instead.
         var clock = Stopwatch.StartNew();
         var reads = Enumerable.Range(0, 20)
-            .Select(_ => Task.Run(() => tracker.GetCurrentSnapshot()))
+            .Select(_ => Task.Factory.StartNew(
+                () => tracker.GetCurrentSnapshot(),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default))
             .ToList();
         var all = Task.WhenAll(reads);
         var answered = await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(30))) == all;
