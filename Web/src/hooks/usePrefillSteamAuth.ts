@@ -165,6 +165,35 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
   const [deviceUserCode, setDeviceUserCode] = useState('');
   const [deviceVerificationUri, setDeviceVerificationUri] = useState('');
 
+  // The server's challenge wait ends only on a new challenge or its own timeout, so after a refused
+  // password it held the dialog's submit, and with it Cancel and the close button, for up to a minute.
+  // Ending a sign-in answers every wait still out with null.
+  const releaseWaitsRef = useRef(new Set<() => void>());
+  const endSignIn = useCallback(() => {
+    loginEpochRef.current += 1;
+    for (const release of releaseWaitsRef.current) release();
+    releaseWaitsRef.current.clear();
+  }, []);
+
+  const waitForChallenge = useCallback(
+    (
+      connection: HubConnection,
+      id: string,
+      seconds: number
+    ): Promise<CredentialChallenge | null> => {
+      let release!: () => void;
+      const ended = new Promise<null>((resolve) => {
+        release = () => resolve(null);
+      });
+      releaseWaitsRef.current.add(release);
+      return Promise.race([
+        connection.invoke<CredentialChallenge | null>('WaitForChallengeAsync', id, seconds),
+        ended
+      ]).finally(() => releaseWaitsRef.current.delete(release));
+    },
+    []
+  );
+
   useEffect(() => {
     authStepRef.current = null;
     retiredChallengeIdsRef.current.clear();
@@ -186,10 +215,10 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
     setDeviceUserCode('');
     setDeviceVerificationUri('');
     return () => {
-      loginEpochRef.current += 1;
+      endSignIn();
       waitRef.current = null;
     };
-  }, [sessionId]);
+  }, [sessionId, endSignIn]);
 
   const beginAuthStep = useCallback((stage: AuthStage): AuthStep | null => {
     if (authStepRef.current) return null;
@@ -388,7 +417,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
 
       if (authState === 'Authenticated') {
         if (!hasStartedAuthRef.current) return;
-        loginEpochRef.current += 1;
+        endSignIn();
         finishAuthStep();
         retiredChallengeIdsRef.current.clear();
         waitRef.current = null;
@@ -414,7 +443,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         if (isOtherAttempt(loginAttempt)) return;
         // A dialog with no sign-in of its own keeps what the person typed when another tab's sign-in ends.
         if (!hasStartedAuthRef.current && loginAttemptRef.current === null) return;
-        loginEpochRef.current += 1;
+        endSignIn();
         finishAuthStep();
         retiredChallengeIdsRef.current.clear();
         waitRef.current = null;
@@ -490,7 +519,17 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
       hubConnection.off(eventName, handleAuthStateChanged);
       hubConnection.off(subscribedName, handleSessionSubscribed);
     };
-  }, [hubConnection, sessionId, onSuccess, onError, serviceId, finishAuthStep, isOtherAttempt, t]);
+  }, [
+    hubConnection,
+    sessionId,
+    onSuccess,
+    onError,
+    serviceId,
+    endSignIn,
+    finishAuthStep,
+    isOtherAttempt,
+    t
+  ]);
 
   // Listen for credential challenges from the daemon
   useEffect(() => {
@@ -587,7 +626,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
           // Names its own attempt, so a dialog another tab's newer sign-in replaced never ends that sign-in.
           const attempt = loginAttemptRef.current;
           // End the browser attempt before awaiting cancellation so retries cannot be overwritten.
-          loginEpochRef.current += 1;
+          endSignIn();
           finishAuthStep();
           retiredChallengeIdsRef.current.clear();
           waitRef.current = null;
@@ -638,6 +677,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
     pendingChallenge?.challengeId,
     loginDeadline,
     notifyError,
+    endSignIn,
     finishAuthStep,
     t
   ]);
@@ -665,7 +705,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         )
           return;
         const attempt = loginAttemptRef.current;
-        loginEpochRef.current += 1;
+        endSignIn();
         finishAuthStep();
         retiredChallengeIdsRef.current.clear();
         waitRef.current = null;
@@ -708,6 +748,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
     pendingChallenge?.challengeId,
     loginDeadline,
     notifyError,
+    endSignIn,
     finishAuthStep,
     t
   ]);
@@ -738,7 +779,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         )
           return;
         const attempt = loginAttemptRef.current;
-        loginEpochRef.current += 1;
+        endSignIn();
         finishAuthStep(actionId);
         retiredChallengeIdsRef.current.clear();
         waitRef.current = null;
@@ -768,10 +809,10 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         deviceConfirmationTimeoutRef.current = null;
       }
     };
-  }, [finishAuthStep, notifyError, pendingChallenge, sessionId, t]);
+  }, [endSignIn, finishAuthStep, notifyError, pendingChallenge, sessionId, t]);
 
   const cancelPendingRequest = useCallback(() => {
-    loginEpochRef.current += 1;
+    endSignIn();
     finishAuthStep();
     retiredChallengeIdsRef.current.clear();
     waitRef.current = null;
@@ -791,10 +832,10 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
       clearTimeout(deviceConfirmationTimeoutRef.current);
       deviceConfirmationTimeoutRef.current = null;
     }
-  }, [finishAuthStep]);
+  }, [endSignIn, finishAuthStep]);
 
   const resetAuthForm = useCallback(() => {
-    loginEpochRef.current += 1;
+    endSignIn();
     finishAuthStep();
     retiredChallengeIdsRef.current.clear();
     waitRef.current = null;
@@ -828,7 +869,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
       clearTimeout(deviceConfirmationTimeoutRef.current);
       deviceConfirmationTimeoutRef.current = null;
     }
-  }, [finishAuthStep]);
+  }, [endSignIn, finishAuthStep]);
 
   const handleAuthenticate = useCallback(async (): Promise<boolean> => {
     const attemptEpoch = loginEpochRef.current;
@@ -882,11 +923,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
 
         // Wait for next challenge or success
         // AuthStateChanged will trigger onSuccess if login succeeds
-        const nextChallenge = await hubConnection.invoke<CredentialChallenge | null>(
-          'WaitForChallengeAsync',
-          sessionId,
-          30
-        );
+        const nextChallenge = await waitForChallenge(hubConnection, sessionId, 30);
         if (
           attemptEpoch !== loginEpochRef.current ||
           sessionIdRef.current !== sessionId ||
@@ -945,11 +982,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         notifySuccess(t('prefill.auth.status.emailCodeSent'));
 
         // Wait for next challenge or success
-        const nextChallenge = await hubConnection.invoke<CredentialChallenge | null>(
-          'WaitForChallengeAsync',
-          sessionId,
-          30
-        );
+        const nextChallenge = await waitForChallenge(hubConnection, sessionId, 30);
         if (
           attemptEpoch !== loginEpochRef.current ||
           sessionIdRef.current !== sessionId ||
@@ -1057,11 +1090,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
         if (!challenge) {
           // No challenge - might already be logged in, or challenge comes via event
           // Wait briefly for a challenge event
-          const eventChallenge = await hubConnection.invoke<CredentialChallenge | null>(
-            'WaitForChallengeAsync',
-            sessionId,
-            10
-          );
+          const eventChallenge = await waitForChallenge(hubConnection, sessionId, 10);
           if (
             attemptEpoch !== loginEpochRef.current ||
             sessionIdRef.current !== sessionId ||
@@ -1127,11 +1156,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
 
         if (!challenge) {
           // Challenge may arrive via event shortly after StartLogin.
-          const eventChallenge = await hubConnection.invoke<CredentialChallenge | null>(
-            'WaitForChallengeAsync',
-            sessionId,
-            10
-          );
+          const eventChallenge = await waitForChallenge(hubConnection, sessionId, 10);
           if (
             attemptEpoch !== loginEpochRef.current ||
             sessionIdRef.current !== sessionId ||
@@ -1218,11 +1243,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
           return false;
 
         // Wait for password challenge
-        const passChallenge = await hubConnection.invoke<CredentialChallenge | null>(
-          'WaitForChallengeAsync',
-          sessionId,
-          30
-        );
+        const passChallenge = await waitForChallenge(hubConnection, sessionId, 30);
         if (
           attemptEpoch !== loginEpochRef.current ||
           sessionIdRef.current !== sessionId ||
@@ -1248,11 +1269,7 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
           notifySuccess(t('prefill.auth.status.credentialsSent'));
 
           // Wait for next challenge (2FA, steamguard, device-confirmation) or success
-          const nextChallenge = await hubConnection.invoke<CredentialChallenge | null>(
-            'WaitForChallengeAsync',
-            sessionId,
-            60
-          );
+          const nextChallenge = await waitForChallenge(hubConnection, sessionId, 60);
           if (
             attemptEpoch !== loginEpochRef.current ||
             sessionIdRef.current !== sessionId ||
@@ -1322,7 +1339,8 @@ export function usePrefillSteamAuth(options: UsePrefillSteamAuthOptions) {
     isOtherAttempt,
     beginAuthStep,
     finishAuthStep,
-    ownsAuthStep
+    ownsAuthStep,
+    waitForChallenge
   ]);
 
   /**

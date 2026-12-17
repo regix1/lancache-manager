@@ -494,7 +494,7 @@ test('a refused sign-in shows its reason in the dialog and draws no popup of its
     hasStartedAuthRef: { current: true },
     loginAttemptRef: { current: null },
     isOtherAttempt: () => false,
-    loginEpochRef: { current: 0 },
+    endSignIn: noop,
     retiredChallengeIdsRef: { current: new Set() },
     waitRef: { current: null },
     deviceConfirmationTimeoutRef: { current: null },
