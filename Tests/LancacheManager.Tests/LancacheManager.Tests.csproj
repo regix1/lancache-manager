@@ -5,6 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <!-- The stalled-mount tests in many classes run at once, and each leaves reads blocked on pool threads until
+         its mount answers. Past its minimum (the core count) the pool adds about two threads a second, so on a
+         small CI runner the app's 10 s mount limit and the tests' 15 s windows would measure thread injection
+         instead of the code under test. -->
+    <ThreadPoolMinThreads>256</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>

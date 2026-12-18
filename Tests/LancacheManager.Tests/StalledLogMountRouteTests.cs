@@ -113,9 +113,6 @@ public sealed class StalledLogMountRouteTests
             unlisted.Count == 0,
             "these controller methods read the log mount but are not sent here:\n" + string.Join("\n", unlisted));
 
-        ThreadPool.GetMinThreads(out var workers, out var completions);
-        // Every unanswered route holds a pool thread on the stalled mount; the answers must not queue behind them.
-        ThreadPool.SetMinThreads(Math.Max(workers, 256), completions);
         using var listingStuck = new StalledMountScene(datasourceOn: true);
         using var writeCheckStuck = new StalledMountScene(datasourceOn: true);
         using var datasourceOff = new StalledMountScene(datasourceOn: false);
@@ -170,7 +167,6 @@ public sealed class StalledLogMountRouteTests
             }
 
             await Task.WhenAny(Task.WhenAll(sent.Select(entry => entry.Answer)), Task.Delay(TimeSpan.FromSeconds(30)));
-            ThreadPool.SetMinThreads(workers, completions);
         }
     }
 
