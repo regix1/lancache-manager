@@ -2550,6 +2550,12 @@ public sealed class LogsControllerRustFileOperationsTests
 
         public void Dispose()
         {
+            // A read the log mount gave up on keeps running once the mount answers, and it can still save state
+            // under this root (a missing-sources warning writes state.json), so deleting the root first races it.
+            StalledLogMountBackgroundReadsTests.MountScene.UnansweredReadsEndAsync(_root)
+                .WaitAsync(TimeSpan.FromSeconds(30))
+                .GetAwaiter()
+                .GetResult();
             foreach (var operation in Tracker.GetActiveOperations())
             {
                 Tracker.CompleteOperation(operation.Id, success: false, error: "Disposed test fixture");
