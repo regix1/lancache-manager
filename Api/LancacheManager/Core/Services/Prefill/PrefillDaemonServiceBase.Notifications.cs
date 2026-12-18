@@ -327,6 +327,13 @@ public abstract partial class PrefillDaemonServiceBase
 
             if (session.AuthState != previousAuthState)
             {
+                // A sign-in the daemon ended at a prompt sends no further challenge, yet a browser's hub wait for one
+                // runs to its timeout, and SignalR runs one hub call per connection at a time, so that wait would hold
+                // the browser's next Log in. At LoggingIn or Authenticated the waiter can be a login command's own.
+                if (previousAuthState is not (DaemonAuthState.NotAuthenticated or DaemonAuthState.LoggingIn or DaemonAuthState.Authenticated))
+                {
+                    session.Client.ClearPendingChallenges();
+                }
                 await NotifyAuthStateChangeAsync(session);
 
                 if (!IsSessionLive(session) || session.AuthState != newAuthState)

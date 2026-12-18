@@ -189,6 +189,44 @@ public class PrefillLoginRunTests
     }
 
     /// <summary>
+    /// The Prefill page waits on the server for the challenge that follows its answer. A sign-in the daemon ends at a
+    /// prompt sends none, and SignalR runs the page's next hub call only after that wait returns, so the ending must end
+    /// the wait. An ending during a start leaves the waiter alone, because there it can be the login command's own.
+    /// </summary>
+    [Theory]
+    [InlineData(DaemonAuthState.PasswordRequired, "awaiting-login", true)]
+    [InlineData(DaemonAuthState.TwoFactorRequired, "logged-in", true)]
+    [InlineData(DaemonAuthState.LoggingIn, "awaiting-login", false)]
+    public async Task ASignInEndedAtAPromptEndsTheWaitForItsNextChallenge(DaemonAuthState stateAtPush, string reply, bool waitEnds)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false);
+        await daemon.StartLoginAsync(session.Id);
+        var client = new SocketDaemonClient("/nonexistent.sock", "secret", null) { SignInLostStageKey = "errors.steam.signInLost" };
+        session.Client = client;
+        // Sending the answer drops the cached prompt, so the wait goes to the daemon.
+        session.PendingLoginChallenge = null;
+        session.AuthState = stateAtPush;
+        Task<CredentialChallenge?> wait = daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromSeconds(60));
+
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
+            new DaemonStatus { Status = reply }, null);
+
+        if (waitEnds)
+        {
+            Assert.Null(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        else
+        {
+            Assert.False(wait.IsCompleted);
+            client.ClearPendingChallenges();
+            await wait;
+        }
+
+        client.Dispose();
+    }
+
+    /// <summary>
     /// A browser that missed the auth-state event reads how the sign-in ended from the session snapshot every
     /// resubscribe sends.
     /// </summary>
