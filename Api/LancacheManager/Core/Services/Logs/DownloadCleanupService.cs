@@ -381,8 +381,8 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
     /// Returns 0 both when nothing needed normalizing AND when the pass fails (logged as an
     /// error) - this is one best-effort pass among the periodic cleanup cycle's several
     /// independent steps, so a failure here does not abort the others.
-    /// Null/empty download values use the default. Configured names in both tables use the
-    /// configured casing so ingestion and cleanup share one exact datasource identity.
+    /// Null/empty download values use the default. Names in use replace other spellings in both
+    /// tables, so ingestion and cleanup share one exact datasource identity.
     /// </summary>
     private async Task<int> NormalizeDatasourceMappingsAsync(AppDbContext context, CancellationToken cancellationToken)
     {

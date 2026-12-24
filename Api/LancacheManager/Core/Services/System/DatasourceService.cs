@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using LancacheManager.Configuration;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Platform;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 
@@ -28,6 +29,7 @@ public class DatasourceService
     private readonly IConfiguration _configuration;
     private readonly IPathResolver _pathResolver;
     private readonly ILogger<DatasourceService> _logger;
+    private readonly StateService? _stateService;
     private readonly List<ResolvedDatasource> _datasources;
     private readonly object _writeAccessLock = new();
     private readonly Dictionary<ResolvedDatasource, (long CacheSequence, long LogsSequence)> _committedWriteAccessSequences = new();
@@ -44,11 +46,13 @@ public class DatasourceService
     public DatasourceService(
         IConfiguration configuration,
         IPathResolver pathResolver,
-        ILogger<DatasourceService> logger)
+        ILogger<DatasourceService> logger,
+        StateService? stateService = null)
     {
         _configuration = configuration;
         _pathResolver = pathResolver;
         _logger = logger;
+        _stateService = stateService;
         _datasources = new List<ResolvedDatasource>();
 
         LoadDatasources();
@@ -567,6 +571,13 @@ public class DatasourceService
             config.SchemeOverride,
             nameof(config.SchemeOverride));
 
+        // The search, its fallback and the settings can spell one name differently, such as "Default" and "default".
+        // The saved lines, the resume record and the rows are kept under one spelling, so it stays.
+        // Outside the try: a state file that cannot be read stops the start instead of hiding the datasource.
+        string name = _stateService is null
+            ? config.Name
+            : _stateService.SavedDatasourceName(config.Name);
+
         try
         {
             var cachePath = _pathResolver.ResolvePath(config.CachePath);
@@ -587,7 +598,7 @@ public class DatasourceService
 
             var datasource = new ResolvedDatasource
             {
-                Name = config.Name,
+                Name = name,
                 CachePath = cachePath,
                 ConfiguredLogPath = logDir,
                 LogPath = logDir,

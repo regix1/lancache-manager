@@ -2,6 +2,7 @@ using System.Text.Json;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -76,39 +77,265 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
         Assert.Equal(OldLines, StartLine(second.State, found.Name));
     }
 
-    [Fact]
-    public async Task LogsThatChangeOnlyTheLetterCaseOfTheirNameGoOnFromTheSavedLineAsync()
+    // The search names logs directly in the log folder "Default", and a search that finds nothing runs them as
+    // "default". The install keeps the name of its first start.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LogsThatChangeOnlyTheLetterCaseOfTheirNameGoOnFromTheSavedLineAsync(bool foundAtTheFirstStart)
     {
         AddLogs("");
-        Directory.CreateDirectory(CacheRoot);
-        string cacheContent = Path.Combine(CacheRoot, "00");
         long savedLine = OldLines;
-        foreach (string name in new[] { "default", "Default", "default" })
+        string? firstName = null;
+        foreach (bool found in new[] { foundAtTheFirstStart, !foundAtTheFirstStart, foundAtTheFirstStart })
         {
-            if (name == "Default")
-            {
-                Directory.CreateDirectory(cacheContent);
-            }
-            else if (Directory.Exists(cacheContent))
-            {
-                Directory.Delete(cacheContent);
-            }
-
+            SetRootCache(found);
             using LogsControllerRustFileOperationsTests.ControllerFixture start = await StartAsync();
-            Assert.Equal(name, Assert.Single(start.Datasources.GetDatasources()).Name);
+            string name = OnlyName(start);
+            firstName ??= name;
+            Assert.Equal(firstName, name);
             Assert.Equal(savedLine, StartLine(start.State, name));
             Assert.Equal(savedLine, start.State.GetLogTotalLines(name));
 
             // An import saves its end like this.
             await AppendAsync("", "new line");
             savedLine++;
-            start.State.RecordLogIngestPass(
-                name, new Dictionary<string, long> { [Stem] = savedLine }, savedLine, diagnostics: null);
+            SaveImport(start.State, name, savedLine);
             foreach (string map in new[] { "DatasourcePositions", "DatasourceSourcePositions", "DatasourceTotalLines" })
             {
                 Assert.Equal([name], NamesIn(map));
             }
         }
+    }
+
+    // The folder search is switched off for one start and on again; a later search finds nothing.
+    [Fact]
+    public async Task ALineLoweredBesideAnOldEntryStaysLoweredAsync()
+    {
+        AddLogs("");
+        SetRootCache(found: true);
+        foreach (bool searchFolders in new[] { true, false })
+        {
+            using LogsControllerRustFileOperationsTests.ControllerFixture start = await StartAsync(searchFolders);
+            SaveImport(start.State, OnlyName(start), 150);
+        }
+        using (LogsControllerRustFileOperationsTests.ControllerFixture lowered = await StartAsync())
+        {
+            RemoveReadLines(lowered.State, OnlyName(lowered), 110);
+            Assert.Equal(40, StartLine(lowered.State, OnlyName(lowered)));
+        }
+
+        SetRootCache(found: false);
+        using LogsControllerRustFileOperationsTests.ControllerFixture last = await StartAsync();
+
+        Assert.Equal(40, StartLine(last.State, OnlyName(last)));
+    }
+
+    [Fact]
+    public async Task TheResumeRecordStaysWithTheLogsAsync()
+    {
+        AddLogs("");
+        SetRootCache(found: false);
+        using (LogsControllerRustFileOperationsTests.ControllerFixture first = await StartAsync())
+        {
+            SaveImport(first.State, OnlyName(first), 10);
+            first.WriteResume(OnlyName(first), "record at line 10");
+        }
+
+        SetRootCache(found: true);
+        using LogsControllerRustFileOperationsTests.ControllerFixture second = await StartAsync();
+
+        // Listed names keep their letter case also where a file opens under either spelling.
+        Assert.Equal(
+            [Path.GetFileName(second.ResumePath(OnlyName(second)))],
+            Directory.GetFiles(second.OperationsPath, "rust_resume_*").Select(Path.GetFileName));
+        Assert.Equal(
+            "record at line 10",
+            await File.ReadAllTextAsync(second.ResumePath(OnlyName(second)), CancellationToken.None));
+        Assert.Equal(10, StartLine(second.State, OnlyName(second)));
+    }
+
+    // Repairs start before the live monitor, so a killed removal can redo its log step first.
+    [Fact]
+    public async Task ALogStepRedoneBeforeTheNamesAreListedLowersTheLineAsync()
+    {
+        AddLogs("");
+        SetRootCache(found: false);
+        using (LogsControllerRustFileOperationsTests.ControllerFixture first = await StartAsync())
+        {
+            SaveImport(first.State, OnlyName(first), 10);
+        }
+
+        SetRootCache(found: true);
+        using LogsControllerRustFileOperationsTests.ControllerFixture second = NewStart();
+        RemoveReadLines(second.State, OnlyName(second), 3);
+        await RunStartAsync(second, second.State);
+
+        Assert.Equal(7, StartLine(second.State, OnlyName(second)));
+    }
+
+    // The log folder does not answer at the first start, so no line is saved before the search is switched on.
+    [Fact]
+    public async Task ANameStillWaitingForItsFirstLineIsKeptAsync()
+    {
+        AddLogs("");
+        SetRootCache(found: true);
+        using (LogsControllerRustFileOperationsTests.ControllerFixture first = NewStart(searchFolders: false))
+        {
+            first.RustHelper.CountHandler = (_, _) => throw new IOException("The log folder does not answer.");
+            await RunStartAsync(first, first.State);
+            Assert.True(first.State.IsLogStartUnset(OnlyName(first)));
+        }
+        await AppendAsync("", "new line");
+
+        using LogsControllerRustFileOperationsTests.ControllerFixture second = await StartAsync();
+
+        Assert.Equal(OldLines, StartLine(second.State, OnlyName(second)));
+    }
+
+    // The log folder is empty at the first start, so the name is listed with no line and no longer waits for one.
+    [Fact]
+    public async Task ANameListedBeforeItsFirstLogIsKeptAsync()
+    {
+        Directory.CreateDirectory(LogRoot);
+        SetRootCache(found: false);
+        string firstName;
+        using (LogsControllerRustFileOperationsTests.ControllerFixture first = await StartAsync())
+        {
+            firstName = OnlyName(first);
+            Assert.False(first.State.IsLogSeedPending(firstName));
+        }
+
+        AddLogs("");
+        SetRootCache(found: true);
+        using LogsControllerRustFileOperationsTests.ControllerFixture second = await StartAsync();
+
+        Assert.Equal(firstName, OnlyName(second));
+    }
+
+    // The import after a database reset saves rows before its first line, so a stop in between must not change the name.
+    [Fact]
+    public async Task ADatabaseResetKeepsTheNameAsync()
+    {
+        AddLogs("");
+        SetRootCache(found: false);
+        string firstName;
+        using (LogsControllerRustFileOperationsTests.ControllerFixture first = await StartAsync())
+        {
+            firstName = OnlyName(first);
+            SaveImport(first.State, firstName, 10);
+            first.State.ClearLogProcessingPositions();
+        }
+
+        SetRootCache(found: true);
+        using LogsControllerRustFileOperationsTests.ControllerFixture second = await StartAsync();
+
+        Assert.Equal(firstName, OnlyName(second));
+        Assert.Equal(0, StartLine(second.State, firstName));
+    }
+
+    [Theory]
+    [InlineData("default", "Default", false)]
+    [InlineData("default", "Default", true)]
+    [InlineData("Default", "default", false)]
+    [InlineData("Default", "default", true)]
+    public async Task OfTwoSavedSpellingsTheOneReadLastIsUsedAsync(string readLast, string readBefore, bool found)
+    {
+        AddLogs("");
+        SetRootCache(found);
+        StateService saved = StateTestMethods.CreateStateService(_root);
+        SaveImport(saved, readBefore, 5000, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        SaveImport(saved, readLast, 21, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+
+        using LogsControllerRustFileOperationsTests.ControllerFixture start = await StartAsync();
+
+        Assert.Equal(readLast, OnlyName(start));
+        Assert.Equal(21, StartLine(start.State, readLast));
+    }
+
+    [Theory]
+    [InlineData(false, 21)]
+    [InlineData(true, 5000)]
+    public async Task OfTwoSavedSpellingsWithNoReadTimeTheOneOfThisStartIsUsedAsync(bool found, long line)
+    {
+        AddLogs("");
+        SetRootCache(found);
+        StateService saved = StateTestMethods.CreateStateService(_root);
+        SaveImport(saved, "default", 21);
+        SaveImport(saved, "Default", 5000);
+
+        using LogsControllerRustFileOperationsTests.ControllerFixture start = await StartAsync();
+
+        Assert.Equal(line, StartLine(start.State, OnlyName(start)));
+    }
+
+    [Fact]
+    public async Task ASpellingWithOnlyALineTotalDoesNotReplaceTheOneWithALineAsync()
+    {
+        AddLogs("");
+        SetRootCache(found: true);
+        StateService saved = StateTestMethods.CreateStateService(_root);
+        SaveImport(saved, "default", 21);
+        saved.SetLogTotalLines("Default", 5000);
+
+        using LogsControllerRustFileOperationsTests.ControllerFixture start = await StartAsync();
+
+        Assert.Equal(21, StartLine(start.State, OnlyName(start)));
+    }
+
+    [Fact]
+    public void ANameFromTheSettingsIsUsedAsWritten()
+    {
+        using LogsControllerRustFileOperationsTests.ControllerFixture start = NewStart();
+        SaveImport(start.State, "steam", 21);
+
+        Assert.Equal("Default", NameFromTheSettings(start, "Default"));
+    }
+
+    [Fact]
+    public void TwoNamesFromTheSettingsInDifferentLetterCaseAreRefused()
+    {
+        using LogsControllerRustFileOperationsTests.ControllerFixture start = NewStart();
+        SaveImport(start.State, "default", 21);
+
+        Assert.Throws<ArgumentException>(() => NameFromTheSettings(start, "Default", "DEFAULT"));
+    }
+
+    // The settings then name the same folders. An import that starts at line 0 reads the lines from before the install,
+    // and every line read so far a second time.
+    [Theory]
+    [InlineData(false, "Default")]
+    [InlineData(true, "default")]
+    public async Task ANameFromTheSettingsInAnotherLetterCaseGoesOnFromTheSavedLineAsync(bool found, string settingsName)
+    {
+        AddLogs("");
+        SetRootCache(found);
+        using (LogsControllerRustFileOperationsTests.ControllerFixture first = await StartAsync())
+        {
+            Assert.NotEqual(settingsName, OnlyName(first));
+            Assert.Equal(OldLines, StartLine(first.State, OnlyName(first)));
+        }
+
+        using LogsControllerRustFileOperationsTests.ControllerFixture second = NewStart();
+
+        Assert.Equal(OldLines, StartLine(second.State, NameFromTheSettings(second, settingsName)));
+    }
+
+    /// <summary>The name in use when the settings have one entry for the root folders per name.</summary>
+    private string NameFromTheSettings(
+        LogsControllerRustFileOperationsTests.ControllerFixture start, params string[] names)
+    {
+        var entries = new Dictionary<string, string?>();
+        for (int index = 0; index < names.Length; index++)
+        {
+            entries[$"LanCache:DataSources:{index}:Name"] = names[index];
+            entries[$"LanCache:DataSources:{index}:CachePath"] = CacheRoot;
+            entries[$"LanCache:DataSources:{index}:LogPath"] = LogRoot;
+        }
+        IConfigurationRoot settings = new ConfigurationBuilder().AddInMemoryCollection(entries).Build();
+        DatasourceService named = LogsControllerRustFileOperationsTests.ControllerFixture.ResolveDatasources(
+            settings, start.PathResolver, start.State);
+        return Assert.Single(named.GetDatasources()).Name;
     }
 
     [Fact]
@@ -196,7 +423,8 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
         Assert.Equal(databaseReset ? 0 : OldLines, StartLine(second.State, "Epic"));
     }
 
-    // A removal is killed inside its log step; the next start names the same datasource in another letter case.
+    // A removal is killed inside its log step. Its stored repair can name the datasource in another letter case than
+    // the one in use when the state file was lost in between.
     [Theory]
     [InlineData("alpha")]
     [InlineData("Alpha")]
@@ -206,9 +434,8 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
 
         await using OperationRepairTests.DispatchHarness harness =
             await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
-        // The live monitor's start lists the names this start found.
-        harness.State.StartLogSeed(["alpha"], foundBySearch: true);
-        Assert.Equal(OldLines, StartLine(harness.State, "alpha"));
+        // The importer saved a line under the name in use before the repair runs.
+        harness.State.SetLogSourcePositions("alpha", new Dictionary<string, long> { [Stem] = OldLines });
         long? startAtTheRedo = null;
         harness.Importer.OnRead = _ =>
         {
@@ -268,6 +495,38 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
 
     private void AddCache(string name) => Directory.CreateDirectory(Path.Combine(CacheRoot, name, "00"));
 
+    /// <summary>Whether the search finds the logs directly in the log folder: only beside a cache with content.</summary>
+    private void SetRootCache(bool found)
+    {
+        Directory.CreateDirectory(CacheRoot);
+        string content = Path.Combine(CacheRoot, "00");
+        if (found)
+        {
+            Directory.CreateDirectory(content);
+        }
+        else if (Directory.Exists(content))
+        {
+            Directory.Delete(content);
+        }
+    }
+
+    private static string OnlyName(LogsControllerRustFileOperationsTests.ControllerFixture start) =>
+        Assert.Single(start.Datasources.GetDatasources()).Name;
+
+    private static void SaveImport(StateService state, string name, long line, DateTime? readUtc = null) =>
+        state.RecordLogIngestPass(
+            name,
+            new Dictionary<string, long> { [Stem] = line },
+            line,
+            readUtc is null ? null : new LogIngestDiagnostics { LastRunUtc = readUtc.Value });
+
+    /// <summary>A removal rewrote the log without this many lines the importer had read.</summary>
+    private static void RemoveReadLines(StateService state, string name, long lines)
+    {
+        var removed = new Dictionary<string, long> { [Stem] = lines };
+        state.ReduceLogPositionsAfterPurge(name, removed, removed);
+    }
+
     private Task AppendAsync(string name, string line) =>
         File.AppendAllLinesAsync(Path.Combine(LogRoot, name, Stem), [line], CancellationToken.None);
 
@@ -279,16 +538,17 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
             .EnumerateObject().Select(entry => entry.Name).ToArray();
     }
 
-    private LogsControllerRustFileOperationsTests.ControllerFixture NewStart()
+    private LogsControllerRustFileOperationsTests.ControllerFixture NewStart(bool searchFolders = true)
     {
-        var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(discoveryRoot: _root);
+        var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(
+            discoveryRoot: _root, searchFolders: searchFolders);
         fixture.RustHelper.CountHandler = (logs, _) => Task.FromResult(LogRemovalBeforeTheStartPositionTests.CountLines(logs));
         return fixture;
     }
 
-    private async Task<LogsControllerRustFileOperationsTests.ControllerFixture> StartAsync()
+    private async Task<LogsControllerRustFileOperationsTests.ControllerFixture> StartAsync(bool searchFolders = true)
     {
-        LogsControllerRustFileOperationsTests.ControllerFixture fixture = NewStart();
+        LogsControllerRustFileOperationsTests.ControllerFixture fixture = NewStart(searchFolders);
         await RunStartAsync(fixture, fixture.State);
         return fixture;
     }

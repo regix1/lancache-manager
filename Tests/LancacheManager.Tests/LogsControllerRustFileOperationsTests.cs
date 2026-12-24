@@ -2419,6 +2419,7 @@ public sealed class LogsControllerRustFileOperationsTests
         /// An app start over this folder: it finds its datasources in the cache and logs folders there, reads the
         /// state an earlier start saved, and keeps the folder for the next start.
         /// </param>
+        /// <param name="searchFolders">Whether a start over <paramref name="discoveryRoot"/> searches the folders.</param>
         public ControllerFixture(
             Func<IPathResolver, NginxLogRotationService>? nginx = null,
             IOperationWaitlist? operationQueue = null,
@@ -2426,7 +2427,8 @@ public sealed class LogsControllerRustFileOperationsTests
             ILogger<RustProcessHelper>? rustLogger = null,
             ILogger<CacheManagementService>? cacheLogger = null,
             ILogger<LogsController>? controllerLogger = null,
-            string? discoveryRoot = null)
+            string? discoveryRoot = null,
+            bool searchFolders = true)
         {
             _keepRoot = discoveryRoot is not null;
             _root = discoveryRoot ?? Path.Combine(Path.GetTempPath(), $"logs-controller-rust-{Guid.NewGuid():N}");
@@ -2457,7 +2459,7 @@ public sealed class LogsControllerRustFileOperationsTests
             {
                 settings = new Dictionary<string, string?>
                 {
-                    ["LanCache:AutoDiscoverDatasources"] = "true",
+                    ["LanCache:AutoDiscoverDatasources"] = searchFolders ? "true" : "false",
                     ["LanCache:CachePath"] = Path.Combine(_root, "cache"),
                     ["LanCache:LogPath"] = Path.Combine(_root, "logs"),
                     ["NginxLogRotation:Enabled"] = "false"
@@ -2474,13 +2476,10 @@ public sealed class LogsControllerRustFileOperationsTests
             OperationsPath = pathResolver.GetOperationsDirectory();
             Directory.CreateDirectory(OperationsPath);
 
-            Datasources = new DatasourceService(
-                configuration,
-                pathResolver,
-                NullLogger<DatasourceService>.Instance);
             State = _keepRoot
                 ? StateTestMethods.CreateStateService(_root)
                 : CreateStateService(_root, configuration, pathResolver);
+            Datasources = ResolveDatasources(configuration, pathResolver, State);
             RustHelper = new FakeRustProcessHelper(pathResolver, rustLogger);
 
             Tracker = new UnifiedOperationTracker(
@@ -2607,6 +2606,22 @@ public sealed class LogsControllerRustFileOperationsTests
             {
                 Directory.Delete(_root, recursive: true);
             }
+        }
+
+        /// <summary>The datasources of one start, built by the service container as the app builds them.</summary>
+        internal static DatasourceService ResolveDatasources(
+            IConfiguration configuration,
+            IPathResolver pathResolver,
+            StateService state)
+        {
+            using ServiceProvider services = new ServiceCollection()
+                .AddSingleton(configuration)
+                .AddSingleton(pathResolver)
+                .AddSingleton<ILogger<DatasourceService>>(NullLogger<DatasourceService>.Instance)
+                .AddSingleton(state)
+                .AddSingleton<DatasourceService>()
+                .BuildServiceProvider();
+            return services.GetRequiredService<DatasourceService>();
         }
 
         private static WriteFailingStateService CreateStateService(

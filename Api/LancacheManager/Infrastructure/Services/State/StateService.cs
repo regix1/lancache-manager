@@ -516,6 +516,28 @@ public class StateService : IStateService
     }
 
     /// <summary>
+    /// The spelling under which this install already keeps the datasource's log lines, or the given name when it
+    /// keeps none. Of two spellings, the one with a saved line that was read last holds the current line.
+    /// </summary>
+    public string SavedDatasourceName(string datasourceName)
+    {
+        lock (_lock)
+        {
+            LogProcessingState stored = GetState().LogProcessing;
+            // A name can wait for its first line, and a database reset leaves only the line totals.
+            return stored.DatasourcePositions.Keys
+                .Union(stored.SeedPendingDatasources ?? [])
+                .Union(stored.SeedListedDatasources ?? [])
+                .Union(stored.DatasourceTotalLines.Keys)
+                .Where(name => string.Equals(name, datasourceName, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(name => stored.DatasourcePositions.ContainsKey(name))
+                .ThenByDescending(name => stored.DatasourceDiagnostics.GetValueOrDefault(name)?.LastRunUtc)
+                .ThenByDescending(name => name == datasourceName)
+                .FirstOrDefault(datasourceName);
+        }
+    }
+
+    /// <summary>
     /// Lists the datasources the install's first start seeds and stores the UTC time of that first try.
     /// Once a list is stored, even an empty one, later calls change nothing, unless a search of the folders found the
     /// first names: a later search then adds each name it finds for the first time, seeded from that first try.
@@ -543,36 +565,10 @@ public class StateService : IStateService
             {
                 LogProcessingState logProcessing = state.LogProcessing;
                 logProcessing.SeedPendingSinceUtc ??= sinceUtc;
-                HashSet<string> pending = logProcessing.SeedPendingDatasources ??= new HashSet<string>();
-                if (!listOpen)
+                (logProcessing.SeedPendingDatasources ??= new HashSet<string>()).UnionWith(added);
+                if (listOpen)
                 {
-                    pending.UnionWith(added);
-                    return;
-                }
-
-                HashSet<string> listed = logProcessing.SeedListedDatasources ??= new HashSet<string>();
-                foreach (string datasource in added)
-                {
-                    // The search names logs directly in the log folder "Default", and a search that finds nothing
-                    // runs them as "default": the same logs go on from their saved lines under the new name.
-                    string? former = listed.FirstOrDefault(
-                        known => string.Equals(known, datasource, StringComparison.OrdinalIgnoreCase));
-                    if (former is null)
-                    {
-                        pending.Add(datasource);
-                    }
-                    else
-                    {
-                        listed.Remove(former);
-                        MoveEntry(logProcessing.DatasourcePositions, former, datasource);
-                        MoveEntry(logProcessing.DatasourceSourcePositions, former, datasource);
-                        MoveEntry(logProcessing.DatasourceTotalLines, former, datasource);
-                        if (pending.Remove(former))
-                        {
-                            pending.Add(datasource);
-                        }
-                    }
-                    listed.Add(datasource);
+                    (logProcessing.SeedListedDatasources ??= new HashSet<string>()).UnionWith(added);
                 }
             });
         }
@@ -582,8 +578,8 @@ public class StateService : IStateService
     {
         if (entries.Remove(formerKey, out TValue? value))
         {
-            // An entry already under the new key was saved after the key changed, for example by a repair that
-            // reset a log position, so it is newer than the one moved here and stays.
+            // An entry already under the new key was saved after the key changed, so it is newer than the one moved
+            // here and stays.
             entries.TryAdd(key, value);
         }
     }

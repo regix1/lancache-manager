@@ -43,7 +43,8 @@ Discovery walks your cache and log paths together, level by level, to a maximum 
 - **Skipped without stopping the scan:** folders whose names start with `.` or `_`, LANCache's two-character hash buckets, symlinks, and unreadable branches.
 - **A name that collides with one already found is skipped and logged**, rather than silently shadowing the first.
 - **If nothing valid turns up anywhere,** LANCache Manager falls back to a single `default` datasource built from the paths you configured.
-- **A datasource that discovery first finds at a later start** is read from the time of the first start on, if discovery was already on when you installed LANCache Manager. This holds for an install made with a version after 1.10.7; an install made with 1.10.7 or older still imports the whole log. To import its older log lines too, open the **Actions** menu on the **Log Processing** card, choose **Reposition** and **Start from Beginning**, and then **Process All**.
+- **The datasource for logs directly in the configured log folder keeps its spelling.** Discovery names it `Default`, and the fallback names it `default`. LANCache Manager keeps the spelling the install already uses at every later start, also after you turn discovery on or off or name it `Default` or `default` in the settings.
+- **A datasource that discovery first finds at a later start** is read from the time of the first start on, if discovery was already on when you installed LANCache Manager. This holds for an install made with a version after 1.10.7. An install made with 1.10.7 or older still imports the whole log of a named folder such as `Steam`, but its `default` datasource continues from the saved line. To import older log lines too, open the **Actions** menu on the **Log Processing** card, choose **Reposition** and **Start from Beginning**, and then **Process All**.
 
 This example layout has a grouping parent folder and still gives three datasources (Default, Steam, Epic):
 
@@ -102,7 +103,7 @@ For drives in separate locations or finer control, declare each datasource expli
 
 3. Recreate the container with `docker compose up -d`.
 
-Each enabled datasource appears under **Management → Logs & Cache** with its configured name and log path.
+Each enabled datasource appears under **Management → Logs & Cache** with its name and log path. A name that differs only in letter case from one the install already uses keeps the existing spelling and continues from its saved line. Give a datasource for different logs a new name.
 
 ### Deployment and writer setup
 
