@@ -510,8 +510,7 @@ public sealed class CacheFileCountRouteTests
 
         var pidFile = Path.Combine(harness.Paths.GetOperationsDirectory(), "count_child.pid");
         var scriptPath = harness.Paths.GetRustNamedGameRemoverPath("riot");
-        File.WriteAllText(scriptPath, $"#!/bin/sh\necho $$ > '{pidFile}'\nexec sleep 600\n");
-        File.SetUnixFileMode(scriptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ExecutableFile.Write(scriptPath, $"#!/bin/sh\necho $$ > '{pidFile}'\nexec sleep 600\n");
 
         var started = await harness.Controller.StartNamedGameCacheFileCountAsync(
             "riot", "Valorant", "valorant");
@@ -1022,10 +1021,13 @@ public sealed class CacheFileCountRouteTests
             RunNotice? notice = null,
             bool ownerCompletes = false,
             bool liveIngest = false,
-            DetectionScanType? detectionScanType = null) =>
+            DetectionScanType? detectionScanType = null,
+            string? target = null,
+            string? datasource = null) =>
             inner.TryRestoreOperation(
                 operationId, type, name, cts, state, onTerminalCleanup, onTerminalEmit,
-                parentOperationId, startedAt, notice, ownerCompletes, liveIngest, detectionScanType);
+                parentOperationId, startedAt, notice, ownerCompletes, liveIngest, detectionScanType,
+                target, datasource);
 
         public OperationCancelResult CancelOperation(Guid operationId, bool followHandoff = true) =>
             inner.CancelOperation(operationId, followHandoff);
@@ -1101,7 +1103,7 @@ public sealed class CacheFileCountRouteTests
 
         public void MarkWorkCommitted(Guid operationId) => inner.MarkWorkCommitted(operationId);
 
-        public void EndRepair(Guid operationId, string? error) => inner.EndRepair(operationId, error);
+        public void EndRepair(Guid operationId, string? error, RunWarning? reason = null) => inner.EndRepair(operationId, error, reason);
 
         public void SetWarning(Guid operationId, RunWarning warning) => inner.SetWarning(operationId, warning);
 

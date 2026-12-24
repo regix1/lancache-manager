@@ -85,9 +85,10 @@ const notificationsOf = (runList) => () => ({
 
 /**
  * The shipped card with the shipped cache size provider, both on one hook store. `api` answers the
- * card's and the provider's requests; `onError` is the card's error prop.
+ * card's and the provider's requests; `onError` is the card's error prop. `mode.mockMode` is read on
+ * every draw, so a case turns demo mode on and off by setting it.
  */
-const mountCard = async (api, onError) => {
+const mountCard = async (api, onError, mode = { mockMode: false }) => {
   const handlers = new Map();
   const signalR = {
     on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
@@ -133,9 +134,15 @@ const mountCard = async (api, onError) => {
     ...hooks,
     useTranslation: () => ({ t: translate }),
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
+    isTimeoutError: () => false,
     ApiService: api,
     useSignalR: () => signalR,
-    useConfig: () => ({ config, updateConfig: () => undefined }),
+    useConfig: () => ({
+      config,
+      updateConfig: () => undefined,
+      refreshConfig: async () => undefined
+    }),
     useCacheSize: () => cacheSizeState,
     useStats: () => ({
       cacheInfo: { hasCacheScan: true, scanStale: true },
@@ -165,7 +172,7 @@ const mountCard = async (api, onError) => {
     draw(() => {
       cacheSizeState = SizeState({ children: null }).props.value;
       return drawFeatures(
-        Card({ isAdmin: true, authMode: 'authenticated', mockMode: false, onError })
+        Card({ isAdmin: true, authMode: 'authenticated', mockMode: mode.mockMode, onError })
       );
     });
   const settle = async (seen = []) => {
@@ -187,7 +194,7 @@ const mountCard = async (api, onError) => {
     runList.repairingRuns = [];
     return repairing;
   };
-  return { drawCard, settle, fire, endClearRepair };
+  return { drawCard, settle, fire, endClearRepair, config };
 };
 
 test('a one-datasource clear keeps the cache size figure on the card while it reloads', async () => {
@@ -248,6 +255,52 @@ test('a one-datasource clear keeps the cache size figure on the card while it re
       `after a clear of one datasource the Cache Size panel showed ${panels.join(', then ')}, ` +
         'instead of keeping the last scan figure while it reloads'
     );
+  } finally {
+    globalThis.document = shippedDocument;
+  }
+});
+
+test('demo mode hides the size of the real cache and its read error, and turning it off shows them again', async () => {
+  const shippedDocument = globalThis.document;
+  globalThis.document = tabDocument().page;
+  try {
+    const answers = [
+      async () => ({ ...savedScan }),
+      async () => {
+        throw new Error('The cache folder could not be read.');
+      }
+    ];
+    for (const [index, getCacheSize] of answers.entries()) {
+      let reads = 0;
+      const mode = { mockMode: false };
+      const card = await mountCard(
+        {
+          getCacheSize: () => {
+            reads += 1;
+            return getCacheSize();
+          },
+          isRsyncAvailable: async () => ({ available: false })
+        },
+        () => undefined,
+        mode
+      );
+      card.drawCard();
+      const real = (await card.settle()).at(-1);
+      const showsReal = (tree) =>
+        index === 0
+          ? sizePanel(tree) === 'the figure'
+          : shapeOf(tree).includes('The cache folder could not be read.');
+      assert.equal(showsReal(real), true, 'the card did not show the real answer to begin with');
+      const readsBefore = reads;
+
+      mode.mockMode = true;
+      const demo = await card.settle();
+      assert.equal(demo.some(showsReal), false, 'demo mode kept what the real cache answered');
+
+      mode.mockMode = false;
+      assert.equal(showsReal((await card.settle()).at(-1)), true, 'the real answer did not return');
+      assert.equal(reads, readsBefore, 'the switch asked the server again');
+    }
   } finally {
     globalThis.document = shippedDocument;
   }
@@ -388,9 +441,15 @@ const openManagement = async (server, isRsyncAvailable, connected) => {
       ...shippedWaits(store.hooks, useNotifications),
       useTranslation: () => ({ t: translate }),
       getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message,
+      isTimeoutError: () => false,
       ApiService: api,
       useSignalR: () => signalR,
-      useConfig: () => ({ config, updateConfig: () => undefined }),
+      useConfig: () => ({
+        config,
+        updateConfig: () => undefined,
+        refreshConfig: async () => undefined
+      }),
       useCacheSize: () => cacheSizeState,
       useStats: () => ({
         cacheInfo: { hasCacheScan: server.scan !== null, scanStale: false },
@@ -665,6 +724,37 @@ test('an older rsync check that fails after a newer one answered leaves the newe
       'rsync is installed and the newest check said so, but the card showed otherwise in these orders:\n' +
         wrong.join('\n')
     );
+  } finally {
+    globalThis.document = shippedDocument;
+  }
+});
+
+test('the disk cache card draws the delete mode saved in another window when the config updates', async () => {
+  const shippedDocument = globalThis.document;
+  globalThis.document = tabDocument().page;
+  try {
+    const api = {
+      getCacheSize: async () => ({ ...savedScan }),
+      isRsyncAvailable: async () => ({ available: false }),
+      clearDatasourceCache: async () => ({ operationId: 'clear-alpha' }),
+      clearAllCache: async () => ({ operationId: 'clear-all' }),
+      setCacheDeleteMode: async (deleteMode) => ({ deleteMode })
+    };
+    const card = await mountCard(api, () => undefined);
+    card.drawCard();
+    await card.settle();
+
+    card.config.cacheDeleteMode = 'full';
+    const updated = card.drawCard();
+    const buttons = elementsIn(updated).filter((element) => typeName(element) === 'Button');
+    const preserve = buttons.find(
+      (element) => element.props.children === translate('management.cache.deleteModes.preserve')
+    );
+    const removeAll = buttons.find(
+      (element) => element.props.children === translate('management.cache.deleteModes.removeAll')
+    );
+    assert.equal(removeAll?.props.variant, 'filled');
+    assert.equal(preserve?.props.variant, 'default');
   } finally {
     globalThis.document = shippedDocument;
   }

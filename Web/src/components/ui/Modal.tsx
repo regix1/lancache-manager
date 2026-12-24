@@ -5,6 +5,7 @@ import { X } from 'lucide-react';
 import { holdAppRoot, holdScrollLock } from '@utils/appRoot';
 import { getFocusable } from '@utils/focus';
 import { MODAL_EXIT_MS } from '@hooks/useExitPresence';
+import { useDialogFocus } from '@hooks/useDialogFocus';
 import { CustomScrollbar } from './CustomScrollbar';
 
 // Global modal tracking for nested modal support
@@ -207,6 +208,8 @@ export const Modal: React.FC<ModalProps> = ({
     if (el.contains(document.activeElement)) return;
     el.focus();
   }, [isVisible]);
+
+  useDialogFocus(contentRef, opened, isVisible, zIndex);
 
   React.useEffect(() => {
     if (opened || isVisible) return;

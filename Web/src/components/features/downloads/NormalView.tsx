@@ -1,8 +1,9 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import './VirtualizedList.css';
 import Drawer from '@components/ui/Drawer';
 import Badge from '@components/ui/Badge';
+import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { ChevronDown, ExternalLink } from 'lucide-react';
 import { formatBytes, formatCount, formatPercent, formatRelativeTime } from '@utils/formatters';
 import { getServiceBadgeStyles } from '@utils/serviceColors';
@@ -23,6 +24,7 @@ import { useHoldTimer } from '@hooks/useHoldTimer';
 import { useAvailableGameImages } from '@hooks/useAvailableGameImages';
 import { useImageErrors } from '@hooks/useImageErrors';
 import { bannerImageKey } from '@utils/gameBannerKey';
+import { rowToggleHandlers } from '@utils/rowToggle';
 import { useGroupPagination } from '@hooks/useGroupPagination';
 import { useGroupDownloadAssociations } from '@hooks/useGroupDownloadAssociations';
 import { useDownloadAssociations } from '@contexts/useDownloadAssociations';
@@ -38,7 +40,7 @@ import type { DownloadAssociations } from '@contexts/DownloadAssociationsContext
 import type { Download, DownloadGroup, EventSummary, GameDetectionSummary } from '../../../types';
 import { useFlatRows } from '@hooks/useFlatRows';
 import { useListVirtualizer } from '@hooks/useListVirtualizer';
-import type { HeaderRowKind } from './types';
+import { CARD_GRID_CLASS, type ExpandFailure, type HeaderRowKind } from './types';
 import { cacheHitPercent, toGroup } from './downloadGrouping';
 
 interface NormalViewSectionLabels {
@@ -86,6 +88,8 @@ interface NormalViewProps {
   membersReadyGroupId: string | null;
   onItemClick: (id: string) => void;
   onItemExit: (id: string) => void;
+  /** Why the last read of a group's sessions failed; the card view's drawer shows it. */
+  expandError?: ExpandFailure | null;
   sectionLabels?: NormalViewSectionLabels;
   aestheticMode?: boolean;
   fullHeightBanners?: boolean;
@@ -695,8 +699,9 @@ const GridCard: React.FC<GridCardProps> = ({
   return (
     <div
       ref={cardRef}
-      className={`card-grid-item ${bannerOnly ? 'banner-only' : ''}${isEvicted ? ' opacity-60' : ''}`}
-      onClick={() => onItemClick(group.id)}
+      className={`card-grid-item focus-ring--inset ${bannerOnly ? 'banner-only' : ''}${isEvicted ? ' opacity-60' : ''}`}
+      aria-label={group.name}
+      {...rowToggleHandlers(() => onItemClick(group.id))}
     >
       {/* Banner */}
       {bannerOnly ? (
@@ -766,6 +771,11 @@ const GridCard: React.FC<GridCardProps> = ({
 interface GridCardDrawerContentProps {
   group: DownloadGroup;
   membersReady: boolean;
+  /** Why this group's sessions could not be read. */
+  expandError: ExpandFailure | null;
+  /** True while the sessions are read again. */
+  retrying: boolean;
+  onRetry: () => void;
   imageErrors: Set<string>;
   handleImageError: (imageKey: string) => void;
   showEventBadges: boolean;
@@ -787,6 +797,9 @@ interface GridCardDrawerContentProps {
 const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
   group,
   membersReady,
+  expandError,
+  retrying,
+  onRetry,
   imageErrors,
   handleImageError,
   showEventBadges,
@@ -1089,7 +1102,15 @@ const GridCardDrawerContent: React.FC<GridCardDrawerContentProps> = ({
             )}
           </div>
 
-          {!membersReady ? (
+          {!membersReady && expandError !== null ? (
+            <ErrorBlock
+              title={t('downloads.tab.errors.loadFailed')}
+              message={expandError.text}
+              retryLabel={t('common.retry')}
+              onRetry={onRetry}
+              retrying={retrying}
+            />
+          ) : !membersReady ? (
             <div
               className="flex items-center justify-center gap-2 py-6 text-sm text-[var(--theme-text-secondary)]"
               role="status"
@@ -1153,6 +1174,7 @@ const NormalView: React.FC<NormalViewProps> = ({
   membersReadyGroupId,
   onItemClick,
   onItemExit,
+  expandError = null,
   sectionLabels,
   aestheticMode = false,
   fullHeightBanners = false,
@@ -1229,41 +1251,25 @@ const NormalView: React.FC<NormalViewProps> = ({
   }, [drawerGroupId, drawerItem]);
 
   // Card-grid virtualization: chunk flat `items` into rows of `gridCols` cards
-  // and virtualize the resulting row list. Column count is measured from the
-  // parent width via a ResizeObserver so it mirrors the CSS grid's auto-fill
-  // behavior (which otherwise cannot be observed from JS).
-  const GRID_MIN_WIDTH: Record<'small' | 'medium' | 'large', number> = {
-    small: 200,
-    medium: 280,
-    large: 360
-  };
-  const GRID_GAP_PX = 16; // matches `gap: 1rem` in .card-grid-container
+  // and virtualize the resulting row list. The style sheet alone decides the
+  // columns: their number is read from an empty element with the short list's
+  // grid classes.
   const shouldVirtualizeGrid = cardGridLayout && items.length > VIRTUALIZATION_THRESHOLD;
   const gridParentRef = useRef<HTMLDivElement | null>(null);
+  const gridTracksRef = useRef<HTMLDivElement | null>(null);
   const [gridCols, setGridCols] = useState<number>(1);
 
-  useEffect(() => {
-    if (!shouldVirtualizeGrid) return;
-    const el = gridParentRef.current;
-    if (!el) return;
-    const minWidth = GRID_MIN_WIDTH[cardSize];
-    const computeCols = (width: number): number => {
-      if (width <= 0) return 1;
-      const usable = width + GRID_GAP_PX;
-      const per = minWidth + GRID_GAP_PX;
-      return Math.max(1, Math.floor(usable / per));
-    };
-    setGridCols(computeCols(el.clientWidth));
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const next = computeCols(entry.contentRect.width);
-        setGridCols((prev) => (prev === next ? prev : next));
-      }
-    });
-    observer.observe(el);
+  // A new card size changes the columns but not the element's size, so the
+  // observer alone would miss it.
+  useLayoutEffect(() => {
+    const tracks = gridTracksRef.current;
+    if (!tracks) return;
+    const readColumns = (): void =>
+      setGridCols(getComputedStyle(tracks).gridTemplateColumns.split(' ').length);
+    readColumns();
+    const observer = new ResizeObserver(readColumns);
+    observer.observe(tracks);
     return () => observer.disconnect();
-    // GRID_MIN_WIDTH is a stable literal; only cardSize/shouldVirtualizeGrid matter.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardSize, shouldVirtualizeGrid]);
 
   const gridRowGroups = useMemo<(Download | DownloadGroup)[][]>(() => {
@@ -1284,13 +1290,6 @@ const NormalView: React.FC<NormalViewProps> = ({
     measureElement: (el) => el?.getBoundingClientRect().height ?? 320,
     scrollResetKey
   });
-
-  // Column count changes → re-measure every row so previously cached sizes are invalidated.
-  useEffect(() => {
-    if (shouldVirtualizeGrid) {
-      gridVirtualizer.measure();
-    }
-  }, [gridCols, shouldVirtualizeGrid, gridVirtualizer]);
 
   const renderSectionHeader = (variant: HeaderRowKind): React.ReactNode => {
     if (variant === 'multiple') {
@@ -1367,12 +1366,7 @@ const NormalView: React.FC<NormalViewProps> = ({
 
   // Card Grid Layout mode
   if (cardGridLayout) {
-    const gridSizeClass =
-      cardSize === 'small'
-        ? 'card-grid-container card-size-small'
-        : cardSize === 'large'
-          ? 'card-grid-container card-size-large'
-          : 'card-grid-container';
+    const gridSizeClass = CARD_GRID_CLASS[cardSize];
 
     // A row carries only its newest session until DownloadsTab is told which group is open, so the
     // click has to both open the drawer and ask for the rest.
@@ -1434,6 +1428,9 @@ const NormalView: React.FC<NormalViewProps> = ({
             key={drawerItem.id}
             group={drawerItem}
             membersReady={membersReadyGroupId === drawerItem.id}
+            expandError={expandError?.groupId === drawerItem.id ? expandError : null}
+            retrying={expandedItem === drawerItem.id}
+            onRetry={() => onItemClick(drawerItem.id)}
             imageErrors={imageErrors}
             handleImageError={handleImageError}
             showEventBadges={showEventBadges}
@@ -1454,13 +1451,15 @@ const NormalView: React.FC<NormalViewProps> = ({
 
     if (shouldVirtualizeGrid) {
       const virtualItems = gridVirtualizer.getVirtualItems();
-      // Dynamic `--grid-cols` must be per-element (viewport derived). All other
-      // styling (gap, padding, track sizing) lives in VirtualizedList.css.
+      // Every row repeats the column count read from the style sheet's own grid.
+      // All other styling (gap, padding) lives in VirtualizedList.css.
       const gridTemplateStyle: React.CSSProperties = {
         gridTemplateColumns: `repeat(${Math.max(1, gridCols)}, minmax(0, 1fr))`
       };
       return (
         <>
+          {/* Beside the scroll box, whose scroll bar would narrow it. */}
+          <div ref={gridTracksRef} className={`${gridSizeClass} absolute inset-x-0 invisible`} />
           <div
             ref={gridParentRef}
             className={isDesktop ? 'virtual-list-parent virtual-list-parent-cardgrid' : undefined}

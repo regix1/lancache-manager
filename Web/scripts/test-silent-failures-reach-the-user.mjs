@@ -54,7 +54,8 @@ const loadAuthService = () =>
     ),
     './apiError': moduleUrl(
       `export class ApiError extends Error {}
-      export const assertOk = async (response) => response;`
+      export const assertOk = async (response) => response;
+      export const assertOkOrGone = assertOk;`
     )
   }).then(async (url) => (await import(url)).default);
 
@@ -295,7 +296,7 @@ test('the theme list a management tab could not load reaches the user', () => {
   // The service answers a short list with its reason instead of throwing.
   assert.match(
     source,
-    /const \{ themes: data, loadError: themesError \} = await themeService\.loadThemes\(\);[\s\S]*?setThemes\(data\);\s*setLoadError\(themesError\);/
+    /const \{ themes: data, loadError: themesError \} = await themeService\.loadThemes\(\);[\s\S]*?if \(themesError === null\) \{\s*setThemes\(data\);\s*\} else \{\s*setThemes\([\s\S]*?\);\s*\}\s*setLoadError\(themesError\);/
   );
   assert.match(
     source,

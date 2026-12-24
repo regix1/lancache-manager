@@ -148,9 +148,10 @@ export { placeBelowAnchor };
  * its trigger; absolute placement lets the compositor carry both together for free.
  *
  * There is deliberately no scroll listener and no click-outside handling. Scrolling can
- * no longer misposition a panel that follows its trigger, and a panel whose trigger has
- * scrolled away closes through `onClose` rather than floating over unrelated content.
- * Click-outside stays with the caller, whose trigger detection differs panel by panel.
+ * no longer misposition a panel that follows its trigger; a panel whose trigger the user
+ * scrolled away closes through `onClose`, while a layout shift scrolls the trigger back
+ * into view as long as the panel is still open. Click-outside stays with the caller,
+ * whose trigger detection differs panel by panel.
  */
 export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
   const {
@@ -267,8 +268,9 @@ export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
   useAnchorFollow({
     enabled: present,
     anchorRef,
+    closing: !open,
     onAnchorMove: handleAnchorMove,
-    // Nothing left to anchor to once the trigger is scrolled off screen.
+    // Closes when the user scrolls the trigger away or when it cannot be scrolled back.
     onAnchorLost: onClose
   });
 
@@ -291,13 +293,14 @@ export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
     return () => sizeObserver.disconnect();
   }, [present, panelRef, anchorRef, handleAnchorMove]);
 
-  // Held in a ref so a new `onClose` identity each render does not re-register the panel.
-  // Callers pass inline arrows, and re-registering would run the close-others loop again,
-  // letting a panel that was already open close the one the reader just opened.
+  // Held in refs so new callback identities each render do not re-register the panel or
+  // reorder its capture-phase Escape listener behind an enclosing menu's listener.
   const closeRef = useRef(onClose);
+  const escapeRef = useRef(onEscape);
   useEffect(() => {
     closeRef.current = onClose;
-  }, [onClose]);
+    escapeRef.current = onEscape;
+  }, [onClose, onEscape]);
 
   // This panel's one entry in `openPanels`, so the open loop and the Escape listener find the same
   // one. Built on the first render: callers pass refs that live as long as the panel does.
@@ -329,13 +332,23 @@ export function useAnchoredPanel(options: AnchoredPanelOptions): AnchoredPanel {
       // Every open panel listens. Only the one opened last answers, so Escape closes a list
       // and leaves the menu it was opened from, and the next Escape closes the menu.
       if (Array.from(openPanels).pop() !== entryRef.current) return;
-      onClose();
-      onEscape?.();
+      // Unwrap enclosing open panels so a panel inside a dialog still handles Escape when focus
+      // sits on the dialog, while a panel left open behind another dialog yields to that dialog.
+      let anchor = entryRef.current.anchorRef.current;
+      for (const other of Array.from(openPanels).reverse()) {
+        if (other.panelRef.current?.contains(anchor)) anchor = other.anchorRef.current;
+      }
+      const dialog =
+        event.target instanceof Element ? event.target.closest('[aria-modal="true"]') : null;
+      if (dialog !== null && !dialog.contains(anchor)) return;
+      event.stopPropagation();
+      closeRef.current();
+      escapeRef.current?.();
     };
 
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [open, onClose, onEscape]);
+    document.addEventListener('keydown', handleEscape, true);
+    return () => document.removeEventListener('keydown', handleEscape, true);
+  }, [open]);
 
   return { present, closing, position, anchorWidth };
 }

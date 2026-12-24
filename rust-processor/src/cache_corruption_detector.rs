@@ -1,5 +1,5 @@
 use crate::cache_utils::{self, CacheSliceKind, ObservedByteRange};
-use crate::log_layout::{discover_log_sources, SourceKind};
+use crate::log_layout::{open_log_sources, SourceKind};
 use crate::log_reader::LogFileReader;
 use crate::parser::{parse_log_line, LogParser};
 use crate::parser_http_detailed::HttpDetailedParser;
@@ -509,17 +509,19 @@ impl CorruptionDetector {
             .context("corruption lookback cutoff is outside the supported timestamp range")?;
 
         let log_dir = log_dir.as_ref();
-        let source_set = discover_log_sources(log_dir)?;
+        let (source_set, listed_files) = open_log_sources(log_dir)?;
         let log_files: Vec<_> = source_set
             .sources
             .into_iter()
-            .filter(|source| source.kind != SourceKind::Fallback)
-            .flat_map(|source| {
+            .zip(listed_files)
+            .filter(|(source, _)| source.kind != SourceKind::Fallback)
+            .flat_map(|(source, listed)| {
                 let source_kind = source.kind;
                 source
                     .files
                     .into_iter()
-                    .map(move |file| (file, source_kind.clone()))
+                    .zip(listed)
+                    .map(move |(file, listed)| (file, listed.opened, source_kind.clone()))
             })
             .collect();
         let total_files = log_files.len();
@@ -552,7 +554,7 @@ impl CorruptionDetector {
         let mut eligible_entries = 0usize;
         let mut coverage = RepeatedMissCoverage::default();
 
-        for (file_index, (log_file, source_kind)) in log_files.iter().enumerate() {
+        for (file_index, (log_file, opened, source_kind)) in log_files.into_iter().enumerate() {
             let file_name = log_file
                 .path
                 .file_name()
@@ -573,7 +575,9 @@ impl CorruptionDetector {
                 )?;
             }
 
-            let mut reader = match LogFileReader::open(&log_file.path) {
+            let mut reader = match opened
+                .and_then(|file| LogFileReader::build(&log_file.path, Box::new(file)))
+            {
                 Ok(reader) => reader,
                 Err(error) => {
                     eprintln!(
@@ -632,7 +636,8 @@ impl CorruptionDetector {
                 if trimmed.is_empty() || service_utils::is_manager_probe(trimmed) {
                     continue;
                 }
-                let Some(entry) = parse_log_line(&cachelog, &detailed, trimmed, source_kind) else {
+                let Some(entry) = parse_log_line(&cachelog, &detailed, trimmed, &source_kind)
+                else {
                     // A structurally valid http-detailed line in a hint-less source cannot
                     // produce an attributed entry, but it is not malformed.
                     if !detailed.recognizes(trimmed) {

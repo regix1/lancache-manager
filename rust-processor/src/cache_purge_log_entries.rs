@@ -23,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lancache_processor::cancel;
-use lancache_processor::log_layout::discover_log_sources;
+use lancache_processor::log_layout::{discover_log_sources, SourceKind};
 use lancache_processor::log_purge;
 use lancache_processor::log_resume;
 use lancache_processor::progress_events;
@@ -319,6 +319,10 @@ fn run_purge(
         (args.keep_unread_lines, &stem_positions, &resume)
     {
         for source in discover_log_sources(log_dir_path)?.sources {
+            // Lines of the fallback log are never imported, so none of its rows can come back.
+            if source.kind == SourceKind::Fallback {
+                continue;
+            }
             let Some(entry) = resume.stems.get(&source.stem) else {
                 continue;
             };

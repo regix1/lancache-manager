@@ -26,7 +26,7 @@ const PREFERENCES_SERVICE = moduleUrl(
        globalThis.__themePreferenceSaves.push([key, value]);
        return 'saved';
      },
-     loadPreferences: async () => globalThis.__themeServerPreferences
+     readPreferences: async () => globalThis.__themeServerPreferences
    };`
 );
 

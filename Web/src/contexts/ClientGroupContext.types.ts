@@ -16,6 +16,10 @@ export interface ClientGroupContextType {
   /** True only until the first list has painted. Later reloads keep the rows on screen. */
   loading: boolean;
   error: string | null;
+  /** True once the server's list was read. A later failed read keeps it, as the rows stay. */
+  loaded: boolean;
+  /** True while this viewer may not read nicknames, so the list is empty by rule. */
+  nicknamesHidden: boolean;
 
   // CRUD operations
   createClientGroup: (data: CreateClientGroupRequest) => Promise<CreateClientGroupResult>;

@@ -263,7 +263,9 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
         onItemStart: (entry, index, _total, notifId) => {
           currentIndex = index;
           const label =
-            entry.kind === 'service' ? entry.service.service_name : entry.game.game_name;
+            entry.kind === 'service'
+              ? formatServiceLabel(entry.service.service_name)
+              : entry.game.game_name;
           options.onProgress?.({ current: index, total, label });
           updateNotification(notifId, {
             message: t('management.sections.data.gameCacheRemoveAllProgress', {
@@ -334,6 +336,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
           id,
           succeeded,
           failed,
+          unanswered,
           canceled,
           failedAfterCancel,
           total: finalizeTotal
@@ -355,6 +358,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             id,
             succeeded,
             failed,
+            unanswered,
             total: finalizeTotal,
             canceled,
             failedAfterCancel,
@@ -426,7 +430,9 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
         onItemStart: (entry, index, _total, notifId) => {
           currentIndex = index;
           const label =
-            entry.kind === 'service' ? entry.service.service_name : entry.game.game_name;
+            entry.kind === 'service'
+              ? formatServiceLabel(entry.service.service_name)
+              : entry.game.game_name;
           options.onProgress?.({ current: index, total, label });
           updateNotification(notifId, {
             message: t('management.sections.data.evictionRemoveSelectedProgress', {
@@ -482,6 +488,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
           id,
           succeeded,
           failed,
+          unanswered,
           canceled,
           failedAfterCancel,
           total: finalizeTotal
@@ -490,6 +497,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             id,
             succeeded,
             failed,
+            unanswered,
             total: finalizeTotal,
             canceled,
             failedAfterCancel,
@@ -596,6 +604,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
           id,
           succeeded,
           failed,
+          unanswered,
           canceled,
           failedAfterCancel,
           total: finalizeTotal
@@ -604,6 +613,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
             id,
             succeeded,
             failed,
+            unanswered,
             total: finalizeTotal,
             canceled,
             failedAfterCancel,

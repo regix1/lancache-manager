@@ -71,6 +71,7 @@ export const mountStep = (progress) => {
       }),
       ApiService: recorder('api'),
       getErrorMessage: (error) => String(error),
+      getChangeErrorMessage: (error) => String(error),
       failedAttempt: (text) => ({ attempt: 1, text }),
       STATUS_SURFACE_CLASSES,
       VARIANT_BY_STATUS
@@ -109,6 +110,7 @@ export const mountRetryStep = (
       usePicsProgress,
       ApiService: { triggerSteamKitRebuild: () => rebuild.promise },
       getErrorMessage: (error) => String(error),
+      getChangeErrorMessage: (error) => String(error),
       failedAttempt: (text) => ({ attempt: 1, text }),
       STATUS_SURFACE_CLASSES,
       VARIANT_BY_STATUS
@@ -121,9 +123,10 @@ export const mountRetryStep = (
 /**
  * The depot step drawn on `initialProgress` with each cancel request held and counted, and the
  * wizard's `onCancel` counted. Moved from `test-pics-step-cancel-failure.mjs`; `bindings` replaces
- * any of its stand-ins (an `ApiError` class, an `ApiService` that answers Retry).
+ * any of its stand-ins (an `ApiError` class, an `ApiService` that answers Retry), and `props` adds
+ * to the props the wizard hands it.
  */
-export const mountCancelStep = (initialProgress, bindings = {}) => {
+export const mountCancelStep = (initialProgress, bindings = {}, props = {}) => {
   const { hooks, draw, unmount } = hookStore();
   let progress = initialProgress;
   let pendingCancel = null;
@@ -152,6 +155,7 @@ export const mountCancelStep = (initialProgress, bindings = {}) => {
         triggerSteamKitRebuild: () => new Promise(() => undefined)
       },
       getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
+      getChangeErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
       ApiError,
       STATUS_SURFACE_CLASSES,
       VARIANT_BY_STATUS,
@@ -165,7 +169,8 @@ export const mountCancelStep = (initialProgress, bindings = {}) => {
         onComplete: () => undefined,
         onCancel: () => {
           wizardCancelCount += 1;
-        }
+        },
+        ...props
       })
     );
 

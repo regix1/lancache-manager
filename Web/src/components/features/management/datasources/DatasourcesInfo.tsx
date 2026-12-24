@@ -24,7 +24,7 @@ import { useConfig } from '@contexts/useConfig';
 import { useDirectoryPermissionsContext } from '@contexts/useDirectoryPermissionsContext';
 import { useSelectionSet } from '@hooks/useSelectionSet';
 import { useHeldValue } from '@hooks/useHeldValue';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useOperationBusy } from '@/hooks/useOperationBusy';
 import { useReconnectRefetch } from '@/hooks/useReconnectRefetch';
@@ -50,6 +50,12 @@ interface CacheSizeSaveState {
   action: 'save' | 'reset';
   cachePath: string;
   logsPath: string;
+}
+
+// A failed cache-size save. After no answer it also holds what the row showed when the save was
+// sent, because that save can still land.
+interface CacheSizeFailure extends FailureAttempt {
+  unanswered: { overrideBytes: number | null | undefined; draft: string | undefined } | null;
 }
 
 // Fetch log positions
@@ -108,9 +114,29 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
   const [cacheSizeDraft, setCacheSizeDraft] = useState<Record<string, string>>({});
   // Keyed by datasource name: each row saves on its own, so one row's wait never blocks another.
   const [cacheSizeSaving, setCacheSizeSaving] = useState<Record<string, CacheSizeSaveState>>({});
-  const [cacheSizeError, setCacheSizeError] = useState<Record<string, FailureAttempt | undefined>>(
-    {}
-  );
+  const [cacheSizeError, setCacheSizeError] = useState<
+    Record<string, CacheSizeFailure | undefined>
+  >({});
+  // A save without an answer landed once its row shows another limit, so its failure and its typed
+  // value go, as after a save that answered.
+  const landed = config.dataSources.filter((datasource) => {
+    const unanswered = cacheSizeError[datasource.name]?.unanswered;
+    return unanswered && datasource.cacheSizeOverrideBytes !== unanswered.overrideBytes;
+  });
+  if (landed.length > 0) {
+    setCacheSizeError((prev) => ({
+      ...prev,
+      ...Object.fromEntries(landed.map(({ name }) => [name, undefined]))
+    }));
+    setCacheSizeDraft((prev) => ({
+      ...prev,
+      ...Object.fromEntries(
+        landed
+          .filter(({ name }) => prev[name] === cacheSizeError[name]?.unanswered?.draft)
+          .map(({ name }) => [name, ''])
+      )
+    }));
+  }
   // The newest save per row; an answer whose token is no longer stored for its row writes nothing.
   const cacheSizeSaveRequestRef = useRef(new Map<string, object>());
   const cacheSizeSaveAllowedRef = useRef(isAdmin && !mockMode);
@@ -217,7 +243,12 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       if (!saveCurrent()) return;
       setCacheSizeError((prev) => ({
         ...prev,
-        [name]: failedAttempt(getErrorMessage(err))(prev[name] ?? null)
+        [name]: {
+          ...failedAttempt(getChangeErrorMessage(err))(prev[name] ?? null),
+          unanswered: isTimeoutError(err)
+            ? { overrideBytes: source.cacheSizeOverrideBytes, draft }
+            : null
+        }
       }));
     } finally {
       if (saveCurrent()) {
@@ -250,9 +281,13 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
     types: ['log_processing'],
     status: ['running', 'queued', 'canceling']
   });
-  // A Start from End count holds the processing gate as a hidden log processing run, so this
-  // reason covers it as well as a processing pass.
+  // A Start from End count runs as a hidden log processing run that starts once the log files
+  // are free, so this reason covers it as well as a processing pass.
   const logsInUseReason = isProcessing ? t('management.datasources.logsInUse') : '';
+  // A pass started now would only wait for the reset. The running requests of this page cover the
+  // time until the next timed read.
+  const logResetRunning = serverLogResetRunning || runningResets.count > 0;
+  const logResetReason = logResetRunning ? t('management.datasources.resetRunning') : '';
   const resetAllRunningReason = isResetRunning('all')
     ? t('management.datasources.resetRunning')
     : '';
@@ -272,6 +307,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
         (loading || checkingPermissions ? t('management.datasources.repositionLoading') : ''));
   const processAllReason =
     (mockMode ? t('management.sections.settings.mockModeActive') : '') ||
+    logResetReason ||
     logsInUseReason ||
     (loading || checkingPermissions ? t('management.datasources.repositionLoading') : '') ||
     (actionLoading !== null ? t('management.datasources.processStarting') : '');
@@ -289,6 +325,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
     loading ||
     actionLoading !== null ||
     isProcessing ||
+    logResetRunning ||
     mockMode ||
     !isAdmin ||
     checkingPermissions;
@@ -409,7 +446,8 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       await ApiService.processAllLogs();
       onDataRefresh?.();
     } catch (err: unknown) {
-      onError?.(t('management.datasources.errors.processingFailed'), err);
+      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      else onError?.(t('management.datasources.errors.processingFailed'), err);
     } finally {
       setActionLoading(null);
     }
@@ -423,7 +461,8 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       await ApiService.processDatasourceLogs(datasourceName);
       onDataRefresh?.();
     } catch (err: unknown) {
-      onError?.(t('management.datasources.errors.processingFailed'), err);
+      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      else onError?.(t('management.datasources.errors.processingFailed'), err);
     } finally {
       setActionLoading(null);
     }
@@ -666,6 +705,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
               const processDisabled =
                 actionLoading !== null ||
                 isProcessing ||
+                logResetRunning ||
                 mockMode ||
                 !isAdmin ||
                 (position?.totalLines === 0 && !position.totalLinesUnknown);
@@ -836,6 +876,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
                           disabled={processDisabled}
                           reason={
                             (mockMode ? t('management.sections.settings.mockModeActive') : '') ||
+                            logResetReason ||
                             logsInUseReason ||
                             (position?.totalLines === 0 && !position.totalLinesUnknown
                               ? t('management.datasources.noLogLines')

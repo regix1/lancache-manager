@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
+import { hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
 import { USERS, sessionRow } from './users-page.mjs';
+
+const { getChangeErrorMessage, isTimeoutError } = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
 
 /**
  * Guest access sets whether every guest may change its refresh rate, and a guest session's pane sets
@@ -138,6 +144,7 @@ const rateSwitchRows = async (locale, pick) => {
     useAuth: () => ADMIN,
     useIsDesktop: () => true,
     useErrorHandler: () => ({ notifyError: () => undefined }),
+    useSaveFailure: saveFailure(hooks),
     useReconnectRefetch: () => undefined,
     useHeldValue: (value) => value,
     useActiveExpiry: make('src/hooks/useActiveExpiry.ts', 'useActiveExpiry', hooks),
@@ -190,15 +197,17 @@ const rateSwitchRows = async (locale, pick) => {
       setItem: () => undefined
     },
     ApiService: api,
+    SAVE_TIMEOUT_MS: 30000,
     themeService: {
       loadThemes: async () => ({
         themes: [{ meta: { id: 'dark-default', name: 'Dark' } }],
         loadError: null
       })
     },
+    getChangeErrorMessage,
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
-    isTimeoutError: () => false,
+    isTimeoutError,
     formatTimestamp: (value) => String(value ?? ''),
     authService: { authMode: 'authenticated' },
     assertOk: async () => undefined,

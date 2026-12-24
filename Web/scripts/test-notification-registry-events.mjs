@@ -11,6 +11,7 @@ import {
   liftHookCallback,
   moduleUrl,
   loadNotificationModules,
+  locales,
   operationRunRow,
   parseSource,
   pushRun
@@ -48,58 +49,30 @@ const I18N_STUB = moduleUrl(`export default { t: (key) => key, exists: () => fal
 const i18nStub = { t: (key) => key };
 const modules = await loadNotificationModules(I18N_STUB);
 const localizedModules = new Map();
-const evictionScanSteps = (locale) => {
-  const { evictionScan } = JSON.parse(
-    readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')
-  ).signalr;
-  return {
-    'signalr.evictionScan.detectingGames': evictionScan.detectingGames,
-    'signalr.evictionScan.scanning': evictionScan.scanning
-  };
-};
-const interruptedByRestart = (locale) =>
-  JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')).signalr.generic
-    .interruptedByRestart;
-const genericCanceled = (locale) =>
-  JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')).signalr.generic.canceled;
-const importCompleted = (locale) =>
-  JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')).management.database.import
-    .completed;
-const logRemovalFatal = (locale) =>
-  JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')).signalr.logRemoval.error
-    .fatal;
-const logProcessingFailures = (locale) => {
-  const { failed, failedForDatasource, failedForDatasourceWithError } = JSON.parse(
-    readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')
-  ).signalr.logProcessing;
-  return {
-    'signalr.logProcessing.failed': failed,
-    'signalr.logProcessing.failedForDatasource': failedForDatasource,
-    'signalr.logProcessing.failedForDatasourceWithError': failedForDatasourceWithError
-  };
-};
-const cacheClearEndings = (locale) => {
-  const { cleared, clearedAcross, completed } = JSON.parse(
-    readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')
-  ).signalr.cacheClear;
-  return {
-    'signalr.cacheClear.cleared': cleared,
-    'signalr.cacheClear.clearedAcross': clearedAcross,
-    'signalr.cacheClear.completed': completed
-  };
-};
 const loadLocalizedModules = async (locale) => {
   if (localizedModules.has(locale)) return localizedModules.get(locale);
+  const { signalr, errors, management } = locales[locale];
+  const shared = {
+    'signalr.evictionScan.detectingGames': signalr.evictionScan.detectingGames,
+    'signalr.evictionScan.scanning': signalr.evictionScan.scanning,
+    'signalr.logProcessing.failed': signalr.logProcessing.failed,
+    'signalr.logProcessing.failedForDatasource': signalr.logProcessing.failedForDatasource,
+    'signalr.logProcessing.failedForDatasourceWithError':
+      signalr.logProcessing.failedForDatasourceWithError,
+    'signalr.cacheClear.cleared': signalr.cacheClear.cleared,
+    'signalr.cacheClear.clearedAcross': signalr.cacheClear.clearedAcross,
+    'signalr.cacheClear.completed': signalr.cacheClear.completed,
+    'signalr.generic.interruptedByRestart': signalr.generic.interruptedByRestart,
+    'signalr.generic.canceled': signalr.generic.canceled,
+    'signalr.generic.failedWithDetail': signalr.generic.failedWithDetail,
+    'errors.logs.mountNotAnswering': errors.logs.mountNotAnswering,
+    'signalr.logRemoval.error.fatal': signalr.logRemoval.error.fatal,
+    'management.database.import.completed': management.database.import.completed
+  };
   const messages =
     locale === 'zh'
       ? {
-          ...evictionScanSteps('zh'),
-          ...logProcessingFailures('zh'),
-          ...cacheClearEndings('zh'),
-          'signalr.generic.interruptedByRestart': interruptedByRestart('zh'),
-          'signalr.generic.canceled': genericCanceled('zh'),
-          'signalr.logRemoval.error.fatal': logRemovalFatal('zh'),
-          'management.database.import.completed': importCompleted('zh'),
+          ...shared,
           'signalr.logProcessing.progress': '处理中: {{mbProcessed}} MB / {{mbTotal}} MB',
           'signalr.logProcessing.progressSource':
             '{{datasourceName}}：处理中：{{mbProcessed}} MB / {{mbTotal}} MB',
@@ -108,13 +81,7 @@ const loadLocalizedModules = async (locale) => {
           'signalr.cacheClear.forDatasource': '{{datasource}}：{{message}}'
         }
       : {
-          ...evictionScanSteps('en'),
-          ...logProcessingFailures('en'),
-          ...cacheClearEndings('en'),
-          'signalr.generic.interruptedByRestart': interruptedByRestart('en'),
-          'signalr.generic.canceled': genericCanceled('en'),
-          'signalr.logRemoval.error.fatal': logRemovalFatal('en'),
-          'management.database.import.completed': importCompleted('en'),
+          ...shared,
           'signalr.logProcessing.progress': 'Processing: {{mbProcessed}} MB of {{mbTotal}} MB',
           'signalr.logProcessing.progressSource':
             '{{datasourceName}}: Processing: {{mbProcessed}} MB of {{mbTotal}} MB',
@@ -936,7 +903,7 @@ for (const locale of ['en', 'zh']) {
       error: 'signalr.generic.interruptedByRestart'
     });
     const [{ patch }] = patches;
-    const sentence = interruptedByRestart(locale);
+    const sentence = locales[locale].signalr.generic.interruptedByRestart;
     assert.ok(sentence, `${locale}.json has signalr.generic.interruptedByRestart`);
     assert.equal(patch.message, sentence);
     assert.equal(patch.error, sentence);
@@ -966,20 +933,18 @@ for (const locale of ['en', 'zh']) {
     };
     // The log removal event carries the run's ending key and its values, and has no error field.
     const restarted = ending('signalr.generic.interruptedByRestart');
-    const sentence = interruptedByRestart(locale);
+    const sentence = locales[locale].signalr.generic.interruptedByRestart;
     assert.ok(sentence, `${locale}.json has signalr.generic.interruptedByRestart`);
     assert.equal(restarted.message, sentence);
     assert.equal(restarted.error, sentence);
-    // The child's own reason rides as the value of the translated failure line.
-    const expected = logRemovalFatal(locale).replace(
-      '{{errorDetail}}',
-      'The access.log file is read-only'
-    );
+    // The child's own reason rides in context, and the translated failure line omits it.
+    const expected = locales[locale].signalr.logRemoval.error.fatal;
     const written = ending('signalr.logRemoval.error.fatal', {
       errorDetail: 'The access.log file is read-only'
     });
     assert.equal(written.message, expected);
     assert.equal(written.error, expected);
+    assert.ok(!written.message.includes('The access.log file is read-only'));
   });
 
   test(`a log processing run a restart cut short reads in ${locale}, as a reload shows it`, async () => {
@@ -1007,7 +972,7 @@ for (const locale of ['en', 'zh']) {
     };
     // The log processing event carries its failure reason in message and has no error field.
     const restarted = ending('signalr.generic.interruptedByRestart');
-    const sentence = interruptedByRestart(locale);
+    const sentence = locales[locale].signalr.generic.interruptedByRestart;
     assert.ok(sentence, `${locale}.json has signalr.generic.interruptedByRestart`);
     assert.equal(restarted.message, sentence);
     assert.equal(restarted.error, sentence);
@@ -1022,7 +987,7 @@ for (const locale of ['en', 'zh']) {
     const entry = localized.NOTIFICATION_REGISTRY.find(
       (candidate) => candidate.type === 'log_processing'
     );
-    const texts = logProcessingFailures(locale);
+    const texts = locales[locale].signalr.logProcessing;
     const ending = (fields) => {
       const { patches, dispatchDetail } = recordPatches(undefined);
       localized.buildCompleteHandler(
@@ -1042,16 +1007,13 @@ for (const locale of ['en', 'zh']) {
       return patches[0].patch;
     };
     const plain = ending({ message: 'signalr.logProcessing.failed' });
-    assert.equal(plain.message, texts['signalr.logProcessing.failed']);
-    assert.equal(plain.error, texts['signalr.logProcessing.failed']);
+    assert.equal(plain.message, texts.failed);
+    assert.equal(plain.error, texts.failed);
     const named = ending({
       message: 'signalr.logProcessing.failedForDatasource',
       datasource: 'alpha'
     });
-    assert.equal(
-      named.message,
-      texts['signalr.logProcessing.failedForDatasource'].replace('{{datasource}}', 'alpha')
-    );
+    assert.equal(named.message, texts.failedForDatasource.replace('{{datasource}}', 'alpha'));
     const withError = ending({
       message: 'signalr.logProcessing.failedForDatasourceWithError',
       datasource: 'alpha',
@@ -1059,14 +1021,52 @@ for (const locale of ['en', 'zh']) {
     });
     assert.equal(
       withError.message,
-      texts['signalr.logProcessing.failedForDatasourceWithError']
-        .replace('{{datasource}}', 'alpha')
-        .replace('{{databaseError}}', 'pool timed out')
+      texts.failedForDatasourceWithError.replace('{{datasource}}', 'alpha')
     );
+    assert.ok(!withError.message.includes('pool timed out'));
     assert.equal(withError.error, withError.message);
+    const withContext = ending({
+      message: 'errors.logs.mountNotAnswering',
+      context: { path: '/logs/alpha' }
+    });
+    assert.equal(
+      withContext.message,
+      locales[locale].errors.logs.mountNotAnswering.replace('{{path}}', '/logs/alpha')
+    );
+    assert.equal(withContext.error, withContext.message);
+    assert.ok(withContext.message.includes('/logs/alpha'));
     // Values the sender left out never reach the person as a bare token.
     const missing = ending({ message: 'signalr.logProcessing.failedForDatasourceWithError' });
     assert.ok(!missing.message.includes('{{'));
+  });
+
+  test(`a live game detection failure hides raw text and translates keys in ${locale}`, async () => {
+    const localized = await loadLocalizedModules(locale);
+    const entry = localized.NOTIFICATION_REGISTRY.find(
+      (candidate) => candidate.type === 'game_detection'
+    );
+    const ending = (error) => {
+      const { patches, dispatchDetail } = recordPatches(undefined);
+      localized.buildCompleteHandler(
+        entry,
+        entry.complete,
+        dispatchDetail
+      )({
+        operationId: 'game-detect-1',
+        success: false,
+        status: 'failed',
+        error,
+        canceled: false
+      });
+      return patches[0].patch;
+    };
+    const raw = ending('Disk index corrupt');
+    assert.equal(raw.message, locales[locale].signalr.generic.failedWithDetail);
+    assert.equal(raw.error, locales[locale].signalr.generic.failedWithDetail);
+    assert.ok(!raw.message.includes('Disk index corrupt'));
+    const keyed = ending('signalr.generic.interruptedByRestart');
+    assert.equal(keyed.message, locales[locale].signalr.generic.interruptedByRestart);
+    assert.equal(keyed.error, locales[locale].signalr.generic.interruptedByRestart);
   });
 
   for (const [type, eventPrefix, sentence] of [
@@ -1092,7 +1092,7 @@ for (const locale of ['en', 'zh']) {
         context: { service: 'steam' }
       });
       const [{ patch }] = patches;
-      const text = genericCanceled(locale);
+      const text = locales[locale].signalr.generic.canceled;
       assert.ok(text, `${locale}.json has signalr.generic.canceled`);
       assert.equal(patch.message, text);
       assert.equal(patch.error, undefined);
@@ -1116,8 +1116,8 @@ test('a real terminal error wins over a success-worded stage key and required ca
     error: 'The cache path cannot be removed',
     stageKey: 'signalr.cacheClear.complete'
   });
-  assert.equal(patches[0].patch.message, 'The cache path cannot be removed');
-  assert.equal(patches[0].patch.error, 'The cache path cannot be removed');
+  assert.equal(patches[0].patch.message, 'signalr.generic.failedWithDetail');
+  assert.equal(patches[0].patch.error, 'signalr.generic.failedWithDetail');
 });
 
 test('an optional terminal detail formatter can clear a completed counter', () => {
@@ -1186,9 +1186,9 @@ test('a prefill stage change keeps the line, and an eviction tick keeps its warn
 for (const locale of ['en', 'zh']) {
   test(`a finished cache clear reads its key in ${locale}, never the server's sentence`, async () => {
     const localized = await loadLocalizedModules(locale);
-    const sentences = cacheClearEndings(locale);
-    for (const [key, sentence] of Object.entries(sentences)) {
-      assert.ok(sentence, `${locale}.json has ${key}`);
+    const sentences = locales[locale].signalr.cacheClear;
+    for (const key of ['cleared', 'clearedAcross', 'completed']) {
+      assert.ok(sentences[key], `${locale}.json has signalr.cacheClear.${key}`);
     }
     assert.equal(
       localized.formatCacheClearCompleteMessage({
@@ -1198,7 +1198,7 @@ for (const locale of ['en', 'zh']) {
         context: { directories: 7, count: 2, datasources: 'steam, epic' },
         message: 'Successfully cleared 7 cache directories across 2 datasources (steam, epic)'
       }),
-      sentences['signalr.cacheClear.clearedAcross']
+      sentences.clearedAcross
         .replace('{{directories}}', '7')
         .replace('{{count}}', '2')
         .replace('{{datasources}}', 'steam, epic')
@@ -1210,7 +1210,7 @@ for (const locale of ['en', 'zh']) {
         stageKey: 'signalr.cacheClear.completed',
         message: 'Cache clear completed'
       }),
-      sentences['signalr.cacheClear.completed']
+      sentences.completed
     );
   });
 }
@@ -1218,7 +1218,7 @@ for (const locale of ['en', 'zh']) {
 for (const locale of ['en', 'zh']) {
   test(`a finished import reads its summary key in ${locale} with counts formatted like its detail line`, async () => {
     const localized = await loadLocalizedModules(locale);
-    const sentence = importCompleted(locale);
+    const sentence = locales[locale].management.database.import.completed;
     assert.ok(sentence, `${locale}.json has management.database.import.completed`);
     assert.equal(
       localized.formatDataImportCompleteMessage({
@@ -1479,9 +1479,9 @@ test('a terminal error that is a locale key is translated', async () => {
 });
 
 test('a terminal error that is its own stage key reads with the values in its context', async () => {
-  const zh = JSON.parse(readFileSync('src/i18n/locales/zh.json', 'utf8')).signalr.depotMapping;
+  const zh = locales.zh.signalr.depotMapping;
   const messages = {
-    'signalr.depotMapping.github.networkError': zh.github.networkError,
+    'signalr.depotMapping.github.failed': zh.github.failed,
     'signalr.depotMapping.github.httpFailed': zh.github.httpFailed
   };
   const zhI18n = moduleUrl(`
@@ -1504,11 +1504,11 @@ test('a terminal error that is its own stage key reads with the values in its co
   const event = {
     operationId: 'github-1',
     success: false,
-    error: 'signalr.depotMapping.github.networkError',
-    stageKey: 'signalr.depotMapping.github.networkError',
-    context: { errorDetail: 'reset', isReconnecting: false, reconnectAttempt: null }
+    error: 'signalr.depotMapping.github.httpFailed',
+    stageKey: 'signalr.depotMapping.github.httpFailed',
+    context: { errorDetail: '502', isReconnecting: false, reconnectAttempt: null }
   };
-  const expected = zh.github.networkError.replace('{{errorDetail}}', 'reset');
+  const expected = zh.github.httpFailed.replace('{{errorDetail}}', '502');
 
   const { patches, dispatchDetail } = recordPatches(undefined);
   zhModules.buildCompleteHandler({ type: 'depot_mapping' }, {}, dispatchDetail)(event);
@@ -1517,14 +1517,36 @@ test('a terminal error that is its own stage key reads with the values in its co
   const message = errorOrStageKeyMessage('signalr.depotMapping.failed');
   assert.equal(message(event), expected);
   for (const text of [patches[0].patch.message, message(event)]) {
-    assert.match(text, /reset/);
+    assert.match(text, /502/);
+    assert.doesNotMatch(text, /\{\{/);
+  }
+
+  // github.failed carries no exception text even if a context value is present.
+  const failedEvent = {
+    operationId: 'github-2',
+    success: false,
+    error: 'signalr.depotMapping.github.failed',
+    stageKey: 'signalr.depotMapping.github.failed',
+    context: { errorDetail: 'reset', isReconnecting: false, reconnectAttempt: null }
+  };
+  const failedPatches = recordPatches(undefined);
+  zhModules.buildCompleteHandler(
+    { type: 'depot_mapping' },
+    {},
+    failedPatches.dispatchDetail
+  )(failedEvent);
+  assert.equal(failedPatches.patches[0].patch.message, zh.github.failed);
+  assert.equal(failedPatches.patches[0].patch.error, zh.github.failed);
+  assert.equal(message(failedEvent), zh.github.failed);
+  for (const text of [failedPatches.patches[0].patch.message, message(failedEvent)]) {
+    assert.doesNotMatch(text, /reset/);
     assert.doesNotMatch(text, /\{\{/);
   }
 
   // An error that is another key gets none of the event's values; plain text passes through.
   assert.equal(
-    message({ ...event, error: 'signalr.depotMapping.github.httpFailed' }),
-    zh.github.httpFailed
+    message({ ...event, error: 'signalr.depotMapping.github.failed' }),
+    zh.github.failed
   );
   assert.equal(message({ ...event, error: 'disk full' }), 'disk full');
 });
@@ -1598,8 +1620,8 @@ test("a scheduled prefill's byte line carries the percent of those bytes in both
     ['en', / of .+ \(30%\)$/],
     ['zh', /\/.+（30%）$/]
   ]) {
-    const text = JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')).management
-      .schedules.services.scheduledPrefill.events.downloadedOfTotal;
+    const text =
+      locales[locale].management.schedules.services.scheduledPrefill.events.downloadedOfTotal;
     const i18n = moduleUrl(`
       export default {
         exists: (key) => key === ${JSON.stringify(key)},
@@ -1622,8 +1644,7 @@ test("a scheduled prefill's byte line carries the percent of those bytes in both
 test('a Steam game removal names its app id in the starting and removed messages, in en and zh', () => {
   const values = { gameName: 'Portal 2', steamAppId: 620, files: 1, gb: 1, logEntries: 1 };
   for (const locale of ['en', 'zh']) {
-    const gameRemove = JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8')).signalr
-      .gameRemove;
+    const gameRemove = locales[locale].signalr.gameRemove;
     for (const stage of ['starting', 'complete']) {
       const filled = gameRemove[stage].replace(/{{(\w+)}}/g, (token, name) =>
         values[name] === undefined ? token : String(values[name])

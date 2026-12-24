@@ -188,7 +188,7 @@ export const mountClientGroups = () => {
 };
 
 /**
- * One event and the event list provider mounted for a signed-in account. Moved from
+ * One event, running now, and the event list provider mounted for a signed-in account. Moved from
  * `test-failed-reset-drops-deleted-rows.mjs`; `bindings` was added: it gets the mount's own hooks
  * and returns imported names to bind beyond the mount's own, so a hook can run on that store.
  */
@@ -197,7 +197,7 @@ export const lanParty = {
   name: 'LAN party',
   description: null,
   startTimeUtc: '2026-11-20T10:00:00Z',
-  endTimeUtc: '2099-11-21T10:00:00Z',
+  endTimeUtc: new Date(Date.now() + 86_400_000).toISOString(),
   colorIndex: 1
 };
 

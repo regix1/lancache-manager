@@ -20,7 +20,6 @@ public sealed class PersistentSignInEndingTests
     private enum LogInEnding
     {
         SendDropped,
-        DispatchedSendDropped,
         ChallengeWaitFailed,
         StatusReadFailed,
         SecondStatusReadFailed,
@@ -46,7 +45,7 @@ public sealed class PersistentSignInEndingTests
                 LogInEnding.SecondStatusReadFailed => 2,
                 _ => 0
             };
-            if (ending is LogInEnding.SendDropped or LogInEnding.DispatchedSendDropped)
+            if (ending == LogInEnding.SendDropped)
             {
                 // The daemon goes away once the login command reaches it, before it answers.
                 socket = new ScriptedDaemon(type =>
@@ -69,9 +68,7 @@ public sealed class PersistentSignInEndingTests
                 session.Client = scripted;
             }
 
-            var start = ending == LogInEnding.SendDropped
-                ? daemon.StartLoginAsync(session.Id)
-                : daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid());
+            Task<CredentialChallenge?> start = daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid());
             // The browser shows that the sign-in step failed; what is checked is the session the server keeps.
             var ended = await Record.ExceptionAsync(() => start.WaitAsync(Bound));
             socket?.Dispose();
@@ -89,9 +86,9 @@ public sealed class PersistentSignInEndingTests
             // Each ending proves its own fault fired, so a fault that stops being injected does not pass as a second no-answer.
             var faultFired = ending switch
             {
-                LogInEnding.SendDropped or LogInEnding.DispatchedSendDropped => ended is not null,
-                LogInEnding.ChallengeWaitFailed => scripted!.WaitForChallengeCallCount > 0 && ended is IOException,
-                LogInEnding.StatusReadFailed or LogInEnding.SecondStatusReadFailed => readsWhileLoggingIn >= failingRead && ended is IOException,
+                LogInEnding.SendDropped => ended is not null,
+                LogInEnding.ChallengeWaitFailed => scripted!.WaitForChallengeCallCount > 0 && ended is DaemonCommandException,
+                LogInEnding.StatusReadFailed or LogInEnding.SecondStatusReadFailed => readsWhileLoggingIn >= failingRead && ended is DaemonCommandException,
                 _ => ended is null
             };
             if (!faultFired)
@@ -105,6 +102,122 @@ public sealed class PersistentSignInEndingTests
         }
 
         Assert.True(broken.Count == 0, string.Join(Environment.NewLine, broken));
+    }
+
+    [Fact]
+    public async Task EveryLogInNobodyCanceledEndsFailedWithItsReasonAsync()
+    {
+        const string timedOut = "prefill.persistent.loginTimedOut";
+        const string connectionLost = "errors.prefill.requestFailed";
+        var endings = new (string Name, ScriptedLoginDaemonClient Client, string ExpectedKey)[]
+        {
+            ("the daemon never answered", new ScriptedLoginDaemonClient { NeverAuthenticates = true }, timedOut),
+            ("the challenge wait lost the connection", new ScriptedLoginDaemonClient
+            {
+                NeverAuthenticates = true,
+                ChallengeWaitFailure = new IOException("The daemon closed the connection.")
+            }, connectionLost),
+            ("the login could not be sent", new ScriptedLoginDaemonClient
+            {
+                LoginSendFailure = new IOException("The daemon socket is down.")
+            }, connectionLost),
+            ("the connect got no answer", new ScriptedLoginDaemonClient
+            {
+                LoginSendFailure = new OperationCanceledException("The daemon did not answer auth in time.", new TimeoutException())
+            }, timedOut)
+        };
+        var broken = new List<string>();
+        foreach ((string name, ScriptedLoginDaemonClient client, string expectedKey) in endings)
+        {
+            var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+            (TestableSteamDaemonService daemon, DaemonSession session) = PrefillLoginRunTests.CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+            session.Client = client;
+
+            await Record.ExceptionAsync(() =>
+                daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid()).WaitAsync(Bound));
+
+            Assert.Equal(1, client.StartLoginCallCount);
+            PrefillLoginEnding? ending = session.LastLoginEnding;
+            if (ending?.LoginAttempt != session.LoginAttempt || ending.Status != OperationStatus.Failed || ending.StageKey != expectedKey)
+                broken.Add($"{name}: the sign-in ended {ending?.Status} with {ending?.StageKey} instead of Failed with {expectedKey}");
+            if (session.LastLoginFailureKey != expectedKey)
+                broken.Add($"{name}: the session keeps the reason {session.LastLoginFailureKey} instead of {expectedKey}");
+            if (tracker.GetActiveOperations(OperationType.PrefillLogin).Any())
+                broken.Add($"{name}: the sign-in card is still running");
+        }
+
+        var statusTimeoutTracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService statusTimeoutDaemon, DaemonSession statusTimeoutSession) =
+            PrefillLoginRunTests.CreateSessionWithClient(statusTimeoutTracker, Guid.NewGuid(), isPersistent: true);
+        var statusTimeoutClient = new ScriptedLoginDaemonClient { NeverAuthenticates = true };
+        statusTimeoutClient.StatusHandler = _ =>
+            statusTimeoutSession.AuthState == DaemonAuthState.LoggingIn
+                ? Task.FromException<DaemonStatus?>(new OperationCanceledException("The daemon did not answer status in time.", new TimeoutException()))
+                : Task.FromResult<DaemonStatus?>(new DaemonStatus { Type = "status", Status = "awaiting-login", Timestamp = DateTime.UtcNow });
+        statusTimeoutSession.Client = statusTimeoutClient;
+
+        await Record.ExceptionAsync(() =>
+            statusTimeoutDaemon.StartPersistentLoginAsync(statusTimeoutSession.Id, null, () => { }, Guid.NewGuid()).WaitAsync(Bound));
+
+        Assert.Equal(1, statusTimeoutClient.StartLoginCallCount);
+        PrefillLoginEnding? statusTimeoutEnding = statusTimeoutSession.LastLoginEnding;
+        if (statusTimeoutEnding?.LoginAttempt != statusTimeoutSession.LoginAttempt
+            || statusTimeoutEnding.Status != OperationStatus.Failed
+            || statusTimeoutEnding.StageKey != timedOut)
+            broken.Add($"the status read timed out: the sign-in ended {statusTimeoutEnding?.Status} with {statusTimeoutEnding?.StageKey} instead of Failed with {timedOut}");
+        if (statusTimeoutSession.LastLoginFailureKey != timedOut)
+            broken.Add($"the status read timed out: the session keeps the reason {statusTimeoutSession.LastLoginFailureKey} instead of {timedOut}");
+        if (statusTimeoutSession.AuthState == DaemonAuthState.LoggingIn)
+            broken.Add("the status read timed out: the session still reads LoggingIn");
+        if (statusTimeoutTracker.GetActiveOperations(OperationType.PrefillLogin).Any())
+            broken.Add("the status read timed out: the sign-in card is still running");
+
+        Assert.True(broken.Count == 0, string.Join(Environment.NewLine, broken));
+    }
+
+    // A non-timeout cancel before dispatch (such as shutdown or session cancel) is not classified as a login timeout.
+    [Fact]
+    public async Task ANonTimeoutCancelBeforeDispatchRecordsNoFailureAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) =
+            PrefillLoginRunTests.CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        var client = new ScriptedLoginDaemonClient
+        {
+            LoginSendFailure = new OperationCanceledException("The session shut down before sending login.")
+        };
+        session.Client = client;
+
+        await Record.ExceptionAsync(() =>
+            daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid()).WaitAsync(Bound));
+
+        Assert.Null(session.LastLoginFailureKey);
+        Assert.Null(session.LastLoginFailureMessage);
+        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+    }
+
+    // The cancel waits for the login to be sent. When that send then fails, the person's cancel is still what ended it.
+    [Fact]
+    public async Task ACancelBeforeAFailedSendStaysCanceledAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = PrefillLoginRunTests.CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        var client = new ScriptedLoginDaemonClient
+        {
+            HoldStartLogin = true,
+            LoginSendFailure = new IOException("The daemon socket is down.")
+        };
+        session.Client = client;
+
+        Task<CredentialChallenge?> start = daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid());
+        await client.StartLoginEntered.Task.WaitAsync(Bound);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        client.ReleaseStartLogin.SetResult();
+        await Record.ExceptionAsync(() => start.WaitAsync(Bound));
+        await cancel.WaitAsync(Bound);
+
+        Assert.Equal(OperationStatus.Canceled, session.LastLoginEnding?.Status);
+        Assert.Null(session.LastLoginFailureMessage);
     }
 
     [Fact]

@@ -7,8 +7,8 @@ import {
   type UserSessionRevokedEvent
 } from '../contexts/SignalRContext/types';
 import { APP_EVENTS } from '@utils/constants';
+import { SAVE_TIMEOUT_MS, saveInTurn } from '@utils/saveQueue';
 import {
-  CLOCK_KEYS,
   DEFAULT_PREFERENCES,
   type ClockPreferences,
   type UserPreferences as SessionUserPreferences
@@ -30,13 +30,6 @@ type PreferenceValue = UserPreferences[keyof UserPreferences];
 const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['UserPreferences'];
 
 /**
- * How long a preference save has to answer. The click it belongs to holds the pick on screen until
- * this request says yes or no, later saves of the same preference wait behind it, and a socket that
- * is never answered nor reset has no end of its own, so the request is given one.
- */
-const SAVE_TIMEOUT_MS = 10000;
-
-/**
  * What a preference save came back with. No answer is not a refusal: the request may be committing
  * as the caller reads this, so the caller has to be able to say so instead of naming a failure.
  */
@@ -53,9 +46,6 @@ export type SaveAnswer = 'saved' | 'failed' | 'noAnswer';
  * UserPreferencesUpdated events are handled by SessionPreferencesContext.
  */
 class PreferencesService {
-  // Held only to queue behind and to recognize the tail, never read for what a save answered.
-  private pendingUpdates = new Map<string, Promise<unknown>>();
-
   /**
    * Load preferences from the API (no caching)
    */
@@ -70,7 +60,8 @@ class PreferencesService {
   async readPreferences(): Promise<UserPreferences | null> {
     try {
       const response = await fetch(`${API_BASE}/user-preferences`, {
-        credentials: 'include'
+        credentials: 'include',
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
       });
 
       if (response.ok) {
@@ -104,61 +95,23 @@ class PreferencesService {
    * NOTE: This method does NOT dispatch preference-changed events.
    * SessionPreferencesContext handles state management via SignalR.
    */
-  async setPreference<K extends keyof UserPreferences>(
+  setPreference<K extends keyof Omit<UserPreferences, keyof ClockPreferences>>(
     key: K,
     value: UserPreferences[K]
   ): Promise<SaveAnswer> {
     const keyStr = key as string;
-    const inFlight = this.pendingUpdates.get(keyStr);
-
-    // A second value for the same key waits behind the request already out rather than being
-    // dropped for it, so the server ends on the value picked last and the caller is told what
-    // happened to its own value instead of the earlier one's.
-    const sendOne = (): Promise<SaveAnswer> => this.sendPreference(keyStr, value);
-    const send = inFlight ? inFlight.then(sendOne) : sendOne();
-
-    const tracked: Promise<SaveAnswer> = send.finally(() => {
-      // Only the tail clears the slot; an earlier link finishing must not free a key that a
-      // later value is still waiting behind.
-      if (this.pendingUpdates.get(keyStr) === tracked) {
-        this.pendingUpdates.delete(keyStr);
-      }
-    });
-
-    this.pendingUpdates.set(keyStr, tracked);
-    return tracked;
+    return saveInTurn(keyStr, () => this.sendPreference(keyStr, value));
   }
 
   /**
    * Update the three clock flags in one request.
    *
-   * They share the in-flight map with the per-key path, so a second click still waits behind the
-   * request already out and the server ends on the clock picked last. What the single request buys is
-   * that the three columns commit together: no second click can be applied between two writes of the
-   * first and leave the row naming a clock nobody chose.
+   * Queued under `clock` so a second click waits behind the request already out and the server
+   * ends on the clock picked last. Sending all three together prevents a second click from landing
+   * between individual column writes.
    */
-  async setClockPreferences(clock: ClockPreferences): Promise<SaveAnswer> {
-    const inFlight = CLOCK_KEYS.map((key) => this.pendingUpdates.get(key)).filter(
-      (update): update is Promise<unknown> => update !== undefined
-    );
-
-    const send =
-      inFlight.length > 0
-        ? Promise.all(inFlight).then(() => this.sendPreference('clock', clock))
-        : this.sendPreference('clock', clock);
-
-    const tracked: Promise<SaveAnswer> = send.finally(() => {
-      // Only the tail clears a slot; an earlier link finishing must not free a key that a later
-      // value is still waiting behind.
-      CLOCK_KEYS.forEach((key) => {
-        if (this.pendingUpdates.get(key) === tracked) {
-          this.pendingUpdates.delete(key);
-        }
-      });
-    });
-
-    CLOCK_KEYS.forEach((key) => this.pendingUpdates.set(key, tracked));
-    return tracked;
+  setClockPreferences(clock: ClockPreferences): Promise<SaveAnswer> {
+    return saveInTurn('clock', () => this.sendPreference('clock', clock));
   }
 
   /**
@@ -175,7 +128,11 @@ class PreferencesService {
     try {
       const response = await fetch(
         `${API_BASE}/user-preferences/${key}`,
-        ApiService.getJsonFetchOptions(value, { method: 'PATCH', signal: controller.signal })
+        ApiService.getJsonFetchOptions(value, {
+          method: 'PATCH',
+          signal: controller.signal,
+          allowedInMockMode: true
+        })
       );
 
       if (response.ok) {

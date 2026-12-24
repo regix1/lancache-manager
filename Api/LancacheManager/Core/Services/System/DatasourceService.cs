@@ -35,6 +35,12 @@ public class DatasourceService
 
     internal DatasourceOrigin Origin { get; private set; }
 
+    /// <summary>
+    /// Whether this start searched the folders for its datasources. The names can then differ at a later start, also
+    /// when the search found nothing and <see cref="Origin"/> is Legacy.
+    /// </summary>
+    internal bool DatasourcesSearched { get; private set; }
+
     public DatasourceService(
         IConfiguration configuration,
         IPathResolver pathResolver,
@@ -109,9 +115,9 @@ public class DatasourceService
         else
         {
             // Check if auto-discovery is enabled
-            var autoDiscover = _configuration.GetValue<bool>("LanCache:AutoDiscoverDatasources");
+            DatasourcesSearched = _configuration.GetValue<bool>("LanCache:AutoDiscoverDatasources");
 
-            if (autoDiscover)
+            if (DatasourcesSearched)
             {
                 var discovered = DiscoverDatasources();
                 if (discovered.Count > 0)
@@ -661,24 +667,14 @@ public class DatasourceService
     /// <summary>
     /// Re-checks directory permissions for all datasources and updates cached writable flags.
     /// Every datasource's cache folder (<see cref="MountKind.Cache"/>) and log folder
-    /// (<see cref="MountKind.Logs"/>) are probed side by side so several stalls cost one limit.
+    /// (<see cref="MountKind.Logs"/>) are probed side by side so several stalls cost one limit,
+    /// committing every mount that answered before throwing the first mount stall error, if any.
     /// Call this when permissions may have changed (e.g., Docker volume remount, PUID/PGID change).
     /// </summary>
     public async Task RefreshPermissionsAsync(CancellationToken cancellationToken = default)
     {
-        await RefreshPermissionsAsync(_datasources, cancellationToken);
-    }
-
-    /// <summary>
-    /// Re-checks cache and log write access for the specified datasources side by side, committing every mount
-    /// that answered before throwing the first mount stall error, if any.
-    /// </summary>
-    public async Task RefreshPermissionsAsync(
-        IEnumerable<ResolvedDatasource> datasources,
-        CancellationToken cancellationToken = default)
-    {
         (ResolvedDatasource Datasource, DirectoryWriteAccess? CacheAccess, long CacheSequence, DirectoryWriteAccess? LogsAccess, long LogsSequence, ServiceUnavailableException? StallError)[] results =
-            await Task.WhenAll(datasources.Select(ds => ProbeDatasourceAccessAsync(ds, cancellationToken)));
+            await Task.WhenAll(_datasources.Select(ds => ProbeDatasourceAccessAsync(ds, cancellationToken)));
         ServiceUnavailableException? stallError = null;
         foreach ((ResolvedDatasource datasource, DirectoryWriteAccess? cacheAccess, long cacheSequence, DirectoryWriteAccess? logsAccess, long logsSequence, ServiceUnavailableException? dsStallError) in results)
         {
@@ -689,6 +685,26 @@ public class DatasourceService
         if (stallError is not null)
         {
             throw stallError;
+        }
+    }
+
+    /// <summary>
+    /// Re-checks cache write access for the specified datasources side by side without reading their log folders.
+    /// Every mount that answers stores its access before throwing a mount stall error, if any.
+    /// </summary>
+    public async Task CheckCacheWriteAccessAsync(
+        IEnumerable<ResolvedDatasource> datasources,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await Task.WhenAll(datasources.Select(ds => ProbeCacheAccessAsync(ds, cancellationToken)));
+        }
+        catch (ServiceUnavailableException)
+        {
+            // A folder that does not answer must not turn a clear that the user canceled into a failed one.
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
         }
     }
 
@@ -795,16 +811,21 @@ public class DatasourceService
         }
     }
 
-    internal async Task<(ResolvedDatasource Datasource, DirectoryWriteAccess? CacheAccess, long CacheSequence, DirectoryWriteAccess? LogsAccess, long LogsSequence, ServiceUnavailableException? StallError)>
-        ProbeDatasourceAccessAsync(ResolvedDatasource ds, CancellationToken cancellationToken = default)
-    {
-        Task<(DirectoryWriteAccess Access, long Sequence)> cacheTask = ProbeFolderWriteAccessAsync(
+    private Task<(DirectoryWriteAccess Access, long Sequence)> ProbeCacheAccessAsync(
+        ResolvedDatasource ds,
+        CancellationToken cancellationToken) =>
+        ProbeFolderWriteAccessAsync(
             ds,
             isCache: true,
             () => PathResolverBase.ProbeWriteAccess(_pathResolver, ds.CachePath),
             ds.CachePath,
             MountKind.Cache,
             cancellationToken);
+
+    internal async Task<(ResolvedDatasource Datasource, DirectoryWriteAccess? CacheAccess, long CacheSequence, DirectoryWriteAccess? LogsAccess, long LogsSequence, ServiceUnavailableException? StallError)>
+        ProbeDatasourceAccessAsync(ResolvedDatasource ds, CancellationToken cancellationToken = default)
+    {
+        Task<(DirectoryWriteAccess Access, long Sequence)> cacheTask = ProbeCacheAccessAsync(ds, cancellationToken);
         // Re-run the <logs> -> <logs>/http descent before probing writability so
         // LogsWritable is measured against the resolved LogPath rather than a parent
         // mount whose permissions differ from the http/ child that holds the sources.

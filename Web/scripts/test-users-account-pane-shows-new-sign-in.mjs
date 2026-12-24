@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openUsers } from './tab-page.mjs';
+import { openUsers, pickFilter, pickRow } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
@@ -228,20 +228,8 @@ test(
           await hub.handshakesReach(1);
           await page.evaluate(settle);
 
-          await page
-            .locator('.split-view .segmented-control-button', {
-              hasText: translate('activeSessions.accountFilter')
-            })
-            .first()
-            .click();
-          await page.evaluate(settle);
-          await page
-            .locator('.split-view li > button', {
-              has: page.getByText(newName, { exact: true })
-            })
-            .first()
-            .click();
-          await page.evaluate(settle);
+          await pickFilter(page, translate, 'activeSessions.accountFilter');
+          await pickRow(page, translate, newName);
           const before = await page.evaluate(paneHeadings);
           assert.ok(
             !before.includes(preferencesHeading),

@@ -557,7 +557,8 @@ public sealed class KeptEndingPerScheduleTests
         try
         {
             // The eviction schedule's loop owns its held runs, so the re-hold case needs one.
-            schedules = new ServiceScheduleRegistry([new EvictionLoopProbe()], CacheScanGateHarness.VisibleClientsStateService(),
+            schedules = new ServiceScheduleRegistry(
+                [new IdleScheduledService("cacheReconciliation", TimeSpan.FromHours(1))], CacheScanGateHarness.VisibleClientsStateService(),
                 DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
                 ScheduleExecutionTestService.Create(), tracker,
                 activityRegistry: null, cacheScanGate: gate);
@@ -592,15 +593,6 @@ public sealed class KeptEndingPerScheduleTests
     }
 
     // A visible skip shows a card and is kept; one that ran as a background row is not.
-    private sealed class EvictionLoopProbe() : ScheduledBackgroundService(
-        NullLogger<EvictionLoopProbe>.Instance, new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build())
-    {
-        public override string ServiceKey => "cacheReconciliation";
-        protected override string ServiceName => "cacheReconciliation";
-        protected override TimeSpan Interval => TimeSpan.FromHours(1);
-        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    }
-
     // A scan skipped for a download, marked the way the scan's own outcome and the queue's declines mark it
     // (CacheScanGateTests.ADownloadRefusalMarksItsSkippedRowAsync covers the queue's two producers).
     private static OperationInfo Skip(UnifiedOperationTracker tracker, bool visible)

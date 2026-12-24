@@ -1,8 +1,23 @@
 import type { HubConnection } from '@microsoft/signalr';
 import type { PrefillSessionDto } from '../types';
 import type { DaemonAuthState } from '@/types/operations';
+import type { CredentialChallenge } from '@/types';
 import type { GameServiceId } from '@/types/gameService';
 import type { LogEntryType } from '../ActivityLog.utils';
+import { PERSISTENT_PREFILL_SERVICES } from '../persistentPrefillConstants';
+import type { LoginKey } from '../persistentPrefillTypes';
+import {
+  handleLoginAuthState,
+  handleLoginChallenge,
+  handleLoginSession
+} from '@components/features/management/schedules/scheduled-prefill/usePersistentLoginChallengeSignalR';
+import {
+  getPersistentLoginState,
+  hasActivePersistentLogin,
+  persistentLoginMessages,
+  reconcilePersistentLoginFromServer,
+  restorePersistentLoginClock
+} from '@components/features/management/schedules/scheduled-prefill/persistentLoginStore';
 import i18n from '@/i18n';
 import { getEventName } from './prefillConstants';
 import {
@@ -11,6 +26,18 @@ import {
   type PrefillRun,
   type PrefillProgress
 } from './prefillTypes';
+
+/** Maps a Prefill page service and session to its sign-in store key, or null for anonymous services. */
+export function getPrefillLoginKey(
+  serviceId: GameServiceId,
+  sessionId: string | null
+): LoginKey | null {
+  if (!sessionId || (serviceId !== 'steam' && serviceId !== 'epic' && serviceId !== 'xbox')) {
+    return null;
+  }
+  const entry = PERSISTENT_PREFILL_SERVICES.find((item) => item.key === serviceId);
+  return entry ? `${entry.service}:${sessionId}` : null;
+}
 
 interface UsePrefillEventHandlersOptions {
   applyRunProgress?: (progress: PrefillProgress) => void;
@@ -25,8 +52,8 @@ interface UsePrefillEventHandlersOptions {
   endSession: () => void;
   sessionRef: React.RefObject<PrefillSessionDto | null>;
   serviceId: GameServiceId;
-  /** Reads the session's run list (GetPrefillRuns) and binds the live bar. */
-  rehydratePrefillProgress: (connection: HubConnection, sessionId: string) => Promise<void>;
+  /** Reads the session's run list and binds the live bar. */
+  rehydratePrefillProgress: (sessionId: string) => Promise<void>;
 }
 
 /**
@@ -52,38 +79,34 @@ export function registerPrefillEventHandlers(
 
   const t = i18n.t.bind(i18n);
 
-  // Handle daemon output - parse and add to log
-  connection.on(getEventName('TerminalOutput', serviceId), (_sessionId: string, output: string) => {
-    const trimmed = output.trim();
-    if (!trimmed) return;
-
-    let type: LogEntryType = 'info';
-    if (trimmed.includes('Error') || trimmed.includes('error') || trimmed.includes('failed')) {
-      type = 'error';
-    } else if (
-      trimmed.includes('Success') ||
-      trimmed.includes('Complete') ||
-      trimmed.includes('Done')
-    ) {
-      type = 'success';
-    } else if (trimmed.includes('Warning') || trimmed.includes('warn')) {
-      type = 'warning';
-    } else if (
-      trimmed.includes('Download') ||
-      trimmed.includes('Prefill') ||
-      trimmed.includes('%')
-    ) {
-      type = 'download';
-    }
-    addLog(type, trimmed);
-  });
-
   // Handle auth state changes from backend. Another session's sign-in is not this tab's.
   connection.on(
     getEventName('AuthStateChanged', serviceId),
-    ({ sessionId, authState }: { sessionId: string; authState: DaemonAuthState }) => {
+    ({
+      sessionId,
+      authState,
+      loginAttempt
+    }: {
+      sessionId: string;
+      authState: DaemonAuthState;
+      loginAttempt: number;
+    }) => {
       if (sessionId !== sessionRef.current?.id) return;
+      const key = getPrefillLoginKey(serviceId, sessionId);
+      if (key !== null) {
+        handleLoginAuthState(key, { sessionId, authState, loginAttempt });
+        if (authState === 'Authenticated' && !getPersistentLoginState(key).authenticated) return;
+      }
       onAuthStateChanged(authState);
+    }
+  );
+
+  connection.on(
+    getEventName('CredentialChallenge', serviceId),
+    (event: { sessionId: string; challenge: CredentialChallenge }) => {
+      if (event.sessionId !== sessionRef.current?.id) return;
+      const key = getPrefillLoginKey(serviceId, event.sessionId);
+      if (key !== null) handleLoginChallenge(key, event, t);
     }
   );
 
@@ -95,6 +118,19 @@ export function registerPrefillEventHandlers(
     setTimeRemaining(Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000)));
     setIsLoggedIn(session.authState === 'Authenticated');
     setCreateSessionError(null);
+    const key = getPrefillLoginKey(serviceId, session.id);
+    if (key === null) return;
+    handleLoginSession(key, session, t);
+    const messages = persistentLoginMessages(t, key);
+    restorePersistentLoginClock(key, session.id, messages);
+    if (
+      hasActivePersistentLogin(key) ||
+      (session.authState !== 'NotAuthenticated' && session.authState !== 'Authenticated')
+    ) {
+      void reconcilePersistentLoginFromServer(key, session.id, messages, (ending) =>
+        t(ending.stageKey, ending.context ?? {})
+      );
+    }
   });
 
   // Handle session ended (sent to session owner). A connection can still be subscribed to a session
@@ -172,7 +208,7 @@ export function registerPrefillEventHandlers(
           const reasonKey = getPrefillRunReasonKey(run.snapshot.reason, serviceId);
           if (reasonKey) addLog('error', t(reasonKey));
         }
-        void rehydratePrefillProgress(connection, stateSessionId);
+        void rehydratePrefillProgress(stateSessionId);
       }
     }
   );
@@ -202,8 +238,11 @@ export function registerPrefillEventHandlers(
     });
     // The update's runs only merge into the card, so a run a reset deleted leaves only through the run list.
     // A session whose features are not known yet has no run list to read.
-    if (sessionRef.current?.id === session.id && supportsConcurrentPrefill(session))
-      void rehydratePrefillProgress(connection, session.id);
+    if (sessionRef.current?.id === session.id) {
+      const key = getPrefillLoginKey(serviceId, session.id);
+      if (key !== null) handleLoginSession(key, session, t);
+      if (supportsConcurrentPrefill(session)) void rehydratePrefillProgress(session.id);
+    }
   });
 
   connection.onreconnecting(() => {
@@ -235,7 +274,7 @@ export function registerPrefillEventHandlers(
       }
       try {
         // The run list is read again, because a run can end while the socket is down.
-        await rehydratePrefillProgress(connection, currentSession.id);
+        await rehydratePrefillProgress(currentSession.id);
       } catch {
         // The next live event reads the run list again.
       }

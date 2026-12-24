@@ -332,12 +332,13 @@ public sealed class DepotOwnerLockTests
     }
 
     // Returns once the task waits on the key, or once it finished without waiting.
-    private static async Task WaitForWaiterOrCompletionAsync(TestDatabase database, Task task)
+    internal static async Task WaitForWaiterOrCompletionAsync(
+        TestDatabase database, Task task, long key = PrefillCacheService.DepotOwnerLockKey)
     {
         await using var reader = await OpenSecondPoolAsync(database);
         using CancellationTokenSource timeout = new();
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        while (!task.IsCompleted && await CountWaitersAsync(reader, PrefillCacheService.DepotOwnerLockKey) < 1)
+        while (!task.IsCompleted && await CountWaitersAsync(reader, key) < 1)
             await Task.Delay(10, timeout.Token);
     }
 

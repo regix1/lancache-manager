@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { adminAnswers } from './live-refetch-harness.mjs';
+import { adminAnswers, eventRow } from './live-refetch-harness.mjs';
 import { openTab } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
@@ -51,13 +51,13 @@ const screens = [
         route: answeredAt(adminAnswers, {
           '/api/events': (now) => [
             {
-              id: 7,
-              name: EVENT_NAME,
-              description: '',
-              startTimeUtc: new Date(now - 3600000).toISOString(),
-              endTimeUtc: new Date(now + AHEAD_MS).toISOString(),
-              colorIndex: 2,
-              createdAtUtc: new Date(now - 86400000).toISOString()
+              ...eventRow(
+                7,
+                EVENT_NAME,
+                new Date(now - 3600000).toISOString(),
+                new Date(now + AHEAD_MS).toISOString()
+              ),
+              colorIndex: 2
             }
           ],
           '/api/events/active': () => []

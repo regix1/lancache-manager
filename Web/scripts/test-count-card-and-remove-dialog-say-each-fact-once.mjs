@@ -18,7 +18,7 @@ const STATUS_WORDS = [
   'canceling',
   'stalled'
 ];
-const KEPT_UNTIL = '2099-12-08T18:30:00Z';
+const KEPT_UNTIL = new Date(Date.now() + 86_400_000).toISOString();
 
 const timesIn = (text, fact) => text.toLowerCase().split(fact.toLowerCase()).length - 1;
 

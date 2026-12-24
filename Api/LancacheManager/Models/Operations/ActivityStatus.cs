@@ -18,7 +18,7 @@ public static class ActivityDomains
 
 /// <summary>
 /// The kind of "active" state an entry represents. A single entity may report more than one aspect
-/// (e.g. an integration can be both <see cref="Present"/> and <see cref="Authenticated"/>).
+/// (e.g. a persistent container can be both <see cref="Running"/> and <see cref="Authenticated"/>).
 /// </summary>
 public static class ActivityAspects
 {

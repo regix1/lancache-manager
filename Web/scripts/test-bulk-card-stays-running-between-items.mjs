@@ -71,6 +71,7 @@ test('a Remove All card that reported progress stays Running when its next item 
     ),
     ApiService: { removeServiceFromCache: async () => ({ operationId: 'op' }) },
     classifyGameFromCacheInfo: () => ({ kind: 'service' }),
+    formatServiceLabel: (name) => name,
     FAILED_TO_REMOVE_GAME_I18N_KEY: 'common.error',
     t: translator('en')
   });

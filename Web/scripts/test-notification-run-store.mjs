@@ -43,6 +43,7 @@ const TEMPLATES = {
   'common.notifications.titles.evictionRemoval': '淘汰移除',
   'management.schedules.services.cacheReconciliation.displayName': '淘汰扫描',
   'common.notifications.titles.logProcessing': '日志处理',
+  'common.notifications.titles.logRemoval': '日志移除',
   'common.notifications.titles.cacheClearing': '缓存清理',
   'common.notifications.titles.corruptionRemoval': '可疑缓存文件移除',
   'common.notifications.titles.serviceRemoval': '服务缓存移除',
@@ -64,27 +65,35 @@ const TEMPLATES = {
   'common.notifications.repairFailed': 'Repair failed: {{reason}}',
   'errors.unmappedRemoval.logsBehind': '日志处理尚未读取所有访问日志。',
   'errors.logs.windowsDockerUnsupported': '此实现不支持原生 Windows Manager 修改日志。',
+  'errors.logs.mountNotAnswering': '日志目录 {{path}} 没有响应。请检查日志挂载，然后重试。',
   'common.notifications.warnings.datasourcesNotRepaired':
     'The repair finished but skipped these datasources because they were removed or their folders changed: {{datasources}}.',
   'common.notifications.warnings.logFilesSkipped':
     'Log files with errors were skipped: {{fileNames}}. {{entriesSaved}} entries from the other files were saved.',
   'prefill.auth.waitingForSignIn': 'Waiting for {{service}} sign-in',
   'prefill.persistent.services.steam': 'Steam',
-  'signalr.gameDetect.error.fatal': 'Game detection failed: {{errorDetail}}',
+  'signalr.gameDetect.error.fatal': 'Game detection failed. The server log has the details.',
   'signalr.depotMapping.skippedSteamUnreachable':
     'Depot mapping did not run: could not reach Steam',
   'signalr.depotMapping.github.httpFailed': 'GitHub 对仓库映射下载返回了 HTTP {{errorDetail}}',
   'signalr.generic.canceled': 'Operation canceled',
+  'signalr.generic.detailsInLog': 'The server log has the details.',
   'signalr.generic.failed': 'Operation failed',
+  'signalr.generic.interruptedByRestart': 'Operation interrupted by application restart',
   'signalr.generic.nothingToDo': 'Nothing to do',
   'signalr.generic.skipped': 'Operation skipped',
   'signalr.generic.unknown': 'Operation in progress...',
+  'signalr.cacheClear.error.fatal': 'Cache clear failed. The server log has the details.',
+  'signalr.cacheClear.failedAfterClearing':
+    'Cache clear failed after clearing {{datasources}}. The server log has the details.',
+  'signalr.evictionRemove.failedToStart': 'Could not start eviction removal.',
+  'signalr.scheduledPrefill.failed': 'Scheduled prefill failed',
   'signalr.logRemoval.otherLogsGone':
     'Deleted outside the app during this removal: {{fileNames}}. That log will be read again once.',
   'signalr.downloadHistoryUpgrade.merging': 'Merging split download rows',
   'signalr.downloadHistoryUpgrade.failedWithRemaining':
-    'Download history upgrade failed: {{errorDetail}}. Rows still waiting to merge: {{count}}. It tries again at the next start.',
-  'signalr.logRemoval.error.fatal': 'Log removal failed: {{errorDetail}}'
+    'Download history upgrade failed. Rows still waiting to merge: {{count}}. It tries again at the next start. The server log has the details.',
+  'signalr.logRemoval.error.fatal': 'Log removal failed. The server log has the details.'
 };
 // English titles, which the run store compares with the server's English run names. The
 // reader's titles in TEMPLATES differ from these, so a test can tell which one a line used.
@@ -94,6 +103,9 @@ const ENGLISH_TITLES = {
   'common.notifications.titles.evictionRemoval': 'Eviction Removal',
   'management.schedules.services.gameDetection.displayName': 'Game Detection',
   'common.notifications.titles.gameRemoval': 'Game Cache Removal',
+  'common.notifications.titles.logRemoval': 'Log Removal',
+  'errors.logs.mountNotAnswering':
+    'The log directory {{path}} did not answer. Check the log mount, then try again.',
   'common.notifications.runNameWithTarget': '{{title}} ({{target}})'
 };
 const I18N = moduleUrl(`
@@ -488,6 +500,54 @@ test('a blocker is named by its operation type and target', () => {
     }),
     '所有服务 is waiting for 服务缓存移除（Steam）'
   );
+  // A log removal blocker with a target and datasource names both in both languages.
+  const logRemovalBlocker = {
+    blockedByName: 'Log Removal (steam @ default)',
+    blockedByOperationType: 'logRemoval',
+    blockedByTarget: 'steam',
+    blockedByTargetKind: 'service',
+    blockedByDatasource: 'default'
+  };
+  assert.equal(
+    blockerLine(logRemovalBlocker),
+    'Waiting for 日志移除（Steam @ default） to finish...'
+  );
+  const previousLanguage = globalThis.readerLanguage;
+  globalThis.readerLanguage = 'en';
+  try {
+    assert.equal(
+      blockerLine(logRemovalBlocker),
+      'Waiting for Log Removal (Steam @ default) to finish...'
+    );
+    assert.equal(
+      blockerLine({ ...logRemovalBlocker, blockedByDatasource: null }),
+      'Waiting for Log Removal (Steam) to finish...'
+    );
+  } finally {
+    globalThis.readerLanguage = previousLanguage;
+  }
+  assert.equal(
+    blockerLine({ ...logRemovalBlocker, blockedByDatasource: null }),
+    'Waiting for 日志移除（Steam） to finish...'
+  );
+  assert.equal(
+    blockerLine({
+      blockedByName: 'Service Removal (steam)',
+      blockedByOperationType: 'serviceRemoval',
+      blockedByTarget: 'steam',
+      blockedByTargetKind: 'service',
+      blockedByDatasource: 'default'
+    }),
+    'Waiting for 服务缓存移除（Steam） to finish...'
+  );
+  const quiet = mock.method(console, 'error', () => undefined);
+  try {
+    assert.equal(readOperationRun(row('BAD_DS', { blockedByDatasource: 7 })), null);
+  } finally {
+    quiet.mock.restore();
+  }
+  assert.ok(readOperationRun(row('OK_DS', { blockedByDatasource: 'default' })));
+  assert.ok(readOperationRun(row('NULL_DS', { blockedByDatasource: null })));
 });
 
 test('a run held by a download says it waits for downloads unless a blocker is named', () => {
@@ -712,7 +772,7 @@ test('with Keep Notifications Visible off, only red and amber cards stay, and no
       'S:game_removal:skipped',
       'WARN:eviction_scan:completed'
     ]);
-    assert.equal(browser.card('F').error, 'Disk full');
+    assert.equal(browser.card('F').error, 'The server log has the details.');
     assert.equal(browser.card('WARN').details.notificationType, 'warning');
   } finally {
     mock.timers.reset();
@@ -814,7 +874,11 @@ test('a run that succeeded with a warning is an amber card in every mode, first 
           assert.deepEqual(browser.drawn(), ['R:eviction_scan:completed'], label);
           const card = browser.card('R');
           assert.equal(card.details.notificationType, 'warning', label);
-          assert.equal(card.detailMessage, 'Game detection failed: boom', label);
+          assert.equal(
+            card.detailMessage,
+            'Game detection failed. The server log has the details.',
+            label
+          );
         } finally {
           mock.timers.reset();
         }
@@ -955,13 +1019,109 @@ test('a reloaded failed log processing run names its datasource and database err
     });
   browser.push(failed('D1', { failedDatasource: 'alpha', databaseError: 'pool timed out' }));
   const line = browser.card('D1').error;
-  assert.equal(line, 'Log processing failed for datasource alpha: pool timed out');
+  assert.equal(line, 'Log processing failed for datasource alpha. The server log has the details.');
+  assert.ok(!line.includes('pool timed out'));
   assert.ok(!line.includes('{{'));
   assert.equal(
     browser.card('D1').message,
-    'Log processing failed for datasource alpha: pool timed out',
+    'Log processing failed for datasource alpha. The server log has the details.',
     'the headline reads the same as the live card'
   );
+});
+
+test('a reloaded failed run hides raw error text, translates keys, and writes the log sentence once', () => {
+  const browser = new Browser();
+  browser.push(
+    kept('RAW', {
+      operationType: 'epicMapping',
+      name: 'Epic Game Mapping',
+      status: 'failed',
+      message: 'signalr.generic.failed',
+      error: 'Disk exploded'
+    })
+  );
+  assert.equal(browser.card('RAW').message, 'Operation failed');
+  assert.equal(browser.card('RAW').error, 'The server log has the details.');
+  assert.ok(!browser.card('RAW').error.includes('Disk exploded'));
+
+  browser.push(
+    kept('KEYED', {
+      operationType: 'epicMapping',
+      name: 'Epic Game Mapping',
+      status: 'failed',
+      message: 'signalr.generic.failed',
+      error: 'signalr.generic.interruptedByRestart'
+    })
+  );
+  assert.equal(browser.card('KEYED').error, 'Operation interrupted by application restart');
+
+  browser.push(
+    kept('ONCE', {
+      operationType: 'cacheClearing',
+      name: 'Cache Clearing',
+      status: 'failed',
+      message: 'signalr.cacheClear.error.fatal',
+      error: 'signalr.cacheClear.error.fatal'
+    })
+  );
+  assert.equal(browser.card('ONCE').message, 'Cache clear failed. The server log has the details.');
+  assert.equal(browser.card('ONCE').error, browser.card('ONCE').message);
+
+  browser.push(
+    kept('ONCE_DS', {
+      operationType: 'logProcessing',
+      name: 'Log Processing',
+      status: 'failed',
+      message: 'signalr.logProcessing.failedForDatasourceWithError',
+      failedDatasource: 'alpha',
+      error: 'signalr.logProcessing.failedForDatasourceWithError'
+    })
+  );
+  assert.equal(
+    browser.card('ONCE_DS').message,
+    'Log processing failed for datasource alpha. The server log has the details.'
+  );
+  assert.equal(browser.card('ONCE_DS').error, browser.card('ONCE_DS').message);
+  assert.ok(!browser.card('ONCE_DS').error.includes('{{'));
+
+  browser.push(
+    kept('MISSING_CTX', {
+      operationType: 'cacheClearing',
+      name: 'Cache Clearing',
+      status: 'failed',
+      message: 'signalr.cacheClear.failedAfterClearing',
+      error: 'Disk exploded'
+    })
+  );
+  assert.equal(browser.card('MISSING_CTX').message, 'Operation failed');
+  assert.equal(browser.card('MISSING_CTX').error, 'The server log has the details.');
+  assert.ok(!browser.card('MISSING_CTX').message.includes('{{'));
+
+  browser.push(
+    kept('EVICT_START', {
+      operationType: 'evictionRemoval',
+      name: 'Eviction Removal',
+      status: 'failed',
+      message: 'signalr.evictionRemove.failedToStart',
+      error: 'Disk exploded'
+    })
+  );
+  assert.equal(browser.card('EVICT_START').message, 'Could not start eviction removal.');
+  assert.equal(browser.card('EVICT_START').error, 'The server log has the details.');
+
+  browser.push(
+    kept('PREFILL', {
+      operationType: 'scheduledPrefill',
+      name: 'Scheduled Prefill',
+      status: 'failed',
+      serviceId: 'Steam',
+      scheduleId: 'S1',
+      message: 'signalr.scheduledPrefill.failed',
+      error: 'Disk exploded'
+    })
+  );
+  assert.equal(browser.card('PREFILL').message, 'Scheduled prefill failed');
+  assert.equal(browser.card('PREFILL').error, 'The server log has the details.');
 });
 
 test('prefill schedules are told apart by schedule id', () => {
@@ -1250,7 +1410,7 @@ test('a sign-in the daemon refused names its platform, with the server reason be
   failed.push(row('L', signIn));
   failed.push(kept('L', { ...signIn, status: 'failed', error: 'Wrong password' }));
   assert.equal(failed.card('L').message, 'Failed to sign in to Steam');
-  assert.equal(failed.card('L').error, 'Wrong password');
+  assert.equal(failed.card('L').error, 'The server log has the details.');
 });
 
 test('the download history upgrade draws its card, names its stage and keeps its failure', () => {
@@ -1267,7 +1427,7 @@ test('the download history upgrade draws its card, names its stage and keeps its
   assert.equal(browser.card('U').message, 'Merging split download rows');
 
   const sentence =
-    'Download history upgrade failed: timeout. Rows still waiting to merge: 1200. It tries again at the next start.';
+    'Download history upgrade failed. Rows still waiting to merge: 1200. It tries again at the next start. The server log has the details.';
   browser.push(
     kept('U', {
       operationType: 'downloadHistoryUpgrade',
@@ -1285,6 +1445,7 @@ test('the download history upgrade draws its card, names its stage and keeps its
   assert.deepEqual(browser.drawn(), ['U:download_history_upgrade:failed']);
   assert.equal(browser.card('U').message, sentence);
   assert.equal(browser.card('U').error, sentence);
+  assert.ok(!browser.card('U').message.includes('timeout'));
   assert.equal(
     notificationEntries.find((entry) => entry.type === 'download_history_upgrade')?.cancelKind,
     'serverOp'
@@ -1698,7 +1859,8 @@ test('a failed log removal card shows the reason the server gave', () => {
       retained: true
     })
   );
-  assert.equal(browser.card('LR').message, `Log removal failed: ${reason}`);
+  assert.equal(browser.card('LR').message, 'Log removal failed. The server log has the details.');
+  assert.ok(!browser.card('LR').message.includes(reason));
 });
 
 test('a log removal that found another log deleted outside the app is an amber card naming that log', () => {
@@ -3161,6 +3323,81 @@ test('a repair that fails out turns its card red with Retry, and Retry turns it 
   browser.push(failedOutRow('R'));
   assert.deepEqual(browser.drawn(), ['R:eviction_scan:failed']);
   assert.equal(browser.card('R').details.repairFailed, true);
+});
+
+test('a failed-out repair with a reason fills its folder in both languages and drops bad rows', () => {
+  const quiet = mock.method(console, 'error', () => undefined);
+  try {
+    assert.equal(
+      readOperationRun(
+        row('M_NO_KEY', { repairFailureReason: { context: { path: '/logs/lan2' } } })
+      ),
+      null
+    );
+    assert.equal(
+      readOperationRun(
+        row('M_EMPTY_KEY', {
+          repairFailureReason: { stageKey: '', context: { path: '/logs/lan2' } }
+        })
+      ),
+      null
+    );
+    assert.equal(
+      readOperationRun(
+        row('M_NO_CTX', { repairFailureReason: { stageKey: 'errors.logs.mountNotAnswering' } })
+      ),
+      null
+    );
+    assert.equal(
+      readOperationRun(
+        row('M_BAD_CTX', {
+          repairFailureReason: { stageKey: 'errors.logs.mountNotAnswering', context: 'bad' }
+        })
+      ),
+      null
+    );
+  } finally {
+    quiet.mock.restore();
+  }
+  assert.ok(readOperationRun(row('M_NULL', { repairFailureReason: null })));
+
+  const mountFailureFields = {
+    repairError: 'errors.logs.mountNotAnswering',
+    repairFailureReason: {
+      stageKey: 'errors.logs.mountNotAnswering',
+      context: { path: '/logs/lan2' }
+    }
+  };
+  const browser = new Browser({ keepSuccessVisible: true });
+  browser.push(row('M'));
+  browser.push(repairingRow('M'));
+  browser.push(failedOutRow('M', mountFailureFields));
+  assert.equal(
+    browser.card('M').message,
+    'Repair failed: 日志目录 /logs/lan2 没有响应。请检查日志挂载，然后重试。'
+  );
+  assert.ok(!browser.card('M').message.includes('{{'));
+
+  const previousLanguage = globalThis.readerLanguage;
+  globalThis.readerLanguage = 'en';
+  try {
+    const english = new Browser({ keepSuccessVisible: true });
+    english.push(row('M'));
+    english.push(repairingRow('M'));
+    english.push(failedOutRow('M', mountFailureFields));
+    assert.equal(
+      english.card('M').message,
+      'Repair failed: The log directory /logs/lan2 did not answer. Check the log mount, then try again.'
+    );
+    assert.ok(!english.card('M').message.includes('{{'));
+  } finally {
+    globalThis.readerLanguage = previousLanguage;
+  }
+
+  browser.push(repairingRow('M', { repairFailureReason: null }));
+  assert.deepEqual(browser.drawn(), ['M:eviction_scan:repairing']);
+  assert.equal(browser.card('M').details.repairFailed, undefined);
+  assert.equal(browser.state.entries.get('M').run.repairFailureReason, null);
 });
 
 test('a repair row after a cancel answered "already finished" brings the card back, teal', () => {

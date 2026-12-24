@@ -90,7 +90,10 @@ export function ScheduledPrefillScheduleFields({
                a schedule left behind would swallow the interval the user just picked. */
             onChange={(hours) => updateConfig({ intervalHours: hours, customSchedule: null })}
             customSchedule={config.customSchedule ?? null}
-            onCustomScheduleChange={(schedule) => updateConfig({ customSchedule: schedule })}
+            onCustomScheduleChange={async (schedule) => {
+              updateConfig({ customSchedule: schedule });
+              return { status: 'saved', saved: undefined };
+            }}
           />
         </div>
       </div>

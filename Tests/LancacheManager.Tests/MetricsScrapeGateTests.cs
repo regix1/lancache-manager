@@ -29,7 +29,7 @@ public sealed class MetricsScrapeGateTests
     [Fact]
     public void CollectingTheObservableMeterRecordsAScrape()
     {
-        using var services = new ServiceCollection().BuildServiceProvider();
+        using var services = CacheScanGateHarness.MetricsServices();
         using var service = new LancacheMetricsService(
             services,
             NullLogger<LancacheMetricsService>.Instance,
@@ -66,7 +66,7 @@ public sealed class MetricsScrapeGateTests
     {
         var monotonicTicks = 100L;
         var utcTicks = 1_000L;
-        using var root = new ServiceCollection().BuildServiceProvider();
+        using var root = CacheScanGateHarness.MetricsServices();
         using var service = new LancacheMetricsService(
             root,
             NullLogger<LancacheMetricsService>.Instance,
@@ -75,32 +75,27 @@ public sealed class MetricsScrapeGateTests
             EmptyActivity);
         var requests = new CountingServices();
 
+        // A failed refresh stores no time, so the next check runs it again without a scrape.
         await Assert.ThrowsAsync<InvalidOperationException>(() => InvokeWorkAsync(service, requests));
-        Assert.Equal(1, requests.Count);
-        Assert.Equal(100L, ReadTick(service, "_lastRefreshTicks"));
+        monotonicTicks = 110;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => InvokeWorkAsync(service, requests));
+        Assert.Equal(2, requests.Count);
+        Assert.Equal(0L, ReadTick(service, "_lastRefreshTicks"));
         Assert.Equal(0L, ReadTick(service, "_lastScrapeTicks"));
 
-        monotonicTicks = 110;
+        DepotImportTests.Set(service, "_lastRefreshTicks", 110L);
+        monotonicTicks = 115;
         await InvokeWorkAsync(service, requests);
-        Assert.Equal(1, requests.Count);
-        Assert.Equal(100L, ReadTick(service, "_lastRefreshTicks"));
+        Assert.Equal(2, requests.Count);
 
         utcTicks = 900;
         monotonicTicks = 120;
         service.RecordScrape();
         monotonicTicks = 130;
         await Assert.ThrowsAsync<InvalidOperationException>(() => InvokeWorkAsync(service, requests));
-        Assert.Equal(2, requests.Count);
-        Assert.Equal(120L, ReadTick(service, "_lastScrapeTicks"));
-        Assert.Equal(130L, ReadTick(service, "_lastRefreshTicks"));
-
-        monotonicTicks = 140;
-        service.RecordScrape();
-        monotonicTicks = 150;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => InvokeWorkAsync(service, requests));
         Assert.Equal(3, requests.Count);
-        Assert.Equal(140L, ReadTick(service, "_lastScrapeTicks"));
-        Assert.Equal(150L, ReadTick(service, "_lastRefreshTicks"));
+        Assert.Equal(120L, ReadTick(service, "_lastScrapeTicks"));
+        Assert.Equal(110L, ReadTick(service, "_lastRefreshTicks"));
 
         using var control = new LancacheMetricsService(
             root,
@@ -109,15 +104,13 @@ public sealed class MetricsScrapeGateTests
             () => utcTicks,
             EmptyActivity);
         var controlRequests = new CountingServices();
-        utcTicks = 1_000;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => InvokeWorkAsync(control, controlRequests));
-        Assert.Equal(1_000L, ReadTick(control, "_lastRefreshTicks"));
+        DepotImportTests.Set(control, "_lastRefreshTicks", 1_000L);
 
         utcTicks = 900;
         control.RecordScrape();
         utcTicks = 800;
         await InvokeWorkAsync(control, controlRequests);
-        Assert.Equal(1, controlRequests.Count);
+        Assert.Equal(0, controlRequests.Count);
         Assert.Equal(900L, ReadTick(control, "_lastScrapeTicks"));
         Assert.Equal(1_000L, ReadTick(control, "_lastRefreshTicks"));
     }
@@ -167,7 +160,7 @@ public sealed class MetricsScrapeGateTests
             TotalBytesPerSecond = 123.5
         };
         var reads = 0;
-        using var root = new ServiceCollection().BuildServiceProvider();
+        using var root = CacheScanGateHarness.MetricsServices();
         using var service = new LancacheMetricsService(
             root,
             NullLogger<LancacheMetricsService>.Instance,
@@ -251,7 +244,7 @@ public sealed class MetricsScrapeGateTests
         var startedAt = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
         var measuredUntilUtc = startedAt.AddSeconds(2).UtcDateTime;
         var activeUntilUtc = startedAt.AddSeconds(5).UtcDateTime;
-        var clock = new MutableClock(startedAt.AddSeconds(1));
+        var clock = new TestClock(startedAt.AddSeconds(1));
         var snapshot = new DownloadSpeedSnapshot
         {
             Version = 2,
@@ -304,7 +297,7 @@ public sealed class MetricsScrapeGateTests
             ],
         };
         var tracker = CacheScanGateHarness.TrackerWith(snapshot, [], clock);
-        using var root = new ServiceCollection().BuildServiceProvider();
+        using var root = CacheScanGateHarness.MetricsServices();
         using var service = new LancacheMetricsService(
             root,
             NullLogger<LancacheMetricsService>.Instance,

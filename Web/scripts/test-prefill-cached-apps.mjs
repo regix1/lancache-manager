@@ -9,7 +9,7 @@ import {
   parseSource
 } from './transpile-module.mjs';
 
-const { resolveCachedAppIds, resolveCacheStatus } = await import(
+const { currentCachedAppIds, resolveCachedAppIds, resolveCacheStatus } = await import(
   await compileToUrl('../src/components/features/prefill/cachedApps.ts')
 );
 const { completeCacheApps, groupCacheApps, markCacheAppsUnknown, CACHE_REASON_KEYS } = await import(
@@ -111,6 +111,10 @@ test('verified and previous unknown memberships are deduplicated', () => {
   assert.deepEqual(resolveCachedAppIds(['A', 'B', 'B'], ['A', 'A'], ['A', 'B']), ['A', 'B']);
 });
 
+test('an app with an update or an unknown state is not current, whatever its letter case', () => {
+  assert.deepEqual(currentCachedAppIds(['A', 'B', 'C'], ['b'], ['c']), ['A']);
+});
+
 const panelPath = 'src/components/features/prefill/PrefillPanel.tsx';
 const gameSelectionPath = 'src/components/features/prefill/GameSelectionModal.tsx';
 const modalPath =
@@ -201,6 +205,7 @@ const panel = (
     gamesEpochRef: { current: 0 },
     reloadGamesRef: { current: null },
     reloadGamesAgainRef: { current: false },
+    reloadAskedRef: { current: false },
     ownedGames: previous.map((appId) => ({ appId })),
     assertOk: async () => undefined,
     getErrorMessage: (error) => error.message,
@@ -228,6 +233,9 @@ const panel = (
     serviceId: 'epic',
     serviceBasePath: 'epic-prefill',
     selectedOS: ['windows'],
+    platformsKey: 'windows',
+    runActiveRef: { current: false },
+    setEstimateRefreshes: () => undefined,
     API_BASE: '/api',
     fetch: async () => ({
       ok: true,
@@ -248,9 +256,12 @@ const panel = (
     setIsClearingAllCache: () => undefined,
     setOwnedGames: () => undefined,
     setShowGameSelection: () => undefined,
+    setSelectedAppIds: () => undefined,
+    setPendingConfirmCommand: () => undefined,
     setIsUsingGamesCache: () => undefined,
     addLog: () => undefined,
     t: (key) => key,
+    currentCachedAppIds,
     resolveCachedAppIds,
     completeCacheApps,
     groupCacheApps,
@@ -442,7 +453,8 @@ test('normal selection and Force retain their existing request options', async (
         }
       },
       fetch: async () => ({ json: async () => ({ success: true }) }),
-      assertOk: async () => undefined
+      assertOk: async () => undefined,
+      LONG_CHANGE_TIMEOUT_MS: 120000
     }
   );
   await call('session-a', {});
@@ -702,6 +714,7 @@ test('ordinary picker reload bursts run one active pass and one catch-up pass', 
     {
       reloadGamesRef: { current: null },
       reloadGamesAgainRef: { current: false },
+      reloadAskedRef: { current: false },
       gamesKeyRef: { current: 'epic:session-a' },
       gamesEpochRef: { current: 0 },
       loadGamesRef: {
@@ -734,7 +747,7 @@ test('ordinary picker clear-all aborts stale requests, clears status, and reload
     ownedGames: [],
     setIsClearingAllCache: () => undefined,
     notifyError: assert.fail,
-    reloadGamesOnce: async () => {
+    refreshGames: async () => {
       reloads += 1;
     },
     ApiService: {
@@ -1245,6 +1258,7 @@ test('ordinary trailing reload reads latest loader and an old owner cannot drain
   const bindings = {
     reloadGamesRef: { current: null },
     reloadGamesAgainRef: { current: false },
+    reloadAskedRef: { current: false },
     gamesKeyRef: { current: 'steam:s1' },
     gamesEpochRef: { current: 0 },
     loadGamesRef: {
@@ -1444,13 +1458,14 @@ test('ordinary clear-all failure survives a concurrent successful library refres
     addLog: () => undefined,
     serviceId: 'epic',
     t: (key) => key,
+    isTimeoutError: () => false,
     ApiService: {
       clearAllPrefillCache: () =>
         new Promise((_resolve, fail) => {
           reject = fail;
         })
     },
-    reloadGamesOnce: picker.load
+    refreshGames: picker.load
   };
   const clear = bindLifted(
     liftHookCallback(panelPath, 'useCallback', 'await ApiService.clearAllPrefillCache'),

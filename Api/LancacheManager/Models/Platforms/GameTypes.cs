@@ -83,6 +83,10 @@ public class CdnInfoResult
     [JsonPropertyName("apps")]
     public List<CdnInfo> Apps { get; set; } = new();
 
+    /// <summary>How many games the daemon could not read and left out of <see cref="Apps"/>. An older daemon sends none.</summary>
+    [JsonPropertyName("failedApps")]
+    public int FailedApps { get; set; }
+
     [JsonPropertyName("message")]
     public string? Message { get; set; }
 }

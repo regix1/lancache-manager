@@ -1,21 +1,36 @@
-import React, { use } from 'react';
+import React, { use, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
+import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { MANAGER_REPO_URL } from '@utils/constants';
+import type { VersionResponse } from '@/types';
 
-// Fetch version from API. Intentionally silent/background: the footer version tag is cosmetic, not
-// required data, so a failed fetch degrades to the explicit 'unknown' label rather than surfacing a
-// notification for a non-critical background read.
-const fetchVersion = async (): Promise<string> => {
+const BUILD_LINK_CLASS =
+  'text-themed-primary hover:underline focus:underline transition-colors whitespace-nowrap';
+const UPDATE_LINK_CLASS =
+  'text-themed-warning hover:underline focus:underline transition-colors whitespace-nowrap';
+
+// The server looks for a newer version every 6 hours, so an open page asks again as often.
+const VERSION_REREAD_MS = 6 * 60 * 60 * 1000;
+
+// Fetch version metadata from the API. Intentionally silent/background: the footer build line is
+// informational, so a failed initial fetch degrades to the product name alone and a failed
+// later read keeps the previously displayed line.
+const fetchVersion = async (): Promise<VersionResponse | null> => {
   try {
-    return await ApiService.getVersion();
+    const response = await ApiService.getVersionResponse();
+    return response ?? null;
   } catch (error) {
     console.error('Failed to fetch version:', error);
-    return 'unknown';
+    return null;
   }
 };
 
-// Cache the promise to avoid refetching on every render
-let versionPromise: Promise<string> | null = null;
+// Keep the first promise fixed so React's use() never suspends again without a Suspense boundary,
+// and cache the newest confirmed answer so a remount after sign-out starts with the latest build.
+let versionPromise: Promise<VersionResponse | null> | null = null;
+let cachedVersion: VersionResponse | null = null;
 
 const getVersionPromise = () => {
   if (!versionPromise) {
@@ -25,13 +40,100 @@ const getVersionPromise = () => {
 };
 
 const Footer: React.FC = () => {
-  const version = use(getVersionPromise());
+  const initialVersion = use(getVersionPromise());
+  const [version, setVersion] = useState<VersionResponse | null>(
+    () => cachedVersion ?? initialVersion
+  );
+  const { isConnected } = useSignalR();
   const { t } = useTranslation();
+
+  const rereadVersion = useCallback((): void => {
+    void fetchVersion().then((next) => {
+      if (!next) return;
+      cachedVersion = next;
+      setVersion(next);
+    });
+  }, []);
+
+  useReconnectRefetch(isConnected, rereadVersion);
+
+  useEffect(() => {
+    const interval = setInterval(rereadVersion, VERSION_REREAD_MS);
+    return () => clearInterval(interval);
+  }, [rereadVersion]);
+
+  const renderContent = (): React.ReactNode => {
+    if (!version || !version.version) {
+      return t('footer.name');
+    }
+
+    if (version.channel === 'latest') {
+      return (
+        <>
+          {t('footer.name')}{' '}
+          <a
+            href={`${MANAGER_REPO_URL}/releases/tag/v${version.version}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={BUILD_LINK_CLASS}
+          >
+            {t('footer.versionNumber', { version: version.version })}
+          </a>
+          {version.newerVersion && (
+            <>
+              {' · '}
+              <a
+                href={`${MANAGER_REPO_URL}/releases/tag/v${version.newerVersion}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={UPDATE_LINK_CLASS}
+              >
+                {t('footer.updateAvailableVersion', { version: version.newerVersion })}
+              </a>
+            </>
+          )}
+        </>
+      );
+    }
+
+    if (version.channel === 'dev' && version.commit) {
+      const shortCommit = version.commit.slice(0, 7);
+      return (
+        <>
+          {t('footer.name')} {t('footer.dev')}
+          {' · '}
+          <a
+            href={`${MANAGER_REPO_URL}/commit/${version.commit}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={BUILD_LINK_CLASS}
+          >
+            {shortCommit}
+          </a>
+          {version.newerCommit && (
+            <>
+              {' · '}
+              <a
+                href={`${MANAGER_REPO_URL}/compare/${version.commit}...main`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={UPDATE_LINK_CLASS}
+              >
+                {t('footer.updateAvailable')}
+              </a>
+            </>
+          )}
+        </>
+      );
+    }
+
+    return `${t('footer.name')} ${t('footer.versionNumber', { version: version.version })}`;
+  };
 
   return (
     <footer className="py-4 text-center text-sm border-t bg-themed-nav border-themed-nav text-themed-secondary">
       <div className="container mx-auto px-4">
-        <p>{t('footer.version', { version })}</p>
+        <p>{renderContent()}</p>
       </div>
     </footer>
   );

@@ -207,12 +207,14 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
   );
 
   const closeDropdown = useCallback((): void => setIsOpen(false), []);
+  const focusTrigger = useCallback((): void => buttonRef.current?.focus(), []);
 
   const { present, closing, position } = useAnchoredPanel({
     open: isOpen,
     anchorRef: buttonRef,
     panelRef: dropdownRef,
     onClose: closeDropdown,
+    onEscape: focusTrigger,
     gutter: MENU_GUTTER_PX,
     place
   });

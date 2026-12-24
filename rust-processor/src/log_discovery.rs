@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Represents a discovered log file with metadata for sorting
@@ -82,11 +83,25 @@ impl Ord for LogFile {
     }
 }
 
+/// Whether a log name listed in a folder is a file. logrotate can remove it after the listing, and then it
+/// is none. A log whose status cannot be read is left out as well, and `unreadable` keeps it with the error.
+pub(crate) fn is_listed_file(path: &Path, unreadable: &mut BTreeMap<PathBuf, io::Error>) -> bool {
+    match std::fs::metadata(path) {
+        Ok(attributes) => attributes.is_file(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => {
+            unreadable.insert(path.to_path_buf(), error);
+            false
+        }
+    }
+}
+
 /// Discover all log files matching a base pattern
-/// Returns files sorted from oldest to newest
+/// Returns files sorted from oldest to newest, and adds the ones it left out for an error to `unreadable`
 pub fn discover_log_files<P: AsRef<Path>>(
     log_directory: P,
     base_name: &str,
+    unreadable: &mut BTreeMap<PathBuf, io::Error>,
 ) -> Result<Vec<LogFile>> {
     let log_dir = log_directory.as_ref();
 
@@ -103,11 +118,6 @@ pub fn discover_log_files<P: AsRef<Path>>(
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-
-        if !path.is_file() {
-            continue;
-        }
-
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
         // Match files like:
@@ -155,6 +165,8 @@ pub fn discover_log_files<P: AsRef<Path>>(
             }
         }
     }
+
+    log_files.retain(|log_file| is_listed_file(&log_file.path, unreadable));
 
     // During logrotate's compression window, one rotation exists as both a complete plain file
     // and an archive that is still being written. Logrotate removes the plain file afterwards.

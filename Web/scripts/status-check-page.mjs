@@ -18,7 +18,7 @@ export const domain = (service, originalEntry, status, overrides = {}) => ({
   heartbeatVerified: status === 'resolved',
   servedBy: status === 'resolved' ? 'lancache' : null,
   edgeProbe: null,
-  error: status === 'unresolved' ? 'NXDOMAIN' : null,
+  error: status === 'unresolved' ? 'signalr.statusCheck.nameNotFound' : null,
   ...overrides
 });
 

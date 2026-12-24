@@ -220,6 +220,7 @@ const createBatchHarness = (queueName = 'runCacheQueue') => {
     setCardOperationId,
     cancelItemOperation,
     triggerCancel,
+    ApiService: { mockMode: false },
     setState: () => undefined,
     onSettled: undefined
   });

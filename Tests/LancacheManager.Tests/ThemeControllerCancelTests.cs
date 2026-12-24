@@ -1,40 +1,38 @@
 using System.Reflection;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// The preference reads beside the Xbox mapping routes: a single theme read forwards the request token
-/// and stops at the file read when the browser goes away. The theme list takes no token, because it
-/// also deletes the retired high-contrast file, so it finishes for a browser that has gone away.
+/// The theme reads forward the request token and stop at the file read when the browser goes away.
 /// </summary>
 public sealed class ThemeControllerCancelTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"lcm-theme-cancel-{Guid.NewGuid():N}");
 
     [Fact]
-    public async Task ACanceledThemeListStillListsItsThemesAsync()
+    public async Task ACanceledThemeListStopsAtTheFileReadAsync()
     {
         ThemeController controller = Themes();
         await File.WriteAllTextAsync(Path.Combine(ThemesDirectory, "custom.json"), """{"name":"Custom"}""");
         using CancellationTokenSource canceled = new();
         await canceled.CancelAsync();
-        controller.ControllerContext = new ControllerContext
-        {
-            HttpContext = new DefaultHttpContext { RequestAborted = canceled.Token }
-        };
+        // ASP.NET binds every token parameter an action declares to the request's aborted token.
+        MethodInfo action = typeof(ThemeController).GetMethod(nameof(ThemeController.GetThemesAsync))!;
+        object?[] arguments = action.GetParameters().Select(object? (ParameterInfo _) => canceled.Token).ToArray();
 
-        ActionResult<List<ThemeInfo>> result = await controller.GetThemesAsync();
-
-        OkObjectResult ok = Assert.IsType<OkObjectResult>(result.Result);
-        List<ThemeInfo> themes = Assert.IsType<List<ThemeInfo>>(ok.Value);
-        Assert.Equal("Custom", Assert.Single(themes, theme => theme.Id == "custom").Name);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => (Task)action.Invoke(controller, arguments)!);
     }
 
     [Fact]
@@ -68,16 +66,23 @@ public sealed class ThemeControllerCancelTests : IDisposable
     // PathResolverProxy answers each directory with Root joined to the method name.
     internal string ThemesDirectory => Path.Combine(_root, nameof(IPathResolver.GetThemesDirectory));
 
-    internal ThemeController Themes()
+    internal ThemeController Themes(
+        IStateService? state = null,
+        ISignalRNotificationService? notifications = null,
+        IDbContextFactory<AppDbContext>? contexts = null)
     {
         Directory.CreateDirectory(ThemesDirectory);
         IPathResolver pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)pathResolver).Root = _root;
-        return new ThemeController(
-            new ConfigurationBuilder().Build(),
-            NullLogger<ThemeController>.Instance,
-            pathResolver,
-            DispatchProxy.Create<IStateService, NullReturningProxy>(),
-            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>());
+        ServiceProvider services = new ServiceCollection()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
+            .AddSingleton<ILogger<ThemeController>>(NullLogger<ThemeController>.Instance)
+            .AddSingleton(pathResolver)
+            .AddSingleton(state ?? DispatchProxy.Create<IStateService, NullReturningProxy>())
+            .AddSingleton(notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>())
+            .AddSingleton(new UserPreferencesService(
+                NullLogger<UserPreferencesService>.Instance, contexts ?? new ThrowingDbContextFactory()))
+            .BuildServiceProvider();
+        return ActivatorUtilities.CreateInstance<ThemeController>(services);
     }
 }

@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
+import type { LoginKey } from '@components/features/prefill/persistentPrefillTypes';
 import { usePersistentPrefillAuth } from './usePersistentPrefillAuth';
-import type { CredentialChallenge } from './usePrefillSteamAuth';
+import type { CredentialChallenge } from '@/types';
 import type { EpicAuthActions, EpicAuthState } from './useEpicMappingAuth';
 import {
   getPersistentLoginStartRequest,
@@ -16,26 +17,29 @@ interface PersistentEpicAuthState extends EpicAuthState {
 }
 
 interface UsePersistentEpicAuthOptions {
+  loginKey?: LoginKey | null;
   onSuccess?: () => void;
   onError?: (message: string) => void;
 }
 
 export function usePersistentEpicAuth(options: UsePersistentEpicAuthOptions = {}) {
+  const key: LoginKey | null = 'loginKey' in options ? (options.loginKey ?? null) : 'Epic';
   const { state: coreState, actions: coreActions } = usePersistentPrefillAuth({
     ...options,
-    service: 'Epic'
+    loginKey: key
   });
 
   const startLogin = useCallback(async (): Promise<CredentialChallenge | null> => {
-    const requestedStart = getPersistentLoginStartRequest('Epic');
+    if (key === null) return null;
+    const requestedStart = getPersistentLoginStartRequest(key);
     // The last attempt's failure stays on screen until this start answers.
     coreActions.setAuthorizationCode('');
-    resetPersistentLoginAttempt('Epic');
+    resetPersistentLoginAttempt(key);
     if (requestedStart) {
-      setPersistentLoginStartRequest('Epic', requestedStart);
+      setPersistentLoginStartRequest(key, requestedStart);
     }
     return coreActions.start();
-  }, [coreActions]);
+  }, [coreActions, key]);
 
   const handleAuthenticate = useCallback(async (): Promise<boolean> => {
     if (!coreState.needsAuthorizationCode) {
@@ -43,13 +47,8 @@ export function usePersistentEpicAuth(options: UsePersistentEpicAuthOptions = {}
       return false;
     }
 
-    const authorizationCode = coreState.authorizationCode.trim();
-    if (!authorizationCode) {
-      return false;
-    }
-
-    return coreActions.submit(authorizationCode);
-  }, [coreActions, coreState.authorizationCode, coreState.needsAuthorizationCode, startLogin]);
+    return coreActions.handleAuthenticate();
+  }, [coreActions, coreState.needsAuthorizationCode, startLogin]);
 
   const state: PersistentEpicAuthState = {
     loading: coreState.loading,
@@ -73,6 +72,7 @@ export function usePersistentEpicAuth(options: UsePersistentEpicAuthOptions = {}
     state,
     actions,
     startLogin,
+    cancelLogin: coreActions.cancel,
     dismissModal: coreActions.dismissModal,
     resumeModal: coreActions.resumeModal
   };

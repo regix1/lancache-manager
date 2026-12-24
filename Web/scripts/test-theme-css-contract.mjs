@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
 import { collectNodes, cssFiles, parseSource, tagNameOf } from './source-contracts.mjs';
@@ -367,5 +368,72 @@ test('components drop their dark-theme shadows through the shared classes', () =
   assert.match(
     source('components/features/dashboard/ServiceAnalyticsChart/DoughnutChart.tsx'),
     /'--theme-bg-surface'/
+  );
+});
+
+test('a saved theme with removed legacy celebration colors still loads and draws without errors', async () => {
+  const require = createRequire(import.meta.url);
+  const service = await loadThemeService({
+    './themeSchema': await compileToUrl('../src/services/themeSchema.ts'),
+    toml: pathToFileURL(require.resolve('toml')).href
+  });
+  const baseToml = readFileSync(join(THEMES_ROOT, 'sage-wood.toml'), 'utf8');
+  const legacyColors = `
+eventColor1Intense = "#8AA968"
+fireworkColor1 = "#8AA968"
+fireworkColor2 = "#7a9960"
+fireworkColor3 = "#8b6f47"
+fireworkColor4 = "#a8c090"
+fireworkColor5 = "#9b8b7a"
+fireworkColor6 = "#d4a574"
+fireworkColor7 = "#7a9a9f"
+fireworkColor8 = "#e8e3db"
+fireworkRocketColor = "#8AA968"
+fireworkGlowColor = "#a8c090"
+rocketFlameColor = "#d4a574"
+rocketFlameCoreColor = "#e8c87e"
+`;
+  const legacyToml = baseToml.replace('[css]', `${legacyColors}\n[css]`);
+  const theme = service.parseTomlTheme(legacyToml);
+  assert.ok(theme, 'parseTomlTheme returned a theme for legacy colors');
+  assert.equal(theme.meta.id, 'sage-wood');
+
+  const added = [];
+  const noop = () => undefined;
+  const makeNode = () => ({
+    id: '',
+    textContent: '',
+    setAttribute: noop,
+    style: {},
+    remove: noop,
+    classList: { add: noop, remove: noop, toggle: noop }
+  });
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  globalThis.document = {
+    getElementById: () => null,
+    createElement: makeNode,
+    head: { appendChild: (node) => added.push(node) },
+    documentElement: makeNode(),
+    body: makeNode()
+  };
+  globalThis.window = { dispatchEvent: () => true };
+  try {
+    service.applyTheme(theme);
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindow;
+  }
+
+  assert.ok(added.length > 0, 'applyTheme wrote a style element');
+  const css = added.at(-1).textContent;
+  assert.ok(!css.includes('undefined'), 'generated theme CSS contains no undefined values');
+  assert.ok(
+    !css.includes('--theme-firework-'),
+    'removed firework CSS variables are no longer emitted'
+  );
+  assert.ok(
+    !css.includes('--theme-rocket-flame'),
+    'removed rocket flame CSS variables are no longer emitted'
   );
 });

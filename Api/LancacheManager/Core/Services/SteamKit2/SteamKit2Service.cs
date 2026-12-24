@@ -4,6 +4,7 @@ using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
@@ -26,12 +27,6 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     private readonly SteamWebApiService _steamWebApiService;
     private readonly SteamAuthStorageService _steamAuthRepository;
     private readonly IUnifiedOperationTracker _operationTracker;
-
-    // Optional (like ServiceScheduleRegistry's _tracker) so unit tests constructing the service directly
-    // keep compiling; at runtime DI supplies the singleton. Mirrors the Steam integration's authenticated
-    // state into the unified activity registry so the Steam integration status dot reads the one
-    // ActivityUpdated event.
-    private readonly IActivityRegistry? _activityRegistry;
     private readonly PrefillCacheService _prefillCache;
     private readonly uint _steamLoginId;
     private SteamClient? _steamClient;
@@ -109,6 +104,10 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     private readonly ConcurrentDictionary<uint, HashSet<uint>> _depotToAppMappings = new();
     // depotId -> owner appId (from depotfromapp PICS field)
     private readonly ConcurrentDictionary<uint, uint> _depotOwners = new();
+    // appId -> lower-case PICS common.type value ("unknown" when no answer gave one)
+    private readonly ConcurrentDictionary<uint, string> _appTypes = new();
+    // depotId -> game listing state for depots that got their first owner in the current scan
+    private readonly ConcurrentDictionary<uint, ScanDepotListing> _scanDepotListings = new();
     private readonly HashSet<uint> _scannedApps = new();
 
     // Cache for app names
@@ -155,8 +154,9 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     public IntegrationLoginEnding? GetIntegrationLoginEnding(IntegrationCaller caller, Guid attemptId)
         => _steamAuthRepository.GetIntegrationLoginEnding(caller, attemptId);
 
-    public Task SetModeAsync(IntegrationCaller caller, SteamAuthMode mode)
-        => _steamAuthRepository.RunIntegrationActionAsync(caller, () =>
+    public async Task SetModeAsync(IntegrationCaller caller, SteamAuthMode mode)
+    {
+        await _steamAuthRepository.RunIntegrationActionAsync(caller, () =>
         {
             var auth = _steamAuthRepository.GetAuthData();
             if ((caller.AuthenticationEnabled && mode == SteamAuthMode.Anonymous && auth.OwnerAccountId is not null)
@@ -164,6 +164,8 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
                 IntegrationLease.Refuse("integration-sign-in-required");
             _stateService.SetSteamAuthMode(mode);
         });
+        await _notifications.NotifyAdminAsync(SignalREvents.SteamAuthStatusChanged);
+    }
 
     public SteamKit2Service(
         ILogger<SteamKit2Service> logger,
@@ -176,8 +178,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         SteamWebApiService steamWebApiService,
         SteamAuthStorageService steamAuthRepository,
         IUnifiedOperationTracker operationTracker,
-        PrefillCacheService prefillCache,
-        IActivityRegistry? activityRegistry = null)
+        PrefillCacheService prefillCache)
         : base(logger, TimeSpan.FromHours(1)) // Default: 1 hour crawl interval
     {
         _scopeFactory = scopeFactory;
@@ -190,20 +191,20 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         _steamAuthRepository = steamAuthRepository;
         _operationTracker = operationTracker;
         _prefillCache = prefillCache;
-        _activityRegistry = activityRegistry;
+        // The status is read from the store, so an account delete leaves nothing to clear here.
+        _steamAuthRepository.ActiveLoginRemovalEnded += () =>
+            PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.SteamAuthStatusChanged));
 
         // Use range 16384-65535 to avoid collision with steam-prefill-daemon (0-16383)
         _steamLoginId = (uint)new Random().Next(16384, 65536);
         _logger.LogInformation("Generated unique Steam LoginID: {LoginID} (0x{LoginIDHex:X8})", _steamLoginId, _steamLoginId);
 
-        // Apply user-saved schedule overrides (interval is also loaded later from
-        // GetCrawlIntervalHours during InitializeAsync - that path uses a separate state key
-        // for backward compat; this call only matters for the run-on-startup override).
+        // Apply user-saved schedule overrides
         LoadStateOverrides(stateService, ScheduleServiceKey);
     }
 
     /// <summary>
-    /// Clears all Steam authentication data (PICS login + Web API key)
+    /// Clears all Steam authentication data (PICS login + Web API key) and ends the on-demand prefill sessions
     /// Used during security operations like API key regeneration or session clearing
     /// </summary>
     public async Task ClearAllSteamAuthAsync()
@@ -212,14 +213,24 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         // Capture API key status BEFORE clearing
         var hadWebApiKey = !string.IsNullOrWhiteSpace(_steamAuthRepository.GetAuthData().SteamApiKey);
 
+        // Only here, not in the sign-out: an on-demand prefill session signs in with an account of its own.
+        using (IServiceScope scope = _scopeFactory.CreateScope())
+        {
+            SteamDaemonService? daemon = scope.ServiceProvider.GetService<SteamDaemonService>();
+            if (daemon is not null)
+                await daemon.TerminateAllSessionsAsync("Steam PICS authentication logged out", includePersistent: false);
+        }
+
         await LogoutAsync(release);
         _steamAuthRepository.ClearAuthData();
         _logger.LogInformation("Cleared Steam PICS auth data");
 
         if (hadWebApiKey)
         {
-            _steamWebApiService.RemoveApiKey();
+            _steamWebApiService.RemoveApiKey(accountId: null);
             _logger.LogInformation("Cleared Steam Web API key");
+            // Not awaited: this method holds the Steam sign-in lock, and a slow window must not keep it.
+            _notifications.NotifyAllFireAndForget(SignalREvents.SteamWebApiKeyChanged);
         }
     }
 
@@ -235,14 +246,6 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
 
             // Initialize session tracking to current count (so session shows 0 when idle)
             _sessionStartDepotCount = _depotToAppMappings.Count;
-
-            // Load saved crawl interval from state and update the base class interval
-            var savedInterval = _stateService.GetCrawlIntervalHours();
-            if (savedInterval > 0)
-            {
-                UpdateInterval(TimeSpan.FromHours(savedInterval));
-                _logger.LogInformation("Loaded crawl interval from state: {Hours} hour(s)", savedInterval);
-            }
 
             // Load saved crawl mode from state
             _crawlIncrementalMode = _stateService.GetCrawlIncrementalMode();
@@ -334,7 +337,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         _manager = new CallbackManager(client);
         _steamUser = client.GetHandler<SteamUser>();
         _steamApps = client.GetHandler<SteamApps>();
-        _sessionAuthVersion = _steamAuthRepository.GetIntegrationSnapshot().Version;
+        _sessionAuthVersion = _steamAuthRepository.IntegrationVersion;
         _manager.Subscribe<SteamClient.ConnectedCallback>(callback =>
         {
             lock (_loginOwnerLock)
@@ -412,10 +415,11 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         lock (_loginOwnerLock)
         {
             var credential = _sessionCredential;
+            // A new sign-in uses no saved login, so a refused one must not read a file that may be damaged.
+            if (invalidateSavedLogin && credential is null) return false;
             var current = _steamAuthRepository.GetAuthData();
-            if (invalidateSavedLogin && (credential == null
-                || !_steamAuthRepository.IsIntegrationCurrent(_sessionAuthVersion)
-                || current.OwnerAccountId != credential.Value.Owner
+            if (invalidateSavedLogin && (!_steamAuthRepository.IsIntegrationCurrent(_sessionAuthVersion)
+                || current.OwnerAccountId != credential!.Value.Owner
                 || current.RefreshToken != credential.Value.Token))
             {
                 return false;
@@ -541,7 +545,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
                         operationName, attempt, MaxBatchConnectionRetries);
                 }
 
-                if (IsRebuildRunning && !sessionChanged)
+                if (_picsCrawlRunning && !sessionChanged)
                 {
                     await SendDepotMappingProgressAsync(
                         isReconnecting: true,
@@ -592,32 +596,6 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         : null;
 
     /// <summary>
-    /// Get or set the crawl interval in hours. Set to 0 to disable automatic crawls.
-    /// Updates the base class interval so the scheduling loop adjusts immediately.
-    /// </summary>
-    public double CrawlIntervalHours
-    {
-        get => ConfiguredInterval.TotalHours;
-        set
-        {
-            // Save to state for persistence across restarts
-            _stateService.SetCrawlIntervalHours(value);
-
-            // Update the base class interval (wakes the loop so new interval takes effect)
-            UpdateInterval(TimeSpan.FromHours(value));
-
-            if (value == 0)
-            {
-                _logger.LogInformation("Automatic crawl schedule disabled");
-            }
-            else
-            {
-                _logger.LogInformation("Saved crawl interval to state: {Hours} hour(s)", value);
-            }
-        }
-    }
-
-    /// <summary>
     /// Get or set the automatic scan mode: true (incremental), false (full), "hybrid" (incremental
     /// until the last full crawl is a week old, then one full crawl), or "github" (PICS updates only)
     /// </summary>
@@ -626,10 +604,11 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         get => _crawlIncrementalMode;
         set
         {
-            _crawlIncrementalMode = value;
-
             // Save to state for persistence across restarts
             _stateService.SetCrawlIncrementalMode(value);
+
+            _crawlIncrementalMode = value;
+            PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.DepotCrawlModeChanged));
 
             var modeStr = CrawlModeLabel(value);
             _logger.LogInformation("Saved crawl mode to state: {Mode}", modeStr);
@@ -814,7 +793,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
             LastScanWasForced = _lastScanWasForced,
             AutomaticScanSkipped = _automaticScanSkipped,
             IsConnected = _steamClient?.IsConnected == true,
-            IsLoggedOn = _isLoggedOn && IsSteamAuthenticated, // Only true if both connected AND using authenticated mode
+            IsLoggedOn = _isLoggedOn && HasReadableSteamLogin, // Only true if both connected AND using authenticated mode
             ErrorMessage = _lastErrorMessage,
             IsWebApiAvailable = isWebApiAvailable, // True if V2 is active OR V1 is configured with API key
             OperationId = _currentPicsOperationId

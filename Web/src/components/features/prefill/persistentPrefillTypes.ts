@@ -3,6 +3,8 @@ import type { IntegrationReason } from '../../../types';
 
 export type PersistentPrefillServiceId = 'Steam' | 'Epic' | 'Xbox' | 'BattleNet' | 'Riot';
 
+export type LoginKey = PersistentPrefillServiceId | `${PersistentPrefillServiceId}:${string}`;
+
 export type PersistentPrefillServiceKey = 'steam' | 'epic' | 'xbox' | 'battleNet' | 'riot';
 
 export interface PersistentPrefillContainerDto {

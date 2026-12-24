@@ -382,7 +382,8 @@ public partial class DashboardBatchService : IDashboardBatchService
     {
         // Cache must complete first because cached detection depends on its result.
         CacheInfo? cacheResult = await SafeExecuteAsync("cache", () => GetCacheInfoAsync(), cancellationToken);
-        long usedCacheSize = cacheResult?.UsedCacheSize ?? 0;
+        // Used space without one disk is as unknown as a failed read, so detection reads as outdated.
+        long usedCacheSize = cacheResult is { DatasourcesNotAnswering.Count: 0 } ? cacheResult.UsedCacheSize : 0;
 
         // Launch remaining queries fully in parallel. Each section creates its own context.
         Task<object?> clientsTask = SafeExecuteAsync("clients", () => GetClientStatsAsync(startTime, endTime, eventIdList, hiddenClientIps, evictedMode, statsExcludedOnlyIps, prefillRules, includeClientHostnames, includeClientNicknames, cancellationToken), cancellationToken);

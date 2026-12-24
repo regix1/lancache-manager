@@ -24,15 +24,24 @@ import {
 
 globalThis.testTranslator = appTranslator;
 const i18n = moduleUrl('export default globalThis.testTranslator;');
+/** The service icons are drawings; the test only loads ApiService. */
+const serviceIcons = Object.fromEntries(
+  ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
+    `@components/ui/${name}`,
+    moduleUrl(`export const ${name} = () => null;`)
+  ])
+);
 // The interaction tracker listens to DOM events and the antiforgery header reads a page cookie;
 // this test has no page.
 const { default: ApiService } = await import(
   await compileTree('../src/services/api.service.ts', {
+    ...serviceIcons,
     '@/i18n': i18n,
     '../utils/userInteractionTracker': moduleUrl(
       'export const hasRecentUserInteraction = () => false;'
     ),
-    '../utils/antiforgery': moduleUrl('export const antiforgeryHeaders = () => ({});')
+    '../utils/antiforgery': moduleUrl('export const antiforgeryHeaders = () => ({});'),
+    '@services/auth.service': moduleUrl('export default { sessionId: null };')
   })
 );
 const apiError = await import(await compileTree('../src/services/apiError.ts', { '@/i18n': i18n }));
@@ -88,6 +97,7 @@ test('the first-admin and recovery screens read a proxy 502 page as a translated
           ApiService,
           API_BASE: '/api',
           getErrorMessage,
+          getChangeErrorMessage: getErrorMessage,
           validateAccountCredentials,
           failedAttempt,
           noAutofill: {}

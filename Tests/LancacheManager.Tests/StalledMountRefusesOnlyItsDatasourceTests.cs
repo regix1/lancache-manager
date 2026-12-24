@@ -209,6 +209,6 @@ public sealed partial class StalledMountRefusesOnlyItsDatasourceTests
         _ => $"was still waiting {AnswerWindow.TotalSeconds:0} s later"
     };
 
-    [GeneratedRegex(@"\.(RefreshPermissionsAsync|ProbeDatasourceAccessAsync)\(")]
+    [GeneratedRegex(@"\.(RefreshPermissionsAsync|ProbeDatasourceAccessAsync|CheckCacheWriteAccessAsync)\(")]
     private static partial Regex RefreshCall();
 }

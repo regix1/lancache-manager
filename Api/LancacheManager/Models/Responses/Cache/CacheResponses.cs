@@ -265,7 +265,21 @@ public class EvictionRemovalInfo
 }
 
 /// <summary>
-/// Response for all active removals (games, services, corruption, eviction)
+/// Response item for a single active removal of unmapped files
+/// </summary>
+public class UnmappedFileRemoval
+{
+    /// <summary>The one service the removal covers; null when it covers all of them.</summary>
+    public string? Service { get; set; }
+
+    public Guid OperationId { get; set; }
+    public OperationStatus Status { get; set; }
+    public string? Message { get; set; }
+    public DateTime? StartedAt { get; set; }
+}
+
+/// <summary>
+/// Response for all active removals (games, services, corruption, eviction, unmapped files)
 /// </summary>
 public class AllActiveRemovalsResponse
 {
@@ -274,6 +288,7 @@ public class AllActiveRemovalsResponse
     public IEnumerable<ServiceRemovalInfo>? ServiceRemovals { get; set; }
     public IEnumerable<CorruptionRemovalInfo>? CorruptionRemovals { get; set; }
     public IEnumerable<EvictionRemovalInfo>? EvictionRemovals { get; set; }
+    public IEnumerable<UnmappedFileRemoval>? UnmappedFileRemovals { get; set; }
 }
 
 /// <summary>

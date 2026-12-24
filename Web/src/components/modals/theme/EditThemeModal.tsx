@@ -8,6 +8,7 @@ import { Alert } from '../../ui/Alert';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import FormField from '../../ui/FormField';
 import { ConfirmationModal } from '../../common/ConfirmationModal';
+import { ChangedElsewhereAlert } from '../../common/ChangedElsewhereAlert';
 import { CustomScrollbar } from '../../ui/CustomScrollbar';
 import ThemeEditorForm from '../../features/management/theme/ThemeEditorForm';
 import { ThemeFields } from './ThemeFields';
@@ -20,6 +21,7 @@ import {
 import { useColorHistory } from '@hooks/useColorHistory';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useScrollAreaHeight } from '@hooks/useScrollAreaHeight';
+import { type FailureAttempt } from '@utils/failureAttempt';
 import { type Theme, type EditableTheme } from '../../features/management/theme/types';
 import themeService from '@services/theme.service';
 import '@/styles/features/theme-editor-modal.css';
@@ -34,7 +36,10 @@ interface EditThemeModalProps {
   editingTheme: Theme | null;
   editedTheme: EditableTheme;
   setEditedTheme: React.Dispatch<React.SetStateAction<EditableTheme>>;
+  refusal: { attempt: number } | null;
+  onPutBack: () => void;
   loading: boolean;
+  saveError: FailureAttempt | null;
 }
 
 const EditThemeModal: React.FC<EditThemeModalProps> = ({
@@ -45,7 +50,10 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
   editingTheme,
   editedTheme,
   setEditedTheme,
-  loading
+  refusal,
+  onPutBack,
+  loading,
+  saveError
 }) => {
   const { t } = useTranslation();
   const { notifyError } = useErrorHandler();
@@ -56,6 +64,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
   const [setScrollArea, scrollAreaHeight] = useScrollAreaHeight();
   const openedDraftRef = useRef<string | null>(null);
   const previewAppliedRef = useRef(false);
+  const shownRefusalRef = useRef<EditThemeModalProps['refusal']>(null);
 
   // Live preview. The draft is applied without persisting, so the whole app shows the edit while
   // the modal is open. It settles rather than repainting per frame: the picker fires onChange on
@@ -63,6 +72,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
   useEffect(() => {
     if (!opened) {
       openedDraftRef.current = null;
+      shownRefusalRef.current = null;
       setHasEdits(false);
       setPane('basics');
       return;
@@ -72,6 +82,11 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
       openedDraftRef.current = draft;
       return;
     }
+    // A refused save replaces the form with the newer version, which is not a local edit.
+    if (refusal && refusal !== shownRefusalRef.current) {
+      openedDraftRef.current = draft;
+    }
+    shownRefusalRef.current = refusal;
     // Recomputed rather than latched: undoing every change with the per-field restore puts the
     // draft back to what it was, and the preview has to follow it back down too.
     setHasEdits(draft !== openedDraftRef.current);
@@ -83,7 +98,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
       previewAppliedRef.current = true;
     }, THEME_PREVIEW_SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [opened, editedTheme]);
+  }, [opened, editedTheme, refusal]);
 
   const onRestoreFailedRef = useRef<(err: unknown) => void>(() => undefined);
   onRestoreFailedRef.current = (err: unknown) => {
@@ -106,6 +121,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
   }, [opened]);
 
   const requestClose = () => {
+    if (loading) return;
     if (hasEdits) {
       setConfirmingClose(true);
       return;
@@ -128,6 +144,8 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
               {t('modals.theme.edit.communityNotice.description', { name: editedTheme.name })}
             </Alert>
           )}
+
+          {refusal && <ChangedElsewhereAlert key={refusal.attempt} onPutBack={onPutBack} />}
 
           <SegmentedControl
             options={[
@@ -203,6 +221,12 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
               </div>
             </CustomScrollbar>
           </div>
+
+          {saveError && (
+            <p key={saveError.attempt} className="text-sm text-themed-error" role="alert">
+              {saveError.text}
+            </p>
+          )}
 
           <div className="theme-editor-modal__actions">
             <Button variant="default" size={THEME_MODAL_CONTROL_SIZE} onClick={requestClose}>

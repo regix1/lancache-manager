@@ -1,3 +1,4 @@
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Authorization;
@@ -16,13 +17,16 @@ namespace LancacheManager.Controllers;
 public class EpicGameMappingController : ControllerBase
 {
     private readonly EpicMappingService _epicMappingService;
+    private readonly IServiceScheduleRegistry _schedules;
     private readonly ILogger<EpicGameMappingController> _logger;
 
     public EpicGameMappingController(
         EpicMappingService epicMappingService,
+        IServiceScheduleRegistry schedules,
         ILogger<EpicGameMappingController> logger)
     {
         _epicMappingService = epicMappingService;
+        _schedules = schedules;
         _logger = logger;
     }
 
@@ -175,14 +179,20 @@ public class EpicGameMappingController : ControllerBase
     /// </remarks>
     [HttpPut("schedule/interval")]
     [ProducesResponseType(typeof(EpicScheduleIntervalResponse), StatusCodes.Status200OK)]
-    public ActionResult<EpicScheduleIntervalResponse> UpdateScheduleInterval([FromBody] double intervalHours)
+    public async Task<ActionResult<EpicScheduleIntervalResponse>> UpdateScheduleIntervalAsync([FromBody] double intervalHours)
     {
         if (intervalHours < 0)
         {
             return BadRequest(ApiResponse.Error("Interval must be non-negative"));
         }
 
-        _epicMappingService.RefreshIntervalHours = intervalHours;
+        if (_schedules.Get(_epicMappingService.ScheduleServiceKey) is null)
+        {
+            return NotFound(ApiResponse.NotFound("Schedule"));
+        }
+
+        _schedules.SetInterval(_epicMappingService.ScheduleServiceKey, intervalHours);
+        await _schedules.BroadcastSchedulesAsync();
         _logger.LogInformation("Epic refresh interval updated to {Hours} hours", intervalHours);
         return Ok(new EpicScheduleIntervalResponse { IntervalHours = intervalHours, Message = $"Refresh interval set to {intervalHours} hours" });
     }

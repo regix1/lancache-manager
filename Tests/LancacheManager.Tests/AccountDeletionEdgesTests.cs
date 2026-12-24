@@ -122,7 +122,7 @@ public sealed class AccountDeletionEdgesTests
     /// The owner, signed in, and a member who signed Epic in, so the member's Epic login is both the
     /// active one and saved under the member's id.
     /// </summary>
-    private static async Task<(UserSession OwnerSession, Guid MemberId)> SeedOwnerAndMemberAsync(SignInModeScene installation)
+    internal static async Task<(UserSession OwnerSession, Guid MemberId)> SeedOwnerAndMemberAsync(SignInModeScene installation)
     {
         var ownerId = installation.Logins.Owner.AccountId!.Value;
         var memberId = installation.Logins.Other.AccountId!.Value;

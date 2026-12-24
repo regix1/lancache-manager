@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { useAuth } from '@contexts/useAuth';
 import { useSteamWebApiStatus } from '@contexts/useSteamWebApiStatus';
 import { getIntegrationReasonKey } from '../types';
@@ -33,16 +33,17 @@ interface UseSteamApiKeyResult {
   saving: boolean;
   /**
    * `title` is the failed action's first line, set only when the request itself failed; a key
-   * verdict and the empty-key message have none.
+   * verdict, the empty-key message and a save that got no answer have none. `keyRefused` is true
+   * only when a Test called this key invalid.
    */
-  testResult: { valid: boolean; message: string; title?: string } | null;
+  testResult: { valid: boolean; message: string; title?: string; keyRefused?: boolean } | null;
   handleTest: (emptyKeyMessage: string) => Promise<void>;
   handleSave: (emptyKeyMessage: string) => Promise<void>;
   resetTestResult: () => void;
   /**
-   * Settles an abandoned Test/Save as a red, auto-dismissing cancel card. Call on modal
-   * close/unmount so a card left `running` by a closed modal doesn't spin forever. No-op
-   * when `statusNotifications` is false or no card is currently live.
+   * Settles an abandoned Test as a red, auto-dismissing cancel card. Call on modal close/unmount so
+   * a card left `running` by a closed modal doesn't spin forever. A running Save goes on, because
+   * the server stores the key either way: its answer settles the card and rereads the status.
    */
   cancelWebApiCard: () => void;
 }
@@ -57,7 +58,10 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
   identityRef.current = identity;
   const formIdentityRef = useRef(identity);
   const requestRef = useRef(0);
-  const busyRef = useRef(false);
+  const busyRef = useRef<'test' | 'save' | null>(null);
+  // True once the form was closed or left during its save. The answer then neither closes nor
+  // writes into a form opened since.
+  const dismissedRef = useRef(false);
   const canManage =
     !isLoading &&
     formIdentityRef.current === identity &&
@@ -79,6 +83,7 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
     valid: boolean;
     message: string;
     title?: string;
+    keyRefused?: boolean;
   } | null>(null);
 
   // Id of the Web API key status card while a Test/Save this hook started is still live. Steam
@@ -89,14 +94,15 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
   useEffect(() => {
     formIdentityRef.current = identity;
     requestRef.current += 1;
-    busyRef.current = false;
+    busyRef.current = null;
     webApiCardIdRef.current = null;
     setApiKey('');
     setTesting(false);
     setSaving(false);
     setTestResult(null);
     return () => {
-      requestRef.current += 1;
+      if (busyRef.current === 'save') dismissedRef.current = true;
+      else requestRef.current += 1;
     };
   }, [identity]);
 
@@ -144,10 +150,13 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
 
   const cancelWebApiCard = (): void => {
     if (identityRef.current !== identity) return;
+    if (busyRef.current === 'save') {
+      dismissedRef.current = true;
+      return;
+    }
     requestRef.current += 1;
-    busyRef.current = false;
+    busyRef.current = null;
     setTesting(false);
-    setSaving(false);
     settleWebApiCard('completed', t('signalr.steamWebApi.canceled'), 'warning', true);
   };
 
@@ -159,7 +168,7 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
     }
 
     setTesting(true);
-    busyRef.current = true;
+    busyRef.current = 'test';
     const request = ++requestRef.current;
     const current = () => identityRef.current === identity && requestRef.current === request;
     upsertWebApiCard(t('signalr.steamWebApi.validating'));
@@ -170,7 +179,7 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
       const verdict = data.valid
         ? t('management.steamWebApi.test.valid')
         : t('management.steamWebApi.test.invalid');
-      setTestResult({ valid: data.valid, message: verdict });
+      setTestResult({ valid: data.valid, message: verdict, keyRefused: !data.valid });
       if (data.valid) {
         settleWebApiCard('completed', t('signalr.steamWebApi.keyValid'), 'success');
       } else {
@@ -183,7 +192,7 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
       settleWebApiCard('failed', t('signalr.steamWebApi.testFailed'), 'error', false, message);
     } finally {
       if (current()) {
-        busyRef.current = false;
+        busyRef.current = null;
         setTesting(false);
       }
     }
@@ -197,7 +206,8 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
     }
 
     setSaving(true);
-    busyRef.current = true;
+    busyRef.current = 'save';
+    dismissedRef.current = false;
     const request = ++requestRef.current;
     const current = () => identityRef.current === identity && requestRef.current === request;
     upsertWebApiCard(t('signalr.steamWebApi.saving'));
@@ -206,15 +216,28 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
       await ApiService.saveSteamApiKey(apiKey.trim());
       if (!current()) return;
       settleWebApiCard('completed', t('signalr.steamWebApi.keySaved'), 'success');
-      onSaveSuccess?.();
+      if (!dismissedRef.current) onSaveSuccess?.();
     } catch (error: unknown) {
       if (!current()) return;
-      const message = getErrorMessage(error);
-      setTestResult({ valid: false, title: t('signalr.steamWebApi.keySaveFailed'), message });
-      settleWebApiCard('failed', t('signalr.steamWebApi.keySaveFailed'), 'error', false, message);
+      const noAnswer = isTimeoutError(error);
+      const message = noAnswer ? t('common.errors.changeNoAnswer') : getErrorMessage(error);
+      if (!dismissedRef.current) {
+        setTestResult({
+          valid: false,
+          title: noAnswer ? undefined : t('signalr.steamWebApi.keySaveFailed'),
+          message
+        });
+      }
+      settleWebApiCard(
+        'failed',
+        noAnswer ? message : t('signalr.steamWebApi.keySaveFailed'),
+        'error',
+        false,
+        noAnswer ? undefined : message
+      );
     } finally {
       if (current()) {
-        busyRef.current = false;
+        busyRef.current = null;
         setSaving(false);
         void refresh();
       }

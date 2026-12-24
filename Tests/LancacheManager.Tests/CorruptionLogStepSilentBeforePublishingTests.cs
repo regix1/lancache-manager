@@ -39,8 +39,7 @@ public sealed class CorruptionLogStepSilentBeforePublishingTests
         Directory.CreateDirectory(paths.GetOperationsDirectory());
         var binary = paths.GetRustCorruptionManagerPath();
         Directory.CreateDirectory(Path.GetDirectoryName(binary)!);
-        await File.WriteAllTextAsync(binary, "#!/bin/bash\nexec sleep 30\n");
-        File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ExecutableFile.Write(binary, "#!/bin/bash\nexec sleep 30\n");
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["NginxLogRotation:Enabled"] = "false",

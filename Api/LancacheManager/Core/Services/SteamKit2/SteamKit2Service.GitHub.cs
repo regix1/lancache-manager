@@ -9,6 +9,8 @@ namespace LancacheManager.Core.Services.SteamKit2;
 
 public partial class SteamKit2Service
 {
+    private readonly TimeSpan _downloadTimeout = TimeSpan.FromMinutes(15);
+
     /// <summary>
     /// Downloads the published depot map and adds it to the database mappings, keeping every mapping
     /// another source found.
@@ -56,6 +58,7 @@ public partial class SteamKit2Service
         // Set while the table can hold rows the maps do not: from the table write until the reload after it.
         var mapsBehindTable = false;
         var runToken = reporter.Token;
+        FileStream? downloadFile = null;
 
         // The stage key rides as the error too, so the run row, another browser and Schedule History keep
         // the reason in the reader's language; the values its sentence names ride in the context.
@@ -91,33 +94,97 @@ public partial class SteamKit2Service
                 "https://github.com/regix1/lancache-pics/releases/latest/download/pics_depot_mappings.json";
             using var httpClient = _httpClientFactory.CreateClient(GitHubMappingHttpClient.ClientName);
             httpClient.DefaultRequestHeaders.Add("User-Agent", "LancacheManager/1.0");
-            httpClient.Timeout = TimeSpan.FromMinutes(5);
+            httpClient.Timeout = Timeout.InfiniteTimeSpan;
+
+            string downloadPath = _picsDataService.GetPicsJsonFilePath() + ".download.tmp";
 
             await NotifyGitHubProgressAsync(reporter, 5);
-            using var response = await httpClient.GetAsync(githubUrl, reporter.Token);
-            if (!response.IsSuccessStatusCode)
+            using (CancellationTokenSource downloadTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(runToken))
             {
-                var message = $"Depot mapping download failed with HTTP {(int)response.StatusCode}";
-                _logger.LogWarning("[GitHub Mode] {Message}", message);
-                return await FailAsync(
-                    "signalr.depotMapping.github.httpFailed",
-                    ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
+                downloadTimeoutCts.CancelAfter(_downloadTimeout);
+                try
+                {
+                    using HttpResponseMessage response = await httpClient.GetAsync(
+                        githubUrl,
+                        HttpCompletionOption.ResponseHeadersRead,
+                        downloadTimeoutCts.Token);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        var message = $"Depot mapping download failed with HTTP {(int)response.StatusCode}";
+                        _logger.LogWarning("[GitHub Mode] {Message}", message);
+                        return await FailAsync(
+                            "signalr.depotMapping.github.httpFailed",
+                            ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
+                    }
+
+                    await NotifyGitHubProgressAsync(reporter, 8);
+                    // No internal buffer: the loop writes blocks up to 80 KB, so a failed
+                    // write leaves no buffered bytes for DisposeAsync to flush again.
+                    downloadFile = new FileStream(
+                        downloadPath,
+                        FileMode.Create,
+                        FileAccess.ReadWrite,
+                        FileShare.None,
+                        bufferSize: 0,
+                        FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+                    Stream responseStream;
+                    try
+                    {
+                        responseStream = await response.Content.ReadAsStreamAsync(downloadTimeoutCts.Token);
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or IOException && !downloadTimeoutCts.IsCancellationRequested)
+                    {
+                        _logger.LogError(ex, "[GitHub Mode] Network error downloading depot mappings");
+                        return await FailAsync("signalr.depotMapping.github.networkError");
+                    }
+
+                    await using (responseStream)
+                    {
+                        byte[] buffer = new byte[81920];
+                        while (true)
+                        {
+                            int bytesRead;
+                            try
+                            {
+                                bytesRead = await responseStream.ReadAsync(buffer, downloadTimeoutCts.Token);
+                            }
+                            catch (Exception ex) when (ex is HttpRequestException or IOException && !downloadTimeoutCts.IsCancellationRequested)
+                            {
+                                _logger.LogError(ex, "[GitHub Mode] Network error downloading depot mappings");
+                                return await FailAsync("signalr.depotMapping.github.networkError");
+                            }
+
+                            if (bytesRead == 0)
+                            {
+                                break;
+                            }
+
+                            await downloadFile.WriteAsync(buffer.AsMemory(0, bytesRead), downloadTimeoutCts.Token);
+                        }
+                    }
+                }
+                catch (OperationCanceledException ex) when (downloadTimeoutCts.IsCancellationRequested && !runToken.IsCancellationRequested)
+                {
+                    _logger.LogError(ex, "[GitHub Mode] Depot mapping download timed out");
+                    return await FailAsync("signalr.depotMapping.github.timedOut");
+                }
             }
 
-            await NotifyGitHubProgressAsync(reporter, 8);
-            var jsonContent = await response.Content.ReadAsStringAsync(reporter.Token);
-            if (string.IsNullOrWhiteSpace(jsonContent))
+            await downloadFile.FlushAsync(runToken);
+            if (downloadFile.Length == 0)
             {
                 return await FailAsync("signalr.depotMapping.github.emptyFile");
             }
 
+            downloadFile.Position = 0;
             await NotifyGitHubProgressAsync(reporter, 10);
             PicsJsonData? downloadedData;
             try
             {
-                downloadedData = JsonSerializer.Deserialize<PicsJsonData>(
-                    jsonContent,
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                downloadedData = await JsonSerializer.DeserializeAsync<PicsJsonData>(
+                    downloadFile,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true },
+                    runToken);
             }
             catch (JsonException ex)
             {
@@ -160,7 +227,8 @@ public partial class SteamKit2Service
             mapsBehindTable = false;
             await NotifyGitHubProgressAsync(reporter, 98);
 
-            _picsDataService.WritePicsJsonFile(jsonContent);
+            downloadFile.Position = 0;
+            _picsDataService.WritePicsJsonFile(downloadFile);
             _emitTotalMappings = _depotToAppMappings.Count;
             if (restoreFailed)
             {
@@ -191,18 +259,10 @@ public partial class SteamKit2Service
                 });
             return true;
         }
-        catch (OperationCanceledException ex)
-            when (ex.InnerException is TimeoutException && !runCts.IsCancellationRequested)
-        {
-            _logger.LogError(ex, "[GitHub Mode] Depot mapping download timed out");
-            return await FailAsync("signalr.depotMapping.github.timedOut");
-        }
         catch (HttpRequestException ex)
         {
             _logger.LogError(ex, "[GitHub Mode] Network error downloading depot mappings");
-            return await FailAsync(
-                "signalr.depotMapping.github.networkError",
-                ex.Message);
+            return await FailAsync("signalr.depotMapping.github.networkError");
         }
         catch (OperationCanceledException)
         {
@@ -227,15 +287,27 @@ public partial class SteamKit2Service
                 return true;
             }
             _logger.LogError(ex, "[GitHub Mode] Error downloading depot mappings");
-            return await FailAsync(
-                "signalr.depotMapping.github.failed",
-                ex.Message);
+            return await FailAsync("signalr.depotMapping.github.failed");
         }
         finally
         {
+            if (downloadFile is not null)
+            {
+                try
+                {
+                    await downloadFile.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "[GitHub Mode] Could not close temporary depot mapping download file");
+                }
+            }
             // Canceled or failed after its table write began: the rows it may have committed reach the maps.
             if (mapsBehindTable) await ReadMappingsBackAsync("a GitHub import that ended before its reload");
             started?.TrySetResult(null);
+            // Before the flag frees, so the next run's phase is never overwritten. Not "completed": the setup's crawl step
+            // reads that as a finished crawl.
+            _currentStatus = DepotScanPhase.Idle;
             // Unpublished before it is disposed, so a sign-out never finds a disposed source to cancel.
             ReleaseDepotLock();
             runCts.Dispose();
@@ -332,7 +404,7 @@ public partial class SteamKit2Service
                 success: false,
                 error: "signalr.depotMapping.github.failed",
                 stageKey: "signalr.depotMapping.github.failed",
-                context: CreateDepotContext(errorDetail: ex.Message));
+                context: CreateDepotContext());
             throw;
         }
         finally
@@ -340,6 +412,9 @@ public partial class SteamKit2Service
             // Canceled or failed after its table write began: the rows it may have committed reach the maps.
             if (mapsBehindTable) await ReadMappingsBackAsync("a local import that ended before its reload");
             started.TrySetResult(null);
+            // Before the flag frees, so the next run's phase is never overwritten. Not "completed": the setup's crawl step
+            // reads that as a finished crawl.
+            _currentStatus = DepotScanPhase.Idle;
             // Unpublished before it is disposed, so a sign-out never finds a disposed source to cancel.
             ReleaseDepotLock();
             runCts.Dispose();

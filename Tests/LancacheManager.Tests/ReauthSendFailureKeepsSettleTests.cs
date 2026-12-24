@@ -27,7 +27,7 @@ public sealed class ReauthSendFailureKeepsSettleTests
         var start = persistentRoute
             ? daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid())
             : daemon.StartLoginAsync(session.Id);
-        await Assert.ThrowsAsync<IOException>(() => start.WaitAsync(TimeSpan.FromSeconds(60)));
+        await Assert.ThrowsAsync<DaemonCommandException>(() => start.WaitAsync(TimeSpan.FromSeconds(60)));
 
         Assert.Equal(DaemonAuthState.Authenticated, session.AuthState);
         Assert.Equal(settledBefore, session.LoginSettled);

@@ -21,12 +21,23 @@ namespace LancacheManager.Controllers;
 public class DataMigrationController : ControllerBase
 {
     /// <summary>
+    /// Matches the source row's service. Either side may already have renamed a raw wsus or xboxlive
+    /// row to xbox.
+    /// </summary>
+    private const string ImportSameServiceFilter = "(lower(\"Service\") = lower(@service) OR (lower(@service) IN ('wsus', 'xboxlive') AND \"Service\" = 'xbox') OR (lower(@service) = 'xbox' AND lower(\"Service\") IN ('wsus', 'xboxlive')))";
+
+    /// <summary>
     /// Counts downloads of the same client, datasource, service and depot that contain the source
     /// row's full interval. A merged history has one row per download, so importing its older
-    /// per-pass rows again would count their bytes twice. A raw wsus or xboxlive row matches a row
-    /// already renamed to xbox.
+    /// per-pass rows again would count their bytes twice.
     /// </summary>
-    internal const string ImportCoveredRowSql = "SELECT COUNT(*) FROM \"Downloads\" WHERE \"Id\" <= @existingMaxId AND \"ClientIp\" = @clientIp AND lower(\"Datasource\") = lower(@datasource) AND \"DepotId\" IS NOT DISTINCT FROM @depotId AND (\"DepotId\" IS NOT NULL OR \"SteamAppId\" IS NOT DISTINCT FROM @steamAppId) AND (lower(\"Service\") = lower(@service) OR (lower(@service) IN ('wsus', 'xboxlive') AND \"Service\" = 'xbox')) AND \"StartTimeUtc\" <= @startTimeUtc AND \"EndTimeUtc\" >= @endTimeUtc";
+    internal const string ImportCoveredRowSql = "SELECT COUNT(*) FROM \"Downloads\" WHERE \"Id\" <= @existingMaxId AND \"ClientIp\" = @clientIp AND lower(\"Datasource\") = lower(@datasource) AND \"DepotId\" IS NOT DISTINCT FROM @depotId AND (\"DepotId\" IS NOT NULL OR \"SteamAppId\" IS NOT DISTINCT FROM @steamAppId) AND " + ImportSameServiceFilter + " AND \"StartTimeUtc\" <= @startTimeUtc AND \"EndTimeUtc\" >= @endTimeUtc";
+
+    /// <summary>
+    /// Matches the source row's download among the rows stored before the import, so two rows of one
+    /// source are never taken for each other.
+    /// </summary>
+    private const string ImportExistingRowFilter = "\"Id\" <= @existingMaxId AND \"ClientIp\" = @clientIp AND \"StartTimeUtc\" = @startTimeUtc AND \"DepotId\" IS NOT DISTINCT FROM @depotId AND " + ImportSameServiceFilter;
 
     internal Func<Task>? BatchCommitted { get; init; }
 
@@ -61,8 +72,8 @@ public class DataMigrationController : ControllerBase
     /// Imports historical download rows from another LANCache Manager database.
     /// </summary>
     /// <remarks>
-    /// Streams rows batch by batch, skipping or overwriting rows that already exist by
-    /// (ClientIp, StartTimeUtc). Runs as a tracked, cancelable operation reported over SignalR;
+    /// Streams rows batch by batch, skipping or overwriting rows that were stored before the import with
+    /// the same client, start, service and depot. Runs as a tracked, cancelable operation reported over SignalR;
     /// the HTTP response only carries the final tally.
     /// </remarks>
     /// <param name="request">
@@ -217,7 +228,7 @@ public class DataMigrationController : ControllerBase
                     SELECT ""Service"", ""ClientIp"", ""StartTimeUtc"", ""EndTimeUtc"",
                            ""CacheHitBytes"", ""CacheMissBytes"", ""IsActive"", ""DepotId"", ""{sourceSteamAppIdColumn}"", ""Datasource""
                     FROM ""Downloads""
-                    ORDER BY ""StartTimeUtc""
+                    ORDER BY ""StartTimeUtc"", ""Id""
                     LIMIT @limit OFFSET @offset";
                 readCmd.Parameters.AddWithValue("@limit", batchSize);
                 readCmd.Parameters.AddWithValue("@offset", offset);
@@ -260,27 +271,37 @@ public class DataMigrationController : ControllerBase
                         // Check if record exists
                         using var checkCmd = targetConn.CreateCommand();
                         checkCmd.Transaction = transaction;
-                        checkCmd.CommandText = "SELECT COUNT(*) FROM \"Downloads\" WHERE \"ClientIp\" = @clientIp AND \"StartTimeUtc\" = @startTimeUtc";
+                        checkCmd.CommandText = $"SELECT COUNT(*) FROM \"Downloads\" WHERE {ImportExistingRowFilter}";
+                        checkCmd.Parameters.AddWithValue("@existingMaxId", existingMaxId);
                         checkCmd.Parameters.AddWithValue("@clientIp", clientIp);
                         checkCmd.Parameters.AddWithValue("@startTimeUtc", startTimeUtc);
-                        bool exists = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(CancellationToken.None)) > 0;
+                        checkCmd.Parameters.AddWithValue("@service", service);
+                        checkCmd.Parameters.Add(
+                            new NpgsqlParameter("depotId", NpgsqlDbType.Bigint)
+                            {
+                                Value = (object?)depotId ?? DBNull.Value
+                            });
+                        int existingRows = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(CancellationToken.None));
 
-                        if (exists)
+                        if (existingRows > 0)
                         {
-                            if (overwriteExisting)
+                            // Downloads without a depot can share client, service and second. Nothing read here
+                            // tells them apart, so an update would write one of them over the other.
+                            if (overwriteExisting && existingRows == 1)
                             {
                                 // Keep accumulated history unless the source covers the current interval and byte totals.
                                 using var updateCmd = targetConn.CreateCommand();
                                 updateCmd.Transaction = transaction;
-                                updateCmd.CommandText = @"
+                                updateCmd.CommandText = $@"
                                     UPDATE ""Downloads"" SET
                                         ""Service"" = @service, ""EndTimeUtc"" = @endTimeUtc,
                                         ""CacheHitBytes"" = @cacheHitBytes, ""CacheMissBytes"" = @cacheMissBytes,
                                         ""IsActive"" = @isActive, ""DepotId"" = @depotId, ""SteamAppId"" = @steamAppId, ""Datasource"" = @datasource
-                                    WHERE ""ClientIp"" = @clientIp AND ""StartTimeUtc"" = @startTimeUtc
+                                    WHERE {ImportExistingRowFilter}
                                       AND ""EndTimeUtc"" <= @endTimeUtc
                                       AND ""CacheHitBytes"" <= @cacheHitBytes
                                       AND ""CacheMissBytes"" <= @cacheMissBytes";
+                                updateCmd.Parameters.AddWithValue("@existingMaxId", existingMaxId);
                                 updateCmd.Parameters.AddWithValue("@service", service);
                                 updateCmd.Parameters.AddWithValue("@endTimeUtc", endTimeUtc);
                                 updateCmd.Parameters.AddWithValue("@cacheHitBytes", cacheHitBytes);
@@ -501,6 +522,14 @@ public class DataMigrationController : ControllerBase
         }
         finally
         {
+            // Imported rows can be of any age, so every range reads again. Sent after the last batch, because a
+            // force stop ends the card while a batch is still writing.
+            if (planInvalidated)
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+                await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
+            }
+
             // The run's ending asks for the history merge when its row holds imported rows. A force stop can end
             // the run with 0 while a batch is still writing; that batch then commits and drops the merge plan, so
             // the import asks itself, as a replan so a request still reading the plan cannot drop it. The hold keeps

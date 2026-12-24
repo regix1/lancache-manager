@@ -49,6 +49,7 @@ public partial class EpicMappingService
         // A caller-passed lease skips the check in AcquireIntegrationLoginAsync.
         if (_processingLogin is not null) IntegrationLease.Refuse("login-in-progress");
         await _sessionLock.WaitAsync(cancellationToken);
+        bool signedOut = false;
         try
         {
             // A sign-in can start while this request waits for the lock; refusing inside the try releases the lock.
@@ -76,13 +77,7 @@ public partial class EpicMappingService
             }
             catch (ValidationException)
             {
-                _authStorage.TryInvalidateAuth(version, () =>
-                {
-                    SetIsAuthenticated(false);
-                    _displayName = null;
-                    _gamesDiscovered = 0;
-                    _currentTokens = null;
-                }, lease);
+                signedOut = _authStorage.TryInvalidateAuth(version, DropSignIn, lease);
                 throw;
             }
             var exchangeCode = await _epicApiClient.GetExchangeCodeAsync(tokens.AccessToken, cancellationToken);
@@ -92,7 +87,11 @@ public partial class EpicMappingService
             lease.Validate();
             return tokensForPrefill.RefreshToken;
         }
-        finally { _sessionLock.Release(); }
+        finally
+        {
+            _sessionLock.Release();
+            if (signedOut) PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged));
+        }
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
@@ -168,10 +167,15 @@ public partial class EpicMappingService
         {
             authCts.Dispose();
             Interlocked.Exchange(ref _isProcessingInt, 0);
-            // A cancel or the window's end that came between the continue check and this call ends the sign-in here.
+            // A cancel or the window's end that came between the continue check and this call ends the sign-in here. The
+            // window's end is the app's limit, so it ends failed and is refused as the later steps refuse it.
+            bool windowEnded = DateTime.UtcNow >= login.ExpiresAtUtc;
             _authStorage.RecordIntegrationLoginEnding(login, new IntegrationLoginEnding(
-                login.AttemptId, OperationStatus.Canceled, "errors.integration.attemptExpired"));
+                login.AttemptId,
+                windowEnded ? OperationStatus.Failed : OperationStatus.Canceled,
+                "errors.integration.attemptExpired"));
             await NotifyLoginEndedAsync(login);
+            if (windowEnded) IntegrationLease.Refuse("attempt-expired");
             throw new OperationCanceledException();
         }
 
@@ -226,13 +230,12 @@ public partial class EpicMappingService
                 // A collection time belongs to the Epic account whose mapping finished; a different account starts without one.
                 if (_currentTokens?.AccountId != tokens.AccountId)
                 {
-                    _lastCollectionUtc = null;
-                    _stateService.SetEpicMappingLastCollection(null);
+                    ClearCollectionTime();
                 }
                 // Read under the save's lock, so an account reset right after the save refuses this sign-in's count write.
                 releaseVersion = _authStorage.IntegrationReleaseVersion;
                 _currentTokens = tokens;
-                SetIsAuthenticated(true);
+                _isAuthenticated = true;
                 _displayName = tokens.DisplayName;
                 // Recorded with the save, under the store's lock, so no status read finds the attempt over without
                 // it and a later cancel of the banner pass cannot replace it.
@@ -335,11 +338,12 @@ public partial class EpicMappingService
                 15,
                 "signalr.epicMapping.fetchingGames",
                 CreateEpicContext());
-            games = await _epicApiClient.GetOwnedGamesAsync(
+            (games, int failedGames) = await _epicApiClient.GetOwnedGamesAsync(
                 tokens.AccessToken,
                 ProgressReport(reporter, "signalr.epicMapping.readingLibrary", 15, 55),
                 steps.Token);
             steps.Token.ThrowIfCancellationRequested();
+            if (failedGames > 0) failedSteps++;
 
             if (games.Count > 0)
             {
@@ -363,7 +367,7 @@ public partial class EpicMappingService
                 {
                     mappedAppIds = await db.EpicCdnPatterns.AsNoTracking().Select(p => p.AppId).ToHashSetAsync(steps.Token);
                 }
-                cdnPaths = await _epicApiClient.GetCdnInfoAsync(
+                (cdnPaths, int failedPaths) = await _epicApiClient.GetCdnInfoAsync(
                     tokens.AccessToken,
                     mappedAppIds,
                     ProgressReport(reporter, "signalr.epicMapping.resolvingPaths", 55, 85),
@@ -374,6 +378,8 @@ public partial class EpicMappingService
                     await MergeCdnPatternsAsync(cdnPaths, steps.Token);
                     cdnMerged = true;
                 }
+                // Last in the step, so a merge that throws counts the step once.
+                if (failedPaths > 0) failedSteps++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || ex.InnerException is TimeoutException)
             {
@@ -473,11 +479,19 @@ public partial class EpicMappingService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Epic sign-in mapping failed after the sign-in was saved");
-            await reporter.CompleteAsync(
-                success: false,
-                error: "signalr.epicMapping.failed",
-                stageKey: "signalr.epicMapping.failed",
-                context: CreateEpicContext(ex.Message));
+            RunWarning? refusal = RefusalReason(ex);
+            if (refusal is not null)
+            {
+                await reporter.CompleteFailedAsync(refusal, CreateEpicContext());
+            }
+            else
+            {
+                await reporter.CompleteAsync(
+                    success: false,
+                    error: "signalr.epicMapping.failed",
+                    stageKey: "signalr.epicMapping.failed",
+                    context: CreateEpicContext(ex.Message));
+            }
         }
         finally
         {
@@ -503,9 +517,10 @@ public partial class EpicMappingService
                 }
                 if (!complete) return;
                 var now = DateTime.UtcNow;
+                // Stored first: a time that could not be stored is not in force either, and the run ends failed.
+                _stateService.SetEpicMappingLastCollection(now);
                 _lastCollectionUtc = now;
                 _lastRefreshTime = now;
-                _stateService.SetEpicMappingLastCollection(now);
             }, expectedReleaseVersion: releaseVersion);
         }
         catch (ConflictException)
@@ -612,33 +627,61 @@ public partial class EpicMappingService
             }
             finally
             {
-                SetIsAuthenticated(false);
-                _displayName = null;
-                _lastCollectionUtc = null;
-                _stateService.SetEpicMappingLastCollection(null);
-                _gamesDiscovered = 0;
-                _currentTokens = null;
+                ClearSession();
             }
             _logger.LogInformation("Epic mapping session logged out and credentials cleared");
         }
         finally
         {
             _sessionLock.Release();
+            await _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged);
         }
     }
 
-    private async Task TryAutoReconnectAsync(CancellationToken cancellationToken)
+    // Under the store's lock when an account delete calls it, so it takes no lock of its own.
+    private void ClearSession()
     {
-        await _sessionLock.WaitAsync(cancellationToken);
-        var snapshot = _authStorage.GetIntegrationSnapshot();
+        DropSignIn();
+        ClearCollectionTime();
+    }
+
+    // A refused sign-in runs only this, so it keeps the time of the last collection.
+    private void DropSignIn()
+    {
+        _isAuthenticated = false;
+        _displayName = null;
+        _gamesDiscovered = 0;
+        _currentTokens = null;
+    }
+
+    // The login is saved or removed by the time this runs, so a failed write is logged and the caller goes on to its end.
+    private void ClearCollectionTime()
+    {
+        _lastCollectionUtc = null;
         try
         {
-            if (string.IsNullOrEmpty(snapshot.Auth.RefreshToken) || !_authStorage.IsIntegrationCurrent(snapshot.Version)) return;
+            _stateService.SetEpicMappingLastCollection(null);
+        }
+        catch (ServiceUnavailableException ex)
+        {
+            _logger.LogWarning(ex, "Failed to clear the stored Epic collection time");
+        }
+    }
+
+    private async Task<RunWarning?> TryAutoReconnectAsync(CancellationToken cancellationToken)
+    {
+        await _sessionLock.WaitAsync(cancellationToken);
+        bool statusChanged = false;
+        try
+        {
+            // Read inside the try: a login file that cannot be read throws, and the lock must still be released.
+            (long Version, EpicAuthData Auth) snapshot = _authStorage.GetIntegrationSnapshot();
+            if (string.IsNullOrEmpty(snapshot.Auth.RefreshToken) || !_authStorage.IsIntegrationCurrent(snapshot.Version)) return null;
             try
             {
                 var tokens = await _epicApiClient.RefreshTokenAsync(snapshot.Auth.RefreshToken, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                _authStorage.TryUpdateAuth(snapshot.Version, auth =>
+                statusChanged = _authStorage.TryUpdateAuth(snapshot.Version, auth =>
                 {
                     auth.RefreshToken = tokens.RefreshToken;
                     auth.DisplayName = tokens.DisplayName;
@@ -647,34 +690,37 @@ public partial class EpicMappingService
                 }, () =>
                 {
                     _currentTokens = tokens;
-                    SetIsAuthenticated(true);
+                    _isAuthenticated = true;
                     _displayName = tokens.DisplayName;
                     _gamesDiscovered = snapshot.Auth.GamesDiscovered;
                     _lastCollectionUtc = _stateService.GetEpicMappingCollectedAt();
-                });
+                }) is not null;
+                return null;
             }
             catch (OperationCanceledException) { throw; }
             catch (ValidationException ex)
             {
                 _logger.LogWarning(ex, "Epic refresh token was rejected");
-                _authStorage.TryInvalidateAuth(snapshot.Version, () =>
-                {
-                    SetIsAuthenticated(false);
-                    _displayName = null;
-                    _gamesDiscovered = 0;
-                    _currentTokens = null;
-                });
+                statusChanged = _authStorage.TryInvalidateAuth(snapshot.Version, DropSignIn);
+                return RefusalReason(ex);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to refresh Epic mapping session");
-                _authStorage.RunIfCurrent(snapshot.Version, () =>
+                statusChanged = _authStorage.RunIfCurrent(snapshot.Version, () =>
                 {
-                    SetIsAuthenticated(false);
+                    _isAuthenticated = false;
                     _currentTokens = null;
                 });
+                return RefusalReason(ex) ?? new RunWarning(
+                    "signalr.epicMapping.failed",
+                    new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
             }
         }
-        finally { _sessionLock.Release(); }
+        finally
+        {
+            _sessionLock.Release();
+            if (statusChanged) PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged));
+        }
     }
 }

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 
 import { failedAttempt, shownText } from './failure-attempt.mjs';
-import { bindLifted, compileToUrl, findSoleNode, parseSource } from './transpile-module.mjs';
-
-const readWebSource = (relativePath) =>
-  readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8');
+import {
+  bindLifted,
+  compileToUrl,
+  findSoleNode,
+  parseSource,
+  translator
+} from './transpile-module.mjs';
 
 const MODAL_PATH =
   'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillConfigModal.tsx';
@@ -20,20 +22,10 @@ const { uniqueScheduleName } = await import(
 );
 
 const baseKey = 'management.schedules.services.scheduledPrefill.config';
-const english = JSON.parse(readWebSource('src/i18n/locales/en.json'));
 
 // Resolves the modal's own i18n lookups against the shipped en.json, so a message assertion reads
 // the sentence the user sees and a missing key fails here instead of rendering as a raw key.
-const translate = (key, values = {}) => {
-  const template = key
-    .split('.')
-    .reduce((node, part) => (node === undefined ? undefined : node[part]), english);
-  assert.equal(typeof template, 'string', `${key} exists in en.json`);
-  return Object.entries(values).reduce(
-    (text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)),
-    template
-  );
-};
+const translate = translator('en');
 
 const detailSource = parseSource(
   'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillScheduleDetail.tsx',

@@ -1,6 +1,10 @@
 # Password Recovery { #password-recovery }
 
-Use this procedure when the **main administrator** password was forgotten.
+Use this procedure when the **main administrator** password was forgotten. You need shell access to the machine that runs LANCache Manager.
+
+!!! danger "Do not delete recovery files"
+
+    Do not delete the database or `/data/security/api_key.txt` to recover a password. Deleting the API key only creates a different installation key; it does not reset any account password.
 
 The reset:
 
@@ -11,23 +15,47 @@ The reset:
 
 It cannot reset another account.
 
+If a database upgrade runs after the restart, the recovery script waits for it to finish; if the upgrade fails, the script exits and tells you to open LANCache Manager in your browser to see the reason.
+
 ## Docker Compose
 
-LANCache Manager places a recovery script in the persistent data folder every time the container starts. With the supplied Compose file, pick one of the two forms.
+LANCache Manager places a recovery script in the persistent data folder every time the container starts. The host only needs Docker; `curl`, `jq`, and the app's published port are handled inside the container. The API key is never placed in the command.
 
-Open the one-hour window and finish on the setup screen. The browser asks for the **Username**, **Password**, **Confirm Password**, and **API key**:
+With the supplied Compose file, use one of these two forms. Both restart the container.
 
-```bash
-./data/scripts/reset-main-admin-password.sh
-```
+### Finish in the browser
 
-Reset from the command instead. Pass the username and pipe the password in. The password is never taken as an argument, because a command line is kept in shell history and is readable in the process list:
+1. Run the script. It opens a recovery window that closes one hour after the restart:
 
-```bash
-printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --username admin --password-stdin
-```
+    ```bash
+    ./data/scripts/reset-main-admin-password.sh
+    ```
 
-The API key is never placed in the command. The host only needs Docker; `curl`, `jq`, and the app's published port are handled inside the container.
+2. Open LANCache Manager in your browser. The setup screen opens.
+3. Enter the main administrator's **Username**, a new **Password**, **Confirm Password**, and the **API key**.
+4. Click **Save password**.
+
+The new password is saved, and this browser is signed in as the main administrator.
+
+### Finish from the command line
+
+1. Put the new password in a shell variable. In Bash, this command reads it without showing it or keeping it in the history. Type the password and press Enter:
+
+    ```bash
+    read -rs NEW_PASSWORD
+    ```
+
+2. Run the script with the main administrator's username in place of `admin`, and pipe the password in:
+
+    ```bash
+    printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --username admin --password-stdin
+    ```
+
+The script prints `Password reset. Sign in with the new password.`
+
+The password is never taken as an argument, because a command line is kept in shell history and is readable in the process list.
+
+### Password rules
 
 The new password must:
 
@@ -39,13 +67,13 @@ The new password must:
 
 The default container name is `lancache-manager`. Pass the actual name when it differs.
 
-Setup screen:
+Browser form:
 
 ```bash
 ./data/scripts/reset-main-admin-password.sh --container my-lancache-manager
 ```
 
-Command:
+Command form:
 
 ```bash
 printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --container my-lancache-manager --username admin --password-stdin
@@ -53,107 +81,103 @@ printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --contai
 
 ## Unraid or a custom data path
 
-Open a host terminal and find the host folder mapped to `/data` in the container configuration. Run the script from its `scripts` subfolder.
+1. Open a host terminal and find the host folder mapped to `/data` in the container configuration.
+2. Run the script from its `scripts` subfolder, in one of the two forms.
 
-Setup screen:
+    Browser form:
 
-```bash
-/path/mapped/to/data/scripts/reset-main-admin-password.sh
-```
+    ```bash
+    /path/mapped/to/data/scripts/reset-main-admin-password.sh
+    ```
 
-Command:
+    Command form:
 
-```bash
-printf %s "$NEW_PASSWORD" | /path/mapped/to/data/scripts/reset-main-admin-password.sh --username admin --password-stdin
-```
+    ```bash
+    printf %s "$NEW_PASSWORD" | /path/mapped/to/data/scripts/reset-main-admin-password.sh --username admin --password-stdin
+    ```
 
 Add `--container NAME` to either form if the container is not named `lancache-manager`.
 
 ## The script is missing
 
-The script is installed when a current container image starts. Pull and recreate the container, then run either form:
+The script is installed when a current container image starts.
 
-```bash
-docker compose pull
-docker compose up -d
-./data/scripts/reset-main-admin-password.sh
-```
+1. Pull the image and recreate the container. This does not delete data stored in the `/data` mount:
 
-```bash
-docker compose pull
-docker compose up -d
-printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --username admin --password-stdin
-```
+    ```bash
+    docker compose pull
+    docker compose up -d
+    ```
 
-Recreating the container does not delete data stored in the `/data` mount.
+2. Run either form from [Docker Compose](#docker-compose).
 
-If `/data` uses a named Docker volume instead of a host folder, restart and run the installed script inside the container. Use `-it` for the setup-screen form. Use `-i` without a TTY when piping the password:
+### `/data` is a named Docker volume
 
-```bash
-docker restart lancache-manager
-docker exec -it lancache-manager /data/scripts/reset-main-admin-password.sh
-```
+A named volume has no host folder to run the script from. Run it inside the container instead.
 
-```bash
-docker restart lancache-manager
-printf %s "$NEW_PASSWORD" | docker exec -i lancache-manager /data/scripts/reset-main-admin-password.sh --username admin --password-stdin
-```
+1. Restart the container:
+
+    ```bash
+    docker restart lancache-manager
+    ```
+
+2. Run the installed script in one of the two forms.
+
+    Browser form, with `-it`:
+
+    ```bash
+    docker exec -it lancache-manager /data/scripts/reset-main-admin-password.sh
+    ```
+
+    Command form, with `-i` and no TTY because the password is piped in:
+
+    ```bash
+    printf %s "$NEW_PASSWORD" | docker exec -i lancache-manager /data/scripts/reset-main-admin-password.sh --username admin --password-stdin
+    ```
 
 ## Bare-metal or source installation
 
-Restart LANCache Manager first. The restart opens a one-hour recovery window, but it does not show the recovery screen by itself. Place the supplied `scripts/reset-main-admin-password.sh` in the data directory's `scripts` folder, then run either form. Change the URL if the app listens elsewhere. Local mode requires `curl` and `jq` on that machine.
+This mode requires `curl` and `jq` on the machine.
 
-Setup screen:
+1. Place the supplied `scripts/reset-main-admin-password.sh` in the data directory's `scripts` folder.
+2. Restart LANCache Manager. The restart starts the one-hour recovery window, but it does not show the recovery screen by itself.
+3. Run the script in one of the two forms. Change the URL if the app listens elsewhere.
 
-```bash
-/path/to/data/scripts/reset-main-admin-password.sh --local --url http://127.0.0.1:8080
-```
+    Browser form:
 
-Command:
+    ```bash
+    /path/to/data/scripts/reset-main-admin-password.sh --local --url http://127.0.0.1:8080
+    ```
 
-```bash
-printf %s "$NEW_PASSWORD" | /path/to/data/scripts/reset-main-admin-password.sh --local --url http://127.0.0.1:8080 --username admin --password-stdin
-```
+    Command form:
+
+    ```bash
+    printf %s "$NEW_PASSWORD" | /path/to/data/scripts/reset-main-admin-password.sh --local --url http://127.0.0.1:8080 --username admin --password-stdin
+    ```
 
 ## Single sign-on owner { #single-sign-on-owner }
 
 Use this when the owner signs in only through single sign-on and has no local password, for example after an environment login fell back to **API key, username and password**. The owner's username is generated from the provider's issuer and account ID. It starts with `oidc-`.
 
-The app does not log this username when it creates the account, and an owner who cannot sign in has no screen that shows it. Read it from the app's PostgreSQL database with any PostgreSQL client:
+1. Read the username from the app's PostgreSQL database with any PostgreSQL client. The app does not log it when it creates the account, and an owner who cannot sign in has no screen that shows it:
 
-```sql
-SELECT "Username" FROM "UserAccounts" WHERE "IsMainAdmin";
-```
+    ```sql
+    SELECT "Username" FROM "UserAccounts" WHERE "IsMainAdmin";
+    ```
 
-1. Restart the app.
-2. Within the hour, run the host recovery script. It sends the recovery token and the API key to open the recovery window.
-3. Call `POST /api/account-setup/recover-main-admin` with `username`, a new `password` and `apiKey` in the JSON body.
-4. Sign in with that password.
+2. Follow the section above that matches your installation, and use the `oidc-` username. Both forms accept it.
+3. Sign in with that username and the new password.
 
-The new password follows the same rules as the other recovery forms. Steps 3 and 4 give the owner a local password. In `Oidc` and `ApiKeyOidc` modes that password works on `POST /api/auth/login`, as described in [Signing in from a script](api-reference.md#signing-in-from-a-script).
+The owner now has a local password. In `Oidc` and `ApiKeyOidc` modes that password works on `POST /api/auth/login`, as described in [Signing in from a script](api-reference.md#signing-in-from-a-script).
+
+To set the password from your own tool, run the script without a username to open the recovery window. Then call `POST /api/account-setup/recover-main-admin` with `username`, a new `password` and `apiKey` in the JSON body.
 
 ## Fix a failed reset
 
-### `401` or `apiKeyRequired`
-
-The API key in the data directory could not authenticate the request. Confirm that the script is inside the same data directory the running app uses.
-
-### `403` or `recoveryWindowClosed`
-
-The one-hour recovery window is closed. Run the host-side script again so it restarts the container, or restart a bare-metal installation before using `--local`.
-
-### `404` or `mainAdminNotFound`
-
-The username does not belong to the main administrator. This recovery cannot reset another account.
-
-### `400`
-
-The username or password failed the rules shown above. The response states which rule failed.
-
-### `429`
-
-Too many recovery attempts were sent from the same address. Wait before trying again.
-
-!!! danger "Do not delete recovery files"
-
-    Do not delete the database or `/data/security/api_key.txt` to recover a password. Deleting the API key only creates a different installation key; it does not reset any account password.
+| Response | Cause | Fix |
+|---|---|---|
+| `401` or `apiKeyRequired` | The API key in the data directory could not authenticate the request. | Confirm that the script is inside the same data directory the running app uses. |
+| `403` or `recoveryWindowClosed` | The one-hour recovery window is closed. | Run the host-side script again so it restarts the container. Restart a bare-metal installation before using `--local`. |
+| `404` or `mainAdminNotFound` | The username does not belong to the main administrator. | Enter the main administrator's username. This recovery cannot reset another account. |
+| `400` | The username or password failed the [password rules](#password-rules). | Read the response. It states which rule failed. |
+| `429` | Too many recovery attempts were sent from the same address. | Wait one minute, then try again. |

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import React from 'react';
-import { eventHub, heldPage, hookStore, turn } from './component-hooks.mjs';
+import { eventHub, heldPage, hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { featureTree, inert, withStubs } from './component-tree.mjs';
 import { answerAll, send } from './grafana-card.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
@@ -17,6 +17,11 @@ export const USERS = 'src/components/features/user/UserTab.tsx';
 const SIGN_IN_PANE = 'src/components/features/user/SignInPane.tsx';
 
 const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
+const { getChangeErrorMessage } = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
 const { PREFILL_SERVICES, prefillServiceRecord } = await import(
   await compileTree(
     '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
@@ -80,8 +85,10 @@ export const mountUsersPage = async ({ viewer, sessionsState, answers = {}, stan
     useAuth: () => viewer,
     useIsDesktop: () => true,
     useErrorHandler: () => ({ notifyError: () => undefined }),
+    useSaveFailure: saveFailure(hooks),
     useReconnectRefetch: () => undefined,
     useHeldValue: (value) => value,
+    AccountDialogs: inert('AccountDialogs'),
     useActiveExpiry: make('src/hooks/useActiveExpiry.ts', 'useActiveExpiry', hooks),
     useCopyFeedback: () => [false, () => undefined],
     useFormattedDateTime: (value) => String(value ?? ''),
@@ -128,7 +135,9 @@ export const mountUsersPage = async ({ viewer, sessionsState, answers = {}, stan
       setItem: () => undefined
     },
     ApiService: api,
+    SAVE_TIMEOUT_MS: 30000,
     themeService: { loadThemes: never },
+    getChangeErrorMessage,
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
     isTimeoutError: (await shippedUtils(SIGN_IN_PANE))('isTimeoutError'),
@@ -220,7 +229,10 @@ export const openUsersPage = async (
         getJsonFetchOptions: (body, options = {}) => ({ ...options, body }),
         handleResponse: async (response) => response
       },
+      getChangeErrorMessage,
       getErrorMessage: (error) => error.message,
+      SAVE_TIMEOUT_MS: 30000,
+      assertOkOrGone: async () => undefined,
       API_BASE: '/api'
     })
   );

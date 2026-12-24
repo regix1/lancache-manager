@@ -5,13 +5,21 @@ import { ConfigContext } from './ConfigContext.types';
 import type { Config } from '../types';
 import ApiService from '../services/api.service';
 import LoadingSpinner from '../components/common/LoadingSpinner';
+import DatabaseUpgradeCard from '@components/common/DatabaseUpgradeCard';
 import StartupErrorCard from '@components/common/StartupErrorCard';
 import { Button } from '@components/ui/Button';
 import FormField from '@components/ui/FormField';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
+import { ApiError } from '../services/apiError';
 import { API_BASE } from '../utils/constants';
-import { getErrorMessage } from '../utils/error';
+import {
+  getChangeErrorMessage,
+  getErrorMessage,
+  isAbortError,
+  isErrorWithoutReason
+} from '../utils/error';
 import { failedAttempt, type FailureAttempt } from '../utils/failureAttempt';
 import { setServerTimezone } from '../utils/timezone';
 
@@ -24,6 +32,8 @@ interface ConfigLoadError {
   isTimeout: boolean;
 }
 
+type DatabaseUpgradeState = { status: 'running' } | { status: 'failed'; message: string };
+
 interface CredentialsResponse {
   success: boolean;
   message: string;
@@ -35,6 +45,10 @@ interface PostgresPasswordRecoveryProps {
 
 // The server answers a stalled log mount after its own 10 s limit; waiting longer lets that answer through.
 const CONFIG_TIMEOUT_MS = 15000;
+const UPGRADE_POLL_MS = 3000;
+const UPGRADE_UNANSWERED_LIMIT_MS = 120_000;
+const DATABASE_UPGRADE_RUNNING_CODE = 'databaseUpgradeRunning';
+const DATABASE_UPGRADE_FAILED_CODE = 'databaseUpgradeFailed';
 
 // Mirrors the server-side rule in SetupController so the button stays disabled instead of
 // spending a round trip on a password the endpoint will reject.
@@ -80,7 +94,7 @@ const PostgresPasswordRecovery: React.FC<PostgresPasswordRecoveryProps> = ({ onS
           { method: 'POST', headers: { 'X-Api-Key': apiKey.trim() } }
         )
       );
-      // A refusal throws here and carries its i18n key to getErrorMessage below.
+      // A refusal throws here and carries its i18n key to getChangeErrorMessage below.
       await ApiService.handleResponse<CredentialsResponse>(response);
 
       // A key or password retyped while the request ran stays in its box.
@@ -91,7 +105,7 @@ const PostgresPasswordRecovery: React.FC<PostgresPasswordRecoveryProps> = ({ onS
       onSaved();
     } catch (err: unknown) {
       setSavedMessage(null);
-      setFailureMessage(failedAttempt(getErrorMessage(err)));
+      setFailureMessage(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       setIsSaving(false);
     }
@@ -205,11 +219,15 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
   const { isConnected, on, off } = useSignalR();
   const [config, setConfig] = useState<Config | null>(null);
   const [error, setError] = useState<ConfigLoadError | null>(null);
+  const [upgradeState, setUpgradeState] = useState<DatabaseUpgradeState | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const configRef = useRef<Config | null>(null);
+  const upgradeStateRef = useRef<DatabaseUpgradeState | null>(null);
+  const upgradeDeadlineRef = useRef<number | null>(null);
   const configRequestRef = useRef(0);
   const initialLoadRef = useRef<Promise<void> | null>(null);
   const refreshInFlightRef = useRef(0);
+  const scheduleUpgradePoll = useTimeoutCallback(UPGRADE_POLL_MS);
   configRef.current = config;
 
   const loadConfig = useCallback(
@@ -239,6 +257,9 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
         // browser's zone and correct it a render later.
         setServerTimezone(data.timeZone);
         configRef.current = data;
+        upgradeDeadlineRef.current = null;
+        upgradeStateRef.current = null;
+        setUpgradeState(null);
         setConfig(data);
         setError(null);
       } catch (err: unknown) {
@@ -249,6 +270,53 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
           console.warn('[ConfigProvider] Config refresh failed, keeping cached config:', err);
           return;
         }
+
+        // Check the upgrade code before treating a body with no reason as a missing answer:
+        // databaseUpgradeRunning carries a code with no stageKey, message, or error.
+        const isUpgradeCode =
+          err instanceof ApiError &&
+          err.status === 503 &&
+          (err.body?.code === DATABASE_UPGRADE_RUNNING_CODE ||
+            err.body?.code === DATABASE_UPGRADE_FAILED_CODE);
+
+        if (isUpgradeCode) {
+          upgradeDeadlineRef.current = null;
+          setError(null);
+          const nextState: DatabaseUpgradeState =
+            err.body?.code === DATABASE_UPGRADE_RUNNING_CODE
+              ? { status: 'running' }
+              : { status: 'failed', message: getErrorMessage(err) };
+          const current = upgradeStateRef.current;
+          if (!current || current.status !== 'running' || nextState.status !== 'running') {
+            upgradeStateRef.current = nextState;
+            setUpgradeState(nextState);
+          }
+          scheduleUpgradePoll(() => {
+            if (configRef.current === null && upgradeStateRef.current !== null) {
+              void loadConfig();
+            }
+          });
+          return;
+        }
+
+        if (upgradeStateRef.current !== null && (isAbortError(err) || isErrorWithoutReason(err))) {
+          const now = Date.now();
+          if (upgradeDeadlineRef.current === null) {
+            upgradeDeadlineRef.current = now + UPGRADE_UNANSWERED_LIMIT_MS;
+          }
+          if (now < upgradeDeadlineRef.current) {
+            scheduleUpgradePoll(() => {
+              if (configRef.current === null && upgradeStateRef.current !== null) {
+                void loadConfig();
+              }
+            });
+            return;
+          }
+        }
+
+        upgradeDeadlineRef.current = null;
+        upgradeStateRef.current = null;
+        setUpgradeState(null);
 
         if (err instanceof DOMException && err.name === 'AbortError') {
           console.error('[ConfigProvider] Config request timed out after', CONFIG_TIMEOUT_MS, 'ms');
@@ -267,7 +335,7 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
         }
       }
     },
-    [t]
+    [t, scheduleUpgradePoll]
   );
 
   const startLoad = useCallback(async (): Promise<void> => {
@@ -327,9 +395,13 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
     };
     on('NginxReopenAvailabilityChanged', handleNginxReopenAvailabilityChanged);
     on('DirectoryPermissionsChanged', handleNginxReopenAvailabilityChanged);
+    on('CacheDeleteModeChanged', handleNginxReopenAvailabilityChanged);
+    on('DatasourceCacheSizeChanged', handleNginxReopenAvailabilityChanged);
     return () => {
       off('NginxReopenAvailabilityChanged', handleNginxReopenAvailabilityChanged);
       off('DirectoryPermissionsChanged', handleNginxReopenAvailabilityChanged);
+      off('CacheDeleteModeChanged', handleNginxReopenAvailabilityChanged);
+      off('DatasourceCacheSizeChanged', handleNginxReopenAvailabilityChanged);
     };
   }, [on, off, refreshConfig]);
 
@@ -338,6 +410,15 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
   useReconnectRefetch(isConnected, () => {
     void refreshConfig();
   });
+
+  if (upgradeState !== null && config === null) {
+    return (
+      <DatabaseUpgradeCard
+        status={upgradeState.status}
+        message={upgradeState.status === 'failed' ? upgradeState.message : undefined}
+      />
+    );
+  }
 
   if (error !== null && config === null) {
     return (

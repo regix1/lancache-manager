@@ -67,9 +67,10 @@ public partial class CacheManagementService
 
     private async Task DeleteEpicGameDetectionAsync(
         string epicAppId,
-        IReadOnlyCollection<long>? matchedAppIds = null)
+        IReadOnlyCollection<long>? matchedAppIds = null,
+        DateTime? endedBeforeUtc = null)
     {
-        await _gameCacheDetectionService.RemoveEpicGameFromCacheAsync(epicAppId);
+        await _gameCacheDetectionService.RemoveEpicGameFromCacheAsync(epicAppId, endedBeforeUtc);
 
         await using var dbContext = await _dbContextFactory.CreateDbContextAsync();
         var removedApps = matchedAppIds is not null
@@ -77,7 +78,7 @@ public partial class CacheManagementService
                 .Where(a => a.Platform == PrefillPlatform.Epic && matchedAppIds.Contains(a.Id))
                 .ExecuteDeleteAsync()
             : await dbContext.PrefillCachedApps
-                .Where(a => a.Platform == PrefillPlatform.Epic && a.AppId == epicAppId)
+                .Where(a => a.Platform == PrefillPlatform.Epic && a.AppId == epicAppId && a.CachedAtUtc < endedBeforeUtc)
                 .ExecuteDeleteAsync();
         if (removedApps > 0)
         {

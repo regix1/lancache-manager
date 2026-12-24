@@ -346,6 +346,7 @@ public sealed class ExternalSignInService
             return false;
         }
 
+        await _notifications.NotifyAllAsync(SignalREvents.SignInConnectionsChanged);
         return true;
     }
 

@@ -147,6 +147,8 @@ const paneText = async (requiresAuthentication) => {
       }),
       useErrorHandler: () => ({ notifyError: () => undefined }),
       useHeldValue: (value) => value,
+      useMockMode: () => ({ mockMode: false }),
+      DisabledActionGate: ({ children }) => children,
       useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
       useReconnectRefetch: () => undefined,
       ApiService: new Proxy({}, { get: () => answer }),

@@ -73,7 +73,7 @@ public sealed class SteamKit2ServiceMappingCancelTests
             "Background depot count task started after PrepareForScanAsync was canceled.");
     }
 
-    private sealed class ServiceHarness : IDisposable
+    internal sealed class ServiceHarness : IDisposable
     {
         private readonly string _root = Path.Combine(
             Path.GetTempPath(),

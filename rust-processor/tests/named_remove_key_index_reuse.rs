@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 mod ingest_run;
+mod program_events;
 
 use std::fs;
 use std::path::Path;
@@ -52,9 +53,8 @@ fn count_with_key_index(
         return Err(format!("cache_blizzard_remove {name} failed:\n{stderr}"));
     }
 
-    let sweep_counts = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let sweep_counts = program_events::json_lines(&stdout)
         .filter(|event| event["stageKey"] == SWEEP_STAGE_KEY)
         .map(|event| {
             event["context"]["count"]

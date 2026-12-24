@@ -152,7 +152,7 @@ const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
   '@/i18n': i18nUrl
 });
 export const { ApiError } = await import(apiErrorUrl);
-const { getErrorMessage } = await import(
+const { getChangeErrorMessage, getErrorMessage, isTimeoutError } = await import(
   await compileToUrl('../src/utils/error.ts', {
     '@/i18n': i18nUrl,
     '../services/apiError': apiErrorUrl
@@ -220,7 +220,14 @@ const CacheRemovalModal = make(
  */
 export const createDialogHarness = (
   api,
-  { dialog = 'game', runs = [], now = () => Date.now() } = {}
+  {
+    dialog = 'game',
+    runs = [],
+    now = () => Date.now(),
+    cancelRetryMs = 60_000,
+    notifyError = noop,
+    t = (key) => key
+  } = {}
 ) => {
   const clock = { now: () => now(), parse: Date.parse };
   const useActiveExpiry = make('src/hooks/useActiveExpiry.ts', 'useActiveExpiry', {
@@ -293,7 +300,10 @@ export const createDialogHarness = (
       backgroundedCountRef,
       pollCountRef,
       COUNT_POLL_INTERVAL_MS: 60_000,
-      COUNT_CANCEL_RETRY_MS: 60_000
+      COUNT_CANCEL_RETRY_MS: cancelRetryMs,
+      isTimeoutError,
+      notifyError,
+      t
     })();
 
   const clickBackground = () => {
@@ -311,7 +321,9 @@ export const createDialogHarness = (
       pollCountRef,
       setRemovalError: applyUpdate(state.removalError),
       failedAttempt,
-      getErrorMessage
+      getChangeErrorMessage,
+      getErrorMessage,
+      t
     });
     return handler();
   };

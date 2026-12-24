@@ -350,6 +350,13 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
   // repair that fails out again be retried.
   const [retryPending, setRetryPending] = useState(false);
   if (retryPending && !notification.details?.repairFailed) setRetryPending(false);
+  // A repair that fails out again while the connection is down never shows this card without its
+  // failure, so an accepted Retry also ends when the connection returns.
+  const [wasConnectionLost, setWasConnectionLost] = useState(connectionLost);
+  if (wasConnectionLost !== connectionLost) {
+    setWasConnectionLost(connectionLost);
+    if (!connectionLost) setRetryPending(false);
+  }
 
   // Setup format bytes helper - uses centralized formatter
   const formatBytesLocal = (bytes: number) => formatBytes(bytes, 2, '0 B');

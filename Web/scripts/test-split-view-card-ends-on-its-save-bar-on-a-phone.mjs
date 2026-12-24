@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { answers, openClients, openUsers, showList } from './tab-page.mjs';
+import { answers, openClients, openUsers, pickRow } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, at 390
@@ -57,11 +57,7 @@ test(
           route: server(answers())
         });
         try {
-          await showList(page, translate);
-          await page
-            .locator('.split-view li > button', { has: page.getByText(title, { exact: true }) })
-            .first()
-            .click();
+          await pickRow(page, translate, title);
           await page.locator('.split-view-detail .save-bar').first().waitFor();
           await page.evaluate(() => {
             globalThis.document.querySelector('.split-view-card').scrollIntoView({ block: 'end' });

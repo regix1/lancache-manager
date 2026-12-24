@@ -2,60 +2,89 @@
 
 # Quick Start { #quick-start }
 
-You need two things: a running LANCache whose logs and cache this host can read, and Docker with the Compose plugin (`docker compose`). The default image bundles its own PostgreSQL, so this one file is the whole install:
+This guide installs LANCache Manager with Docker Compose and completes first-run setup. It is for admins who already run a LANCache server and do not have LANCache Manager installed yet.
 
-```yaml
-services:
-  lancache-manager:
-    image: ghcr.io/regix1/lancache-manager:latest
-    container_name: lancache-manager
-    restart: unless-stopped
-    ports:
-      - "8080:80"
-    volumes:
-      - ./data:/data
-      - /mnt/lancache/logs:/logs:ro
-      - /mnt/lancache/cache:/cache:ro
-      - /var/run/docker.sock:/var/run/docker.sock  # Optional: for prefill and log rotation
-    environment:
-      - PUID=33
-      - PGID=33
-      - TZ=America/Chicago
-      - LanCache__LogPath=/logs/access.log
-      - LanCache__CachePath=/cache
-```
+## Prerequisites
 
-```bash
-docker compose up -d
-```
+- A running LANCache whose logs and cache this host can read.
+- Docker with the Compose plugin (`docker compose`).
 
-!!! tip
-    **Check your cache path before starting.** `LanCache__CachePath` must point at the directory that *directly contains* the hashed cache folders (`00`, `1a`, ... `ff`). A standard monolithic LANCache nests them one level down. If your mount shows a single `cache/` folder inside, use `LanCache__CachePath=/cache/cache` instead. Details in [Troubleshooting](troubleshooting.md#troubleshooting).
+## Install
 
-Then:
+1. Create a `docker-compose.yml` file. Change the host paths, `PUID`, `PGID`, and `TZ` to match your host. The default image bundles its own PostgreSQL, so this one file is the whole install:
 
-1. Grab your API key from inside the container:
+    ```yaml
+    services:
+      lancache-manager:
+        image: ghcr.io/regix1/lancache-manager:latest
+        container_name: lancache-manager
+        restart: unless-stopped
+        ports:
+          - "8080:80"
+        volumes:
+          - ./data:/data
+          - /mnt/lancache/logs:/logs:ro
+          - /mnt/lancache/cache:/cache:ro
+          - /var/run/docker.sock:/var/run/docker.sock  # Optional: for prefill and log rotation
+        environment:
+          - PUID=33
+          - PGID=33
+          - TZ=America/Chicago
+          - LanCache__LogPath=/logs/access.log
+          - LanCache__CachePath=/cache
+    ```
 
-   ```bash
-   docker exec lancache-manager cat /data/security/api_key.txt
-   ```
+2. Check the mounts before you start the container:
 
-   On first start the key is also printed in the container logs. Later restarts only print a hint; use the file.
+    - **Cache path:** `LanCache__CachePath` must point at the directory that *directly contains* the hashed cache folders (`00`, `1a`, ... `ff`). A standard monolithic LANCache nests them one level down. If your mount shows a single `cache/` folder inside, use `LanCache__CachePath=/cache/cache` instead. Details are in [Troubleshooting](troubleshooting.md#troubleshooting).
+    - **Write access:** remove `:ro` from the `/cache` mount to clear the cache from the UI. Removing a game or service, evicted data, or files that the repeated-miss scan finds also rewrites the logs, so remove `:ro` from the `/logs` mount too.
+    - **Docker socket:** only prefill and nginx log rotation need it. Without it, the app hides the **Prefill** tab.
 
-2. Open `http://localhost:8080`. Setup asks how users should sign in, then asks for the API key. That choice is covered in [Access and sign-in](sign-in.md).
-3. A setup wizard opens on first run. It checks your mount permissions, sets up Steam depot mapping, and then processes existing cache logs so downloads show real game names and cover art. You can step back through it at any point.
+3. Start the container:
 
-The wizard itself only runs once, but its steps stay available afterwards: re-import history with **Process All** in the **Actions** menu on the **Log Processing** card (**Management → Logs & Cache**), and refresh depot mapping with **Run Now** on **Steam Game Mapping** (**Management → Schedules**).
+    ```bash
+    docker compose up -d
+    ```
 
-Two notes on the mounts:
+## Complete first-run setup
 
-- Drop `:ro` from the `/cache` mount if you want to clear cache, remove individual games, or remove corrupted files from the UI.
-- The Docker socket is only needed for prefill and nginx log rotation. Without it the **Prefill** tab is hidden rather than shown broken, so if the tab is missing, that mount is why.
+1. Read the API key from inside the container:
 
-<details markdown>
-<summary><strong>Prefer <code>docker run</code> for a quick test?</strong></summary>
+    ```bash
+    docker exec lancache-manager cat /data/security/api_key.txt
+    ```
 
-`docker run` needs absolute host paths for its volume mounts (relative paths like `./data` only work in Compose):
+    On first start, the key is also printed in the container logs. Later restarts print only a hint, so use the file.
+
+2. Open `http://localhost:8080`. If the browser runs on another device, replace `localhost` with the address of the Docker host.
+3. Choose how users sign in, then enter the API key. [Access and sign-in](sign-in.md) explains each mode.
+4. Complete the **Setup Wizard**:
+
+    | Step | What it does |
+    |---|---|
+    | **Database Setup** | Sets the PostgreSQL credentials. |
+    | **Administrator Account** | Creates the account you sign in with. It appears when the sign-in mode uses a username and password. |
+    | **Permissions Check** | Checks the permissions of your mounts. |
+    | **Import Historical Data** | Imports download history from an external database. Skip it if you have no database from an earlier installation. |
+    | **Platform Setup** | Sets up Steam depot mapping, with optional Epic and Xbox sign-in. |
+    | **Log Processing** | Processes existing cache logs so downloads show game names and cover art. |
+
+    From **Permissions Check** onward, you can go back a step unless an operation is running.
+
+When the wizard finishes, the **Dashboard** opens. The **Downloads** page lists the games found in the processed logs.
+
+## Repeat setup tasks later
+
+The **Setup Wizard** runs once. You can repeat these tasks at any time:
+
+| Task | Where |
+|---|---|
+| Import log history again | **Management → Logs & Cache**: on the **Log Processing** card, open the **Actions** menu and select **Process All**. |
+| Refresh Steam depot mapping | **Management → Schedules**: click **Run Now** on **Steam Game Mapping**. |
+
+## Test with docker run
+
+`docker run` needs absolute host paths for its volume mounts. Relative paths such as `./data` work only in Compose.
 
 ```bash
 docker run -d \
@@ -71,7 +100,3 @@ docker run -d \
   -e LanCache__CachePath=/cache \
   ghcr.io/regix1/lancache-manager:latest
 ```
-
-</details>
-
------

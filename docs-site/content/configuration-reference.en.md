@@ -1,17 +1,19 @@
 # Configuration Reference { #configuration }
 
-This section is a lookup table. Skim the headers and dig in where you need to. The two settings with a real decision behind them have their own walkthroughs: [database mode](choosing-an-image-and-database-mode.md#image-variants) and [prefill networking](prefill.md#prefill-network).
+Use this page to look up the volumes, environment variables, defaults, and cache slice settings of LANCache Manager. It is for admins who change the Compose file. Two settings need a decision first and have their own pages: [database mode](choosing-an-image-and-database-mode.md#image-variants) and [prefill networking](prefill.md#prefill-network).
 
-For a normal install, start from the checked-in [`docker-compose.yml`](https://github.com/regix1/lancache-manager/blob/main/docker-compose.yml). For every supported variable in one place, jump to the [complete annotated Compose example](#complete-compose) at the end of this section.
+For a normal install, start from the checked-in [`docker-compose.yml`](https://github.com/regix1/lancache-manager/blob/main/docker-compose.yml). For every supported variable in one file, see the [complete annotated Compose example](#complete-compose) near the end of this page.
 
 ### Volumes { #volumes }
 
 | Volume | Purpose | Notes |
 |--------|---------|-------|
 | `/data` | PostgreSQL database, security, state and config, themes, cached images | Required |
-| `/logs` | LANCache access logs | Add `:ro` for read-only |
-| `/cache` | LANCache cached files | Add `:ro` to monitor without touching files |
+| `/logs` | LANCache access logs | Add `:ro` for read-only. Log removal needs it writable. |
+| `/cache` | LANCache cached files | Add `:ro` to monitor without touching files. Clearing the cache needs it writable. |
 | `/var/run/docker.sock` | Docker API access | Optional. Needed for nginx log rotation and Steam/Epic/Battle.net/Riot/Xbox prefill |
+
+Some removals delete cache files and rewrite the logs, so they need both `/logs` and `/cache` without `:ro`: removing a game or service, removing evicted data, and removing files that the repeated-miss scan finds.
 
 ### Required Settings { #required-settings }
 
@@ -23,7 +25,7 @@ For a normal install, start from the checked-in [`docker-compose.yml`](https://g
 | `LanCache__LogPath` | - | Path inside the container to the LANCache access log. |
 | `LanCache__CachePath` | - | Path inside the container to the LANCache cache directory. |
 
-**Which PUID/PGID?** Match the owner of your cache and log files - `ls -n /path/to/cache` shows it. The shipped Compose file uses `33:33` (www-data), which fits most stock lancache setups. Unraid uses `99:100`. If you run the raw image without `PUID` or `PGID`, the entrypoint falls back to `1000` for whichever one is missing. Treat that as a fallback, not a recommended value.
+**Which PUID/PGID?** Match the owner of your cache and log files (`ls -n /path/to/cache` shows it). The shipped Compose file uses `33:33` (`www-data`), which fits most stock LANCache setups. Unraid uses `99:100`. If you run the raw image without `PUID` or `PGID`, the entrypoint falls back to `1000` for whichever one is missing. Treat that as a fallback, not a recommended value.
 
 ### PostgreSQL { #postgresql }
 
@@ -44,29 +46,29 @@ The mode decision and full compose examples live in [Choosing an Image and Datab
 |----------|---------|-------------|
 | `Security__EnableAuthentication` | `true` | Used only before a sign-in mode is saved. `true` selects **API key, username and password**. `false` selects **Unauthenticated**. A saved mode is not replaced by this variable. |
 | `Security__GuestSessionDurationHours` | `6` | Default guest session length (also configurable in the UI). |
-| `Security__RequireAuthForMetrics` | `false` | Require an API key on `/metrics`. **Endpoint Access** under Management → Integrations, or **Prometheus Metrics** under Users → Sign-in, overrides this when set. |
+| `Security__RequireAuthForMetrics` | `false` | Require an API key on `/metrics`. **Endpoint Access** under **Management → Integrations**, or **Prometheus Metrics** under **Users → Sign-in**, overrides this when set. |
 | `Security__AllowedOrigins` | (empty) | Comma-separated CORS allow list. Empty means same-origin only (the safe default). `*` allows any origin without credentials; an explicit list allows those origins with credentials. |
 | `Security__ApiKeyPath` | `/data/security/api_key.txt` | Override the file path the installation API key is read from and written to. Useful if you bind-mount secrets from outside `/data`. |
-| `Security__KnownProxyNetworks` | (empty) | Comma-separated CIDR list of trusted proxy networks for `X-Forwarded-For` (e.g. `172.16.0.0/12,10.0.0.0/8`). Set this when nginx, Traefik, or another reverse proxy fronts the manager so client IPs are reported correctly. Loopback is always trusted. Leaving it empty behind a proxy on another host or container also means the sign-in rate limit counts every client against the proxy's address, so one person getting their password wrong repeatedly can lock everybody else out for a minute. |
+| `Security__KnownProxyNetworks` | (empty) | Comma-separated CIDR list of trusted proxy networks for `X-Forwarded-For` and `X-Forwarded-Proto` (e.g. `172.16.0.0/12,10.0.0.0/8`). Set this when nginx, Traefik, or another reverse proxy fronts LANCache Manager so client IPs are reported correctly. Loopback is always trusted. Leaving it empty behind a proxy on another host or container also means the sign-in rate limit counts every client against the proxy's address, so one user who repeatedly enters a wrong password can lock all other users out for a minute. |
 | `Security__TrustAllProxies` | `false` | Trust every upstream proxy unconditionally. Convenient for local dev. **Never enable on an internet-exposed host** - anyone can spoof a client IP. |
-| `Security__ForceSecureCookies` | `false` | Tells the manager that TLS ends at your reverse proxy. Every cookie it sets is then marked `Secure`, and the app treats the connection as HTTPS, which is what keeps the CSRF cookie policy from rejecting requests it would otherwise see arriving over plain HTTP. Turn it on only once HTTPS actually works in front of the app: with no TLS there, the browser stops sending the session cookie back and nobody can sign in. Setting `Security__KnownProxyNetworks` as well is still worth doing so client IPs and the sign-in rate limit stay accurate. |
+| `Security__ForceSecureCookies` | `false` | Set it to `true` only when every user opens LANCache Manager over HTTPS. Every cookie is then marked `Secure` and every request is treated as HTTPS, even when the proxy is not in `Security__KnownProxyNetworks`. A browser does not keep a `Secure` cookie from a plain HTTP address, so a user who opens that address can no longer sign in. Set `Security__KnownProxyNetworks` as well so client IPs and the sign-in rate limit stay accurate. See [Reverse Proxy](reverse-proxy.md#before-you-start). |
 
-Not every `/metrics` setting has an environment variable. The update interval, the Prometheus scrape interval used in the sample config, and how many games the per-game series export are all set in Management → Integrations. See [Prometheus Metrics](prometheus-metrics.md#grafana--prometheus).
+Not every `/metrics` setting has an environment variable. The update interval, the Prometheus scrape interval used in the sample config, and how many games the per-game series export are all set in **Management → Integrations**. See [Prometheus Metrics](prometheus-metrics.md#grafana--prometheus).
 
 #### Access Levels
 
 | Level | What you can do | Examples |
 |-------|----------------|----------|
-| **Primary** | Owns the installation. The only account that can wipe every account or regenerate the API key. Hidden from every other account, including its sessions. | Wipe accounts, regenerate the key |
-| **Account** | Signed-in access to the app. Sees the other ordinary accounts and changes only its own settings. Cannot see the Primary account or its sessions. Install-wide settings are admin-only. | Browse downloads, change own settings |
-| **Guest** | View access through a guest session. Prefill is separate: the Primary account grants it per platform, for every new guest or for one session. | Browse downloads, stats, events, client data |
+| **Primary admin** | Owns the installation. The only account that can wipe every account or regenerate the API key. Hidden from every other account, including its sessions. | Wipe accounts, regenerate the key |
+| **User** | Signed-in access to the app. Sees the other ordinary accounts and changes only its own settings. Cannot see the primary admin account or its sessions. Install-wide settings are admin-only. | Browse downloads, change own settings |
+| **Guest** | View access through a guest session. Prefill is separate: the primary admin account grants it per platform, for every new guest or for one session. | Browse downloads, stats, events, client data |
 
 To give a user access without sharing an account:
 
 1. On the **Users** page, open **Guest access** and turn **New guests can sign in** on.
-2. Your guest clicks **Continue as Guest** on the sign-in screen.
+2. The guest clicks **Continue as Guest** on the sign-in screen.
 
-Session length, and whether new guests get Prefill, are set in **Guest access** on the **Users** page.
+The guest then has view access until the session ends. Session length, and whether new guests get **Prefill**, are set in **Guest access** on the **Users** page.
 
 Every page and action needs a signed-in account or a guest session. The exceptions are:
 
@@ -127,7 +129,7 @@ How the values behave:
 | First-run setup with `Password` or `ApiKeyPassword` | The access step is skipped. The database and first-account steps still run. |
 | First-run setup with `Unauthenticated` | The access step is skipped. Each start deletes every account, including one an environment login allows. No first account is created. |
 | First-run setup with `Oidc` or `ApiKeyOidc` | The access step still shows, read-only. The owner signs in there through the environment login. |
-| You remove the variables later | The access step returns. A stored login that lost its environment fields, with no environment left to fill them, is no longer listed. |
+| You remove the variables later | If a mode was saved in the UI, that mode applies again. The access step returns when no mode was saved, or when the saved mode is `Unauthenticated` and accounts exist. A stored login that lost its environment fields, with no environment left to fill them, is no longer listed. |
 
 While sign-in is on, an account that an environment login allows, by `OwnerSubject` or `AllowedSubjects`, cannot be removed:
 
@@ -143,15 +145,15 @@ If a fallback locks the owner out, follow [Password Recovery](password-recovery.
 
 ### Prefill settings { #prefill-config }
 
-Prefill auto-detects the right values for almost everything in this table. Three things to know before reaching for it:
+Prefill auto-detects the right values for almost everything in this table. Before you change a value:
 
-- **Set `Prefill__LancacheIp` to your cache server's IP and prefill stops depending on DNS.** It matters most for Battle.net, whose CDN domains are often missing from lancache DNS and can make prefill hang.
-- Leave it unset and the manager auto-detects your cache. It probes likely candidates with a quick health check and only uses an address that answered like a real lancache.
-- Reach for the other variables only when auto-detection gets them wrong. The decision table lives in [Network setup](prefill.md#prefill-network).
+- **Set `Prefill__LancacheIp` to your cache server's IP and prefill stops depending on DNS.** It matters most for Battle.net, whose CDN domains are often missing from LANCache DNS and can make prefill hang.
+- Leave it unset and LANCache Manager auto-detects your cache. It probes likely candidates with a quick health check and uses only an address that answers like a LANCache server.
+- Set the other variables only when auto-detection gets them wrong. The decision table is in [Network setup](prefill.md#prefill-network).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `Prefill__LancacheIp` | (unset) | IP or hostname of your **cache server** (the HTTP server holding cached files, port 80). Forwarded to the daemon as `LANCACHE_IP`; the daemon then connects directly with a spoofed `Host:` header and skips DNS for CDN traffic. The single most reliable override - set this whenever your DNS isn't a stock `lancache-dns`. |
+| `Prefill__LancacheIp` | (unset) | IP or hostname of your **cache server** (the HTTP server holding cached files, port 80). Forwarded to the daemon as `LANCACHE_IP`; the daemon then connects directly with a spoofed `Host:` header and skips DNS for CDN traffic. The most reliable override. Set it whenever your DNS is not a stock `lancache-dns`. |
 | `Prefill__LancacheDnsIp` | `auto` | IP of your **DNS server** (lancache-dns, AdGuard, Pi-hole - port 53). Written into the prefill container's `/etc/resolv.conf` so the daemon resolves CDN hostnames against it. Used in `bridge` mode only - LANCache Manager sets it only on bridge-mode prefill containers; in `host` mode the container uses the host's own DNS. `auto` reuses the IP of your detected `lancache-dns` container. |
 | `Prefill__NetworkMode` | `auto` | Docker network mode for prefill containers. Accepts `host`, `bridge`, or a Docker network name. `auto` infers the mode from your `lancache-dns` container. |
 | `Prefill__SteamDockerImage` | `ghcr.io/regix1/steam-prefill-daemon:latest` | Docker image used for Steam prefill containers. |
@@ -170,7 +172,7 @@ Prefill auto-detects the right values for almost everything in this table. Three
 | `Prefill__TcpHost` | `127.0.0.1` | Host the daemon binds to and the manager connects to over TCP. *TCP mode only.* |
 
 !!! note
-    **TCP mode is the platform divide.** On Windows, prefill containers communicate over TCP because Windows doesn't expose Unix domain sockets to Docker. On Linux, prefill uses a Unix domain socket by default - the four TCP variables above are ignored unless you set `Prefill__UseTcp=true`. Stock Linux installs can skip the TCP rows entirely.
+    **TCP mode is the platform divide.** On Windows, prefill containers communicate over TCP because Windows does not expose Unix domain sockets to Docker. On Linux, prefill uses a Unix domain socket by default, and the four TCP variables above are ignored unless you set `Prefill__UseTcp=true`. Stock Linux installs can skip the TCP rows entirely.
 
 ### Paths and Datasources { #paths-and-datasources }
 
@@ -196,15 +198,15 @@ If you run more than one cache instance or split services across drives, see [Mu
 |----------|---------|-------------|
 | `ApiOptions__MaxClientsPerRequest` | `1000` | Max clients returned in a single stats request. |
 | `ApiOptions__DefaultClientsLimit` | `100` | Default client limit when none is provided. |
-| `ASPNETCORE_URLS` | `http://+:80` | Internal port binding. Don't change unless you know exactly why. |
+| `ASPNETCORE_URLS` | `http://+:80` | Internal port binding. Do not change it unless you know exactly why. |
 | `ConnectionStrings__DefaultConnection` | (auto) | Full PostgreSQL connection string override. For power users with complex setups not covered by individual `POSTGRES_*` variables. |
 | `CacheSnapshots__RetentionDays` | `90` | How long to keep cache snapshots. Older snapshots are automatically deleted. |
 | `CacheSnapshots__IntervalMinutes` | `60` | Advanced. How often to record a cache-size snapshot. |
-| `GitHubMappings__HttpsProxy` | (unset) | Proxy for the GitHub depot-map download only. Used for HTTPS on port 443 to `github.com` and `*.githubusercontent.com`, redirects included; every other host connects directly. Must be an absolute HTTP or HTTPS URL, for example `http://proxy:3128`; `http://user:pass@proxy:3128` signs in to the proxy. Unset: the download uses `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` like the rest of the app. |
+| `GitHubMappings__HttpsProxy` | (unset) | Proxy for LANCache Manager's GitHub requests only (the depot-map download, the Status Check domain list and its commit history, and update checks). Used for HTTPS on port 443 to `github.com`, `api.github.com`, `codeload.github.com` and `*.githubusercontent.com`, redirects included; every other host connects directly. Must be an absolute HTTP or HTTPS URL, for example `http://proxy:3128`; `http://user:pass@proxy:3128` signs in to the proxy. Unset: these requests use `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` like the rest of the app. |
 
 ### Cache slice size { #cache-slice-size }
 
-The **Cache slice size** setting sits in Management, in the **Cache Settings** card at the top of **Cache Operations**. It tells the app how large the slices in your cache are, which your LANCache sets with `CACHE_SLICE_SIZE`. The app uses it to find every slice of a cached file.
+The **Cache slice size** setting is under **Management → Logs & Cache**, in the **Cache Settings** card at the top of the **Cache Operations** section. It tells the app how large the slices in your cache are, which your LANCache sets with `CACHE_SLICE_SIZE`. The app uses it to find every slice of a cached file.
 
 | Value | Meaning |
 |-------|---------|
@@ -242,8 +244,8 @@ services:
       - "8080:80"
     volumes:
       - ./data:/data                                # database, API key, themes, prefill state
-      - /mnt/lancache/logs:/logs:ro                 # LANCache access logs
-      - /mnt/lancache/cache:/cache:ro               # drop :ro to allow cache clearing and game removal
+      - /mnt/lancache/logs:/logs:ro                 # LANCache access logs; drop :ro to allow log removal
+      - /mnt/lancache/cache:/cache:ro               # drop :ro to allow cache clearing; game removal needs both without :ro
       - /var/run/docker.sock:/var/run/docker.sock   # optional: prefill and containerized nginx log rotation
     environment:
       # --- Required (same as Quick Start) ---
@@ -269,10 +271,10 @@ services:
       # - Security__Google__ClientSecretFile=/run/secrets/google_client_secret   # file text, trimmed, is the secret
       # - Security__Google__OwnerSubject=         # provider account ID of the owner
       # - Security__Google__AllowedSubjects=      # CSV of provider account IDs allowed to sign in
-      # - Security__RequireAuthForMetrics=false   # true = /metrics needs a Bearer token
+      # - Security__RequireAuthForMetrics=false   # true = /metrics needs the API key (X-Api-Key or Authorization: Bearer)
       # - Security__GuestSessionDurationHours=6
       # - Security__AllowedOrigins=               # CSV of CORS origins; empty = same-origin only, * = any origin (no credentials)
-      # - Security__ForceSecureCookies=false      # set true behind a TLS-terminating proxy
+      # - Security__ForceSecureCookies=false      # true only when every user opens the app over HTTPS; blocks sign-in over plain HTTP
       # - Security__KnownProxyNetworks=           # CSV CIDRs of trusted proxies, e.g. 172.16.0.0/12
       # - Security__TrustAllProxies=false         # never true on an internet-exposed host
       # - Security__ApiKeyPath=/data/security/api_key.txt
@@ -329,7 +331,9 @@ services:
 
 </details>
 
-**Coming from 1.10.3?** Existing Compose files keep working; nothing was renamed or removed. Four optional variables were added:
+### Changes since 1.10.3
+
+Existing Compose files keep working. No variable was renamed or removed. Four optional variables were added:
 
 | Variable | What it is for |
 |---|---|
@@ -339,5 +343,3 @@ services:
 | `LanCache__DataSources__<n>__SchemeOverride` | Bare-metal installs whose log file names defeat auto-detection |
 
 You can delete `Security__MaxAdminDevices`. Current versions ignore it.
-
------

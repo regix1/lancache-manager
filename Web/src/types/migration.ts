@@ -1,3 +1,6 @@
+/** The key the server sends for an import a person canceled. */
+export const IMPORT_CANCELED_STAGE_KEY = 'management.database.import.canceledWithCount';
+
 export interface ImportResult {
   /** English text for logs and older callers; the browser shows {@link stageKey}. */
   message: string;

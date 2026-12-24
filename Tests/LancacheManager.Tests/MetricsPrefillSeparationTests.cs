@@ -134,7 +134,7 @@ public sealed class MetricsPrefillSeparationTests
     private static async Task<LancacheMetricsService> RunCycleAsync(TestDatabase database, bool separate)
     {
         var service = new LancacheMetricsService(
-            new ServiceCollection().BuildServiceProvider(),
+            CacheScanGateHarness.MetricsServices(),
             NullLogger<LancacheMetricsService>.Instance,
             new ConfigurationBuilder().Build(),
             Stopwatch.GetTimestamp,
@@ -144,17 +144,23 @@ public sealed class MetricsPrefillSeparationTests
     }
 
     /// <summary>
-    /// Runs one metrics refresh against the database. The cache service is never built: its
-    /// storage read sits behind the refresh's own catch, and the figures under test come from the
-    /// download queries.
+    /// Runs one metrics refresh against the database. Without <paramref name="cacheService"/> the cache
+    /// service is never built: its storage read sits behind the refresh's own catch, and the figures under
+    /// test come from the download queries. <paramref name="step"/> names the service method to run:
+    /// "ExecuteWorkAsync" is the loop's own turn, which decides first whether a refresh is due.
     /// </summary>
-    private static async Task RefreshAsync(LancacheMetricsService service, TestDatabase database, bool separate)
+    internal static async Task RefreshAsync(
+        LancacheMetricsService service,
+        TestDatabase database,
+        bool separate,
+        CacheManagementService? cacheService = null,
+        string step = "UpdateMetricsAsync")
     {
         using var context = new AppDbContext(database.Options);
-        var cacheService = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));
         var scoped = new ServiceCollection()
             .AddSingleton(context)
-            .AddSingleton(cacheService)
+            .AddSingleton(cacheService
+                ?? (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService)))
             .AddSingleton(CacheScanGateHarness.CreateProxy<IStateService>((method, _) => method.Name switch
             {
                 nameof(IStateService.GetHiddenClientIps) => new List<string>(),
@@ -165,7 +171,10 @@ public sealed class MetricsPrefillSeparationTests
             }))
             .BuildServiceProvider();
 
-        var update = typeof(LancacheMetricsService).GetMethod("UpdateMetricsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var update = typeof(LancacheMetricsService).GetMethod(
+            step,
+            BindingFlags.Instance | BindingFlags.NonPublic,
+            [typeof(IServiceProvider), typeof(CancellationToken)])!;
         await (Task)update.Invoke(service, new object[] { scoped, CancellationToken.None })!;
     }
 
@@ -174,7 +183,7 @@ public sealed class MetricsPrefillSeparationTests
         ? [CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide)]
         : [];
 
-    private static T Field<T>(object target, string name)
+    internal static T Field<T>(object target, string name)
         => (T)typeof(LancacheMetricsService)
             .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(target)!;

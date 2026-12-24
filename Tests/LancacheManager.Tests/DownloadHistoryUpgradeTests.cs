@@ -864,6 +864,109 @@ public class DownloadHistoryUpgradeTests
         Assert.Equal(404, (await check.Downloads.SingleAsync()).SteamAppId);
     }
 
+    [Fact]
+    public async Task ImportSkipsADownloadTheSourceHasSinceNamedXboxAsync()
+    {
+        await using UpgradeHarness harness = await UpgradeHarness.CreateAsync();
+        Download row = NewDownload("10.0.0.21", "wsus", SessionStart, null, "default", false);
+        Assert.Equal(1UL, (await ImportRowsAsync(harness, [row])).Imported);
+
+        // The source's row also grew, so the stored one no longer covers it.
+        row.Service = "xbox";
+        row.EndTimeUtc = row.EndTimeUtc.AddMinutes(5);
+        MigrationImportResponse again = await ImportRowsAsync(harness, [row]);
+
+        Assert.Equal(0UL, again.Imported);
+        Assert.Equal(1UL, again.Skipped);
+        await using AppDbContext check = harness.Contexts.CreateDbContext();
+        Assert.Equal(1, await check.Downloads.CountAsync());
+    }
+
+    // The merge keeps rows of different services apart, so a pass the second import adds stays counted twice.
+    [Theory]
+    [InlineData("wsus")]
+    [InlineData("xboxlive")]
+    public async Task ImportSkipsPassesNamedXboxInsideAMergedDownloadAsync(string storedService)
+    {
+        await using UpgradeHarness harness = await UpgradeHarness.CreateAsync();
+        Download first = NewDownload("10.0.0.24", storedService, SessionStart, null, "default", false);
+        first.EndTimeUtc = SessionStart.AddMinutes(10);
+        first.CacheHitBytes = 11;
+        Download second = NewDownload("10.0.0.24", storedService, SessionStart.AddMinutes(10), null, "default", false);
+        second.EndTimeUtc = SessionStart.AddMinutes(20);
+        second.CacheHitBytes = 17;
+        Assert.Equal(2UL, (await ImportRowsAsync(harness, [first, second])).Imported);
+        await MergeAsync();
+
+        first.Service = "xbox";
+        second.Service = "xbox";
+        MigrationImportResponse again = await ImportRowsAsync(harness, [first, second]);
+        await MergeAsync();
+
+        await using AppDbContext check = harness.Contexts.CreateDbContext();
+        List<(string Service, long HitBytes)> stored = (await check.Downloads.OrderBy(row => row.Id).ToListAsync())
+            .Select(row => (row.Service, row.CacheHitBytes))
+            .ToList();
+        Assert.Equal([(storedService, 28L)], stored);
+        Assert.Equal(0UL, again.Imported);
+        Assert.Equal(2UL, again.Skipped);
+
+        async Task MergeAsync()
+        {
+            Guid operationId = harness.RegisterUpgrade();
+            await harness.Service.RunAsync(
+                operationId,
+                DownloadHistoryUpgradeSql.BatchSize,
+                replan: true,
+                CancellationToken.None);
+            harness.Tracker.CompleteOperation(operationId, success: true);
+        }
+    }
+
+    [Fact]
+    public async Task OverwriteKeepsBothDownloadsOfOneSecondThatHaveNoDepotAsync()
+    {
+        await using UpgradeHarness harness = await UpgradeHarness.CreateAsync();
+        Download larger = NewDownload("10.0.0.22", "epicgames", SessionStart, null, "default", false);
+        larger.EndTimeUtc = SessionStart.AddMinutes(10);
+        larger.CacheHitBytes = 100;
+        Download smaller = NewDownload("10.0.0.22", "epicgames", SessionStart, null, "default", false);
+        smaller.EndTimeUtc = SessionStart.AddMinutes(5);
+        smaller.CacheHitBytes = 50;
+        Assert.Equal(2UL, (await ImportRowsAsync(harness, [larger, smaller])).Imported);
+
+        MigrationImportResponse again = await ImportRowsAsync(harness, [larger, smaller], overwriteExisting: true);
+
+        Assert.Equal(2UL, again.Skipped);
+        await using AppDbContext check = harness.Contexts.CreateDbContext();
+        List<long> stored = await check.Downloads
+            .OrderBy(row => row.CacheHitBytes)
+            .Select(row => row.CacheHitBytes)
+            .ToListAsync();
+        Assert.Equal([50L, 100L], stored);
+    }
+
+    [Fact]
+    public async Task OnlyAnImportThatStoresRowsMakesOpenPagesReadAgainAsync()
+    {
+        await using UpgradeHarness harness = await UpgradeHarness.CreateAsync();
+        Download row = NewDownload("10.0.0.23", "steam", SessionStart, 23, "default", false);
+        string[] refreshes = [SignalREvents.DownloadsRefresh, SignalREvents.DownloadHistoryChanged];
+
+        Assert.Equal(1UL, (await ImportRowsAsync(harness, [row])).Imported);
+        Assert.Equal(refreshes, SentRefreshes());
+
+        harness.NotificationRecorder.Invocations.Clear();
+        Assert.Equal(1UL, (await ImportRowsAsync(harness, [row])).Skipped);
+        Assert.Empty(SentRefreshes());
+
+        List<string> SentRefreshes() => harness.NotificationRecorder.Invocations
+            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAllAsync))
+            .Select(call => (string)call.Args[0]!)
+            .Where(eventName => refreshes.Contains(eventName))
+            .ToList();
+    }
+
     [Theory]
     [InlineData(1000)]
     [InlineData(1)]
@@ -2694,6 +2797,7 @@ public class DownloadHistoryUpgradeTests
         await sourceConnection.OpenAsync();
         await using (var create = new NpgsqlCommand("""
             CREATE TABLE public."Downloads" (
+                "Id" bigserial PRIMARY KEY,
                 "Service" text NOT NULL,
                 "ClientIp" text NOT NULL,
                 "StartTimeUtc" timestamptz NOT NULL,

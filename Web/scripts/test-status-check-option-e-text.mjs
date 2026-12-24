@@ -11,10 +11,11 @@ import { builtAppOrigin, server, settle, translator, withBrowser } from './trans
 // disabled, this browser cannot reach the cache although the server can, and the domain list is
 // a cached copy read with a settings file. Checked in English at 1280 and 390 px. On this page,
 // with Nintendo, Riot and Origin open, the panel showed 281 words before the change and 232 in the
-// mock-up the user picked; the bound below is 240. Runs only with PLAYWRIGHT_PATH set to a
+// mock-up the user picked; the bound below is 254 because a failed lookup gives its reason as a
+// sentence. Runs only with PLAYWRIGHT_PATH set to a
 // playwright-core install whose Chromium is downloaded, against the built app.
 
-const wordBound = 240;
+const wordBound = 254;
 // The browser's clock, so the cached domain list reads as fetched 19 hours ago.
 const fixedNow = '2026-11-12T12:00:00Z';
 const t = translator('en');
@@ -38,7 +39,7 @@ const domain = (service, originalEntry, status, overrides = {}) => ({
   heartbeatVerified: status === 'resolved',
   servedBy: status === 'resolved' ? 'lancache' : null,
   edgeProbe: null,
-  error: status === 'unresolved' ? 'NXDOMAIN' : null,
+  error: status === 'unresolved' ? 'signalr.statusCheck.nameNotFound' : null,
   ...overrides
 });
 
@@ -262,6 +263,10 @@ const messages = [
   {
     name: 'wrong address',
     happened: ['23.10.4.8 (public) · 4 ms']
+  },
+  {
+    name: 'unknown name',
+    happened: ['The DNS server does not know this name']
   },
   {
     name: 'this device',

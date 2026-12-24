@@ -7,7 +7,8 @@ import { useReconnectRefetch } from './useReconnectRefetch';
 import { ENDING_STATUS_RETRIES, ENDING_STATUS_RETRY_MS } from './useSignInEndingWait';
 import { useTimeoutCallback } from './useTimeoutCallback';
 import { useAuth } from '@contexts/useAuth';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage } from '@utils/error';
+import { ApiError } from '@services/apiError';
 import { createUuid } from '@utils/uuid';
 import { getIntegrationReasonKey, type XboxMappingAuthStatus } from '../types';
 
@@ -48,7 +49,6 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   const requestRef = useRef(0);
   const statusRequestRef = useRef(0);
   const attemptRef = useRef<string | null>(null);
-  const canceledAttemptRef = useRef<string | null>(null);
   // The attempt id the stored status was asked for. Only a status asked for this sign-in after its start answer can
   // say the server no longer knows it.
   const statusAttemptRef = useRef<string | null>(null);
@@ -130,7 +130,6 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     requestRef.current += 1;
     busyRef.current = false;
     uncertainEndingRef.current = false;
-    if (attemptRef.current) canceledAttemptRef.current = attemptRef.current;
     attemptRef.current = null;
     setAttemptId(null);
     if (abortController) {
@@ -153,7 +152,6 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     uncertainEndingRef.current = false;
     resetAuthForm();
     setError(null);
-    canceledAttemptRef.current = null;
     setStatus(null);
     setStatusIdentity(null);
     setStatusLoading(hasAccess);
@@ -171,7 +169,6 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   // backend's own event does.
   const finishLogin = useCallback(() => {
     attemptRef.current = null;
-    canceledAttemptRef.current = null;
     setAttemptId(null);
     loginInProgressRef.current = false;
     setNeedsDeviceCode(false);
@@ -266,12 +263,35 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       void refreshStatus();
     };
     on('XboxMappingAuthStateChanged', handleAuthStateChanged);
-    return () => off('XboxMappingAuthStateChanged', handleAuthStateChanged);
+    on('XboxAuthStatusChanged', handleAuthStateChanged);
+    return () => {
+      off('XboxMappingAuthStateChanged', handleAuthStateChanged);
+      off('XboxAuthStatusChanged', handleAuthStateChanged);
+    };
   }, [on, off, refreshStatus]);
 
   useReconnectRefetch(isConnected, () => {
     void refreshStatus();
   });
+
+  // Cancels a pending login poll server-side, so an abandoned device-code poll stops immediately
+  // instead of hammering Microsoft until expiry. An already-authenticated account is NOT signed out.
+  const cancelAttempt = useCallback(
+    async (canceled: string) => {
+      try {
+        await ApiService.cancelXboxMappingLogin(canceled);
+      } catch (error) {
+        // Best-effort: the poll will expire on its own if the cancel request fails.
+        notifyError('Failed to cancel Xbox mapping login', error, {
+          silent: true,
+          logLabel: 'useXboxMappingAuth cancelLogin'
+        });
+      } finally {
+        void refreshStatus();
+      }
+    },
+    [notifyError, refreshStatus]
+  );
 
   // Resolves true once the start answered for this attempt; a failure reaches onError.
   const startLogin = useCallback(async (): Promise<boolean> => {
@@ -287,7 +307,6 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     }
     resetAuthForm();
     const submittedAttempt = createUuid();
-    canceledAttemptRef.current = null;
     attemptRef.current = submittedAttempt;
     setAttemptId(submittedAttempt);
     busyRef.current = true;
@@ -322,7 +341,10 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       loginInProgressRef.current = false;
       setLoading(false);
       if (error instanceof Error && error.name === 'AbortError') return false;
-      const message = getErrorMessage(error);
+      // The server may hold an attempt whose answer was lost, and a held attempt keeps every new sign-in off.
+      if (!(error instanceof ApiError && error.body?.stageKey))
+        void cancelAttempt(submittedAttempt);
+      const message = getChangeErrorMessage(error);
       setError(message);
       onError?.(message);
       return false;
@@ -340,6 +362,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     authStatus,
     identity,
     refreshStatus,
+    cancelAttempt,
     formCurrent,
     accessUnavailable
   ]);
@@ -353,26 +376,11 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     return false;
   }, [startLogin]);
 
-  // Cancels a pending login poll server-side when the modal is closed, so an abandoned device-code
-  // poll stops immediately instead of hammering Microsoft until expiry. Best-effort: the client form
-  // is already reset by resetAuthForm; an already-authenticated account is NOT signed out.
+  // Runs when the modal is closed: the client form is already reset by resetAuthForm.
   const cancelLogin = useCallback(async () => {
-    if (identityRef.current !== identity || !formCurrent) return;
-    const canceled = attemptId;
-    if (canceledAttemptRef.current === canceled) canceledAttemptRef.current = null;
-    if (!canceled) return;
-    try {
-      await ApiService.cancelXboxMappingLogin(canceled);
-    } catch (error) {
-      // Best-effort: the poll will expire on its own if the cancel request fails.
-      notifyError('Failed to cancel Xbox mapping login', error, {
-        silent: true,
-        logLabel: 'useXboxMappingAuth cancelLogin'
-      });
-    } finally {
-      void refreshStatus();
-    }
-  }, [notifyError, refreshStatus, formCurrent, identity, attemptId]);
+    if (identityRef.current !== identity || !formCurrent || !attemptId) return;
+    await cancelAttempt(attemptId);
+  }, [cancelAttempt, formCurrent, identity, attemptId]);
 
   const cancelPendingRequest = useCallback(() => {
     resetAuthForm();

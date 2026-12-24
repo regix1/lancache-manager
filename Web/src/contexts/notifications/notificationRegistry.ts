@@ -13,7 +13,12 @@
  * in one config surface per type.
  */
 
-import type { NotificationRegistryEntry, SimpleRecoveryConfig, UnifiedNotification } from './types';
+import type {
+  NotificationRegistryEntry,
+  SimpleRecoveryConfig,
+  StageContext,
+  UnifiedNotification
+} from './types';
 import type {
   CacheOperationsResponse,
   CacheSizeScanStatusResponse,
@@ -358,19 +363,27 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       // Translated, not a hardcoded English literal: a literal here would switch a localized card
       // to English at the moment it finishes.
       getSuccessMessage: stageKeyMessage('signalr.logProcessing.complete'),
-      getDetailMessage: (event: LogProcessingCompleteEvent) =>
-        formatLogProcessingDetailMessage(
-          event.entriesProcessed,
-          event.linesProcessed,
-          event.elapsed
-        ),
+      // A canceled or failed run keeps the entries it stored, so its line names them without
+      // claiming success.
+      getDetailMessage: (event: LogProcessingCompleteEvent) => {
+        if (event.success) {
+          return formatLogProcessingDetailMessage(
+            event.entriesProcessed,
+            event.linesProcessed,
+            event.elapsed
+          );
+        }
+        return event.entriesProcessed
+          ? formatLogProcessingRecoveryDetailMessage(event.entriesProcessed)
+          : undefined;
+      },
       // The server sends a failure's reason in message; the event has no error field. A restart
       // that cut the run short sends that reason as a key, and the reloaded card reads the same
-      // message the same way.
+      // message the same way. Event context supplies values for keys that name other details.
       getFailureMessage: (event: LogProcessingCompleteEvent) =>
         translateRecoveryStage(
           event.message,
-          datasourceFailureValues(event.datasource, event.databaseError),
+          { ...datasourceFailureValues(event.datasource), ...event.context },
           GENERIC_FAILURE_I18N_KEY
         ),
       // A cancel carries no reason, so the card always reads the one canceled key.
@@ -477,7 +490,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       }),
       // A failure's stage key is the run's failure key, with the values its sentence names in context.
       getFailureMessage: (event: LogRemovalCompleteEvent) =>
-        translateStageKeyMessage(event.stageKey, event.context),
+        translateStageKeyMessage(event.stageKey, labelService(event.context ?? {}) as StageContext),
       getCanceledMessage: () => i18n.t(GENERIC_CANCELED_I18N_KEY)
     }
   }),
@@ -591,6 +604,13 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
         i18n.t(event.stageKey, serviceRemovalContext(event))
     },
     complete: {
+      // The ending's key is the outcome's own or a refusal's reason; either names the service by its label.
+      getSuccessMessage: (event: ServiceRemovalCompleteEvent) =>
+        i18n.t(event.stageKey, serviceRemovalContext(event)),
+      getCanceledMessage: (event: ServiceRemovalCompleteEvent) =>
+        i18n.t(event.stageKey, serviceRemovalContext(event)),
+      getFailureMessage: (event: ServiceRemovalCompleteEvent) =>
+        i18n.t(event.stageKey, serviceRemovalContext(event)),
       getSuccessDetails: (event: ServiceRemovalCompleteEvent, existing) => ({
         ...existing?.details,
         // Service identity from the event, merged after the card's own details (event values
@@ -632,8 +652,10 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
           event.context
         ),
       getProgress: (event: CorruptionRemovalProgressEvent) => event.percentComplete,
-      getCompletedMessage: stageKeyMessage('signalr.corruptionRemove.success'),
-      getErrorMessage: stageKeyMessage('signalr.corruptionRemove.failed.generic'),
+      getCompletedMessage: (event: CorruptionRemovalProgressEvent) =>
+        i18n.t(event.stageKey, labelService(event.context ?? {})),
+      getErrorMessage: (event: CorruptionRemovalProgressEvent) =>
+        i18n.t(event.stageKey, labelService(event.context ?? {})),
       getDetails: (event: CorruptionRemovalProgressEvent) => ({
         operationId: event.operationId,
         service: event.service,
@@ -1224,7 +1246,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
       getMessage: (event: EvictionRemovalStartedEvent) =>
         event.gameName
           ? i18n.t(REMOVING_GAME_I18N_KEY, { name: event.gameName })
-          : i18n.t(event.stageKey, event.context ?? {}),
+          : i18n.t(event.stageKey, labelService(event.context ?? {})),
       // Scope → identifier-field mapping for eviction_removal:
       //
       // eviction_removal has a 4-way identifier union depending on scope:
@@ -1495,7 +1517,7 @@ export const NOTIFICATION_REGISTRY: NotificationRegistryEntry[] = [
             context: { tableName: 'Events', count: 10 }
           },
           { stageKey: 'signalr.dbReset.cleanup', context: {} },
-          { stageKey: 'signalr.dbReset.failed', context: { errorDetail: 'error' } },
+          { stageKey: 'signalr.dbReset.failed', context: {} },
           { stageKey: 'signalr.dbReset.writeBusy', context: {} }
         ]
       },

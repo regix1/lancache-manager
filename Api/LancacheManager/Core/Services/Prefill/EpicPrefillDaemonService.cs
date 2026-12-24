@@ -182,7 +182,7 @@ public class EpicPrefillDaemonService : PrefillDaemonServiceBase
                 // Also collect CDN patterns for URL-to-game mapping
                 try
                 {
-                    var cdnInfos = await session.Client.GetCdnInfoAsync();
+                    List<CdnInfo> cdnInfos = (await session.Client.GetCdnInfoAsync()).Apps;
                     if (cdnInfos.Count > 0)
                     {
                         await _mappingService.MergeCdnPatternsAsync(cdnInfos);

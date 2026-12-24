@@ -219,10 +219,11 @@ public sealed class SpeedSnapshotVisibilityTests
         Assert.Equal(["epicgames"], tracker.GetCurrentSnapshot().GameSpeeds.Select(game => game.Service));
     }
 
-    private static RustSpeedTrackerService TrackerWithPrefillRules(
-        DownloadSpeedSnapshot raw, IServiceProvider services, List<ClientExclusionRule> hiddenPrefillRules)
+    internal static RustSpeedTrackerService TrackerWithPrefillRules(
+        DownloadSpeedSnapshot raw, IServiceProvider services, List<ClientExclusionRule> hiddenPrefillRules,
+        TimeProvider? clock = null, DatasourceService? datasources = null)
     {
-        var tracker = CacheScanGateHarness.TrackerWith(raw, []);
+        RustSpeedTrackerService tracker = CacheScanGateHarness.TrackerWith(raw, [], clock, datasources);
         CacheScanGateHarness.SetField(tracker, "_services", services);
         CacheScanGateHarness.SetField(tracker, "_stateService", CacheScanGateHarness.CreateProxy<IStateService>(
             (method, _) => method.Name switch
@@ -235,7 +236,7 @@ public sealed class SpeedSnapshotVisibilityTests
         return tracker;
     }
 
-    private static DaemonSession WithActiveRun(DaemonSession session, IReadOnlyList<string> runAddresses)
+    internal static DaemonSession WithActiveRun(DaemonSession session, IReadOnlyList<string> runAddresses)
     {
         var runId = Guid.NewGuid();
         session.Runs[runId] = new DaemonRun
@@ -250,7 +251,7 @@ public sealed class SpeedSnapshotVisibilityTests
         return session;
     }
 
-    private static T DaemonWith<T>(params DaemonSession[] sessions) where T : PrefillDaemonServiceBase
+    internal static T DaemonWith<T>(params DaemonSession[] sessions) where T : PrefillDaemonServiceBase
     {
         var daemon = (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
         CacheScanGateHarness.SetField(daemon, "_sessions",

@@ -93,6 +93,26 @@ public sealed class MappingOperationReporter : IAsyncDisposable
     public Task CompleteSkippedAsync(string stageKey, Dictionary<string, object?>? context = null) =>
         CompleteAsync(success: true, stageKey: stageKey, context: context, skipped: true);
 
+    /// <summary>
+    /// Terminal for a run that failed on a keyed reason. Merges the reason's context values into a
+    /// copy of <paramref name="context"/> and sends the stage key as both error and stage key so the
+    /// run records the structured failure reason.
+    /// </summary>
+    public Task CompleteFailedAsync(RunWarning reason, Dictionary<string, object?> context)
+    {
+        var merged = new Dictionary<string, object?>(context);
+        foreach (KeyValuePair<string, object?> pair in reason.Context)
+        {
+            merged[pair.Key] = pair.Value;
+        }
+
+        return CompleteAsync(
+            success: false,
+            error: reason.StageKey,
+            stageKey: reason.StageKey,
+            context: merged);
+    }
+
     public Task CompleteAsync(
         bool success,
         string? error = null,

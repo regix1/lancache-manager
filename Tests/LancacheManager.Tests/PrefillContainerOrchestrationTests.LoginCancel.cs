@@ -29,7 +29,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var sessionId = await SeedActivePersistentRowAsync(sessionService, DateTime.UtcNow.AddDays(30));
         var gateway = new RecordingContainerGateway();
         gateway.AddContainer(RunningPersistentContainer(sessionId));
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: UsernameChallenge("persons-login")) { HoldStartLogin = true };
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("persons-login", "username")) { HoldStartLogin = true };
         using var daemon = new TestSteamDaemon(
             MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway, () => client);
 
@@ -177,7 +177,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var holdRead = true;
         TestSteamDaemon? owner = null;
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: UsernameChallenge("persons-login"));
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("persons-login", "username"));
         // Only the startup try's first read is held; the adoption reads before it run as usual.
         client.StatusHandler = async cancellationToken =>
         {
@@ -1333,7 +1333,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     }
 
     // Holds what is posted to it until released; after that it runs posts on the thread pool.
-    private sealed class HeldContinuations : SynchronizationContext
+    internal sealed class HeldContinuations : SynchronizationContext
     {
         private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _posted = new();
         private int _released;
@@ -1516,7 +1516,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         gateway.AddContainer(container);
         var daemon = new TestSteamDaemon(
             MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true), notifications: notifications), gateway);
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: UsernameChallenge("temporary-login")) { CancelAcknowledged = false };
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("temporary-login", "username")) { CancelAcknowledged = false };
         var session = InjectedTemporarySteamSession(daemon, client);
         session.AuthState = DaemonAuthState.NotAuthenticated;
         session.ContainerId = container.Id;

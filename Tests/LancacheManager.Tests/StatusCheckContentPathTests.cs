@@ -899,14 +899,6 @@ public sealed class StatusCheckContentPathTests
         return string.Empty;
     }
 
-    private sealed class StubHttpMessageHandler(
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken) => send(request, cancellationToken);
-    }
-
     private sealed record RecordedRequest(
         string Scheme,
         string Host,

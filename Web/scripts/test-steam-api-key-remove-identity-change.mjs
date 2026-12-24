@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
+import { isTimeoutError } from './failure-attempt.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
@@ -84,7 +85,8 @@ test('confirmRemoveApiKey clears its running notification when identity changes 
       getFetchOptions: (opts) => opts,
       handleResponse: async () => undefined
     },
-    getErrorMessage: (err) => String(err)
+    getErrorMessage: (err) => String(err),
+    isTimeoutError
   });
 
   const render = () => draw(() => SteamWebApiStatus({}));
@@ -134,4 +136,86 @@ test('confirmRemoveApiKey clears its running notification when identity changes 
     finalNote === undefined || finalNote.status !== 'running',
     `expected running notification ${cardId} to be removed or finished after identity change, but status is still "${finalNote?.status}"`
   );
+});
+
+test('confirmRemoveApiKey reports changeNoAnswer without an error line on timeout', async () => {
+  const notifications = new Map();
+  let nextId = 1;
+  const addNotification = (note) => {
+    const id = `note-${nextId++}`;
+    notifications.set(id, { ...note, id });
+    return id;
+  };
+  const updateNotification = (id, patch) => {
+    const current = notifications.get(id);
+    if (current) notifications.set(id, { ...current, ...patch });
+  };
+  globalThis.fetch = async () => {
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  };
+
+  const Button = (props) => React.createElement('button', props);
+  const ConfirmationModal = (props) =>
+    React.createElement('div', { 'data-confirm-modal': true, ...props });
+  const { hooks, draw } = hookStore();
+  const SteamWebApiStatus = make(STATUS_FILE, 'SteamWebApiStatus', {
+    ...withStubs(STATUS_FILE, {}),
+    React: { ...React, ...hooks },
+    ...hooks,
+    Button,
+    ConfirmationModal,
+    useTranslation: () => ({ t: (key) => key }),
+    useAuth: () => ({
+      authenticationEnabled: true,
+      authMode: 'authenticated',
+      accountId: 'acc-1',
+      sessionId: 'admin-1',
+      isLoading: false
+    }),
+    useNotifications: () => ({
+      addNotification,
+      updateNotification,
+      removeNotification: (id) => notifications.delete(id),
+      scheduleAutoDismiss: () => undefined
+    }),
+    useSteamWebApiStatus: () => ({
+      status: {
+        version: 'V1WithKey',
+        hasApiKey: true,
+        isFullyOperational: true,
+        canManage: true,
+        lastChecked: '2026-11-29T00:00:00Z'
+      },
+      loading: false,
+      error: null,
+      refresh: async () => undefined
+    }),
+    usePicsProgress: () => ({ updateProgress: () => undefined }),
+    useFormattedDateTime: () => '2026-11-29',
+    ApiService: {
+      getFetchOptions: (opts) => opts,
+      handleResponse: async () => undefined
+    },
+    getErrorMessage: (err) => String(err),
+    isTimeoutError
+  });
+
+  const render = () => draw(() => SteamWebApiStatus({}));
+  let tree = render();
+  await turn();
+  elementsIn(tree)
+    .find((el) => el.type === Button && el.props.color === 'destructive')
+    .props.onClick();
+  await turn();
+  tree = render();
+  await turn();
+  await elementsIn(tree)
+    .find((el) => el.type === ConfirmationModal && el.props.opened)
+    .props.onConfirm();
+  await turn();
+
+  const [finalNote] = [...notifications.values()];
+  assert.equal(finalNote.status, 'failed');
+  assert.equal(finalNote.message, 'common.errors.changeNoAnswer');
+  assert.equal(finalNote.error, undefined);
 });

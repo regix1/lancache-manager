@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronDown, CircleCheck, History } from 'lucide-react';
 import '../managementSectionContent.css';
 import ApiService from '@services/api.service';
+import { ApiError } from '@services/apiError';
 import { type AuthMode } from '@services/auth.service';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { useFormattedDateTime } from '@/hooks/useFormattedDateTime';
@@ -186,11 +187,14 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
 
   const [pendingDelete, setPendingDelete] = useState<CorruptionScanHistoryEntry | null>(null);
   const [deletingScanId, setDeletingScanId] = useState<string | null>(null);
+  // Scans whose delete got no answer, by scan id; a later list without one shows the server deleted it.
+  const unansweredDeletesRef = useRef(new Map<string, CorruptionScanHistoryEntry>());
 
   const loadHistory = useCallback(async () => {
     const seq = ++listRequestSeqRef.current;
     // Mock mode has no scan history behind it, and deleting one is already blocked there.
     if (mockMode) {
+      unansweredDeletesRef.current.clear();
       setEntries([]);
       setListError(null);
       setListLoading(false);
@@ -236,6 +240,24 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
   useEffect(() => {
     void startHistoryLoad();
   }, [startHistoryLoad, mockMode, refreshKey]);
+
+  // Closes what still shows a scan the server no longer has, and tells the card its results are gone.
+  const forgetScan = useCallback(
+    (entry: CorruptionScanHistoryEntry) => {
+      unansweredDeletesRef.current.delete(entry.scanId);
+      setPendingDelete((current) => (current?.scanId === entry.scanId ? null : current));
+      setViewEntry((current) => (current?.scanId === entry.scanId ? null : current));
+      if (entry.isCurrent) onCurrentSnapshotDeleted(entry.scanId, entry.detectionMethod);
+    },
+    [onCurrentSnapshotDeleted]
+  );
+
+  useEffect(() => {
+    if (entries === null) return;
+    for (const entry of [...unansweredDeletesRef.current.values()]) {
+      if (!entries.some((candidate) => candidate.scanId === entry.scanId)) forgetScan(entry);
+    }
+  }, [entries, forgetScan]);
 
   const grouped = useMemo(() => {
     const byMethod = (method: CorruptionDetectionMethod) =>
@@ -325,33 +347,41 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
   const deleteBlocked = mockMode || authMode !== 'authenticated' || deletionLocked;
   const deleteDisabled = deleteBlocked || deletingScanId !== null;
 
+  const finishDelete = (entry: CorruptionScanHistoryEntry) => {
+    const hadInFlightRead = listInFlightRef.current > 0;
+    // Retire any list read started before this delete so its answer cannot put the row back.
+    // When one was in flight, start a replacement read so concurrent updates it carried are
+    // not dropped; when none was in flight, listLoading is already false.
+    listRequestSeqRef.current += 1;
+    setEntries((current) =>
+      current ? current.filter((candidate) => candidate.scanId !== entry.scanId) : current
+    );
+    if (hadInFlightRead) {
+      void startHistoryLoad();
+    }
+    forgetScan(entry);
+    notifySuccess(t('management.corruption.history.deleteSuccess'));
+  };
+
   const confirmDelete = async () => {
     if (!pendingDelete || deletingScanId !== null) return;
     const entry = pendingDelete;
     setDeletingScanId(entry.scanId);
     try {
       await ApiService.deleteCorruptionScanHistory(entry.scanId);
-      const hadInFlightRead = listInFlightRef.current > 0;
-      // Retire any list read started before this delete so its answer cannot put the row back.
-      // When one was in flight, start a replacement read so concurrent updates it carried are
-      // not dropped; when none was in flight, listLoading is already false.
-      listRequestSeqRef.current += 1;
-      setPendingDelete(null);
-      setEntries((current) =>
-        current ? current.filter((candidate) => candidate.scanId !== entry.scanId) : current
-      );
-      if (hadInFlightRead) {
-        void startHistoryLoad();
-      }
-      if (viewEntry?.scanId === entry.scanId) closeView();
-      notifySuccess(t('management.corruption.history.deleteSuccess'));
-      if (entry.isCurrent) onCurrentSnapshotDeleted(entry.scanId, entry.detectionMethod);
+      finishDelete(entry);
     } catch (error: unknown) {
       // A delete that ran out of time is not a refusal: the server takes no request token, so it
       // may still remove the row. The list is read again to show what the server kept.
       if (isTimeoutError(error)) {
+        unansweredDeletesRef.current.set(entry.scanId, entry);
         notifyError(t('common.errors.changeNoAnswer'));
         void startHistoryLoad();
+        return;
+      }
+      // An earlier delete that got no answer, or another browser, already removed it.
+      if (error instanceof ApiError && error.body?.stageKey === 'errors.corruption.scanNotFound') {
+        finishDelete(entry);
         return;
       }
       // Keep the confirmation open with the row intact so the user can retry.

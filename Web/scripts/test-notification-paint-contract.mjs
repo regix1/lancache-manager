@@ -19,14 +19,13 @@ import {
 import {
   button,
   elements,
-  forceStopFor,
-  getNotificationVariant,
   h,
   initializer,
   isTerminalNotificationStatus,
   itemBindings,
   itemSource,
   jsx,
+  makeBar,
   makeStrip,
   mount,
   notice,
@@ -79,86 +78,8 @@ test('notification cards keep stable render and action boundaries', () => {
   assert.doesNotMatch(barComponent, /onCancel=\{getCancelHandler\(notification\)\}/);
 });
 
-const barSource = parseSource(
-  'src/components/common/UniversalNotificationBar.tsx',
-  ts.ScriptKind.TSX
-);
-const constantsSource = parseSource('src/contexts/notifications/constants.ts');
 const panel = (tree) =>
   elements(tree).find((node) => node.props.className?.split(' ').includes('condensed-strip-panel'));
-
-const makeBar = (
-  initial = [],
-  displayModes = {},
-  typeToServiceKey = {},
-  {
-    defaultMode = 'full',
-    ready = true,
-    isMobile = false,
-    remove,
-    hide,
-    lost = false,
-    closeOperation,
-    retryRepair,
-    cancelConfig = {},
-    cancel,
-    toasts = []
-  } = {}
-) => {
-  const context = {
-    notifications: initial,
-    removeNotification: remove ?? (() => assert.fail('rendering must not remove notifications')),
-    hideNotification: hide ?? (() => assert.fail('rendering must not hide notifications')),
-    updateNotification: () => assert.fail('rendering must not update notifications')
-  };
-  const runner = mount(barSource, 'UniversalNotificationBar', {
-    useTranslation: () => ({ t: (key) => key }),
-    useNotifications: () => context,
-    useConnectionLost: () => lost,
-    useAuth: () => ({ sessionType: 'admin' }),
-    themeService: { getDisableStickyNotificationsSync: () => false },
-    useScheduleDisplayModes: () => ({ modes: displayModes, defaultMode, ready }),
-    useMediaQuery: (query) => (query === '(max-width: 767px)' ? isMobile : false),
-    APP_EVENTS: { STICKY_NOTIFICATIONS_CHANGE: 'sticky', NOTIFICATION_REMOVING: 'removing' },
-    NOTIFICATION_ANIMATION_DURATION_MS: bindLifted(
-      `() => (${initializer(constantsSource, 'NOTIFICATION_ANIMATION_DURATION_MS')})`,
-      {}
-    )(),
-    CANCEL_CONFIG_BY_TYPE: cancelConfig,
-    SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY: typeToServiceKey,
-    MOBILE_FULL_CARD_CAP: bindLifted(
-      `() => (${initializer(constantsSource, 'MOBILE_FULL_CARD_CAP')})`,
-      {}
-    )(),
-    isTerminalNotificationStatus,
-    platformDisplayModeKey: (service, platform) => `${service}:${platform}`,
-    getNotificationVariant,
-    willForceStop: forceStopFor(cancelConfig),
-    handleCancel:
-      cancel ??
-      (() => {
-        assert.fail('rendering must not cancel work');
-      }),
-    ApiService: {
-      closeOperation: closeOperation ?? (() => assert.fail('this card closes nothing')),
-      retryRepair: retryRepair ?? (() => assert.fail('this card retries nothing'))
-    },
-    ConfirmationModal: 'ConfirmationModal',
-    notifyToastError: (message, error) => toasts.push([message, error.message]),
-    getErrorMessage: (error) => error.message,
-    i18n: { t: (key) => key },
-    CondensedNotificationStrip: 'CondensedNotificationStrip',
-    UnifiedNotificationItem: 'UnifiedNotificationItem',
-    CustomScrollbar: 'CustomScrollbar'
-  });
-  return Object.assign(runner, {
-    setNotifications(notifications) {
-      return runner.event(() => {
-        context.notifications = notifications;
-      });
-    }
-  });
-};
 
 /** Where the bar draws a card: 'condensed' inside the strip's panel, 'full' outside it. */
 const placement = (tree, id) => {
@@ -2233,7 +2154,7 @@ test('Retry takes one press until the server answers, and comes back when the re
     React: { ...h, memo: (component) => component },
     ...itemBindings({})
   });
-  const show = (notification) =>
+  const show = (notification, connectionLost = false) =>
     runner.render({
       notification,
       onDismiss: () => undefined,
@@ -2243,7 +2164,7 @@ test('Retry takes one press until the server answers, and comes back when the re
           answer = resolve;
         });
       },
-      connectionLost: false
+      connectionLost
     });
   show(red);
   const retry = () => elements(runner.tree).find((node) => node.type === 'Button');
@@ -2269,7 +2190,17 @@ test('Retry takes one press until the server answers, and comes back when the re
   assert.equal(retry(), undefined);
   show(red);
   assert.equal(retry().props.loading, false, 'a repair that fails out again can be retried');
-  assert.deepEqual(presses, ['fix', 'fix']);
+
+  // The repair ran and failed out again while the connection was down, so the card stayed red.
+  runner.event(() => retry().props.onClick());
+  answer(true);
+  await settle();
+  runner.render();
+  assert.equal(retry().props.loading, true);
+  show(red, true);
+  show(red);
+  assert.equal(retry().props.loading, false, 'Retry is offered again once the connection is back');
+  assert.deepEqual(presses, ['fix', 'fix', 'fix']);
   runner.dispose();
 });
 

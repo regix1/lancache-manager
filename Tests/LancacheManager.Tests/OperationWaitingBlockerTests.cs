@@ -3,6 +3,7 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
@@ -22,6 +23,7 @@ namespace LancacheManager.Tests;
 /// its work executes as a tracked background operation, because a fire-and-forget start drops
 /// the loop's executing flag back to false for the whole run.
 /// </summary>
+[Collection(nameof(GlobalNotificationDisplayModeCollection))]
 public sealed class OperationWaitingBlockerTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "lm-blocker-repair-" + Guid.NewGuid().ToString("N"));
@@ -229,6 +231,30 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     }
 
     [Fact]
+    public async Task AFailedLogProcessingRunAnswersTheContextItsErrorKeyNamesAsync()
+    {
+        UnifiedOperationTracker tracker = CreateTracker();
+        OperationsController controller = CreateController(tracker);
+        using var passCts = new CancellationTokenSource();
+        Guid id = tracker.RegisterOperation(OperationType.LogProcessing, "Log Processing", passCts);
+        tracker.CompleteOperation(
+            id,
+            success: false,
+            error: "errors.logs.mountNotAnswering",
+            onCompleting: operation =>
+            {
+                operation.FailureReason = new RunWarning(
+                    "errors.logs.mountNotAnswering",
+                    new Dictionary<string, object?> { ["path"] = "/logs/nas" });
+            });
+        OperationStatusResponse status = Assert.IsType<OperationStatusResponse>(
+            Assert.IsType<OkObjectResult>((await controller.GetOperationStatus(id)).Result).Value);
+        System.Text.Json.JsonElement wire = System.Text.Json.JsonSerializer.SerializeToElement(status);
+        Assert.True(wire.TryGetProperty("Context", out System.Text.Json.JsonElement context), "the answer carries the failure context");
+        Assert.Equal("/logs/nas", context.GetProperty("path").GetString());
+    }
+
+    [Fact]
     public void ADroppedRunIsForgottenAtALaterDropFiveMinutesOn()
     {
         var tracker = CreateTracker();
@@ -298,7 +324,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         typeof(UnifiedOperationTracker).GetMethod("ReapOperation", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tracker, [id]);
     }
 
-    private static OperationsController CreateController(UnifiedOperationTracker tracker) => new(
+    internal static OperationsController CreateController(UnifiedOperationTracker tracker) => new(
         tracker,
         new OperationCancellationService(tracker, new ProcessManager(NullLogger<ProcessManager>.Instance),
             OperationConflictTestServices.Owner, NullLogger<OperationCancellationService>.Instance),
@@ -1222,7 +1248,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     public void ScheduledServiceWithBackgroundOperation_ReportsRunning()
     {
         var tracker = CreateTracker();
-        var probe = new IdleScanProbeService();
+        var probe = new IdleScheduledService("cacheSizeScan", TimeSpan.FromHours(1));
         var registry = CreateRegistry(probe, tracker);
 
         var idle = registry.GetAll().Single(s => s.Key == "cacheSizeScan");
@@ -1259,7 +1285,9 @@ public sealed class OperationWaitingBlockerTests : IDisposable
 
             return DefaultReturn(method.ReturnType);
         });
-        _ = CreateRegistry(new IdleScanProbeService(), tracker, notifications);
+        ServiceScheduleRegistry schedules = CreateRegistry(
+            new IdleScheduledService("cacheSizeScan", TimeSpan.FromHours(1)), tracker, notifications);
+        ScheduleExecutionTestService.DetachRunEvents(schedules);
 
         // A background run ends with no work-state tick at all; the terminal event is the only
         // signal that can turn the running dot off, so it must drive a schedules broadcast.
@@ -1936,7 +1964,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
     public void ALaterScheduledFailureLeavesAFailedOutRepairCard()
     {
         var tracker = CreateTracker();
-        var schedules = CreateRegistry(new IdleScanProbeService(), tracker);
+        var schedules = CreateRegistry(new IdleScheduledService("cacheSizeScan", TimeSpan.FromHours(1)), tracker);
         // Detached and called directly, so the endings are handled in a known order.
         var handle = (Action<OperationInfo>)Delegate.CreateDelegate(typeof(Action<OperationInfo>), schedules,
             typeof(ServiceScheduleRegistry).GetMethod("OnTrackedOperationTerminal", BindingFlags.Instance | BindingFlags.NonPublic)!);
@@ -2003,7 +2031,7 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         }
     }
 
-    private static UnifiedOperationTracker CreateTracker()
+    internal static UnifiedOperationTracker CreateTracker()
     {
         var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
         return new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
@@ -2035,33 +2063,148 @@ public sealed class OperationWaitingBlockerTests : IDisposable
             ScheduleExecutionTestService.Create(), tracker);
     }
 
-    /// <summary>
-    /// A scheduled service that is registered under the real cacheSizeScan key but whose loop
-    /// never runs, mirroring the state a fire-and-forget scan leaves behind: executing flag
-    /// false while the tracked operation carries the actual work.
-    /// </summary>
-    private sealed class IdleScanProbeService : ScheduledBackgroundService
-    {
-        public IdleScanProbeService()
-            : base(NullLogger<IdleScanProbeService>.Instance, new ConfigurationBuilder().Build())
-        {
-        }
-
-        public override string ServiceKey => "cacheSizeScan";
-        protected override string ServiceName => "IdleScanProbe";
-        protected override TimeSpan Interval => TimeSpan.FromHours(1);
-        protected override TimeSpan StartupDelay => TimeSpan.Zero;
-        public override bool DefaultRunOnStartup => false;
-
-        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
-            => Task.CompletedTask;
-    }
-
     private static T CreateProxy<T>(Func<MethodInfo, object?[]?, object?> handler) where T : class
     {
         var proxy = System.Reflection.DispatchProxy.Create<T, ProxyDispatch<T>>();
         ((ProxyDispatch<T>)(object)proxy).Handler = handler;
         return proxy;
+    }
+
+    [Fact]
+    public async Task EnqueueBehindRunningLogRemoval_NamesBlockerServiceAndDatasourceAsync()
+    {
+        await using LogRemovalProgressTests.LogStepHarness harness = await LogRemovalProgressTests.LogStepHarness.CreateAsync();
+        var child = new LogRemovalQuietStretchTests.QuietAfterReports(harness.Rust, [], TimeSpan.Zero);
+        typeof(RustLogRemovalService)
+            .GetField("_rustProcessHelper", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(harness.Removal, child);
+        OperationWaitlistService queue = new(
+            harness.Tracker,
+            OperationConflictTestServices.Create(harness.Tracker, NullLogger<OperationConflictChecker>.Instance),
+            NullLogger<OperationWaitlistService>.Instance);
+
+        Task<bool> running = harness.RunRemovalAsync();
+        OperationStartResponse? waiting = null;
+        try
+        {
+            await child.QuietStretchEntered.WaitAsync(TimeSpan.FromSeconds(30));
+            waiting = await queue.EnqueueAsync(
+                OperationType.LogRemoval,
+                ConflictScope.Service("steam"),
+                "Log Removal (steam @ lan2)",
+                () => Task.FromResult<Guid?>(Guid.NewGuid()),
+                new LogRemovalRequestKey("lan2"),
+                target: "steam");
+
+            Assert.Equal(OperationStartStatus.Queued, waiting.Status);
+            OperationRun row = OperationRunPublishingTests.Run(harness.Tracker, waiting.OperationId);
+            Assert.Equal("steam", row.BlockedByTarget);
+            Assert.Equal("default", row.BlockedByDatasource);
+        }
+        finally
+        {
+            if (waiting is { Status: OperationStartStatus.Queued })
+            {
+                harness.Tracker.CancelOperation(waiting.OperationId);
+            }
+            child.Release();
+            await running.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+    }
+
+    [Fact]
+    public async Task EnqueueBehindRestoredLogRemoval_NamesBlockerServiceAndDatasourceAsync()
+    {
+        await using LogRemovalProgressTests.LogStepHarness harness = await LogRemovalProgressTests.LogStepHarness.CreateAsync();
+        Guid repairId = Guid.NewGuid();
+        OperationRepair repair = new()
+        {
+            Id = repairId,
+            Type = OperationType.LogRemoval,
+            Name = "Log Removal",
+            StartedAt = DateTime.UtcNow,
+            LogRemoval = new LogRemovalRepair { Service = "steam", Datasource = "default" }
+        };
+        await harness.Removal.RestoreRepairAsync(repair, CancellationToken.None);
+
+        OperationWaitlistService queue = new(
+            harness.Tracker,
+            OperationConflictTestServices.Create(harness.Tracker, NullLogger<OperationConflictChecker>.Instance),
+            NullLogger<OperationWaitlistService>.Instance);
+        OperationStartResponse? waiting = null;
+        try
+        {
+            waiting = await queue.EnqueueAsync(
+                OperationType.LogRemoval,
+                ConflictScope.Service("steam"),
+                "Log Removal (steam @ lan2)",
+                () => Task.FromResult<Guid?>(Guid.NewGuid()),
+                new LogRemovalRequestKey("lan2"),
+                target: "steam");
+
+            Assert.Equal(OperationStartStatus.Queued, waiting.Status);
+            OperationRun row = OperationRunPublishingTests.Run(harness.Tracker, waiting.OperationId);
+            Assert.Equal("steam", row.BlockedByTarget);
+            Assert.Equal("default", row.BlockedByDatasource);
+        }
+        finally
+        {
+            if (waiting is { Status: OperationStartStatus.Queued })
+            {
+                harness.Tracker.CancelOperation(waiting.OperationId);
+            }
+            harness.Tracker.CompleteOperation(repairId, success: true);
+        }
+    }
+
+    [Fact]
+    public void BlockedByDatasource_TracksChangeClearAndQueueStart()
+    {
+        UnifiedOperationTracker tracker = CreateTracker();
+        static OperationInfo BlockerIn(string datasource) => new()
+        {
+            Id = Guid.NewGuid(),
+            Type = OperationType.LogRemoval,
+            Name = "Log Removal",
+            Target = "steam",
+            Datasource = datasource
+        };
+
+        using var waitingCts = new CancellationTokenSource();
+        Guid waitingId = tracker.RegisterOperation(
+            OperationType.LogRemoval,
+            "Log Removal (steam @ lan2)",
+            waitingCts,
+            initialStatus: OperationStatus.Queued,
+            blockedBy: BlockerIn("default"),
+            target: "steam",
+            datasource: "lan2");
+
+        OperationRun first = OperationRunPublishingTests.Run(tracker, waitingId);
+        Assert.Equal("default", first.BlockedByDatasource);
+
+        tracker.SetBlockedByName(waitingId, BlockerIn("lan2"));
+        OperationRun changed = OperationRunPublishingTests.Run(tracker, waitingId);
+        Assert.Equal("lan2", changed.BlockedByDatasource);
+        Assert.True(changed.Revision > first.Revision);
+
+        tracker.SetBlockedByName(waitingId, null);
+        OperationRun cleared = OperationRunPublishingTests.Run(tracker, waitingId);
+        Assert.Null(cleared.BlockedByDatasource);
+
+        using var startingCts = new CancellationTokenSource();
+        Guid startingId = tracker.RegisterOperation(
+            OperationType.LogRemoval,
+            "Log Removal (steam @ lan2)",
+            startingCts,
+            initialStatus: OperationStatus.Queued,
+            blockedBy: BlockerIn("default"),
+            target: "steam",
+            datasource: "lan2");
+
+        Assert.True(tracker.BeginWaitingOperation(startingId, null, null, null));
+        OperationRun started = OperationRunPublishingTests.Run(tracker, startingId);
+        Assert.Null(started.BlockedByDatasource);
     }
 
     private static object? DefaultReturn(Type returnType)

@@ -12,10 +12,12 @@ import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useCopyFeedback } from '@/hooks/useCopyFeedback';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import { getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import { copyText } from '@utils/clipboard';
 import type { MetricsSecurityResponse } from './GrafanaEndpoints.types';
 import MetricsAccessSwitch from './MetricsAccessSwitch';
@@ -68,6 +70,7 @@ const POLLING_DROPDOWN_WIDTH = 'min-w-[150px]';
 
 const GrafanaEndpoints: React.FC = () => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   const { notifyError } = useErrorHandler();
   const { on, off, isConnected } = useSignalR();
 
@@ -209,6 +212,15 @@ const GrafanaEndpoints: React.FC = () => {
     return () => off('MetricsSecurityUpdated', handleMetricsSecurityUpdated);
   }, [on, off, changeSecurity]);
 
+  // An interval or a game count saved in another window.
+  useEffect(() => {
+    const handleMetricsSettingsChanged = () => {
+      void loadStatus();
+    };
+    on('MetricsSettingsChanged', handleMetricsSettingsChanged);
+    return () => off('MetricsSettingsChanged', handleMetricsSettingsChanged);
+  }, [on, off, loadStatus]);
+
   // Refetch when SignalR reconnects to recover any missed updates
   useReconnectRefetch(isConnected, loadStatus);
 
@@ -236,9 +248,14 @@ const GrafanaEndpoints: React.FC = () => {
       // The server kept the interval it last confirmed, so the control shows it again unless a
       // newer pick replaced this one.
       if (change === refreshRateChangeRef.current) setDataRefreshRate(saves.confirmed);
-      notifyError(t('management.grafana.errors.updateRefreshRate'), error, {
-        logLabel: 'Failed to update data refresh rate'
-      });
+      if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+        void loadStatus();
+      } else {
+        notifyError(t('management.grafana.errors.updateRefreshRate'), error, {
+          logLabel: 'Failed to update data refresh rate'
+        });
+      }
     } finally {
       saves.open -= 1;
       // An older pick that saved after a newer one was refused is what the server holds now.
@@ -269,9 +286,14 @@ const GrafanaEndpoints: React.FC = () => {
       // The server kept the cap it last confirmed, so the control shows it again unless a
       // newer pick replaced this one.
       if (change === topGamesChangeRef.current) setTopGames(saves.confirmed);
-      notifyError(t('management.grafana.errors.updateTopGames'), error, {
-        logLabel: 'Failed to update exported game count'
-      });
+      if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+        void loadStatus();
+      } else {
+        notifyError(t('management.grafana.errors.updateTopGames'), error, {
+          logLabel: 'Failed to update exported game count'
+        });
+      }
     } finally {
       saves.open -= 1;
       // An older pick that saved after a newer one was refused is what the server holds now.
@@ -419,20 +441,28 @@ const GrafanaEndpoints: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <EnhancedDropdown
-                variant="button"
-                className={POLLING_DROPDOWN_WIDTH}
-                options={dataRefreshOptions}
-                value={dataRefreshRate}
-                onChange={handleDataRefreshChange}
-                placeholder={t('management.grafana.placeholders.selectRate')}
-                dropdownWidth="w-56"
-                alignRight={true}
-                dropdownTitle={t('management.grafana.dataRefreshRate')}
-                footerNote={t('management.grafana.dataRefreshFooter')}
-                footerIcon={Lightbulb}
-                cleanStyle={true}
-              />
+              <DisabledActionGate
+                disabled={mockMode}
+                reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                label={t('management.grafana.dataRefreshRate')}
+                className="block"
+              >
+                <EnhancedDropdown
+                  variant="button"
+                  className={`w-full ${POLLING_DROPDOWN_WIDTH}`}
+                  options={dataRefreshOptions}
+                  value={dataRefreshRate}
+                  onChange={handleDataRefreshChange}
+                  disabled={mockMode}
+                  placeholder={t('management.grafana.placeholders.selectRate')}
+                  dropdownWidth="w-56"
+                  alignRight={true}
+                  dropdownTitle={t('management.grafana.dataRefreshRate')}
+                  footerNote={t('management.grafana.dataRefreshFooter')}
+                  footerIcon={Lightbulb}
+                  cleanStyle={true}
+                />
+              </DisabledActionGate>
             </div>
           </div>
 
@@ -481,20 +511,28 @@ const GrafanaEndpoints: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <EnhancedDropdown
-                variant="button"
-                className={POLLING_DROPDOWN_WIDTH}
-                options={topGameOptions}
-                value={topGames}
-                onChange={handleTopGamesChange}
-                placeholder={t('management.grafana.placeholders.selectGameCount')}
-                dropdownWidth="w-56"
-                alignRight={true}
-                dropdownTitle={t('management.grafana.topGames')}
-                footerNote={t('management.grafana.topGamesFooter')}
-                footerIcon={Lightbulb}
-                cleanStyle={true}
-              />
+              <DisabledActionGate
+                disabled={mockMode}
+                reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                label={t('management.grafana.topGames')}
+                className="block"
+              >
+                <EnhancedDropdown
+                  variant="button"
+                  className={`w-full ${POLLING_DROPDOWN_WIDTH}`}
+                  options={topGameOptions}
+                  value={topGames}
+                  onChange={handleTopGamesChange}
+                  disabled={mockMode}
+                  placeholder={t('management.grafana.placeholders.selectGameCount')}
+                  dropdownWidth="w-56"
+                  alignRight={true}
+                  dropdownTitle={t('management.grafana.topGames')}
+                  footerNote={t('management.grafana.topGamesFooter')}
+                  footerIcon={Lightbulb}
+                  cleanStyle={true}
+                />
+              </DisabledActionGate>
             </div>
           </div>
         </AccordionSection>

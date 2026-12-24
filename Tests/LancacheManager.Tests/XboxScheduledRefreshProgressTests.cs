@@ -616,7 +616,7 @@ public partial class XboxScheduledRefreshProgressTests
         var source = ReadLoginSource();
 
         var pollIndex = source.IndexOf("private async Task RunLoginPollAsync", StringComparison.Ordinal);
-        var authenticatedIndex = source.IndexOf("SetIsAuthenticated(true);", pollIndex, StringComparison.Ordinal);
+        var authenticatedIndex = source.IndexOf("_isAuthenticated = true;", pollIndex, StringComparison.Ordinal);
         var clearedIndex = source.IndexOf("_loginReporter = null;", pollIndex, StringComparison.Ordinal);
 
         Assert.True(authenticatedIndex > pollIndex);
@@ -692,7 +692,7 @@ public partial class XboxScheduledRefreshProgressTests
             if (url == XboxAuthConstants.DeviceCodeUrl)
             {
                 DeviceRequests++;
-                return JsonResponse(
+                return StubHttpMessageHandler.JsonResponse(
                     $$"""
                     {"user_code":"ABCD-EFGH","device_code":"DEV",
                      "verification_uri":"https://microsoft.com/link","interval":1,"expires_in":{{DeviceCodeExpiresIn}}}
@@ -701,14 +701,14 @@ public partial class XboxScheduledRefreshProgressTests
 
             if (url == XboxAuthConstants.TokenUrl)
             {
-                return JsonResponse(TokenBody);
+                return StubHttpMessageHandler.JsonResponse(TokenBody);
             }
 
             if (CompleteHarvest)
             {
                 if (url is XboxAuthConstants.UserAuthUrl or XboxAuthConstants.DeviceAuthUrl)
                 {
-                    return JsonResponse("""{"Token":"xbl-token"}""");
+                    return StubHttpMessageHandler.JsonResponse("""{"Token":"xbl-token"}""");
                 }
 
                 if (url == XboxAuthConstants.XstsAuthUrl)
@@ -719,13 +719,13 @@ public partial class XboxScheduledRefreshProgressTests
                         await _firstHarvestReleased.Task;
                     }
 
-                    return JsonResponse(
+                    return StubHttpMessageHandler.JsonResponse(
                         """{"Token":"xsts-token","DisplayClaims":{"xui":[{"uhs":"uhs","xid":"xuid"}]}}""");
                 }
 
                 if (url.StartsWith(XboxAuthConstants.ProfileBaseUrl, StringComparison.Ordinal))
                 {
-                    return JsonResponse(
+                    return StubHttpMessageHandler.JsonResponse(
                         """{"profileUsers":[{"settings":[{"id":"Gamertag","value":"Test Gamer"}]}]}""");
                 }
 
@@ -737,7 +737,7 @@ public partial class XboxScheduledRefreshProgressTests
                         await _firstHarvestReleased.Task;
                     }
 
-                    return JsonResponse(JsonSerializer.Serialize(new
+                    return StubHttpMessageHandler.JsonResponse(JsonSerializer.Serialize(new
                     {
                         titles = OwnedProductIds.Select(id => new { titleId = id, pfn = $"pfn.{id}", name = $"Title {id}", productId = id })
                     }));
@@ -746,7 +746,7 @@ public partial class XboxScheduledRefreshProgressTests
                 if (url.StartsWith(XboxAuthConstants.DisplayCatalogBaseUrl, StringComparison.Ordinal))
                 {
                     var productId = OwnedProductIds.Single(id => url.Contains($"bigIds={id}", StringComparison.Ordinal));
-                    return JsonResponse(JsonSerializer.Serialize(new
+                    return StubHttpMessageHandler.JsonResponse(JsonSerializer.Serialize(new
                     {
                         Products = new[]
                         {
@@ -764,7 +764,7 @@ public partial class XboxScheduledRefreshProgressTests
                         RelativeUrl = $"/filestreamingservice/files/{Guid.NewGuid()}",
                         CdnRootPaths = new[] { "http://assets1.xboxlive.com" }
                     };
-                    return JsonResponse(JsonSerializer.Serialize(new { PackageFound = true, PackageFiles = new[] { file } }));
+                    return StubHttpMessageHandler.JsonResponse(JsonSerializer.Serialize(new { PackageFound = true, PackageFiles = new[] { file } }));
                 }
             }
 
@@ -786,12 +786,6 @@ public partial class XboxScheduledRefreshProgressTests
             _firstHarvestReleased.TrySetResult();
             base.Dispose(disposing);
         }
-
-        private static HttpResponseMessage JsonResponse(string json) =>
-            new(HttpStatusCode.OK)
-            {
-                Content = new StringContent(json, Encoding.UTF8, "application/json")
-            };
     }
 
     private static string ReadLoginSource() => File.ReadAllText(Path.Combine(
@@ -1039,11 +1033,14 @@ public partial class XboxScheduledRefreshProgressTests
         /// database error would. Left null every save succeeds.</param>
         /// <param name="database">The database the run reads and writes, for a pass that needs a real one (the
         /// rename runs a bulk update the in-memory provider cannot). Left null each harness gets its own in-memory database.</param>
+        /// <param name="createDaemon">Makes the Xbox daemon service a refresh also reads, over the harness's own
+        /// mapping service. Left null no daemon service is registered.</param>
         public Harness(
             HttpMessageHandler? catalogHandler = null,
             HttpMessageHandler? authHandler = null,
             SaveChangesInterceptor? saveInterceptor = null,
-            DbContextOptions<AppDbContext>? database = null)
+            DbContextOptions<AppDbContext>? database = null,
+            Func<XboxMappingService, XboxPrefillDaemonService>? createDaemon = null)
         {
             _apiHttp = catalogHandler is null ? new HttpClient() : new HttpClient(catalogHandler);
             _authHttp = authHandler is null ? new HttpClient() : new HttpClient(authHandler);
@@ -1086,8 +1083,10 @@ public partial class XboxScheduledRefreshProgressTests
                 apiClient,
                 NullLogger<XboxMappingService>.Instance);
 
-            // Empty provider: the daemon service is not registered, so ResolveDaemonService returns null.
-            var scopeFactory = new ServiceCollection().BuildServiceProvider()
+            // Without a daemon the provider stays empty, so ResolveDaemonService returns null.
+            var services = new ServiceCollection();
+            if (createDaemon is not null) services.AddSingleton(createDaemon(mappingService));
+            var scopeFactory = services.BuildServiceProvider()
                 .GetRequiredService<IServiceScopeFactory>();
 
             // Null-returning state proxy: no saved interval / run-on-startup / notification-mode overrides.
@@ -1212,7 +1211,7 @@ public partial class XboxScheduledRefreshProgressTests
         public Task SendToBattleNetPrefillClientRawAsync(string connectionId, string eventName, object? data = null) => Task.CompletedTask;
         public Task SendToRiotPrefillClientRawAsync(string connectionId, string eventName, object? data = null) => Task.CompletedTask;
         public Task SendToXboxPrefillClientRawAsync(string connectionId, string eventName, object? data = null) => Task.CompletedTask;
-        public Task NotifyAdminAsync(string eventName, object? data = null) => Task.CompletedTask;
+        public Task NotifyAdminAsync(string eventName, object? data = null) => NotifyAllAsync(eventName, data);
         public Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly) => Task.CompletedTask;
         public Task NotifyGuestAsync(string eventName, object? data = null) => Task.CompletedTask;
         public Task NotifyGroupAsync(string groupName, string eventName, object? data = null) => Task.CompletedTask;

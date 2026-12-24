@@ -29,8 +29,7 @@ public sealed class ServiceCountsClosedPageTests
             var pidFile = Path.Combine(root, "child.pid");
             // The path resolver stand-in names the log manager binary after the method that resolves it.
             var child = Path.Combine(root, nameof(IPathResolver.GetRustLogManagerPath));
-            File.WriteAllText(child, $"#!/bin/sh\necho $$ > '{pidFile}'\nexec sleep 600\n");
-            File.SetUnixFileMode(child, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(child, $"#!/bin/sh\necho $$ > '{pidFile}'\nexec sleep 600\n");
 
             using var page = new CancellationTokenSource();
             fixture.Controller.ControllerContext = new ControllerContext

@@ -126,8 +126,7 @@ public sealed class KeptServiceRemovalCachedRecordTests
             + "case \"${values[1]}\" in */beta/*) echo 'the beta cache folder is unreadable' >&2; exit 1 ;; esac\n"
             + "printf '{\"cache_files_deleted\":1,\"total_bytes_freed\":1024}' > \"${values[3]}\"\n";
         var path = pathResolver.GetRustServiceRemoverPath();
-        File.WriteAllText(path, remover);
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ExecutableFile.Write(path, remover);
 
         var settings = new Dictionary<string, string?>();
         foreach (var (name, index) in new[] { ("alpha", 0), ("beta", 1) })

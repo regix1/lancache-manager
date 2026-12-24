@@ -4,7 +4,7 @@ import React from 'react';
 import { createComponent, hookStore, reactUrl, turn } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn, withStubs } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
+import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
 
 /**
  * A check of what the person typed (the database connection, the Steam Web API key) unlocks the
@@ -67,6 +67,9 @@ const mountImportForm = () => {
 const STEAM_STEP = 'src/components/initialization/steps/SteamApiKeyStep.tsx';
 const steamServer = { tests: [] };
 globalThis.__checkedInputServer = steamServer;
+const errorUrl = await compileTree('../src/utils/error.ts', {
+  '@/i18n': moduleUrl('export default { t: (key) => key };')
+});
 const forwarded = await import(reactUrl);
 const { useSteamApiKey } = await import(
   await compileToUrl('../src/hooks/useSteamApiKey.ts', {
@@ -83,7 +86,9 @@ export default {
   },
   saveSteamApiKey: async () => undefined
 };`),
-    '@utils/error': moduleUrl('export const getErrorMessage=error=>error.message;'),
+    '@utils/error': moduleUrl(
+      `export { isTimeoutError } from '${errorUrl}'; export const getErrorMessage = (error) => error.message;`
+    ),
     '@contexts/useAuth': moduleUrl(
       "const auth={authenticationEnabled:false,authMode:'authenticated',accountId:null,sessionId:null,isLoading:false};export const useAuth=()=>auth;"
     ),

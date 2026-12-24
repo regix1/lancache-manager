@@ -53,11 +53,12 @@ export const listState = (addresses) => {
 };
 
 /**
- * Opens Management > Clients at 1440 wide answered by `route`, checks both `PICKED` addresses,
- * clicks "Name 2 selected", and waits for the new-nickname pane that lists both. The caller closes
- * the returned context.
+ * Opens Management > Clients at 1440 wide answered by `route`, checks `addresses` (both `PICKED`
+ * addresses unless given), clicks "Name N selected", and waits for the new-nickname pane that lists
+ * them. The caller closes the returned context.
  */
-export const openNewNickname = async (browser, route) => {
+export const openNewNickname = async (browser, route, addresses = PICKED) => {
+  const foot = translate('management.sections.clients.nameSelected', { count: addresses.length });
   const opened = await openClients(browser, {
     width: 1440,
     language: 'en',
@@ -66,7 +67,7 @@ export const openNewNickname = async (browser, route) => {
   });
   const { page } = opened;
   assert.equal(await page.evaluate(() => globalThis.innerWidth), 1440, 'the page opens 1440 wide');
-  for (const address of PICKED) {
+  for (const address of addresses) {
     await page
       .getByRole('checkbox', {
         name: translate('management.sections.clients.list.selectAddress', { address }),
@@ -77,12 +78,12 @@ export const openNewNickname = async (browser, route) => {
   await page.evaluate(settle);
   assert.deepEqual(
     await page.evaluate(listState, PICKED),
-    { checked: PICKED, foot: nameSelected },
-    'the list draws both addresses checked before the click'
+    { checked: addresses, foot },
+    'the list draws the addresses checked before the click'
   );
   await page
     .locator('.split-view-list-foot')
-    .getByRole('button', { name: nameSelected, exact: true })
+    .getByRole('button', { name: foot, exact: true })
     .click();
   await page.evaluate(settle);
   const detail = page.locator('.split-view-detail');
@@ -90,11 +91,8 @@ export const openNewNickname = async (browser, route) => {
     .getByText(translate('management.sections.clients.pane.newNickname'), { exact: true })
     .first()
     .waitFor();
-  const paneText = await detail.innerText();
-  assert.deepEqual(
-    PICKED.filter((address) => !paneText.includes(address)),
-    [],
-    'the new-nickname pane lists both picked addresses'
-  );
+  for (const address of addresses) {
+    await detail.getByText(address, { exact: true }).first().waitFor();
+  }
   return opened;
 };

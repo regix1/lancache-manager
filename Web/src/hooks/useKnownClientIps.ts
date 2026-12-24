@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import {
   failedResetIncludes,
@@ -47,6 +48,7 @@ const CLIENT_GROUP_EVENTS: readonly SignalREventName[] = [
  */
 export function useKnownClientIps(): KnownClientIps {
   const { authMode, isLoading: authLoading } = useAuth();
+  const { mockMode } = useMockMode();
   const { on, off, isConnected } = useSignalR();
   const { notifyError } = useErrorHandler();
   const { t } = useTranslation();
@@ -56,7 +58,9 @@ export function useKnownClientIps(): KnownClientIps {
   const scheduleReload = useTimeoutCallback(REFRESH_DEBOUNCE_MS);
 
   const { load, reset } = useLoadLifecycle<ClientStat[]>({
-    canLoad: () => authModeRef.current === 'authenticated' || authModeRef.current === 'guest',
+    // Mock mode shows the generated groups, never a real network's addresses.
+    canLoad: () =>
+      !mockMode && (authModeRef.current === 'authenticated' || authModeRef.current === 'guest'),
     request: (signal: AbortSignal) =>
       ApiService.getClientStats(
         signal,
@@ -85,14 +89,14 @@ export function useKnownClientIps(): KnownClientIps {
     // Written here rather than in its own effect so its ordering against the load below is defined.
     authModeRef.current = authMode;
     if (authLoading) return;
-    if (authMode === 'authenticated' || authMode === 'guest') {
+    if (!mockMode && (authMode === 'authenticated' || authMode === 'guest')) {
       void load(false);
     } else {
       reset();
       setClientIps([]);
       setLoading(false);
     }
-  }, [authLoading, authMode, load, reset]);
+  }, [authLoading, authMode, load, mockMode, reset]);
 
   // Stable, so a caller can depend on it without its effect re-running for the hook's own reasons.
   const refresh = useCallback(() => {

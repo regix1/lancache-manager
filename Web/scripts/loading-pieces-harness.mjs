@@ -227,36 +227,41 @@ export const leastRoom = (boxes, side) => {
 };
 
 /**
- * `server(stub)`, holding every request `hold(url, request)` picks until `release(next)` answers
- * them, and every later one, from `next`. Holding starts at once with `from: 'start'`, else when
- * `start()` is called. `extra(route, url, request)` answers a request first when it returns true.
+ * `answer` (a route handler), holding every request `hold(url, request)` picks until
+ * `release(next)` answers them, and every later one, with the route handler `next`. Holding starts
+ * at once with `from: 'start'`, else when `start()` is called. `extra(route, url, request)` answers
+ * a request first when it returns true.
  */
-const heldServer = (stub, { hold, from = 'start', extra }) => {
-  let answer = server(stub);
+export const heldRoute = (answer, { hold, from = 'start', extra }) => {
   let holding = from === 'start';
   let released = false;
   const held = [];
-  const route = async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    if (holding && !released && hold(url, request)) {
-      held.push(route);
-      return;
-    }
-    if (extra && (await extra(route, url, request))) return;
-    await answer(route);
-  };
   return {
-    route,
+    route: async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (holding && !released && hold(url, request)) {
+        held.push(route);
+        return;
+      }
+      if (extra && (await extra(route, url, request))) return;
+      await answer(route);
+    },
     start: () => {
       holding = true;
     },
     release: async (next) => {
       released = true;
-      answer = server(next);
+      answer = next;
       await Promise.all(held.splice(0).map((waiting) => answer(waiting).catch(() => null)));
     }
   };
+};
+
+/** `heldRoute` over `server(stub)`; its `release(next)` takes the next answers, as `server` does. */
+const heldServer = (stub, options) => {
+  const held = heldRoute(server(stub), options);
+  return { ...held, release: (next) => held.release(server(next)) };
 };
 
 export const apiGet = (url, request) =>

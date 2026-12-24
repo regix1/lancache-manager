@@ -101,7 +101,7 @@ public sealed class ScheduledPrefillMaxConcurrencyDto
 /// One named scheduled-prefill record. Disabled records are saved setups and remain available for
 /// manual runs, but the scheduler excludes them from its due scan.
 /// </summary>
-public sealed class ScheduledPrefillSchedule
+public class ScheduledPrefillSchedule
 {
     public Guid Id { get; init; }
     public string Name { get; init; } = string.Empty;

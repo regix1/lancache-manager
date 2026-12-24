@@ -34,7 +34,7 @@ namespace LancacheManager.Tests;
 /// </summary>
 public sealed class SystemConfigVisibilityTests : IDisposable
 {
-    private readonly string _root;
+    internal readonly string _root;
     private readonly SystemController _controller;
     private readonly DatasourceService _datasources;
 
@@ -162,6 +162,20 @@ public sealed class SystemConfigVisibilityTests : IDisposable
         Assert.True(datasource.Enabled);
     }
 
+    // Every page loads with this answer. A folder in place of the saved Steam login refuses each read of it, on each
+    // system and for each user, as a folder the app may not enter does.
+    [Fact]
+    public async Task ASteamLoginThatCannotBeReadStillLeavesTheConfigAnswerAsync()
+    {
+        Directory.CreateDirectory(Path.Combine(
+            _root, nameof(IPathResolver.GetSecurityDirectory), "steam_auth", "credentials.json"));
+
+        SystemConfigResponse body = await ReadConfigAsync();
+
+        Assert.Equal(SteamAuthMode.Anonymous, body.SteamAuthMode);
+        Assert.Equal("alpha", Assert.Single(body.DataSources).Name);
+    }
+
     [Fact]
     public async Task ASignedInCaller_IsToldTheLogsDiskIsFullAsync()
     {
@@ -243,7 +257,7 @@ public sealed class SystemConfigVisibilityTests : IDisposable
         };
     }
 
-    private async Task<SystemConfigResponse> ReadConfigAsync()
+    internal async Task<SystemConfigResponse> ReadConfigAsync()
     {
         var result = await _controller.GetConfigAsync();
         var ok = Assert.IsType<OkObjectResult>(result.Result);

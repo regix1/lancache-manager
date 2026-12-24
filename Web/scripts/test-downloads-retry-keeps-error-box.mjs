@@ -5,8 +5,8 @@ import { turns } from './component-hooks.mjs';
 import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
 import {
   bindLifted,
-  collectNodes,
   compileToUrl,
+  findSoleNode,
   moduleUrl,
   parseSource
 } from './transpile-module.mjs';
@@ -58,22 +58,18 @@ const { useRetroDownloads } = await import(
 );
 const { reads } = await import(apiUrl);
 
-/** The tab's own test for drawing the loading skeleton in place of the page. */
+/** The tab's own test for drawing gray rows in place of the list. */
 const drawsSkeleton = (() => {
   const sourceFile = parseSource(DOWNLOADS_TAB, typescript.ScriptKind.TSX);
-  const matches = collectNodes(
+  const { initializer } = findSoleNode(
     sourceFile,
+    'the awaitingFirstPage declaration',
     (node) =>
-      typescript.isIfStatement(node) &&
-      node.expression.getText(sourceFile).includes('serverPage.isLoading') &&
-      node.thenStatement.getText(sourceFile).includes('skeleton-shimmer')
+      typescript.isVariableDeclaration(node) &&
+      node.name.getText(sourceFile) === 'awaitingFirstPage'
   );
-  assert.equal(matches.length, 1, 'the tab has one skeleton branch on the page read');
   return (serverPage) =>
-    bindLifted(`() => Boolean(${matches[0].expression.getText(sourceFile)})`, {
-      loading: false,
-      serverPage
-    })();
+    bindLifted(`() => Boolean(${initializer.getText(sourceFile)})`, { serverPage })();
 })();
 
 const settle = () => turns(5);
@@ -96,6 +92,7 @@ test('a Retry after a failed first read keeps the error box until the new answer
     });
   });
   component.render();
+  assert.equal(drawsSkeleton(page), true, 'the first commit drew an empty page, not gray rows');
   await settle();
   assert.equal(reads.length, 1, 'the page did not read its first page');
   reads[0].reject(new Error('The read failed'));

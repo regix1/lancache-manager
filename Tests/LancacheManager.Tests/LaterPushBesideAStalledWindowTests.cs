@@ -1,13 +1,19 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.EpicMapping;
+using LancacheManager.Core.Services.StatusCheck;
+using LancacheManager.Core.Services.SteamKit2;
+using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Security;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using static LancacheManager.Core.Services.UserPreferencesService;
@@ -20,9 +26,10 @@ namespace LancacheManager.Tests;
 /// dropped Wi-Fi) holds that push until the hub drops it, up to ten minutes. The pushes of one setting leave in the
 /// order their saves were stored, but a later save's push must still reach the windows that keep reading while an
 /// earlier push of the same setting is held that way. One case per push the server orders this way: the default guest
-/// settings, the preferences, the guest prefill settings, the client groups, a session's refresh rate, the guest
-/// preferences reset, and the client groups and preferences a database reset clears. Every class that sends through
-/// <c>PushOrder.Send</c> has its cases here (<see cref="PushOrderSenderCoverageTests"/>).
+/// settings, the preferences, the guest prefill settings, the client groups, the events, a session's refresh rate,
+/// the guest preferences reset, the client groups and preferences a database reset clears, and the Epic and Xbox logins
+/// deleted with their account. Every class that sends through <c>PushOrder.Send</c> has its cases here
+/// (<see cref="PushOrderSenderCoverageTests"/>).
 /// </summary>
 // The database reset cases run a reset, so this class shares the collection of the other reset tests.
 [Collection(nameof(DatabaseResetCollection))]
@@ -41,11 +48,18 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
         var members = new Dictionary<Type, Func<bool, Task<string?>>[]>
         {
             [typeof(SystemController)] = [DefaultGuestRateAsync],
+            [typeof(ThemeController)] = [DefaultGuestThemeAsync],
             [typeof(UserPreferencesController)] = [PreferenceSaveAsync],
             [typeof(AuthController)] = [GuestPrefillToggleAsync],
             [typeof(ClientGroupsController)] = [GroupMemberSaveAsync],
+            [typeof(EventsController)] = [EventSaveAsync],
             [typeof(SessionsController)] = [SessionRefreshRateAsync, GuestPreferencesResetAsync],
-            [typeof(DatabaseService)] = [GroupsResetAsync, PreferencesResetAsync]
+            [typeof(DatabaseService)] = [GroupsResetAsync, PreferencesResetAsync],
+            [typeof(MetricsController)] = [MetricsGameLimitAsync, MetricsSecurityAsync],
+            [typeof(StatusCheckService)] = [StatusCheckResolverModeAsync],
+            [typeof(SteamKit2Service)] = [DepotCrawlModeAsync],
+            [typeof(EpicMappingService)] = [EpicLoginDeleteAsync],
+            [typeof(XboxCatalogMappingService)] = [XboxLoginDeleteAsync]
         };
         Assert.NotEmpty(members);
 
@@ -73,10 +87,25 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
         var state = CreateStateService(Path.Combine(_root, $"rate-{overlapped}"));
         var (controller, held) = DefaultGuestPreferencesTests.CreateController<HeldNotifications>(state);
         return SecondPushProblemAsync(held, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
             () => controller.SetRefreshRateAsync(new SetRefreshRateRequest { RefreshRate = "LIVE" }),
             () => controller.SetRefreshRateAsync(new SetRefreshRateRequest { RefreshRate = "SLOW" }),
             sent => sent.EventName == SignalREvents.SystemRefreshRateChanged
                 && DefaultGuestPreferencesTests.ReadPayload<string>(sent.Payload, "refreshRate") == "SLOW");
+    }
+
+    private async Task<string?> DefaultGuestThemeAsync(bool overlapped)
+    {
+        using ThemeControllerCancelTests themes = new();
+        StateService state = CreateStateService(Path.Combine(_root, $"theme-{overlapped}"));
+        ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        ThemeController controller = themes.Themes(state, notifier);
+        return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
+            () => controller.SetDefaultGuestThemeAsync(new ThemePreferenceRequest { ThemeId = "light-default" }),
+            () => controller.SetDefaultGuestThemeAsync(new ThemePreferenceRequest { ThemeId = "graphite" }),
+            sent => sent.EventName == SignalREvents.DefaultGuestThemeChanged
+                && DefaultGuestPreferencesTests.ReadPayload<string>(sent.Payload, "newThemeId") == "graphite");
     }
 
     private async Task<string?> PreferenceSaveAsync(bool overlapped)
@@ -91,6 +120,7 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
             database, notifier, state, GuestRateLockRaceTests.Guest(sessionId));
 
         return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
             () => controller.UpdatePreferenceAsync("refreshRate", JsonSerializer.SerializeToElement("LIVE")),
             () => controller.UpdatePreferenceAsync("refreshRate", JsonSerializer.SerializeToElement("SLOW")),
             sent => sent.EventName == SignalREvents.UserPreferencesUpdated
@@ -105,6 +135,7 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
         var (controller, _, held) = host.GuestAuthController(database, $"toggle-{overlapped}");
 
         return await SecondPushProblemAsync(held, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
             () => controller.ToggleGuestPrefillAsync(sessionId, new GuestPrefillToggleRequest { Enabled = true }),
             () => controller.ToggleGuestPrefillAsync(sessionId, new GuestPrefillToggleRequest { Enabled = false }),
             sent => sent.EventName == SignalREvents.GuestPrefillPermissionChanged
@@ -131,12 +162,42 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
         await using var firstContext = new AppDbContext(database.Options);
         await using var secondContext = new AppDbContext(database.Options);
         return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
             () => ClientGroupWriteBesideAStalledPushTests.Controller(firstContext, notifier)
                 .SetMembersAsync(firstGroupId, new SetMembersRequest { ClientIps = ["10.0.0.1"] }),
             () => ClientGroupWriteBesideAStalledPushTests.Controller(secondContext, notifier)
                 .SetMembersAsync(secondGroupId, new SetMembersRequest { ClientIps = ["10.0.0.2"] }),
             sent => sent.EventName == SignalREvents.ClientGroupUpdated
                 && (sent.Payload as ClientGroupDto)?.Id == secondGroupId);
+    }
+
+    private static async Task<string?> EventSaveAsync(bool overlapped)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        long firstEventId;
+        long secondEventId;
+        await using (AppDbContext seed = new(database.Options))
+        {
+            DateTime start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            Event firstEvent = new() { Name = "Alpha", StartTimeUtc = start, EndTimeUtc = start.AddHours(4), CreatedAtUtc = start };
+            Event secondEvent = new() { Name = "Beta", StartTimeUtc = start, EndTimeUtc = start.AddHours(4), CreatedAtUtc = start };
+            seed.Events.AddRange(firstEvent, secondEvent);
+            await seed.SaveChangesAsync();
+            firstEventId = firstEvent.Id;
+            secondEventId = secondEvent.Id;
+        }
+
+        ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        await using AppDbContext firstContext = new(database.Options);
+        await using AppDbContext secondContext = new(database.Options);
+        return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
+            () => EventConcurrentSaveTests.Controller(firstContext, notifier)
+                .UpdateAsync(firstEventId, new UpdateEventRequest { Name = "Alpha 2", StartTime = 1_767_225_600, EndTime = 1_767_240_000 }),
+            () => EventConcurrentSaveTests.Controller(secondContext, notifier)
+                .UpdateAsync(secondEventId, new UpdateEventRequest { Name = "Beta 2", StartTime = 1_767_225_600, EndTime = 1_767_240_000 }),
+            sent => sent.EventName == SignalREvents.EventUpdated
+                && (sent.Payload as Event)?.Id == secondEventId);
     }
 
     private async Task<string?> SessionRefreshRateAsync(bool overlapped)
@@ -150,6 +211,7 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
         var guest = GuestRateLockRaceTests.Guest(sessionId);
 
         return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
             () => PreferenceSaveBesideAStalledPushTests.SessionsFor(database, notifier, state, app, guest)
                 .UpdateRefreshRateAsync(sessionId, new RefreshRateRequest { RefreshRate = "LIVE" }),
             () => PreferenceSaveBesideAStalledPushTests.SessionsFor(database, notifier, state, app, guest)
@@ -168,6 +230,7 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
         await using var app = PreferencesApp(database);
 
         return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
             () => PreferenceSaveBesideAStalledPushTests.PreferencesFor(database, notifier, state, GuestRateLockRaceTests.Guest(sessionId))
                 .UpdatePreferenceAsync("refreshRate", JsonSerializer.SerializeToElement("LIVE")),
             () => PreferenceSaveBesideAStalledPushTests.SessionsFor(database, notifier, state, app, InstallSettingPushOrderTests.Admin())
@@ -205,6 +268,147 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
             notifier => PreferenceSaveBesideAStalledPushTests.PreferencesFor(database, notifier, state, GuestRateLockRaceTests.Guest(sessionId))
                 .UpdatePreferenceAsync("refreshRate", JsonSerializer.SerializeToElement("LIVE")),
             "UserPreferences", SignalREvents.UserPreferencesReset);
+    }
+
+    private async Task<string?> MetricsGameLimitAsync(bool overlapped)
+    {
+        IConfiguration configuration = new ConfigurationBuilder().Build();
+        await using ServiceProvider services = CacheScanGateHarness.MetricsServices();
+        using var metrics = new LancacheMetricsService(
+            services,
+            NullLogger<LancacheMetricsService>.Instance,
+            configuration,
+            Stopwatch.GetTimestamp,
+            () => new DownloadSpeedSnapshot { StreamId = "stalled-window-metrics" });
+        ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        StateService state = CreateStateService(Path.Combine(_root, $"metrics-{overlapped}"));
+        var controller = new MetricsController(
+            configuration, metrics, state, notifier, NullLogger<MetricsController>.Instance);
+
+        return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAdminAsync),
+            () =>
+            {
+                controller.SetGameLimit(new SetGameLimitRequest { GameLimit = 100 });
+                return Task.CompletedTask;
+            },
+            () =>
+            {
+                controller.SetGameLimit(new SetGameLimitRequest { GameLimit = 200 });
+                return Task.CompletedTask;
+            },
+            sent => sent.EventName == SignalREvents.MetricsSettingsChanged);
+    }
+
+    private Task<string?> MetricsSecurityAsync(bool overlapped)
+    {
+        ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        StateService state = CreateStateService(Path.Combine(_root, $"metrics-security-{overlapped}"));
+        var controller = new MetricsController(
+            new ConfigurationBuilder().Build(), metricsService: null!, state, notifier,
+            NullLogger<MetricsController>.Instance);
+
+        return SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAllAsync),
+            () => controller.SetSecurityAsync(new SetSecurityRequest { Enabled = true }),
+            () => controller.SetSecurityAsync(new SetSecurityRequest { Enabled = false }),
+            sent => sent.EventName == SignalREvents.MetricsSecurityUpdated
+                && !DefaultGuestPreferencesTests.ReadPayload<bool>(sent.Payload, "requiresAuthentication"));
+    }
+
+    private Task<string?> StatusCheckResolverModeAsync(bool overlapped)
+    {
+        ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        StateService state = CreateStateService(Path.Combine(_root, $"status-check-{overlapped}"));
+        StatusCheckService service = StatusCheckTests.CreateService(
+            new CapturingLogger<StatusCheckService>(), notifications: notifier, state: state);
+
+        return SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAdminAsync),
+            () =>
+            {
+                service.SetResolverMode(StatusCheckResolverModes.Bridge);
+                return Task.CompletedTask;
+            },
+            () =>
+            {
+                service.SetResolverMode(StatusCheckResolverModes.Host);
+                return Task.CompletedTask;
+            },
+            sent => sent.EventName == SignalREvents.StatusCheckResolverModeChanged
+                && DefaultGuestPreferencesTests.ReadPayload<string>(sent.Payload, "resolverMode") == StatusCheckResolverModes.Host);
+    }
+
+    private Task<string?> DepotCrawlModeAsync(bool overlapped)
+    {
+        using var fixture = new IntegrationFixture();
+        ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        using var service = new SteamKit2Service(
+            NullLogger<SteamKit2Service>.Instance,
+            scopeFactory: null!,
+            steamService: null!,
+            picsDataService: null!,
+            fixture.State,
+            httpClientFactory: null!,
+            notifier,
+            steamWebApiService: null!,
+            fixture.Storage,
+            operationTracker: null!,
+            prefillCache: null!);
+
+        return SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAdminAsync),
+            () =>
+            {
+                service.CrawlIncrementalMode = true;
+                return Task.CompletedTask;
+            },
+            () =>
+            {
+                service.CrawlIncrementalMode = "hybrid";
+                return Task.CompletedTask;
+            },
+            sent => sent.EventName == SignalREvents.DepotCrawlModeChanged);
+    }
+
+    private static async Task<string?> EpicLoginDeleteAsync(bool overlapped)
+    {
+        using IntegrationFixture fixture = new();
+        ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        using SignedOutProcesses processes = new(database: null!, notifications: notifier);
+        processes.EpicOver(fixture.Epic);
+
+        return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAdminAsync),
+            DeleteLoginAsync,
+            DeleteLoginAsync,
+            sent => sent.EventName == SignalREvents.EpicAuthStatusChanged);
+
+        Task DeleteLoginAsync()
+        {
+            fixture.Epic.SaveAuthData(new EpicAuthData { OwnerAccountId = fixture.Owner.AccountId, RefreshToken = "epic-token" });
+            return fixture.Epic.ClearAccountLoginsAsync(new HashSet<Guid> { fixture.Owner.AccountId!.Value }, CancellationToken.None);
+        }
+    }
+
+    private static async Task<string?> XboxLoginDeleteAsync(bool overlapped)
+    {
+        using IntegrationFixture fixture = new();
+        ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
+        using SignedOutProcesses processes = new(database: null!, notifications: notifier);
+        processes.XboxOver(fixture.Xbox);
+
+        return await SecondPushProblemAsync((HeldNotifications)(object)notifier, overlapped,
+            nameof(ISignalRNotificationService.NotifyAdminAsync),
+            DeleteLoginAsync,
+            DeleteLoginAsync,
+            sent => sent.EventName == SignalREvents.XboxAuthStatusChanged);
+
+        Task DeleteLoginAsync()
+        {
+            fixture.Xbox.SaveAuthData(new XboxAuthData { OwnerAccountId = fixture.Owner.AccountId, RefreshToken = "xbox-token" });
+            return fixture.Xbox.ClearAccountLoginsAsync(new HashSet<Guid> { fixture.Owner.AccountId!.Value }, CancellationToken.None);
+        }
     }
 
     private static ServiceProvider PreferencesApp(TestDatabase database) => new ServiceCollection()
@@ -309,10 +513,12 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
     private static async Task<string?> SecondPushProblemAsync(
         HeldNotifications held,
         bool overlapped,
+        string expectedMethod,
         Func<Task> first,
         Func<Task> second,
         Func<CapturedEvent, bool> isSecondPush)
     {
+        held.ExpectedMethod = expectedMethod;
         var firstSave = first();
         Task? secondSave = null;
         try
@@ -337,7 +543,13 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
                 return "the second save was not answered";
             }
 
-            return DefaultGuestPreferencesTests.WaitForPushes(() => held.Delivered.Any(isSecondPush))
+            bool arrived = DefaultGuestPreferencesTests.WaitForPushes(() => held.Delivered.Any(isSecondPush));
+            if (held.DeliveredMethods.Any(method => method != expectedMethod))
+            {
+                return $"expected notification method {expectedMethod}, got [{string.Join(", ", held.DeliveredMethods)}]";
+            }
+
+            return arrived
                 ? null
                 : "the second save was stored and answered, but its push reached no reading window while the "
                     + "stopped window still held the first save's push, so every open page keeps the old value";

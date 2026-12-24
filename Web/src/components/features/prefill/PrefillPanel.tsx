@@ -1,6 +1,6 @@
 import { useEffect, useCallback, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { resolveCachedAppIds } from './cachedApps';
+import { currentCachedAppIds, resolveCachedAppIds } from './cachedApps';
 import {
   completeCacheApps,
   groupCacheApps,
@@ -18,16 +18,28 @@ import LoadingSpinner from '@components/common/LoadingSpinner';
 import { SteamAuthModal } from '@components/modals/auth/SteamAuthModal';
 import { EpicAuthModal } from '@components/modals/auth/EpicAuthModal';
 import { XboxAuthModal } from '@components/modals/auth/XboxAuthModal';
-import { usePrefillSteamAuth } from '@hooks/usePrefillSteamAuth';
+import { usePersistentSteamAuth } from '@hooks/usePersistentSteamAuth';
+import { usePersistentEpicAuth } from '@hooks/usePersistentEpicAuth';
+import { usePersistentXboxAuth } from '@hooks/usePersistentXboxAuth';
+import {
+  getPersistentLoginFailure,
+  getPersistentLoginState,
+  hasActivePersistentLogin,
+  loginEndsAt,
+  resetPersistentLoginState,
+  usePersistentLoginStoreState
+} from '@components/features/management/schedules/scheduled-prefill/persistentLoginStore';
+import { getPrefillLoginKey } from './hooks/usePrefillEventHandlers';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { ActivityLog } from './ActivityLog';
 import { GameSelectionModal, type OwnedGame } from './GameSelectionModal';
 import { NetworkStatusSection } from './NetworkStatusSection';
 import ApiService from '@services/api.service';
-import { assertOk } from '@services/apiError';
+import { ApiError, assertOk } from '@services/apiError';
 import { usePrefillContext } from '@contexts/usePrefillContext';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import {
   failedResetIncludes,
@@ -35,8 +47,9 @@ import {
   type DatabaseResetTableId
 } from '@contexts/SignalRContext/types';
 import { API_BASE } from '@utils/constants';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { parseUtcDate } from '@utils/timezone';
+import { LONG_CHANGE_TIMEOUT_MS, saveInTurn } from '@utils/saveQueue';
 import type { SaveAnswer } from '@services/preferences.service';
 
 import { ScrollText, Timer, LogIn } from 'lucide-react';
@@ -65,7 +78,7 @@ import {
   formatTimeRemaining
 } from './types';
 import { MAX_THREAD_VALUE } from './hooks/prefillConstants';
-import { cachedEstimateText, ESTIMATE_REASON_KEYS } from './estimateText';
+import { cachedEstimateText, ESTIMATE_REASON_KEYS, isSizeUnread } from './estimateText';
 import type { DaemonAuthState } from '@/types/operations';
 
 export function PrefillPanel({ onSessionEnd }: PrefillPanelProps) {
@@ -101,14 +114,14 @@ export function PrefillPanel({ onSessionEnd }: PrefillPanelProps) {
   );
 }
 
-// The hub's End session answer: empty when the session ended, else the key and values of the failure.
 /** The reset tables the library's cached marks come from; a failed reset of either reloads it. */
 const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['PrefillCachedDepots', 'PrefillCachedApps'];
-
-interface EndSessionResult {
-  stageKey?: string | null;
-  context?: Record<string, unknown> | null;
-}
+// Resting store state objects already handled for failure logging, so returning to the page does
+// not repeat a line while a new refusal with the same text (a new object) still logs once.
+const reportedFailureStates = new WeakSet<ReturnType<typeof getPersistentLoginState>>();
+// Sign-in prompts whose line the activity log already has, so returning to the page while one waits
+// does not repeat it. The name and password asks of one sign-in share its operation id.
+const loggedPrompts = new Set<string>();
 
 // The hub's Clear temp cache answer: a refused or failed clear carries the key of its reason.
 type ClearCacheResult = { success: true } | { success: false; stageKey: string };
@@ -129,6 +142,7 @@ function ServicePrefillPanel({
   onServiceStart
 }: ServicePrefillPanelProps) {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   const serviceConfig = prefillServiceConfig(serviceId);
   const serviceBasePath = serviceConfig.serviceBasePath;
   const ServiceIcon = serviceConfig.icon;
@@ -136,6 +150,7 @@ function ServicePrefillPanel({
   const hasExpiredRef = useRef(false);
   const gamesCacheRef = useRef<{
     sessionId: string | null;
+    platforms: string | null;
     fetchedAt: number;
     ownedGames: OwnedGame[];
     cachedAppIds: string[];
@@ -148,6 +163,8 @@ function ServicePrefillPanel({
   const gamesCacheWindowMs = 5 * 60 * 1000;
   const reloadGamesRef = useRef<Promise<void> | null>(null);
   const reloadGamesAgainRef = useRef(false);
+  // Whether a click waits for the next forced library pass. The Activity Log names a failed pass only then.
+  const reloadAskedRef = useRef(false);
   const gamesRequestRef = useRef<AbortController | null>(null);
   const gamesEpochRef = useRef(0);
   const gamesKeyRef = useRef('');
@@ -214,23 +231,19 @@ function ServicePrefillPanel({
   // Mount, Retry and three SignalR events all start this read, so only the newest may write.
   const defaultsRequestRef = useRef(0);
   // A pick the server has not stored: a guest or user-role pick, or an admin pick whose save is
-  // still in flight. A read that lands meanwhile caps it instead of replacing it. Each pick carries
-  // its save, which starts only after the save of the pick before it answered, and answers whether
-  // the server kept it. A pick whose save got no answer is `unanswered` and holds until a read answers.
+  // still in flight. A read that lands meanwhile caps it instead of replacing it. A pick whose save
+  // got no answer is `unanswered` and holds until a read answers.
   const localPickRef = useRef<{
     value: string;
-    save: Promise<SaveAnswer>;
     unanswered: boolean;
   } | null>(null);
-  // The same hold and save chain for the platform list and for the download mode.
+  // The same hold for the platform list and for the download mode.
   const localOsPickRef = useRef<{
     value: string[];
-    save: Promise<SaveAnswer>;
     unanswered: boolean;
   } | null>(null);
   const localModePickRef = useRef<{
     value: string;
-    save: Promise<SaveAnswer>;
     unanswered: boolean;
   } | null>(null);
 
@@ -325,17 +338,17 @@ function ServicePrefillPanel({
   );
 
   // Holds a settings pick on its control until the server answers its save. Saves run one after
-  // another, so the server stores the last pick last.
+  // another through the page-wide queue, so order survives closing and reopening the page.
   const holdPick = useCallback(
     <T,>(
-      ref: { current: { value: T; save: Promise<SaveAnswer>; unanswered: boolean } | null },
+      key: string,
+      ref: { current: { value: T; unanswered: boolean } | null },
       value: T,
       save: (value: T) => Promise<SaveAnswer>
     ) => {
-      const previousSave = ref.current?.save ?? Promise.resolve<SaveAnswer>('saved');
-      const pick = { value, save: previousSave.then(() => save(value)), unanswered: false };
+      const pick = { value, unanswered: false };
       ref.current = pick;
-      void pick.save.then((answer) => {
+      void saveInTurn(key, () => save(value)).then((answer: SaveAnswer) => {
         if (answer === 'saved') {
           // The PrefillDefaultsChanged read after a stored save carries the new value. A guest's
           // or user's pick is never stored, so it keeps its place. A newer pick still holds its
@@ -363,7 +376,9 @@ function ServicePrefillPanel({
   const handleOSChange = useCallback(
     (newOS: string[]) => {
       setSelectedOS(newOS);
-      holdPick(localOsPickRef, newOS, (value) => savePrefillDefaults(value, undefined));
+      holdPick('prefillOperatingSystems', localOsPickRef, newOS, (value) =>
+        savePrefillDefaults(value, undefined)
+      );
       addLog(
         'info',
         t('prefill.log.platformsChanged', {
@@ -377,7 +392,9 @@ function ServicePrefillPanel({
   const handleConcurrencyChange = useCallback(
     (newConcurrency: string) => {
       setMaxConcurrency(newConcurrency);
-      holdPick(localPickRef, newConcurrency, (value) => savePrefillDefaults(undefined, value));
+      holdPick('prefillMaxConcurrency', localPickRef, newConcurrency, (value) =>
+        savePrefillDefaults(undefined, value)
+      );
       addLog('info', t('prefill.log.connectionsChanged', { value: newConcurrency }));
     },
     [holdPick, savePrefillDefaults, addLog, t]
@@ -386,7 +403,7 @@ function ServicePrefillPanel({
   const handleModeChange = useCallback(
     (newMode: string) => {
       setMode(newMode);
-      holdPick(localModePickRef, newMode, (value) =>
+      holdPick('prefillMode', localModePickRef, newMode, (value) =>
         savePrefillDefaults(undefined, undefined, value)
       );
     },
@@ -406,57 +423,31 @@ function ServicePrefillPanel({
   // Selection+OS+bytes of the last estimate written to the activity log, so refetches of the
   // same answer (reconnects, resolve polling) do not repeat the entry.
   const estimateLoggedRef = useRef<string | null>(null);
+  // Goes up when the cached list may have changed, so the estimate below is read again.
+  const [estimateRefreshes, setEstimateRefreshes] = useState(0);
+  // What the last estimate was started for: a read for the same picks keeps the shown size.
+  const estimateInputsRef = useRef<{
+    selectedAppIds: string[];
+    selectedOS: string[];
+    estimateRefreshes: number;
+  } | null>(null);
+  const runActiveRef = useRef(false);
 
-  // Handle auth state changes from backend SignalR events
+  // Handle auth state changes from backend SignalR events.
   const handleAuthStateChanged = useCallback(
     (newState: DaemonAuthState) => {
-      // Backend emits all nine DaemonAuthState values. The three directly-assigned values
-      // (Authenticated/LoggingIn/NotAuthenticated) come from PrefillDaemonServiceBase.cs;
-      // the sub-states (UsernameRequired/PasswordRequired/TwoFactorRequired/SteamGuardRequired/
-      // DeviceConfirmationRequired/AuthorizationUrlRequired) are mapped from the external
-      // daemon's socket protocol in PrefillDaemonServiceBase.Notifications.cs.
+      // PrefillDaemonServiceBase emits Authenticated, LoggingIn and NotAuthenticated; credential
+      // prompts arrive via CredentialChallenge into the shared login store.
       switch (newState) {
         case 'Authenticated':
           signalR.setIsLoggedIn(true);
           setShowAuthModal(false);
-          authActions.resetAuthForm();
           addLog('success', t('prefill.log.loginSuccess', { service: serviceName }));
-          break;
-        case 'UsernameRequired':
-        case 'PasswordRequired':
-          // Daemon needs the user to enter credentials - show the auth modal.
-          // Both map to the same UI because the modal collects username + password together.
-          authActions.resetAuthForm();
-          setShowAuthModal(true);
-          addLog('auth', t('prefill.log.credentialsRequired', { service: serviceName }));
-          break;
-        case 'TwoFactorRequired':
-          trigger2FAPrompt();
-          setShowAuthModal(true);
-          addLog('auth', t('prefill.log.twoFactorRequired'));
-          break;
-        case 'SteamGuardRequired':
-          // Steam Guard email code - daemon sent an email, user enters the code.
-          triggerEmailPrompt();
-          setShowAuthModal(true);
-          addLog('auth', t('prefill.log.steamGuardRequired'));
-          break;
-        case 'DeviceConfirmationRequired':
-          // User must approve the login attempt on their Steam Mobile App.
-          authActions.setWaitingForMobileConfirmation(true);
-          setShowAuthModal(true);
-          addLog('auth', t('prefill.log.deviceConfirmationRequired'));
-          break;
-        case 'AuthorizationUrlRequired':
-          setShowAuthModal(true);
-          addLog('auth', t('prefill.log.authorizationUrlRequired'));
           break;
         case 'NotAuthenticated':
           signalR.setIsLoggedIn(false);
           break;
         case 'LoggingIn':
-          // Transient state - daemon is performing the login handshake.
-          // No UI action needed; the *Required states will follow if anything more is needed.
           break;
       }
     },
@@ -474,24 +465,69 @@ function ServicePrefillPanel({
     serviceId
   });
 
-  // Auth hook for container-based authentication (supports both Steam and Epic)
-  const {
-    state: authState,
-    actions: authActions,
-    loginDeadline: authLoginDeadline,
-    loginAttemptRef: authLoginAttemptRef,
-    trigger2FAPrompt,
-    triggerEmailPrompt
-  } = usePrefillSteamAuth({
-    sessionId: signalR.session?.id ?? null,
-    sessionLoginAttempt: signalR.session?.loginAttempt ?? null,
-    hubConnection: signalR.hubConnection.current,
-    onSuccess: () => setShowAuthModal(false),
-    onError: () => {
-      /* Keep modal open on error */
-    },
-    serviceId
-  });
+  const loginKey = getPrefillLoginKey(serviceId, signalR.session?.id ?? null);
+  const steamAuth = usePersistentSteamAuth({ loginKey: serviceId === 'steam' ? loginKey : null });
+  const epicAuth = usePersistentEpicAuth({ loginKey: serviceId === 'epic' ? loginKey : null });
+  const xboxAuth = usePersistentXboxAuth({ loginKey: serviceId === 'xbox' ? loginKey : null });
+  const { dismissModal, resumeModal } =
+    serviceId === 'epic' ? epicAuth : serviceId === 'xbox' ? xboxAuth : steamAuth;
+  const entry = usePersistentLoginStoreState(loginKey);
+  const authLoginDeadline =
+    entry.loginDeadline === null ? null : loginEndsAt(entry.loginDeadline, entry.phoneDeadline);
+  const promptId = entry.pendingChallenge?.challengeId ?? null;
+  const promptType = entry.pendingChallenge?.credentialType ?? null;
+  const promptOperationId = entry.pendingChallenge?.operationId ?? null;
+  useEffect(() => {
+    if (promptId === null || loginKey === null) return;
+    const asksCredentials = promptType === 'username' || promptType === 'password';
+    const prompt = asksCredentials ? (promptOperationId ?? promptId) : promptId;
+    if (!loggedPrompts.has(prompt)) {
+      loggedPrompts.add(prompt);
+      if (asksCredentials) {
+        addLog('auth', t('prefill.log.credentialsRequired', { service: serviceName }));
+      } else {
+        const line =
+          promptType === '2fa'
+            ? 'twoFactorRequired'
+            : promptType === 'steamguard'
+              ? 'steamGuardRequired'
+              : promptType === 'device-confirmation'
+                ? 'deviceConfirmationRequired'
+                : promptType === 'authorization-url'
+                  ? 'authorizationUrlRequired'
+                  : null;
+        if (line) addLog('auth', t(`prefill.log.${line}`));
+      }
+    }
+    if (!getPersistentLoginState(loginKey).dismissed) setShowAuthModal(true);
+    // Only a new prompt id opens the dialog and appends its activity line.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promptId]);
+  const signedIn = entry.authenticated;
+  const { setIsLoggedIn } = signalR;
+  // A start answered "signed in" and a session update come without the state push that marks the page.
+  useEffect(() => {
+    if (!signedIn) return;
+    setIsLoggedIn(true);
+    setShowAuthModal(false);
+  }, [signedIn, setIsLoggedIn]);
+  const currentSessionId = signalR.session?.id ?? null;
+  useEffect(() => {
+    if (currentSessionId === null) setShowAuthModal(false);
+  }, [currentSessionId]);
+  const loginRunning = entry.loading || entry.pendingChallenge !== null;
+  const failure = getPersistentLoginFailure(entry);
+  const sessionAuthState = signalR.session?.authState ?? null;
+  useEffect(() => {
+    if (loginRunning || failure === null || sessionAuthState === 'Authenticated') return;
+    if (reportedFailureStates.has(entry)) return;
+    reportedFailureStates.add(entry);
+    if (!showAuthModal) addLog('error', failure);
+  }, [entry, failure, loginRunning, sessionAuthState, showAuthModal, addLog]);
+  const closeAuthModal = useCallback(() => {
+    if (loginKey !== null && hasActivePersistentLogin(loginKey)) dismissModal();
+    setShowAuthModal(false);
+  }, [dismissModal, loginKey]);
 
   // Timer for session countdown
   useEffect(() => {
@@ -523,6 +559,11 @@ function ServicePrefillPanel({
 
   // Auto-create session when service was started from home page
   useEffect(() => {
+    // The page joined a session that was already running, so the start has what it asked for.
+    if (pendingService && signalR.session) {
+      onPendingServiceHandled();
+      return;
+    }
     if (
       pendingService &&
       !signalR.isInitializing &&
@@ -580,7 +621,10 @@ function ServicePrefillPanel({
 
       const response = await fetch(
         `${API_BASE}/${serviceBasePath}/sessions/${sessionId}/prefill`,
-        ApiService.getJsonFetchOptions(requestBody, { method: 'POST' })
+        ApiService.getJsonFetchOptions(requestBody, {
+          method: 'POST',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
+        })
       );
 
       // The 409 "already running" body shape is `{ error: ... }`; other error paths use
@@ -608,7 +652,9 @@ function ServicePrefillPanel({
     setCacheMessage(null);
     setGameLoadError(null);
     setOwnedGames([]);
+    setSelectedAppIds([]);
     setShowGameSelection(false);
+    setPendingConfirmCommand(null);
     setIsLoadingGames(false);
     setIsClearingAllCache(false);
     return () => {
@@ -622,12 +668,17 @@ function ServicePrefillPanel({
 
   gamesKeyRef.current = `${serviceId}:${signalR.session?.id ?? ''}`;
 
+  // The cached marks answer for the chosen platforms, so a library read for others is not reused.
+  const platformsKey = selectedOS.join(',');
+
   const loadGames = useCallback(
     async (force = false) => {
+      const asked = !force || reloadAskedRef.current;
+      reloadAskedRef.current = false;
       if (!signalR.session) return;
       const key = `${serviceId}:${signalR.session.id}`;
       if (gamesKeyRef.current !== key) return;
-      if (force) gamesCacheRef.current = null;
+      if (force && gamesCacheRef.current) gamesCacheRef.current.platforms = null;
       gamesRequestRef.current?.abort();
       const controller = new AbortController();
       gamesRequestRef.current = controller;
@@ -645,6 +696,7 @@ function ServicePrefillPanel({
           gamesCache &&
           gamesCache.hasData &&
           gamesCache.sessionId === signalR.session.id &&
+          gamesCache.platforms === platformsKey &&
           Date.now() - gamesCache.fetchedAt < gamesCacheWindowMs;
 
         if (isCacheFresh) {
@@ -659,6 +711,9 @@ function ServicePrefillPanel({
         }
 
         setIsUsingGamesCache(false);
+        // The size estimate counts the same cached list. During a run this waits for its end, because
+        // a run raises one event per game and each size read holds the prefill connection.
+        if (!runActiveRef.current) setEstimateRefreshes((count) => count + 1);
 
         // Fetch owned games via direct API call
         const gamesResponse = await fetch(
@@ -756,6 +811,7 @@ function ServicePrefillPanel({
         // refreshable so the next open checks them again instead of waiting for cache expiry.
         gamesCacheRef.current = {
           sessionId: signalR.session.id,
+          platforms: platformsKey,
           fetchedAt: Date.now(),
           ownedGames: normalizedGames,
           cachedAppIds: cachedIds,
@@ -765,8 +821,9 @@ function ServicePrefillPanel({
           cacheMessage: nextCacheMessage,
           hasData: cacheStatusResolved
         };
-        if (cachedIds.length > 0) {
-          addLog('info', t('prefill.log.gamesCached', { count: cachedIds.length }));
+        const currentCount = currentCachedAppIds(cachedIds, outdatedIds, unknownIds).length;
+        if (currentCount > 0) {
+          addLog('info', t('prefill.log.gamesCached', { count: currentCount }));
         }
       } catch (error: unknown) {
         if (!isCurrent()) return;
@@ -784,7 +841,7 @@ function ServicePrefillPanel({
           )
         );
         setGameLoadError(getErrorMessage(error));
-        addLog('error', t('prefill.log.failedLoadLibrary'));
+        if (asked) addLog('error', t('prefill.log.failedLoadLibrary'));
       } finally {
         if (isCurrent()) setIsLoadingGames(false);
       }
@@ -797,7 +854,8 @@ function ServicePrefillPanel({
       gamesCacheWindowMs,
       serviceId,
       ownedGames,
-      selectedOS
+      selectedOS,
+      platformsKey
     ]
   );
   const loadGamesRef = useRef(loadGames);
@@ -810,11 +868,13 @@ function ServicePrefillPanel({
   // daemon round trip among them) would stack. A caller arriving mid-pass is held rather than
   // dropped - the running pass may have started before that caller's delete committed, since a
   // game finishing anywhere raises the same event - and awaits the pass that will include it.
-  const reloadGamesOnce = useCallback((): Promise<void> => {
+  const reloadGamesOnce = useCallback((asked = true): Promise<void> => {
     if (reloadGamesRef.current) {
       reloadGamesAgainRef.current = true;
+      if (asked) reloadAskedRef.current = true;
       return reloadGamesRef.current;
     }
+    reloadAskedRef.current = asked;
     const epoch = gamesEpochRef.current;
     const key = gamesKeyRef.current;
     const pass = (async () => {
@@ -836,6 +896,29 @@ function ServicePrefillPanel({
     return pass;
   }, []);
 
+  // Battle.net and Riot prefill are fully anonymous - no account login ever. Treat the client
+  // as always "logged in"/ready so the auth login card stays hidden, the "Login Required"
+  // notice never shows, and prefill commands are enabled the moment a session is active.
+  const isAnonymousService = serviceId === 'battlenet' || serviceId === 'riot';
+  const isReadyForCommands = isAnonymousService || signalR.isLoggedIn;
+  const isReadyForCommandsRef = useRef(isReadyForCommands);
+  isReadyForCommandsRef.current = isReadyForCommands;
+  const isSessionActive =
+    !!signalR.session && signalR.session.status === 'Active' && signalR.timeRemaining > 0;
+  const isSessionActiveRef = useRef(isSessionActive);
+  isSessionActiveRef.current = isSessionActive;
+
+  // A reload nobody clicked for. The daemon refuses the library while the account is not signed in,
+  // and a session that is over has none, so the page asks for nothing then. The server drops an
+  // ending session before it tells this page, so a failure of such a reload writes no line either.
+  const refreshGames = useCallback(
+    (): Promise<void> =>
+      isReadyForCommandsRef.current && isSessionActiveRef.current
+        ? reloadGamesOnce(false)
+        : Promise.resolve(),
+    [reloadGamesOnce]
+  );
+
   useEffect(() => {
     const key = `${serviceId}:${signalR.session?.id ?? ''}`;
     const previous = gameAuthRef.current;
@@ -844,6 +927,9 @@ function ServicePrefillPanel({
     gamesCacheRef.current = null;
     if (!signalR.isLoggedIn) {
       gamesRequestRef.current?.abort();
+      gamesEpochRef.current += 1;
+      reloadGamesRef.current = null;
+      reloadGamesAgainRef.current = false;
       setIsLoadingGames(false);
       if (ownedGames.length === 0) {
         setShowGameSelection(false);
@@ -877,7 +963,16 @@ function ServicePrefillPanel({
     reloadGamesRef.current = null;
     reloadGamesAgainRef.current = false;
     setIsLoadingGames(false);
-  }, [showGameSelection]);
+    // The Games row still shows the library, so a reload that the close cut off starts again.
+    if (gamesCacheRef.current?.platforms === null) void refreshGames();
+  }, [showGameSelection, refreshGames]);
+
+  // The Games row counts the same marks with the picker closed, so a change of platforms reads the
+  // library again. `ownedGames` also catches a read that was on its way during the change.
+  useEffect(() => {
+    const platforms = gamesCacheRef.current?.platforms ?? null;
+    if (platforms !== null && platforms !== platformsKey) void refreshGames();
+  }, [platformsKey, ownedGames, refreshGames]);
 
   // The cached-depot table is shared by every container and every browser, so a game finishing
   // anywhere - or a cached entry removed anywhere - must reach this library without a Rescan.
@@ -887,11 +982,11 @@ function ServicePrefillPanel({
   // it, so a failed reset of either table reloads the library too.
   useEffect(() => {
     const handlePrefillCacheChanged = () => {
-      void reloadGamesOnce();
+      void refreshGames();
     };
     const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
       if (!failedResetIncludes(event, SHOWN_TABLES)) return;
-      void reloadGamesOnce();
+      void refreshGames();
     };
     onSignalR('PrefillCacheChanged', handlePrefillCacheChanged);
     onSignalR('DatabaseResetProgress', handleDatabaseResetProgress);
@@ -899,7 +994,7 @@ function ServicePrefillPanel({
       offSignalR('PrefillCacheChanged', handlePrefillCacheChanged);
       offSignalR('DatabaseResetProgress', handleDatabaseResetProgress);
     };
-  }, [onSignalR, offSignalR, reloadGamesOnce]);
+  }, [onSignalR, offSignalR, refreshGames]);
 
   // A broadcast that lands while the socket is down is lost, leaving the cached badges stale until
   // the next Rescan. Re-read once the main hub is live again. A prefill page first opened during an
@@ -907,9 +1002,9 @@ function ServicePrefillPanel({
   // the connection returns may fail after this runs, so the effect below retries once when that
   // start settles failed.
   const retryAfterStartRef = useRef(false);
-  const { retryConnection } = signalR;
+  const { retryConnection, sessionRef, endSession } = signalR;
   useReconnectRefetch(isMainHubConnected, () => {
-    void reloadGamesOnce();
+    void refreshGames();
     // A start already running folds the retry in: the connection box stays up while it runs.
     if (signalR.isConnecting || signalR.isInitializing) retryAfterStartRef.current = true;
     else if (signalR.hubConnectFailed) void retryConnection();
@@ -938,18 +1033,22 @@ function ServicePrefillPanel({
       // Re-read rather than waiting for the broadcast so the badges are right even with the socket
       // down. The forced reload also rewrites gamesCacheRef; blanking only the React state leaves
       // the ref holding the pre-clear snapshot, and the next unforced loadGames restores each badge.
-      await reloadGamesOnce();
+      // If a Rescan was running when clear aborted it, continue that pass so it still settles.
+      await (reloadGamesRef.current ? reloadGamesOnce() : refreshGames());
     } catch (err) {
-      if (gamesKeyRef.current !== key) return;
-      notifyError(t('prefill.errors.clearAllFromCacheFailed'), err, {
-        logLabel: 'Failed to clear the prefill cache'
-      });
+      if (isTimeoutError(err)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('prefill.errors.clearAllFromCacheFailed'), err, {
+          logLabel: 'Failed to clear the prefill cache'
+        });
+      }
     } finally {
       if (gamesKeyRef.current === key) {
         setIsClearingAllCache(false);
       }
     }
-  }, [reloadGamesOnce, notifyError, t, addLog, serviceId]);
+  }, [refreshGames, reloadGamesOnce, notifyError, t, addLog, serviceId]);
 
   const executeCommand = useCallback(
     async (commandType: CommandType) => {
@@ -1037,6 +1136,8 @@ function ServicePrefillPanel({
             break;
           }
           case 'clear-temp': {
+            // This hub call does not pass ApiService, which refuses every other change.
+            if (ApiService.mockMode) break;
             addLog('info', t('prefill.log.clearingTempCache'));
             try {
               const result = await signalR.hubConnection.current.invoke<ClearCacheResult>(
@@ -1060,7 +1161,7 @@ function ServicePrefillPanel({
           }
         }
       } catch (err) {
-        addLog('error', getErrorMessage(err));
+        addLog('error', getChangeErrorMessage(err));
         if (isPrefillCommand && supportsConcurrentPrefill(signalR.session)) {
           await signalR.refreshRuns();
         }
@@ -1085,62 +1186,66 @@ function ServicePrefillPanel({
     ]
   );
 
+  // Keyed by session id, so an end still on its way never swallows the End session of the next session.
+  const endingSessionsRef = useRef(new Set<string>());
   const handleEndSession = useCallback(async () => {
-    if (!signalR.session || !signalR.hubConnection.current) return;
+    const sessionId = signalR.session?.id;
+    if (!sessionId || endingSessionsRef.current.has(sessionId)) return;
 
+    endingSessionsRef.current.add(sessionId);
     addLog('info', t('prefill.log.endingSession'));
     try {
-      // A container Docker did not remove comes back as the key of that failure; the session stays listed for a retry.
-      const result = await signalR.hubConnection.current.invoke<EndSessionResult>(
-        'EndSessionAsync',
-        signalR.session.id
-      );
-      if (result.stageKey) {
-        const message = t(result.stageKey, result.context ?? {});
-        if (isAdmin) notifyError(message);
-        else addLog('error', message);
+      await ApiService.endPrefillSession(sessionId, serviceBasePath);
+    } catch (err) {
+      // A 404 means the session has ended. The push that says so can be lost, so the page lets go of the
+      // session here too, unless it holds another one or none by now.
+      if (err instanceof ApiError && err.status === 404) {
+        if (sessionRef.current?.id === sessionId) endSession();
+        return;
       }
-    } catch (err) {
-      // One notice: the popup for an admin, the log line for a guest, who has no notification bar. The hub's
-      // error is an English sentence, so both get the key.
-      if (isAdmin) notifyError(t('prefill.errors.endSessionFailed'), err);
+      // One notice: the popup for an admin, the log line for a guest, who has no notification bar. A container
+      // Docker did not remove comes back as the key of that failure; the session stays listed for a retry.
+      if (isTimeoutError(err) || (err instanceof ApiError && err.body?.stageKey)) {
+        if (isAdmin) notifyError(getChangeErrorMessage(err));
+        else addLog('error', getChangeErrorMessage(err));
+      } else if (isAdmin) notifyError(t('prefill.errors.endSessionFailed'), err);
       else addLog('error', t('prefill.errors.endSessionFailed'));
-    }
-  }, [signalR.session, signalR.hubConnection, addLog, t, notifyError, isAdmin]);
-
-  const handleCancelLogin = useCallback(async () => {
-    if (!signalR.session || !signalR.hubConnection.current) return;
-
-    try {
-      // The person's Cancel names this dialog's own sign-in once its first prompt gave it an attempt, so a dialog that a
-      // newer sign-in from another tab replaced never ends that sign-in; before that prompt it ends whichever sign-in runs.
-      const attempt = authLoginAttemptRef.current;
-      const canceled =
-        attempt === null
-          ? await signalR.hubConnection.current.invoke<boolean>(
-              'CancelLoginAsync',
-              signalR.session.id
-            )
-          : await signalR.hubConnection.current.invoke<boolean>(
-              'CancelLoginAttemptAsync',
-              signalR.session.id,
-              attempt
-            );
-      setShowAuthModal(false);
-      authActions.resetAuthForm();
-      // A sign-in that finished as the cancel reached the daemon is held signed out, because the person asked to stop it.
-      if (canceled) addLog('info', t('prefill.log.loginCanceled'));
-    } catch (err) {
-      // The dialog has already closed. One notice: the popup for an admin, the log line for a
-      // guest, who has no notification bar. The hub's error is an English sentence, so both get the key.
-      if (isAdmin) notifyError(t('prefill.errors.cancelLoginFailed'), err);
-      else addLog('error', t('prefill.errors.cancelLoginFailed'));
+    } finally {
+      endingSessionsRef.current.delete(sessionId);
     }
   }, [
-    signalR.session,
-    signalR.hubConnection,
-    authActions,
-    authLoginAttemptRef,
+    signalR.session?.id,
+    sessionRef,
+    endSession,
+    serviceBasePath,
+    addLog,
+    t,
+    notifyError,
+    isAdmin
+  ]);
+
+  const handleCancelLogin = useCallback(async () => {
+    if (loginKey === null || !hasActivePersistentLogin(loginKey)) return;
+    const cancelActive =
+      serviceId === 'epic'
+        ? epicAuth.cancelLogin
+        : serviceId === 'xbox'
+          ? xboxAuth.cancelLogin
+          : steamAuth.actions.cancel;
+    const ended = await cancelActive();
+    const { authenticated, error } = getPersistentLoginState(loginKey);
+    if (authenticated) return;
+    if (ended) addLog('info', t('prefill.log.loginCanceled'));
+    else if (error !== null) {
+      if (isAdmin) notifyError(error);
+      else addLog('error', error);
+    }
+  }, [
+    loginKey,
+    serviceId,
+    epicAuth.cancelLogin,
+    xboxAuth.cancelLogin,
+    steamAuth.actions.cancel,
     addLog,
     t,
     notifyError,
@@ -1148,35 +1253,60 @@ function ServicePrefillPanel({
   ]);
 
   const handleOpenAuthModal = useCallback(() => {
-    authActions.resetAuthForm();
+    resumeModal();
     setShowAuthModal(true);
-  }, [authActions]);
+  }, [resumeModal]);
+
+  // Set while the daemon may hold other picks than this page: a save is on its way, or the last one
+  // failed or got no answer. The size estimate reads the daemon's list, not this page's.
+  const unansweredSelectionRef = useRef<string | null>(null);
+  const selectionTurnRef = useRef<Promise<void>>(Promise.resolve());
+  // One send at a time, so the picks sent last are the ones the daemon keeps.
+  const inSelectionTurn = useCallback((send: () => Promise<void>): Promise<void> => {
+    const turn = selectionTurnRef.current.then(send);
+    selectionTurnRef.current = turn.catch(() => undefined);
+    return turn;
+  }, []);
+  const sendSelection = useCallback(
+    async (sessionId: string, appIds: string[]): Promise<void> => {
+      unansweredSelectionRef.current = sessionId;
+      const response = await fetch(
+        `${API_BASE}/${serviceBasePath}/sessions/${sessionId}/selected-apps`,
+        ApiService.getJsonFetchOptions({ appIds }, { method: 'POST' })
+      );
+      await assertOk(response);
+      unansweredSelectionRef.current = null;
+    },
+    [serviceBasePath]
+  );
 
   const handleSaveGameSelection = useCallback(
     async (appIds: string[]) => {
       if (!signalR.session) return;
+      const sessionId = signalR.session.id;
       const epoch = gamesEpochRef.current;
       const key = gamesKeyRef.current;
       const saveId = ++saveSelectionRequestRef.current;
       const normalizedAppIds = appIds.map((id) => String(id));
 
       try {
-        const response = await fetch(
-          `${API_BASE}/${serviceBasePath}/sessions/${signalR.session.id}/selected-apps`,
-          ApiService.getJsonFetchOptions({ appIds: normalizedAppIds }, { method: 'POST' })
-        );
-        await assertOk(response);
+        await inSelectionTurn(() => sendSelection(sessionId, normalizedAppIds));
         if (gamesKeyRef.current !== key || saveSelectionRequestRef.current !== saveId) return;
         setSelectedAppIds(normalizedAppIds);
         if (gamesEpochRef.current === epoch) setShowGameSelection(false);
         addLog('success', t('prefill.log.selectedGames', { count: normalizedAppIds.length }));
       } catch (err) {
         if (gamesKeyRef.current !== key || saveSelectionRequestRef.current !== saveId) return;
-        addLog('error', t('prefill.log.failedSaveSelection'));
+        addLog(
+          'error',
+          isTimeoutError(err)
+            ? t('common.errors.changeNoAnswer')
+            : t('prefill.log.failedSaveSelection')
+        );
         throw err;
       }
     },
-    [signalR.session, addLog, serviceBasePath, t]
+    [signalR.session, addLog, inSelectionTurn, sendSelection, t]
   );
 
   // Confirmation dialog logic
@@ -1209,8 +1339,6 @@ function ServicePrefillPanel({
       }
     };
 
-    commit({ bytes: 0, loading: true });
-
     // On mobile the hub can still be (re)connecting when this first runs; invoking then
     // throws ("connection is not in the 'Connected' State") and would surface a spurious
     // "Unable to estimate size" error. Stay in the loading state and return null so the
@@ -1220,6 +1348,10 @@ function ServicePrefillPanel({
     }
 
     try {
+      await inSelectionTurn(async () => {
+        if (unansweredSelectionRef.current === estimateSessionId)
+          await sendSelection(estimateSessionId, selectedAppIds);
+      });
       const status = (await signalR.hubConnection.current.invoke(
         'GetSelectedAppsStatusAsync',
         estimateSessionId,
@@ -1253,7 +1385,9 @@ function ServicePrefillPanel({
             'info',
             apps?.every((app) => app.isUpToDate)
               ? t('prefill.log.estimateAllCached')
-              : t('prefill.log.estimatedSizeReady', { size: formatBytes(bytes) })
+              : isSizeUnread(bytes, apps)
+                ? t('prefill.confirm.sizeFailed')
+                : t('prefill.log.estimatedSizeReady', { size: formatBytes(bytes) })
           );
         }
         commit({ bytes, loading: false, apps, message: status.message });
@@ -1274,7 +1408,16 @@ function ServicePrefillPanel({
       });
       return null;
     }
-  }, [estimateSessionId, signalR.hubConnection, selectedAppIds, selectedOS, addLog, t]);
+  }, [
+    estimateSessionId,
+    signalR.hubConnection,
+    selectedAppIds,
+    selectedOS,
+    inSelectionTurn,
+    sendSelection,
+    addLog,
+    t
+  ]);
 
   const getConfirmationMessage = useCallback(
     (command: CommandType): { title: string; message: string } => {
@@ -1370,19 +1513,13 @@ function ServicePrefillPanel({
   }, []);
 
   const isLoadingSession = signalR.isInitializing || signalR.isCreating;
-  const isSessionActive =
-    !!signalR.session && signalR.session.status === 'Active' && signalR.timeRemaining > 0;
   const isSessionExpired = !!signalR.session && !isSessionActive;
   const isSessionErrored = signalR.session?.status === 'Failed';
   const isSessionCanceled = signalR.session?.status === 'Canceled';
 
-  // Battle.net and Riot prefill are fully anonymous - no account login ever. Treat the client
-  // as always "logged in"/ready so the auth login card stays hidden, the "Login Required"
-  // notice never shows, and prefill commands are enabled the moment a session is active.
-  const isAnonymousService = serviceId === 'battlenet' || serviceId === 'riot';
-  const isReadyForCommands = isAnonymousService || signalR.isLoggedIn;
-
   const handleStartNewSession = useCallback(() => {
+    const oldKey = getPrefillLoginKey(serviceId, signalR.session?.id ?? null);
+    if (oldKey !== null) resetPersistentLoginState(oldKey);
     setShowAuthModal(false);
     setShowGameSelection(false);
     setOwnedGames([]);
@@ -1398,7 +1535,7 @@ function ServicePrefillPanel({
     signalR.setIsLoggedIn(false);
     signalR.setTimeRemaining(0);
     signalR.createSession(clearLogs);
-  }, [signalR, clearLogs]);
+  }, [serviceId, signalR, clearLogs]);
 
   // Re-arm the estimate log for a new selection. Keyed on the selection alone, so the estimate
   // logs again after deselecting and re-picking the same games, while the reconnect and
@@ -1406,6 +1543,13 @@ function ServicePrefillPanel({
   useEffect(() => {
     estimateLoggedRef.current = null;
   }, [selectedAppIds, selectedOS]);
+
+  // A finished run leaves its games cached, so the size from before it no longer holds.
+  useEffect(() => {
+    if (runActiveRef.current && !signalR.isPrefillActive)
+      setEstimateRefreshes((count) => count + 1);
+    runActiveRef.current = signalR.isPrefillActive;
+  }, [signalR.isPrefillActive]);
 
   // Warm the size estimate as the selection changes so the split card can show it without
   // waiting for the confirm modal (which reads this live state). Debounced. On mobile the hub
@@ -1418,9 +1562,18 @@ function ServicePrefillPanel({
 
     // Invalidate any estimate still in flight for a previous selection right now (not 400ms
     // later when the debounced fetch claims its own id) so a slow prior response cannot commit
-    // over - or let the modal confirm - a stale size. Show the spinner immediately.
+    // over - or let the modal confirm - a stale size. Show the spinner immediately, except when only
+    // the cached list changed: that happens for each game another container finishes, so the shown
+    // size stays until the new one lands.
     estimateRequestIdRef.current += 1;
-    setEstimatedSize({ bytes: 0, loading: true });
+    const last = estimateInputsRef.current;
+    estimateInputsRef.current = { selectedAppIds, selectedOS, estimateRefreshes };
+    const onlyRefreshed =
+      last !== null &&
+      last.estimateRefreshes !== estimateRefreshes &&
+      last.selectedAppIds === selectedAppIds &&
+      last.selectedOS === selectedOS;
+    if (!onlyRefreshed) setEstimatedSize({ bytes: 0, loading: true });
 
     let canceled = false;
     let attempt = 0;
@@ -1465,7 +1618,8 @@ function ServicePrefillPanel({
     isSessionActive,
     fetchEstimatedSize,
     t,
-    signalR.isConnected
+    signalR.isConnected,
+    estimateRefreshes
   ]);
 
   // A guest has no notification bar, so the popup's title and reason are drawn on the page instead.
@@ -1480,35 +1634,6 @@ function ServicePrefillPanel({
   if (!signalR.session && !isLoadingSession && !pendingService) {
     return (
       <>
-        {/* Battle.net is anonymous - no auth modal */}
-        {serviceId === 'battlenet' || serviceId === 'riot' ? null : serviceId === 'epic' ? (
-          <EpicAuthModal
-            opened={showAuthModal}
-            onClose={() => setShowAuthModal(false)}
-            state={authState}
-            actions={authActions}
-            onCancelLogin={handleCancelLogin}
-          />
-        ) : serviceId === 'xbox' ? (
-          <XboxAuthModal
-            opened={showAuthModal}
-            onClose={() => setShowAuthModal(false)}
-            state={authState}
-            actions={authActions}
-            onCancelLogin={handleCancelLogin}
-            loginDeadline={authLoginDeadline}
-          />
-        ) : (
-          <SteamAuthModal
-            opened={showAuthModal}
-            onClose={() => setShowAuthModal(false)}
-            state={authState}
-            actions={authActions}
-            isPrefillMode={true}
-            onCancelLogin={handleCancelLogin}
-            loginDeadline={authLoginDeadline}
-          />
-        )}
         {(signalR.hubConnectFailed || createSessionFailure) && (
           <div className="flex flex-col gap-4">
             {signalR.hubConnectFailed && (
@@ -1546,6 +1671,7 @@ function ServicePrefillPanel({
   const confirmMessage = pendingConfirmCommand
     ? getConfirmationMessage(pendingConfirmCommand)
     : null;
+  const sizeUnread = isSizeUnread(estimatedSize.bytes, estimatedSize.apps);
 
   // A finished run whose card was dismissed draws nothing (PrefillProgressCard), so it is left
   // out here; a list holding only such runs would otherwise keep an empty wrapper and its gap.
@@ -1572,28 +1698,32 @@ function ServicePrefillPanel({
       {serviceId === 'battlenet' || serviceId === 'riot' ? null : serviceId === 'epic' ? (
         <EpicAuthModal
           opened={showAuthModal}
-          onClose={() => setShowAuthModal(false)}
-          state={authState}
-          actions={authActions}
-          onCancelLogin={handleCancelLogin}
+          onClose={closeAuthModal}
+          state={epicAuth.state}
+          actions={epicAuth.actions}
+          dismissBehavior="hide"
+          onCancelLogin={() => void handleCancelLogin()}
+          loginDeadline={authLoginDeadline}
         />
       ) : serviceId === 'xbox' ? (
         <XboxAuthModal
           opened={showAuthModal}
-          onClose={() => setShowAuthModal(false)}
-          state={authState}
-          actions={authActions}
-          onCancelLogin={handleCancelLogin}
+          onClose={closeAuthModal}
+          state={xboxAuth.state}
+          actions={xboxAuth.actions}
+          dismissBehavior="hide"
+          onCancelLogin={() => void handleCancelLogin()}
           loginDeadline={authLoginDeadline}
         />
       ) : (
         <SteamAuthModal
           opened={showAuthModal}
-          onClose={() => setShowAuthModal(false)}
-          state={authState}
-          actions={authActions}
-          isPrefillMode={true}
-          onCancelLogin={handleCancelLogin}
+          onClose={closeAuthModal}
+          state={steamAuth.state}
+          actions={steamAuth.actions}
+          dismissBehavior="hide"
+          disableAutoLogoutClose
+          onCancelLogin={() => void handleCancelLogin()}
           loginDeadline={authLoginDeadline}
         />
       )}
@@ -1652,8 +1782,16 @@ function ServicePrefillPanel({
                   <span className="text-sm text-themed-muted">
                     {t('prefill.confirm.totalEstimated')}
                   </span>
-                  <span className="text-sm font-semibold text-[var(--theme-primary)]">
-                    {cachedEstimateText(estimatedSize, t) ?? formatBytes(estimatedSize.bytes)}
+                  <span
+                    className={
+                      sizeUnread
+                        ? 'text-sm text-themed-muted'
+                        : 'text-sm font-semibold text-[var(--theme-primary)]'
+                    }
+                  >
+                    {sizeUnread
+                      ? t('prefill.confirm.sizeFailed')
+                      : (cachedEstimateText(estimatedSize, t) ?? formatBytes(estimatedSize.bytes))}
                   </span>
                 </div>
                 {estimatedSize.apps && estimatedSize.apps.length > 0 && (
@@ -1718,12 +1856,19 @@ function ServicePrefillPanel({
         )}
       </ConfirmationModal>
 
+      {mockMode && <Alert color="info">{t('management.sections.settings.mockModeActive')}</Alert>}
+
       {/* Session Expired Notice */}
       {isSessionExpired && (
         <Alert
           color="warning"
           action={
-            <Button variant="filled" color="run" onClick={handleStartNewSession}>
+            <Button
+              variant="filled"
+              color="run"
+              disabled={mockMode}
+              onClick={handleStartNewSession}
+            >
               {t('prefill.sessionExpired.startNew')}
             </Button>
           }
@@ -1819,6 +1964,7 @@ function ServicePrefillPanel({
               variant="filled"
               color="stop"
               size="md"
+              disabled={mockMode}
               onClick={handleEndSession}
               className="prefill-end-session h-11 min-h-11 flex-none"
             >
@@ -1859,7 +2005,11 @@ function ServicePrefillPanel({
                       {t('prefill.auth.loginRequired', { service: serviceName })}
                     </p>
                     <p className="text-sm text-themed-muted">
-                      {t('prefill.auth.authenticateToAccess')}
+                      {loginRunning && !showAuthModal
+                        ? t(
+                            'management.schedules.services.scheduledPrefill.config.serviceStatus.loggingIn'
+                          )
+                        : t('prefill.auth.authenticateToAccess')}
                     </p>
                   </div>
                 </div>
@@ -1868,6 +2018,7 @@ function ServicePrefillPanel({
                   variant="filled"
                   color="primary"
                   size="md"
+                  disabled={mockMode}
                   onClick={handleOpenAuthModal}
                   className="flex-shrink-0 w-full sm:w-auto min-h-[44px] sm:min-h-10"
                 >
@@ -1893,8 +2044,9 @@ function ServicePrefillPanel({
                       isCanceling={run.cancelRequested}
                       onEnd={() => void signalR.endReconnectingRun(run.runId)}
                       isEnding={signalR.endingRunIds.includes(run.runId)}
-                      error={signalR.runErrors[run.runId]}
-                      disabled={!isSessionActive}
+                      // A cancel or End that ran out of time can still land, and its text is over with the run.
+                      error={isPrefillRunActive(run) ? signalR.runErrors[run.runId] : undefined}
+                      disabled={!isSessionActive || mockMode}
                     />
                   ))}
                 </div>
@@ -1921,7 +2073,7 @@ function ServicePrefillPanel({
                       ? signalR.session.maxConcurrentRuns
                       : undefined
                   }
-                  isSessionActive={isSessionActive}
+                  isSessionActive={isSessionActive && !mockMode}
                   isUserAuthenticated={isAdmin && sessionType !== 'user'}
                   selectedAppIds={selectedAppIds}
                   selectedOS={selectedOS}
@@ -1931,7 +2083,7 @@ function ServicePrefillPanel({
                   mode={serviceId === 'steam' && isAdmin && sessionType !== 'user' ? mode : null}
                   supportedCommands={serviceConfig.prefillCommands}
                   supportedOperatingSystems={serviceConfig.supportedOperatingSystems}
-                  cachedAppIds={cachedAppIds}
+                  cachedAppIds={currentCachedAppIds(cachedAppIds, outdatedAppIds, unknownAppIds)}
                   estimatedSize={estimatedSize}
                   onCommandClick={handleCommandClick}
                   onSelectedOSChange={handleOSChange}

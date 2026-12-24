@@ -3,6 +3,8 @@
 //! adding to the rounded GB is what made the shown count drop between datasources.
 #![cfg(target_os = "linux")]
 
+mod program_events;
+
 use std::fs;
 use std::process::Command;
 
@@ -30,9 +32,7 @@ fn a_walk_tick_carries_the_exact_bytes_it_walked() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let ticks: Vec<serde_json::Value> = stdout
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+    let ticks: Vec<serde_json::Value> = program_events::json_lines(&stdout)
         .filter(|event| event["stageKey"] == "signalr.gameDetect.scan.counting")
         .collect();
     let last = ticks.last().unwrap_or_else(|| {

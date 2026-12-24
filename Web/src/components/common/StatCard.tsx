@@ -133,7 +133,7 @@ const StatCard: React.FC<StatCardProps> = ({
           </div>
 
           {/* Main value with optional animation */}
-          <div className="flex items-baseline gap-2 mt-1">
+          <div className="flex items-baseline gap-2 mt-1 min-h-9">
             {loading ? (
               <div className="stat-card-skeleton-value skeleton-shimmer" />
             ) : animateValue ? (

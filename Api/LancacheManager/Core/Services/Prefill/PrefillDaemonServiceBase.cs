@@ -420,6 +420,16 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
         }
     }
 
+    /// <summary>
+    /// The answer when the connection to the prefill container was lost or could not be made: a failed daemon request.
+    /// The exception middleware would name the socket's own <see cref="IOException"/> a file system error.
+    /// </summary>
+    private DaemonCommandException DaemonConnectionLost(Exception ex, string sessionId)
+    {
+        _logger.LogWarning(ex, "The connection to the prefill daemon failed for session {SessionId}", sessionId);
+        return new DaemonCommandException();
+    }
+
     protected async Task<bool> IsOwnedByMainAdminAsync(DaemonSession session)
     {
         if (session.OwnedByMainAdmin is { } cached)

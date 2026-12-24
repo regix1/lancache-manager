@@ -42,6 +42,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
         {
             var state = CreateStateService(Path.Combine(_root, $"rate-{overlapped}"));
             var (controller, held) = DefaultGuestPreferencesTests.CreateController<HeldNotifications>(state);
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
             await TwoSavesAsync(held, overlapped,
                 () => controller.SetRefreshRateAsync(new SetRefreshRateRequest { RefreshRate = "LIVE" }),
                 () => controller.SetRefreshRateAsync(new SetRefreshRateRequest { RefreshRate = "SLOW" }));
@@ -64,6 +65,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
         {
             var state = CreateStateService(Path.Combine(_root, $"defaults-{overlapped}"));
             var (controller, held) = DefaultGuestPreferencesTests.CreateController<HeldNotifications>(state);
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
             await TwoSavesAsync(held, overlapped,
                 () => controller.SetPrefillDefaultsAsync(new SetPrefillDefaultsRequest { MaxConcurrency = "2" }),
                 () => controller.SetPrefillDefaultsAsync(new SetPrefillDefaultsRequest { MaxConcurrency = "4" }));
@@ -101,6 +103,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
                 ControllerContext = Caller(GuestRateLockRaceTests.Guest(sessionId), app)
             };
             var held = (HeldNotifications)(object)notifier;
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
 
             await TwoSavesAsync(held, overlapped,
                 () => controller.UpdateRefreshRateAsync(sessionId, new RefreshRateRequest { RefreshRate = "LIVE" }),
@@ -131,6 +134,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
             var sessionId = await GuestRateLockRaceTests.SeedGuestAsync(database);
             var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
             var held = (HeldNotifications)(object)notifier;
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
             var state = CreateStateService(Path.Combine(_root, $"preferences-{route}-{overlapped}"));
             // Guests may change their own rate until the admin locks it.
             state.SetGuestRefreshRateLocked(false);
@@ -140,7 +144,8 @@ public sealed class InstallSettingPushOrderTests : IDisposable
                 notifier,
                 new SessionService(database.Factory, apiKeyService: null!, NullLogger<SessionService>.Instance, stateService: null!,
                     notifier, new ConfigurationBuilder().Build()),
-                state)
+                state,
+                pathResolver: null!)
             {
                 ControllerContext = Caller(
                     route == "admin save for the session" ? Admin() : GuestRateLockRaceTests.Guest(sessionId), services: null)
@@ -183,6 +188,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
             await using var database = await TestDatabase.CreateAsync();
             var sessionId = await GuestRateLockRaceTests.SeedGuestAsync(database);
             var (controller, sessions, held) = GuestAuthController(database, $"toggle-{overlapped}");
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
 
             await TwoSavesAsync(held, overlapped,
                 () => controller.ToggleGuestPrefillAsync(sessionId, new GuestPrefillToggleRequest { Enabled = true }),
@@ -209,6 +215,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
             await using var database = await TestDatabase.CreateAsync();
             var sessionId = await GuestRateLockRaceTests.SeedGuestAsync(database);
             var (controller, sessions, held) = GuestAuthController(database, $"grant-{overlapped}");
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
             sessions.SetSteamGuestPrefillEnabled(false);
 
             await TwoSavesAsync(held, overlapped,

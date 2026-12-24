@@ -176,7 +176,7 @@ public sealed class XboxSavedLoginTests
         await harness.Daemon.StartLoginAsync(harness.Session.Id).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(
-            [nameof(IDaemonClient.CancelLoginWithOutcomeAsync), nameof(IDaemonClient.StartLoginAsync)],
+            [nameof(IDaemonClient.CancelLoginWithOutcomeAsync), nameof(IDaemonClient.StartLoginWithDispatchAsync)],
             harness.Client.Calls);
         Assert.False(harness.Session.LoginCancelUnconfirmed);
         Assert.False(harness.Session.LoginLeftRunning);
@@ -266,7 +266,57 @@ public sealed class XboxSavedLoginTests
         Assert.Null(persisted!.AccountUsername);
     }
 
-    private sealed class Harness : IDisposable
+    // A saved login that is refused before its sign-in began leaves the session settled, so a waiting image update goes
+    // on. The second unanswered cancel marks the session for replacement, and that one stays unsettled.
+    [Fact]
+    public async Task ASavedLoginRefusedBeforeItsSignInKeepsTheSessionSettledUntilItIsReplacedAsync()
+    {
+        using var harness = await Harness.CreateAsync("SavedPlayer");
+        Assert.True(harness.Session.LoginSettled);
+
+        harness.Client.CancelAnswers.Enqueue(false);
+        ConflictException first = await Assert.ThrowsAsync<ConflictException>(
+            () => harness.StartAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("errors.prefill.loginInProgress", first.StageKey);
+        Assert.True(harness.Session.LoginSettled);
+
+        harness.Client.CancelAnswers.Enqueue(false);
+        await Assert.ThrowsAsync<ConflictException>(() => harness.StartAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(DaemonSessionStatus.Failed, harness.Session.Status);
+        Assert.False(harness.Session.LoginSettled);
+    }
+
+    // A prompt that opened while the saved login was being refused is a sign-in in progress, so the session is not settled.
+    [Fact]
+    public async Task ASavedLoginRefusedWhileAPromptOpensLeavesTheSessionUnsettledAsync()
+    {
+        using var harness = await Harness.CreateAsync("SavedPlayer");
+        harness.Client.CancelAnswers.Enqueue(false);
+        harness.Client.CancelEntered = () => harness.Session.AuthState = DaemonAuthState.UsernameRequired;
+
+        await Assert.ThrowsAsync<ConflictException>(() => harness.StartAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.False(harness.Session.LoginSettled);
+    }
+
+    // A person's Cancel before the saved login has its attempt number only marks the request, so nothing else settles it.
+    [Fact]
+    public async Task ASavedLoginCanceledBeforeItsSignInKeepsTheSessionSettledAsync()
+    {
+        using var harness = await Harness.CreateAsync("SavedPlayer");
+        var loginId = Guid.NewGuid();
+        Task<bool>? cancel = null;
+        harness.Client.CancelEntered = () => cancel = harness.Daemon.CancelLoginAsync(harness.Session.Id, loginId: loginId);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => harness.StartAsync(loginId).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.False(await cancel!);
+        Assert.True(harness.Session.LoginSettled);
+        Assert.Equal(DaemonAuthState.NotAuthenticated, harness.Session.AuthState);
+    }
+
+    internal sealed class Harness : IDisposable
     {
         private readonly IntegrationFixture _files;
 
@@ -397,7 +447,7 @@ public sealed class XboxSavedLoginTests
         public void Dispose() => _files.Dispose();
     }
 
-    private sealed class TestXboxDaemon : XboxPrefillDaemonService
+    internal sealed class TestXboxDaemon : XboxPrefillDaemonService
     {
         public TestXboxDaemon(
             ISignalRNotificationService notifications,
@@ -427,7 +477,7 @@ public sealed class XboxSavedLoginTests
         public void InjectSession(DaemonSession session) => _sessions[session.Id] = session;
     }
 
-    private class SavedLoginClient : DispatchProxy
+    internal class SavedLoginClient : DispatchProxy
     {
         private Func<DaemonStatus, Task>? _statusUpdate;
         private Func<Task>? _disconnected;
@@ -483,8 +533,9 @@ public sealed class XboxSavedLoginTests
                 case nameof(IDaemonClient.CancelLoginAsync):
                     Calls.Add(targetMethod.Name);
                     return Task.CompletedTask;
-                case nameof(IDaemonClient.StartLoginAsync):
+                case nameof(IDaemonClient.StartLoginWithDispatchAsync):
                     Calls.Add(targetMethod.Name);
+                    ((Action)args![1]!)();
                     return Task.FromResult<CredentialChallenge?>(
                         new CredentialChallenge { ChallengeId = "c1", CredentialType = "password" });
                 case nameof(IDaemonClient.ClearPendingChallenges):

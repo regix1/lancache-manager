@@ -30,7 +30,15 @@ public abstract partial class PrefillDaemonServiceBase
             throw new KeyNotFoundException($"Session not found: {sessionId}");
         }
 
-        var games = await session.Client.GetOwnedGamesAsync(cancellationToken);
+        List<OwnedGame> games;
+        try
+        {
+            games = await session.Client.GetOwnedGamesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
+        {
+            throw DaemonConnectionLost(ex, sessionId);
+        }
 
         // Epic's raw artwork entries only exist so the banner can be picked on this side; nothing in the
         // browser reads them, and a few hundred titles of them is hundreds of KB the page parses and
@@ -316,7 +324,14 @@ public abstract partial class PrefillDaemonServiceBase
 
         _logger.LogInformation("SetSelectedAppsAsync: Sending {Count} app IDs to daemon for session {SessionId}", appIds.Count, sessionId);
 
-        await session.Client.SetSelectedAppsAsync(appIds, cancellationToken);
+        try
+        {
+            await session.Client.SetSelectedAppsAsync(appIds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
+        {
+            throw DaemonConnectionLost(ex, sessionId);
+        }
 
         _logger.LogInformation("SetSelectedAppsAsync: Daemon acknowledged for session {SessionId}", sessionId);
     }
@@ -629,7 +644,7 @@ public abstract partial class PrefillDaemonServiceBase
                 run.CurrentMaxConcurrency = target;
             }
             // One run's failed send must not leave the later runs on their old share, whatever the send threw
-            // (a torn-down stream throws ObjectDisposedException, a failed re-auth UnauthorizedAccessException).
+            // (a torn-down stream throws ObjectDisposedException, a failed re-auth InvalidOperationException).
             // 0 means unknown, so the next pass sends again; the end of RecoverRunsAsync fires one after a
             // reconnect.
             catch (Exception ex)
@@ -786,6 +801,15 @@ public abstract partial class PrefillDaemonServiceBase
     private string SignInLostStageKey => Platform == PrefillPlatform.Steam
         ? "errors.steam.signInLost" : "errors.prefill.loginRequired";
 
+    /// <summary>
+    /// The platform whose prefill cached records a service or game removal deletes; null for a service no daemon
+    /// prefills and for every other operation.
+    /// </summary>
+    internal static PrefillPlatform? RemovedPlatform(OperationType type, RemovalMetrics removal) =>
+        (type == OperationType.ServiceRemoval ? removal.EntityKey
+            : type == OperationType.GameRemoval ? removal.Service ?? removal.EntityKind
+            : null)?.ToPrefillPlatform();
+
     private async Task<PrefillResult> StartRunAsync(DaemonSession session, DaemonRunOptions options, Guid runId,
         Guid? scheduleId, string? scheduleName, string? notificationMode, Guid? parentOperationId,
         int? autoCap, CancellationToken cancellationToken)
@@ -804,16 +828,17 @@ public abstract partial class PrefillDaemonServiceBase
             // A service or game removal deletes the prefill cached records of what it removes when it ends, so a game
             // this run downloads meanwhile would read as not cached and download again, or keep a record for files
             // the removal deleted. A Steam game removal names no service; its kind is the platform. A cache clear
-            // deletes every platform's files, and its records in the repair that runs after its operation ended.
-            if (_operationTracker?.GetActiveOperations(null).Any(removal =>
-                    removal.Type == OperationType.CacheClearing
-                    || removal.Metadata is RemovalMetrics metrics
-                    && (removal.Type == OperationType.ServiceRemoval ? metrics.EntityKey
-                        : removal.Type == OperationType.GameRemoval ? metrics.Service ?? metrics.EntityKind
-                        : removal.Type == OperationType.UnmappedFileRemoval ? removal.Target
-                        : null)?.ToPrefillPlatform() == Platform) == true
-                || _operationTracker?.GetRuns().Runs.Any(listed =>
-                    listed.Repairing && listed.OperationType == OperationType.CacheClearing.ToWireString()) == true)
+            // deletes every platform's files, and its records in the repair that runs after its operation ended. The
+            // repair of a service or game removal deletes that removal's records again.
+            bool DeletesCachedRecords(OperationInfo removal) =>
+                removal.Type == OperationType.CacheClearing
+                || removal.Metadata is RemovalMetrics metrics
+                && (removal.Type == OperationType.UnmappedFileRemoval ? removal.Target?.ToPrefillPlatform()
+                    : RemovedPlatform(removal.Type, metrics)) == Platform;
+            if (_operationTracker is { } tracker
+                && (tracker.GetActiveOperations(null).Any(DeletesCachedRecords)
+                    || tracker.GetRuns().Runs.Any(listed => listed.Repairing
+                        && tracker.GetOperation(listed.OperationId) is { } ended && DeletesCachedRecords(ended))))
                 throw new LancacheManager.Middleware.ConflictException(
                     "Another operation is touching the same cache files. Wait for it to finish.")
                 { StageKey = "errors.conflict.overlappingEntity" };
@@ -848,7 +873,9 @@ public abstract partial class PrefillDaemonServiceBase
                         DaemonInstanceId = status.DaemonInstanceId!,
                         PrefillScheduleId = scheduleId,
                         ScheduleName = scheduleName,
-                        Options = options,
+                        // Saved with the run, so an app that takes the run back later can tell whether cache files were
+                        // removed since it started. What the daemon is sent stays unchanged.
+                        Options = options with { CacheGeneration = _stateService.GetCacheGeneration() },
                         AdmissionPending = true,
                         NotificationMode = notificationMode,
                         ParentOperationId = parentOperationId,

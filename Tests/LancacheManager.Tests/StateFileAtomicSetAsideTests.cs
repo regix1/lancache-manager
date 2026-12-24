@@ -111,7 +111,6 @@ public sealed class StateFileAtomicSetAsideTests : IDisposable
                     Id = itemId,
                     Type = OperationType.LogProcessing,
                     Status = OperationStatus.Completed,
-                    Message = "done",
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 }));

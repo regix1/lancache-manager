@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using LancacheManager.Controllers;
@@ -15,6 +16,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using static LancacheManager.Tests.CacheScanGateHarness;
 
 namespace LancacheManager.Tests;
@@ -884,21 +886,217 @@ public sealed class CacheScanGateTests
         }
         var tracker = new UnifiedOperationTracker(new ProcessManager(NullLogger<ProcessManager>.Instance),
             NullLogger<UnifiedOperationTracker>.Instance);
-        tracker.RegisterOperation(type, "Eviction", new CancellationTokenSource());
-        await using var requestContext = new AppDbContext(database.Options);
-        var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
-        SetField(controller, "_context", requestContext);
-        SetField(controller, "_notifications", DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>());
-        SetField(controller, "_operationTracker", tracker);
-        SetField(controller, "_operationStateService", OperationConflictTestServices.Owner);
+        var queue = new OperationWaitlistService(tracker,
+            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
+            NullLogger<OperationWaitlistService>.Instance);
+        Guid activeId = tracker.RegisterOperation(type, "Eviction", new CancellationTokenSource());
+        try
+        {
+            await using var requestContext = new AppDbContext(database.Options);
+            StatsController controller = NewStatsController(requestContext, tracker, queue, OperationConflictTestServices.Owner);
 
-        var result = await controller.ResetEvictionsAsync();
+            var result = await controller.ResetEvictionsAsync();
 
-        var conflict = Assert.IsType<OperationConflictResponse>(Assert.IsType<ConflictObjectResult>(result.Result).Value);
-        Assert.Equal("errors.conflict.evictionResetBusy", conflict.StageKey);
-        Assert.Null(conflict.Error);
-        await using var check = new AppDbContext(database.Options);
-        Assert.True((await check.Downloads.SingleAsync()).IsEvicted);
+            var conflict = Assert.IsType<OperationConflictResponse>(Assert.IsType<ConflictObjectResult>(result.Result).Value);
+            Assert.Equal("errors.conflict.evictionResetBusy", conflict.StageKey);
+            Assert.Null(conflict.Error);
+            await using var check = new AppDbContext(database.Options);
+            Assert.True((await check.Downloads.SingleAsync()).IsEvicted);
+        }
+        finally
+        {
+            tracker.CompleteOperation(activeId, success: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(OperationType.GameRemoval)]
+    [InlineData(OperationType.ServiceRemoval)]
+    [InlineData(OperationType.CorruptionRemoval)]
+    [InlineData(OperationType.CacheClearing)]
+    [InlineData(OperationType.DatabaseReset)]
+    [InlineData(OperationType.DownloadHistoryUpgrade)]
+    public async Task ResetEvictionsIsRefusedWhileOtherMutatingWorkRunsAsync(OperationType type)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await using (var seed = new AppDbContext(database.Options))
+        {
+            seed.Downloads.Add(new Download
+            {
+                Service = "steam", ClientIp = "127.0.0.1", Datasource = "Default", IsEvicted = true,
+                StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
+            });
+            await seed.SaveChangesAsync();
+        }
+        var tracker = new UnifiedOperationTracker(new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        var queue = new OperationWaitlistService(tracker,
+            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
+            NullLogger<OperationWaitlistService>.Instance);
+        using var activeCts = new CancellationTokenSource();
+        Guid activeId = tracker.RegisterOperation(type, "Active job", activeCts);
+        try
+        {
+            await using var requestContext = new AppDbContext(database.Options);
+            StatsController controller = NewStatsController(requestContext, tracker, queue, OperationConflictTestServices.Owner);
+
+            ActionResult<EvictionResetResponse> result = await controller.ResetEvictionsAsync();
+
+            OperationConflictResponse conflict = Assert.IsType<OperationConflictResponse>(
+                Assert.IsType<ConflictObjectResult>(result.Result).Value);
+            Assert.Equal("errors.conflict.evictionResetBusy", conflict.StageKey);
+            Assert.Null(conflict.Error);
+            await using var check = new AppDbContext(database.Options);
+            Assert.True((await check.Downloads.SingleAsync()).IsEvicted);
+        }
+        finally
+        {
+            tracker.CompleteOperation(activeId, success: true);
+        }
+    }
+
+    [Fact]
+    public async Task ResetEvictions_HoldsEvictionScanStartUntilUpdateFinishesAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await using (var seed = new AppDbContext(database.Options))
+        {
+            seed.Downloads.Add(new Download
+            {
+                Service = "steam", ClientIp = "127.0.0.1", Datasource = "Default", IsEvicted = true,
+                StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
+            });
+            await seed.SaveChangesAsync();
+        }
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hold = new CleanupCommandGate
+        {
+            NonQueryStarting = async (command, cancellationToken) =>
+            {
+                if (command.CommandText.Contains("UPDATE \"Downloads\"", StringComparison.Ordinal))
+                {
+                    entered.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
+                    await release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                }
+            }
+        };
+        await using var requestContext = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>(database.Options)
+            .AddInterceptors(hold)
+            .Options);
+        var tracker = new UnifiedOperationTracker(new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        var queue = new OperationWaitlistService(tracker,
+            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
+            NullLogger<OperationWaitlistService>.Instance);
+        StatsController controller = NewStatsController(requestContext, tracker, queue, OperationConflictTestServices.Owner);
+
+        Task<ActionResult<EvictionResetResponse>> resetTask = controller.ResetEvictionsAsync();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var scanStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<OperationStartResponse> enqueueTask = queue.EnqueueAsync(
+                OperationType.EvictionScan,
+                ConflictScope.Bulk(),
+                "Eviction Scan",
+                () =>
+                {
+                    scanStarted.TrySetResult();
+                    return Task.FromResult<Guid?>(null);
+                },
+                OperationRequestKey.Plain,
+                reportRefusal: false,
+                notice: null,
+                target: null);
+
+            Task first = await Task.WhenAny(scanStarted.Task, Task.Delay(TimeSpan.FromMilliseconds(250)));
+            Assert.NotSame(scanStarted.Task, first);
+
+            release.TrySetResult();
+            ActionResult<EvictionResetResponse> resetResult = await resetTask.WaitAsync(TimeSpan.FromSeconds(10));
+            EvictionResetResponse reset = Assert.IsType<EvictionResetResponse>(
+                Assert.IsType<OkObjectResult>(resetResult.Result).Value);
+            Assert.Equal(1, reset.Reset);
+            await enqueueTask.WaitAsync(TimeSpan.FromSeconds(5));
+            await scanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Record.ExceptionAsync(() => resetTask.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+    }
+
+    [Fact]
+    public async Task ResetEvictions_Returns409QuicklyWhenDownloadsTableIsLockedWithoutBlockingQueueAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        string connectionString;
+        await using (var seed = new AppDbContext(database.Options))
+        {
+            seed.Downloads.Add(new Download
+            {
+                Service = "steam", ClientIp = "127.0.0.1", Datasource = "Default", IsEvicted = true,
+                StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
+            });
+            await seed.SaveChangesAsync();
+            connectionString = seed.Database.GetConnectionString()!;
+        }
+        await using var holder = new NpgsqlConnection(connectionString);
+        await holder.OpenAsync();
+        await using NpgsqlTransaction holderTx = await holder.BeginTransactionAsync();
+        await using (var lockCommand = new NpgsqlCommand("LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE", holder, holderTx))
+        {
+            await lockCommand.ExecuteNonQueryAsync();
+        }
+        try
+        {
+            DbContextOptions<AppDbContext> retryingOptions = new DbContextOptionsBuilder<AppDbContext>()
+                .UseNpgsql(connectionString, options => options.EnableRetryOnFailure(3, TimeSpan.Zero, null))
+                .Options;
+            await using var requestContext = new AppDbContext(retryingOptions);
+            var tracker = new UnifiedOperationTracker(new ProcessManager(NullLogger<ProcessManager>.Instance),
+                NullLogger<UnifiedOperationTracker>.Instance);
+            var queue = new OperationWaitlistService(tracker,
+                OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
+                NullLogger<OperationWaitlistService>.Instance);
+            StatsController controller = NewStatsController(requestContext, tracker, queue, OperationConflictTestServices.Owner);
+
+            var elapsed = Stopwatch.StartNew();
+            ActionResult<EvictionResetResponse> result = await controller.ResetEvictionsAsync()
+                .WaitAsync(TimeSpan.FromSeconds(8));
+            elapsed.Stop();
+
+            OperationConflictResponse conflict = Assert.IsType<OperationConflictResponse>(
+                Assert.IsType<ConflictObjectResult>(result.Result).Value);
+            Assert.Equal("errors.conflict.evictionResetBusy", conflict.StageKey);
+            Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(6), $"Reset waited {elapsed.Elapsed}");
+
+            var jobStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await queue.EnqueueAsync(
+                OperationType.CacheSizeScan,
+                ConflictScope.Bulk(),
+                "Cache File Scan",
+                () =>
+                {
+                    jobStarted.TrySetResult();
+                    return Task.FromResult<Guid?>(null);
+                },
+                OperationRequestKey.Plain,
+                reportRefusal: false,
+                notice: null,
+                target: null).WaitAsync(TimeSpan.FromSeconds(5));
+            await jobStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await using var check = new AppDbContext(database.Options);
+            Assert.True((await check.Downloads.SingleAsync()).IsEvicted);
+        }
+        finally
+        {
+            await holderTx.RollbackAsync();
+        }
     }
 
     [Fact]
@@ -915,12 +1113,12 @@ public sealed class CacheScanGateTests
             await seed.SaveChangesAsync();
         }
         await using var requestContext = new AppDbContext(database.Options);
-        var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
-        SetField(controller, "_context", requestContext);
-        SetField(controller, "_notifications", DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>());
-        SetField(controller, "_operationTracker", new UnifiedOperationTracker(
-            new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance));
-        SetField(controller, "_operationStateService", OperationConflictTestServices.Owner);
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
+        var queue = new OperationWaitlistService(tracker,
+            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
+            NullLogger<OperationWaitlistService>.Instance);
+        StatsController controller = NewStatsController(requestContext, tracker, queue, OperationConflictTestServices.Owner);
 
         var result = await controller.ResetEvictionsAsync();
 
@@ -960,11 +1158,10 @@ public sealed class CacheScanGateTests
                 await seed.SaveChangesAsync();
             }
             await using var requestContext = new AppDbContext(database.Options);
-            var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
-            SetField(controller, "_context", requestContext);
-            SetField(controller, "_notifications", DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>());
-            SetField(controller, "_operationTracker", harness.Tracker);
-            SetField(controller, "_operationStateService", harness.Owner);
+            var queue = new OperationWaitlistService(harness.Tracker,
+                OperationConflictTestServices.Create(harness.Tracker, NullLogger<OperationConflictChecker>.Instance),
+                NullLogger<OperationWaitlistService>.Instance);
+            StatsController controller = NewStatsController(requestContext, harness.Tracker, queue, harness.Owner);
             var repair = OperationConflictTestServices.NewCacheClearRepair(Guid.NewGuid());
             await harness.Owner.PrepareRepairAsync(repair, CancellationToken.None);
             await harness.Owner.StartWorkAsync(repair.Id, "alpha", CancellationToken.None);
@@ -1124,5 +1321,20 @@ public sealed class CacheScanGateTests
             _firstPayload.TrySetResult(args.Length > 1 ? args[1] : null);
             return Task.CompletedTask;
         }
+    }
+
+    private static StatsController NewStatsController(
+        AppDbContext requestContext,
+        IUnifiedOperationTracker tracker,
+        IOperationWaitlist queue,
+        OperationStateService owner)
+    {
+        var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
+        SetField(controller, "_context", requestContext);
+        SetField(controller, "_notifications", DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>());
+        SetField(controller, "_operationTracker", tracker);
+        SetField(controller, "_operationQueue", queue);
+        SetField(controller, "_operationStateService", owner);
+        return controller;
     }
 }

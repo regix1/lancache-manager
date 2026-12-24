@@ -117,7 +117,8 @@ const { default: CacheRemovalModal } = await import(
     '@components/ui/ProgressBar': passThroughUrl,
     '@hooks/useHeldValue': heldValueUrl,
     '@utils/formatters': formattersUrl,
-    '@utils/gameDetection': gameDetectionUrl
+    '@utils/gameDetection': gameDetectionUrl,
+    '@utils/serviceDisplayName': displayNameUrl
   })
 );
 

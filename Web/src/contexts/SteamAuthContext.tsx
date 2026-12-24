@@ -40,7 +40,6 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
   const [username, setUsername] = useState<string>('');
   const [isLoading, setIsLoading] = useState(true);
   const [revision, setRevision] = useState(0);
-  const [autoLogoutMessage, setAutoLogoutMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const fetchSteamAuth = useCallback(async () => {
@@ -93,10 +92,6 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
     await fetchSteamAuth();
   };
 
-  const clearAutoLogoutMessage = useCallback(() => {
-    setAutoLogoutMessage(null);
-  }, []);
-
   // Listen for SteamAutoLogout SignalR events (admin-only)
   useEffect(() => {
     if (!isAdmin) return;
@@ -144,9 +139,11 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
     };
 
     signalR.on('IntegrationLoginEnded', handleLoginEnded);
+    signalR.on('SteamAuthStatusChanged', handleLoginEnded);
 
     return () => {
       signalR.off('IntegrationLoginEnded', handleLoginEnded);
+      signalR.off('SteamAuthStatusChanged', handleLoginEnded);
     };
   }, [signalR, isAdmin, fetchSteamAuth]);
 
@@ -157,7 +154,6 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
     setStatusIdentity(null);
     setSteamAuthMode('anonymous');
     setUsername('');
-    setAutoLogoutMessage(null);
     if (authLoading) return;
     if (!isAdmin) {
       setIsLoading(false);
@@ -189,12 +185,10 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
         access: statusIdentity === identity && isAdmin && !authLoading ? access : null,
         isLoading: authLoading || (isAdmin && (statusIdentity !== identity || isLoading)),
         revision,
-        autoLogoutMessage,
         error: statusIdentity === identity && isAdmin && !authLoading ? error : null,
         refreshSteamAuth,
         setSteamAuthMode,
-        setUsername,
-        clearAutoLogoutMessage
+        setUsername
       }}
     >
       {children}

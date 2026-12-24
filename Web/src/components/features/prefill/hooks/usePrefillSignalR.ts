@@ -5,16 +5,18 @@ import {
   HubConnectionState,
   LogLevel
 } from '@microsoft/signalr';
-import { APP_EVENTS, SIGNALR_BASE, STORAGE_KEYS } from '@utils/constants';
+import ApiService from '@services/api.service';
+import { API_BASE, APP_EVENTS, SIGNALR_BASE, STORAGE_KEYS } from '@utils/constants';
 import { sessionStore } from '@utils/storage';
 import { formatTimeRemaining, type PrefillSessionDto } from '../types';
 import type { DaemonAuthState } from '@/types/operations';
 import type { GameServiceId } from '@/types/gameService';
 import type { LogEntryType } from '../ActivityLog.utils';
 import i18n from '@/i18n';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { resetPersistentLoginState } from '@components/features/management/schedules/scheduled-prefill/persistentLoginStore';
 import { prefillServiceConfig } from './prefillServiceConfig';
-import { registerPrefillEventHandlers } from './usePrefillEventHandlers';
+import { getPrefillLoginKey, registerPrefillEventHandlers } from './usePrefillEventHandlers';
 import { InfiniteBackoffRetryPolicy } from '@contexts/SignalRContext/retryPolicy';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useErrorHandler } from '@hooks/useErrorHandler';
@@ -60,6 +62,8 @@ interface UsePrefillSignalRReturn {
   // Session
   session: PrefillSessionDto | null;
   setSession: React.Dispatch<React.SetStateAction<PrefillSessionDto | null>>;
+  sessionRef: React.RefObject<PrefillSessionDto | null>;
+  endSession: () => void;
   timeRemaining: number;
   setTimeRemaining: React.Dispatch<React.SetStateAction<number>>;
   isLoggedIn: boolean;
@@ -97,7 +101,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   } = options;
   const t = i18n.t.bind(i18n);
   // Resolved through t() at call time so log lines follow the active language.
-  const serviceNameKey = prefillServiceConfig(serviceId).serviceNameKey;
+  const { serviceNameKey, serviceBasePath, requiresLogin } = prefillServiceConfig(serviceId);
 
   // Connection refs
   const hubConnection = useRef<HubConnection | null>(null);
@@ -173,6 +177,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
 
   // Drops a session the server has ended, whether it said so or no longer lists it for this page.
   const endSession = useCallback(() => {
+    const key = getPrefillLoginKey(serviceId, sessionRef.current?.id ?? null);
+    if (key !== null) resetPersistentLoginState(key);
     setSession(null);
     // Let go at once, so an event for the ended session that lands before the next draw is not
     // matched to it.
@@ -180,12 +186,13 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     setIsLoggedIn(false);
     clearAllPrefillStorage();
     onSessionEnd?.();
-  }, [clearAllPrefillStorage, onSessionEnd]);
+  }, [clearAllPrefillStorage, onSessionEnd, serviceId]);
 
-  // Reads the session's run list (GetPrefillRuns) and binds the live bar; called after subscribe, on
-  // reconnect and on visibilitychange so the bar does not wait for the next broadcast tick.
+  // Reads the session's run list and binds the live bar; called after subscribe, on reconnect and on
+  // visibilitychange so the bar does not wait for the next broadcast tick. It is an HTTP read, because the
+  // hub runs one call at a time and a size estimate or a cache clear can hold it for minutes.
   const rehydratePrefillProgress = useCallback(
-    async (connection: HubConnection, sessionId: string): Promise<void> => {
+    async (sessionId: string): Promise<void> => {
       if (supportsConcurrentPrefill(sessionRef.current) || runsRef.current.length > 0) {
         const inFlight = runsRequestRef.current.get(sessionId);
         if (inFlight) {
@@ -196,22 +203,27 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           try {
             do {
               runsAgainRef.current.delete(sessionId);
-              const currentRuns = await connection.invoke<PrefillRun[]>(
-                'GetPrefillRuns',
-                sessionId
-              );
-              if (sessionRef.current?.id !== sessionId) return;
-              runsRef.current = dropUnlistedFinishedRuns(runsRef.current, currentRuns);
-              updateRuns(currentRuns);
+              try {
+                // The hub client ends a silent connection after 30 s; a fetch has no limit, so without
+                // this timeout a hung read keeps command buttons off and blocks later reads for this session.
+                const response = await fetch(
+                  `${API_BASE}/${serviceBasePath}/sessions/${sessionId}/runs`,
+                  ApiService.getFetchOptions({ signal: AbortSignal.timeout(30000) })
+                );
+                const currentRuns = await ApiService.handleResponse<PrefillRun[]>(response);
+                if (sessionRef.current?.id !== sessionId) return;
+                runsRef.current = dropUnlistedFinishedRuns(runsRef.current, currentRuns);
+                updateRuns(currentRuns);
+              } catch (error: unknown) {
+                if (sessionRef.current?.id !== sessionId) return;
+                updateRuns(
+                  runsRef.current.map((run) =>
+                    isPrefillRunActive(run) ? { ...run, recovering: true } : run
+                  )
+                );
+                console.warn('Prefill run refresh:', getErrorMessage(error));
+              }
             } while (runsAgainRef.current.has(sessionId));
-          } catch (error: unknown) {
-            if (sessionRef.current?.id !== sessionId) return;
-            updateRuns(
-              runsRef.current.map((run) =>
-                isPrefillRunActive(run) ? { ...run, recovering: true } : run
-              )
-            );
-            console.warn('Prefill run refresh:', getErrorMessage(error));
           } finally {
             runsRequestRef.current.delete(sessionId);
           }
@@ -220,13 +232,12 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         return request;
       }
     },
-    [updateRuns]
+    [updateRuns, serviceBasePath]
   );
 
   const refreshRuns = useCallback(async () => {
-    const connection = hubConnection.current;
     const currentSession = sessionRef.current;
-    if (connection && currentSession) await rehydratePrefillProgress(connection, currentSession.id);
+    if (currentSession) await rehydratePrefillProgress(currentSession.id);
   }, [rehydratePrefillProgress]);
 
   const applyRunProgress = useCallback(
@@ -246,12 +257,11 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     [refreshRuns]
   );
 
-  // Cancels one run: marks it canceling, invokes the run's hub cancel, and reads the run list again.
+  // Cancels one run: marks it canceling, sends the cancel, and reads the run list again.
   const cancelPrefill = useCallback(
     async (runId: string): Promise<void> => {
-      const connection = hubConnection.current;
       const currentSession = sessionRef.current;
-      if (!connection || !currentSession) return;
+      if (!currentSession) return;
 
       const run = runsRef.current.find((item) => item.runId === runId);
       if (
@@ -264,7 +274,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       cancelRunsRef.current.add(runId);
       updateRuns([{ ...run, cancelRequested: true }]);
       try {
-        await connection.invoke('CancelPrefillRunAsync', currentSession.id, runId);
+        await ApiService.cancelPrefillRun(currentSession.id, runId, serviceBasePath);
         setRunErrors((errors) => ({ ...errors, [runId]: '' }));
         await refreshRuns();
       } catch (error: unknown) {
@@ -273,22 +283,24 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           item.runId === runId ? { ...item, cancelRequested: false } : item
         );
         setRuns(runsRef.current);
-        setRunErrors((errors) => ({ ...errors, [runId]: t('prefill.log.failedCancelPrefill') }));
+        const text = isTimeoutError(error)
+          ? t('common.errors.changeNoAnswer')
+          : t('prefill.log.failedCancelPrefill');
+        setRunErrors((errors) => ({ ...errors, [runId]: text }));
         console.warn('Prefill cancellation:', getErrorMessage(error));
       } finally {
         cancelRunsRef.current.delete(runId);
       }
     },
-    [t, updateRuns, refreshRuns]
+    [t, updateRuns, refreshRuns, serviceBasePath]
   );
 
   // Ends one run the server still shows reconnecting. It has its own ref, so a pending Cancel never
   // swallows the End click, and it runs after a recorded cancel.
   const endReconnectingRun = useCallback(
     async (runId: string): Promise<void> => {
-      const connection = hubConnection.current;
       const currentSession = sessionRef.current;
-      if (!connection || !currentSession) return;
+      if (!currentSession) return;
 
       const run = runsRef.current.find((item) => item.runId === runId);
       if (!run || !isPrefillRunActive(run) || !run.recovering || endingRunsRef.current.has(runId))
@@ -296,19 +308,22 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       endingRunsRef.current.add(runId);
       setEndingRunIds([...endingRunsRef.current]);
       try {
-        await connection.invoke('EndReconnectingRunAsync', currentSession.id, runId);
+        await ApiService.endReconnectingPrefillRun(currentSession.id, runId, serviceBasePath);
         setRunErrors((errors) => ({ ...errors, [runId]: '' }));
         await refreshRuns();
       } catch (error: unknown) {
         if (sessionRef.current?.id !== currentSession.id) return;
-        setRunErrors((errors) => ({ ...errors, [runId]: t('prefill.log.failedEndRun') }));
+        const text = isTimeoutError(error)
+          ? t('common.errors.changeNoAnswer')
+          : t('prefill.log.failedEndRun');
+        setRunErrors((errors) => ({ ...errors, [runId]: text }));
         console.warn('Prefill end:', getErrorMessage(error));
       } finally {
         endingRunsRef.current.delete(runId);
         setEndingRunIds([...endingRunsRef.current]);
       }
     },
-    [t, refreshRuns]
+    [t, refreshRuns, serviceBasePath]
   );
 
   const connectToHub = useCallback(async (): Promise<HubConnection | null> => {
@@ -484,7 +499,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         // no bar / no cancel" core bug.
         if (supportsConcurrentPrefill(activeSession)) {
           updateRuns(activeSession.runs ?? []);
-          await rehydratePrefillProgress(connection, activeSession.id);
+          await rehydratePrefillProgress(activeSession.id);
           return;
         }
 
@@ -502,11 +517,10 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           );
         }
 
-        if (activeSession.authState === 'Authenticated' && serviceId !== 'battlenet') {
-          // Battle.net is anonymous - never logs a "logged in" message
+        // A service without a login gets no line about one.
+        if (requiresLogin && activeSession.authState === 'Authenticated') {
           addLog('info', t('prefill.log.alreadyLoggedIn', { service: t(serviceNameKey) }));
-        } else if (serviceId !== 'battlenet') {
-          // Battle.net is anonymous - no login prompt needed
+        } else if (requiresLogin) {
           addLog('info', t('prefill.log.loginPrompt', { service: t(serviceNameKey) }));
         }
       } else if (
@@ -560,7 +574,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     addLog,
     clearAllPrefillStorage,
     endSession,
-    serviceId,
+    requiresLogin,
     serviceNameKey,
     t,
     rehydratePrefillProgress,
@@ -590,6 +604,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
 
   const createSession = useCallback(
     async (clearLogs: () => void) => {
+      // The hub call below does not pass ApiService, which refuses every other change.
+      if (ApiService.mockMode) return;
       setIsCreating(true);
       setHubConnectFailed(false);
       setCreateSessionError(null);
@@ -631,27 +647,25 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000))
         );
 
-        const isExistingSession = session.authState === 'Authenticated';
-        setIsLoggedIn(isExistingSession);
+        setIsLoggedIn(session.authState === 'Authenticated');
 
+        // A new session of a service without a login also starts authenticated, so only a sign-in
+        // tells that the session was there before.
+        const isExistingSession = requiresLogin && session.authState === 'Authenticated';
         if (isExistingSession) {
           addLog(
             'success',
             t('prefill.log.connectedExistingSession'),
             t('prefill.log.containerDetail', { name: session.containerName })
           );
-          if (serviceId !== 'battlenet') {
-            // Battle.net is anonymous - no "logged in" message
-            addLog('info', t('prefill.log.alreadyLoggedIn', { service: t(serviceNameKey) }));
-          }
+          addLog('info', t('prefill.log.alreadyLoggedIn', { service: t(serviceNameKey) }));
         } else {
           addLog(
             'success',
             t('prefill.log.sessionCreated'),
             t('prefill.log.containerDetail', { name: session.containerName })
           );
-          if (serviceId !== 'battlenet') {
-            // Battle.net is anonymous - no login required before prefill
+          if (requiresLogin) {
             addLog('info', t('prefill.log.loginBeforePrefill', { service: t(serviceNameKey) }));
           }
         }
@@ -680,7 +694,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         setIsCreating(false);
       }
     },
-    [connectToHub, addLog, serviceId, serviceNameKey, t, notifyError]
+    [connectToHub, addLog, requiresLogin, serviceNameKey, t, notifyError]
   );
 
   // Initialize on mount, cleanup on unmount
@@ -689,6 +703,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
 
     return () => {
       mountedRef.current = false;
+      // An answer that arrives after leaving the page must not clear the stored log of the next session.
+      sessionRef.current = null;
       if (rebuildTimerRef.current) clearTimeout(rebuildTimerRef.current);
       if (hubConnection.current) {
         hubConnection.current.stop().catch((error: unknown) => console.warn('Hub cleanup:', error));
@@ -756,7 +772,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
             }
           }
           try {
-            await rehydratePrefillProgress(conn, sess.id);
+            await rehydratePrefillProgress(sess.id);
           } catch {
             // Non-critical: next live tick will resync.
           }
@@ -797,6 +813,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     // Session
     session,
     setSession,
+    sessionRef,
+    endSession,
     timeRemaining,
     setTimeRemaining,
     isLoggedIn,

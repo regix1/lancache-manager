@@ -7,13 +7,18 @@ internal sealed record LogEntry(LogLevel Level, string Message, Exception? Excep
 
 internal static class LogAssertions
 {
-    internal static void AssertNoTokenLeak(
-        IEnumerable<LogEntry> entries, string rawToken, string tokenHash)
+    internal static void AssertNoTokenLeak(IEnumerable<LogEntry> entries, params string[] secrets)
     {
-        foreach (var entry in entries)
+        foreach (LogEntry entry in entries)
         {
-            Assert.DoesNotContain(rawToken, entry.Message, StringComparison.Ordinal);
-            Assert.DoesNotContain(tokenHash, entry.Message, StringComparison.Ordinal);
+            foreach (string secret in secrets)
+            {
+                Assert.DoesNotContain(secret, entry.Message, StringComparison.Ordinal);
+                if (entry.Exception is not null)
+                {
+                    Assert.DoesNotContain(secret, entry.Exception.ToString(), StringComparison.Ordinal);
+                }
+            }
         }
     }
 }

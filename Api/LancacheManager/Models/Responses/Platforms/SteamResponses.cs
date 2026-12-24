@@ -82,6 +82,8 @@ public class SteamModeResponse
 
 public sealed class SteamAuthChallengeResponse : ErrorResponse
 {
+    /// <summary>True when the code to enter again comes by email, false when it comes from the authenticator.</summary>
+    public bool RequiresEmailCode { get; set; }
     public Guid? AttemptId { get; set; }
     public DateTime? ExpiresAtUtc { get; set; }
 }

@@ -252,7 +252,8 @@ public sealed class UserPreferencesControllerTests
                 stateService: null!,
                 signalR: notifications,
                 new ConfigurationBuilder().Build()),
-            database.State);
+            database.State,
+            pathResolver: null!);
 
         var context = new DefaultHttpContext();
         context.Items["Session"] = new UserSession
@@ -273,7 +274,7 @@ public sealed class UserPreferencesControllerTests
     /// Records the broadcasts the controller sends. Built as a proxy rather than an implementation because
     /// the notification interface carries a member per hub and none of the rest is exercised here.
     /// </summary>
-    private sealed class PreferencesDatabase : IAsyncDisposable
+    internal sealed class PreferencesDatabase : IAsyncDisposable
     {
         private readonly TestDatabase _database;
 

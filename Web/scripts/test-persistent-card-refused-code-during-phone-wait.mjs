@@ -4,7 +4,13 @@ import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
-import { challenge, codeDuringPhoneWait, deferred, persistent } from './login-hook-drivers.mjs';
+import {
+  challenge,
+  codeDuringPhoneWait,
+  deferred,
+  persistent,
+  sendCode
+} from './login-hook-drivers.mjs';
 import { compileTree, make, MemoryStorage, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -125,8 +131,7 @@ test('a code refused beside the phone approval leaves the container card showing
     // The person opens the code box beside the phone wait and sends a code.
     flow.render().actions.switchToManualCode();
     await turn();
-    flow.render().actions.setTwoFactorCode('ABCDE');
-    const sending = flow.render().actions.handleAuthenticate();
+    const sending = sendCode(flow, '2fa');
     await turn();
     // Steam refused it: the daemon asks again, and the phone approval keeps waiting.
     flow.handlers.get(`challenge:${SERVICE}`)({

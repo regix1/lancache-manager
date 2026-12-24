@@ -4,6 +4,7 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using ModelCacheClearOperation = LancacheManager.Models.CacheClearOperation;
@@ -58,7 +59,7 @@ public class CacheClearingService : ScheduledBackgroundService
         _operationStateService = operationStateService;
         _conflictChecker = conflictChecker;
 
-        _deleteMode = CacheDeleteMode.Preserve;
+        _deleteMode = stateService.GetCacheDeleteMode();
 
         LoadStateOverrides(stateService);
         LoadOperations();
@@ -262,9 +263,9 @@ public class CacheClearingService : ScheduledBackgroundService
                 return;
             }
 
-            // Re-reading only the target datasources' folders waits no longer than each mount answers
-            // and ensures an unrelated datasource's stalled mount does not refuse this clear.
-            await _datasourceService.RefreshPermissionsAsync(datasources, CancellationToken.None);
+            // Re-reading only the target datasources' cache folders waits no longer than each mount answers
+            // and ensures a stalled log folder or another datasource's mount does not refuse this clear.
+            await _datasourceService.CheckCacheWriteAccessAsync(datasources, cancellationToken);
 
             ResolvedDatasource? blockedDatasource = null;
             foreach (ResolvedDatasource datasource in datasources)
@@ -273,7 +274,7 @@ public class CacheClearingService : ScheduledBackgroundService
                     () => Directory.Exists(datasource.CachePath),
                     datasource.CachePath,
                     MountKind.Cache,
-                    CancellationToken.None);
+                    cancellationToken);
                 if (!cacheExists || !datasource.CacheFilesRemovable)
                 {
                     blockedDatasource = datasource;
@@ -301,7 +302,7 @@ public class CacheClearingService : ScheduledBackgroundService
                     () => Directory.Exists(ds.CachePath),
                     ds.CachePath,
                     MountKind.Cache,
-                    CancellationToken.None);
+                    cancellationToken);
                 if (!cacheDirectoryExists)
                 {
                     _logger.LogWarning($"Cache path does not exist for datasource {ds.Name}: {ds.CachePath}");
@@ -318,7 +319,7 @@ public class CacheClearingService : ScheduledBackgroundService
                         .ToList(),
                     ds.CachePath,
                     MountKind.Cache,
-                    CancellationToken.None);
+                    cancellationToken);
 
                 if (cacheSubdirs.Any())
                 {
@@ -396,14 +397,26 @@ public class CacheClearingService : ScheduledBackgroundService
             OperationRepairSource[] repairSources = await Task.WhenAll(clearSources.Select(async source =>
             {
                 // A clear empties the whole root without a key recipe, so a datasource
-                // whose logs give none is still cleared; it records no scheme and no scan reads it.
-                DatasourceCapabilities capabilities = await _capabilityService.GetCapabilitiesAsync(source, repairToken);
+                // whose logs give none or do not answer is still cleared; it records no scheme.
+                DatasourceCapabilities? capabilities = null;
+                try
+                {
+                    capabilities = await _capabilityService.GetCapabilitiesAsync(source, repairToken);
+                }
+                catch (ServiceUnavailableException ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Could not read cache-key scheme for datasource {Datasource} before cache clear {OperationId}; proceeding without one",
+                        source.Name,
+                        operationId);
+                }
                 return new OperationRepairSource
                 {
                     Datasource = source.Name,
                     LogRoot = source.LogPath,
                     CacheRoot = source.CachePath,
-                    KeyScheme = capabilities.CanMapLogicalObjects
+                    KeyScheme = capabilities?.CanMapLogicalObjects == true
                         ? DatasourceCapabilityService.GetSchemeWireValue(capabilities)
                         : null,
                     ReceiptPath = Path.Combine(
@@ -585,7 +598,20 @@ public class CacheClearingService : ScheduledBackgroundService
                 }
                 catch (RustProcessException failure)
                 {
-                    _logger.LogError(failure, "Cache clear failed for datasource {Datasource}", dsName);
+                    if (!string.IsNullOrWhiteSpace(failure.Stderr))
+                    {
+                        _logger.LogError(
+                            failure,
+                            "Cache clear failed for datasource {Datasource}: {Tool} exited {ExitCode}: {Stderr}",
+                            dsName,
+                            failure.Tool,
+                            failure.ExitCode,
+                            failure.Stderr!.Trim());
+                    }
+                    else
+                    {
+                        _logger.LogError(failure, "Cache clear failed for datasource {Datasource}", dsName);
+                    }
                     failedDatasources.Add(dsName);
                     firstFailure ??= failure;
                     await _rustProcessHelper.DeleteTempFileAsync(progressFile);
@@ -883,79 +909,6 @@ public class CacheClearingService : ScheduledBackgroundService
 
             SaveOperationToState(operationId);
         }
-    }
-
-    /// <summary>
-    /// Invalidates all cache-derived detection projections after a successful filesystem clear.
-    /// Candidate rows are deleted before scan headers, and the caller sees either the complete
-    /// invalidation or the original current/history snapshots because every delete shares one transaction.
-    /// </summary>
-    internal static async Task<(
-        int Games,
-        int Services,
-        int CorruptionCandidates,
-        int CorruptionScans,
-        int PrefillDepots,
-        int PrefillApps)> InvalidateCachedDetectionResultsAsync(
-        AppDbContext context,
-        CancellationToken cancellationToken)
-    {
-        var strategy = context.Database.CreateExecutionStrategy();
-        return await strategy.ExecuteAsync(async () =>
-        {
-            await using var transaction = await context.Database.BeginTransactionAsync(
-                System.Data.IsolationLevel.ReadCommitted,
-                cancellationToken);
-            try
-            {
-                var invalidated = await InvalidateCachedDetectionResultsCoreAsync(
-                    context,
-                    cancellationToken);
-
-                await transaction.CommitAsync(cancellationToken);
-                return invalidated;
-            }
-            catch
-            {
-                await DatabaseService.TryRollbackAsync(transaction);
-                throw;
-            }
-        });
-    }
-
-    private static async Task<(
-        int Games,
-        int Services,
-        int CorruptionCandidates,
-        int CorruptionScans,
-        int PrefillDepots,
-        int PrefillApps)> InvalidateCachedDetectionResultsCoreAsync(
-        AppDbContext context,
-        CancellationToken cancellationToken)
-    {
-        // Direct DbContext deletes are deliberate: cache clear wipes whole detection tables,
-        // not the load/upsert flow GameCacheDetectionDataService owns.
-        var games = await context.CachedGameDetections.ExecuteDeleteAsync(cancellationToken);
-        var services = await context.CachedServiceDetections.ExecuteDeleteAsync(cancellationToken);
-        var (corruptionCandidates, corruptionScans) =
-            await DatabaseService.DeleteCachedCorruptionEvidenceAsync(
-                context,
-                cancellationToken);
-        await context.CachedDetectionSummaries
-            .Where(summary => summary.Id == CachedDetectionSummary.SingletonId)
-            .ExecuteDeleteAsync(cancellationToken);
-
-        // The prefill "Cached" badges are a record of what prefill put on disk, so the clear that
-        // deleted those files falsifies every one of them. Left behind, the game picker reports
-        // games as cached that are not, and the daemon skips them on the next run - the user sees
-        // a prefill that appears to do nothing. Wiped wholesale like the detection tables above:
-        // the row carries no datasource, so there is no per-datasource answer to give, and the
-        // safe direction is a badge that under-claims (a re-prefill costs bandwidth) rather than
-        // one that over-claims (a game silently never prefills).
-        var prefillDepots = await context.PrefillCachedDepots.ExecuteDeleteAsync(cancellationToken);
-        var prefillApps = await context.PrefillCachedApps.ExecuteDeleteAsync(cancellationToken);
-
-        return (games, services, corruptionCandidates, corruptionScans, prefillDepots, prefillApps);
     }
 
     internal static async Task InvalidateStructuralCorruptionStateAsync(
@@ -1416,6 +1369,8 @@ public class CacheClearingService : ScheduledBackgroundService
 
     public void SetDeleteMode(CacheDeleteMode deleteMode)
     {
+        // Stored first, so a refused save leaves the mode in force as it was.
+        _stateService.SetCacheDeleteMode(deleteMode);
         _deleteMode = deleteMode;
         _logger.LogInformation($"Cache clear delete mode updated to {deleteMode.ToWireString()}");
     }

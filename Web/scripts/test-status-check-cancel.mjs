@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deferred } from './login-hook-drivers.mjs';
-import { answers, openTab } from './tab-page.mjs';
+import { answers, isFocused, openTab, waitFor } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Management > Status Check while a check runs, in the built app (run `npm run build` first) with
@@ -120,14 +120,6 @@ const clickTwice = (button) => {
   button.click();
 };
 
-const waitFor = async (check, message) => {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (await check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  assert.fail(message);
-};
-
 const browserTest = (name, body) =>
   test(name, { skip: !process.env.PLAYWRIGHT_PATH }, () => withBrowser(body));
 
@@ -209,10 +201,7 @@ browserTest(
         'Cancel never showed busy'
       );
       await page.evaluate(settle);
-      assert.ok(
-        await cancelButton.evaluate((button) => button === globalThis.document.activeElement),
-        'keyboard focus left the busy Cancel button'
-      );
+      assert.ok(await isFocused(cancelButton), 'keyboard focus left the busy Cancel button');
 
       await runButton.click({ force: true });
       await page.evaluate(settle);

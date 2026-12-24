@@ -220,7 +220,6 @@ public abstract partial class PrefillDaemonServiceBase
     /// </summary>
     private async Task<IReadOnlySet<string>?> ReadoptPersistentContainersAsync(CancellationToken cancellationToken)
     {
-        var startupImageId = _startupImageId;
         if (!_containerGateway.IsAvailable) return null;
 
         try
@@ -276,7 +275,7 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogInformation(
                         "Startup re-adopt: no persistent {ServiceName} container exists but the last session ended involuntarily under FullPersistence; recreating from the saved volume login",
                         ServiceName);
-                    await RecreatePersistentContainerAsync(latestRow, targetToRemove: null, startupImageId, cancellationToken);
+                    await RecreatePersistentContainerAsync(latestRow, targetToRemove: null, cancellationToken);
                 }
                 return listedSessionIds;
             }
@@ -316,7 +315,7 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogInformation(
                         "Startup re-adopt: persistent {ServiceName} container {Id} died while the manager was down; FullPersistence is enabled and the last session ended involuntarily, so removing it and recreating from the saved volume login",
                         ServiceName, ShortContainerId(decision.Target!.ID));
-                    await RecreatePersistentContainerAsync(latestRow, targetToRemove: decision.Target, startupImageId, cancellationToken);
+                    await RecreatePersistentContainerAsync(latestRow, targetToRemove: decision.Target, cancellationToken);
                     return listedSessionIds;
 
                 case PersistentContainerAction.Adopt:
@@ -431,81 +430,116 @@ public abstract partial class PrefillDaemonServiceBase
 
     /// <summary>
     /// Removes a dead persistent container (when <paramref name="targetToRemove"/> is non-null) and
-    /// creates a fresh one for a FullPersistence service so the daemon self-authenticates from its named
-    /// auth volume. Carries the prior life's last sign-in and re-login date (from <paramref name="latestRow"/>),
-    /// past or not, and marks the create involuntary so the fresh-login guard
-    /// preserves the login. A create failure is logged but never aborts startup - the dead session's DB
-    /// row stays non-Canceled, so the next startup's retry arm attempts the recreate again.
+    /// creates a fresh one for a FullPersistence service from the image already on the machine so the
+    /// daemon self-authenticates from its named auth volume. When no local image exists or the lookup
+    /// fails, it removes and creates nothing, closes the last session's open runs, and marks the recreate
+    /// as owed for the image service. A create failure is logged, marks the recreate as owed, and never
+    /// aborts startup.
     /// </summary>
     private async Task RecreatePersistentContainerAsync(
         PrefillSession? latestRow,
         ContainerListResponse? targetToRemove,
-        string? startupImageId,
+        CancellationToken cancellationToken)
+    {
+        ImageInspectResponse? localImage;
+        try
+        {
+            localImage = await FindLocalImageAsync(ResolveImageName(), cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (latestRow is not null)
+            {
+                await CloseSessionRunsAsync(latestRow, cancellationToken);
+            }
+            SetRecreateOwed(true);
+            _logger.LogWarning(ex,
+                "Could not find local {ServiceName} image while recreating persistent container; will retry on the next image check",
+                ServiceName);
+            return;
+        }
+
+        if (localImage is null || string.IsNullOrWhiteSpace(localImage.ID))
+        {
+            if (latestRow is not null)
+            {
+                await CloseSessionRunsAsync(latestRow, cancellationToken);
+            }
+            SetRecreateOwed(true);
+            _logger.LogInformation(
+                "No local {ServiceName} image is available to recreate the persistent container; waiting for the image check",
+                ServiceName);
+            return;
+        }
+
+        await _persistentStartLock.WaitAsync(cancellationToken);
+        try
+        {
+            await RecreatePersistentContainerUnderStartLockAsync(latestRow, targetToRemove, localImage.ID, cancellationToken);
+            SetRecreateOwed(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Must not abort startup for the other services. The recreate stays owed so the next image
+            // check attempts it again.
+            SetRecreateOwed(true);
+            _logger.LogError(ex,
+                "Failed to recreate persistent {ServiceName} container after outage; will retry on the next image check",
+                ServiceName);
+        }
+        finally
+        {
+            _persistentStartLock.Release();
+        }
+    }
+
+    private async Task RecreatePersistentContainerUnderStartLockAsync(
+        PrefillSession? latestRow,
+        ContainerListResponse? targetToRemove,
+        string imageId,
         CancellationToken cancellationToken)
     {
         // The recreate carries the replaced life's sign-in time and re-login date, past or not: a past date means
         // a person signs in again. A service with no earlier row starts a fresh window.
-        var anchoredExpiresAt = latestRow?.ExpiresAtUtc
+        DateTime anchoredExpiresAt = latestRow?.ExpiresAtUtc
             ?? ComputePersistentExpiry(DateTime.UtcNow, _stateService.GetAdminPersistentLoginValidityDays());
 
-        if (targetToRemove != null)
+        if (targetToRemove is not null)
         {
             await RemoveContainerForceAsync(targetToRemove.ID, cancellationToken);
         }
 
-        try
+        // Non-reconnect create (fresh DB row via CreateSessionCoreAsync -> isReconnect:false).
+        // involuntaryRecreate makes the fresh-login guard preserve the login already on this
+        // service's named auth volume so the recreated daemon self-authenticates.
+        if (latestRow is not null)
         {
-            // Non-reconnect create (fresh DB row via CreateSessionAsync -> isReconnect:false).
-            // involuntaryRecreate makes the fresh-login guard preserve the login already on this
-            // service's named auth volume so the recreated daemon self-authenticates.
-            if (latestRow is not null)
-            {
-                await _sessionService.InterruptRunsAsync(latestRow.SessionId, "instance-changed", cancellationToken);
-                var latestOwnedByMainAdmin = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(latestRow.CreatedBySessionId);
-                await BroadcastHistoryUpdatedAsync(latestRow.SessionId, latestOwnedByMainAdmin);
-            }
-            if (string.IsNullOrWhiteSpace(startupImageId))
-            {
-                await CreateSessionAsync(
-                    ScheduledPrefillConstants.DeriveSystemUserId(),
-                    isPersistent: true,
-                    persistentExpiresAtOverrideUtc: anchoredExpiresAt,
-                    involuntaryRecreate: true,
-                    cancellationToken: cancellationToken,
-                    persistentLastLoginAtUtc: latestRow?.LastLoginAtUtc);
-            }
-            else
-            {
-                await _persistentStartLock.WaitAsync(cancellationToken);
-                try
-                {
-                    await CreateSessionCoreAsync(
-                        ScheduledPrefillConstants.DeriveSystemUserId(),
-                        ipAddress: null,
-                        userAgent: null,
-                        SessionType.Admin,
-                        isPersistent: true,
-                        reuseExistingSession: true,
-                        persistentExpiresAtOverrideUtc: anchoredExpiresAt,
-                        involuntaryRecreate: true,
-                        cancellationToken,
-                        resolvedImageId: startupImageId,
-                        persistentLastLoginAtUtc: latestRow?.LastLoginAtUtc);
-                }
-                finally
-                {
-                    _persistentStartLock.Release();
-                }
-            }
+            await CloseSessionRunsAsync(latestRow, cancellationToken);
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Must not abort startup for the other services. The dead session's DB row stays
-            // non-Canceled, so the next startup's zero-container retry arm attempts the recreate again.
-            _logger.LogError(ex,
-                "Failed to recreate persistent {ServiceName} container after outage; will retry on the next startup",
-                ServiceName);
-        }
+
+        await CreateSessionCoreAsync(
+            ScheduledPrefillConstants.DeriveSystemUserId(),
+            ipAddress: null,
+            userAgent: null,
+            SessionType.Admin,
+            isPersistent: true,
+            reuseExistingSession: true,
+            persistentExpiresAtOverrideUtc: anchoredExpiresAt,
+            involuntaryRecreate: true,
+            cancellationToken,
+            resolvedImageId: imageId,
+            persistentLastLoginAtUtc: latestRow?.LastLoginAtUtc);
+    }
+
+    private async Task CloseSessionRunsAsync(PrefillSession latestRow, CancellationToken cancellationToken)
+    {
+        await _sessionService.InterruptRunsAsync(latestRow.SessionId, "instance-changed", cancellationToken);
+        bool latestOwnedByMainAdmin = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(latestRow.CreatedBySessionId);
+        await BroadcastHistoryUpdatedAsync(latestRow.SessionId, latestOwnedByMainAdmin);
     }
 
     /// <summary>

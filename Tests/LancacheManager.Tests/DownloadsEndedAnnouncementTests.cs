@@ -94,7 +94,7 @@ public class DownloadsEndedAnnouncementTests
     public void BoundaryAnnouncesOnlyWhileReportingIsHealthy(bool isAvailable, int expected)
     {
         var activeUntilUtc = Now.AddSeconds(15);
-        var clock = new MutableClock(new DateTimeOffset(activeUntilUtc));
+        var clock = new TestClock(new DateTimeOffset(activeUntilUtc));
         var snapshot = SpeedActivityTests.Snapshot(Now.AddSeconds(2), activeUntilUtc, isAvailable);
         var tracker = CacheScanGateHarness.TrackerWith(snapshot, [], clock);
         CacheScanGateHarness.SetField(tracker, "_previousHadUnfilteredActivity", true);
@@ -133,7 +133,7 @@ public class DownloadsEndedAnnouncementTests
              Path.Combine(FixtureRoot, "logs"),
              true,
              "monolithic"));
-        var clock = new MutableClock(new DateTimeOffset(Now.AddSeconds(1)));
+        var clock = new TestClock(new DateTimeOffset(Now.AddSeconds(1)));
         var tracker = CacheScanGateHarness.TrackerWith(
             new DownloadSpeedSnapshot
             {

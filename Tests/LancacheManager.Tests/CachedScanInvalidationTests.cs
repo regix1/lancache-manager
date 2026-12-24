@@ -49,6 +49,27 @@ public sealed class CachedScanInvalidationTests : IDisposable
         Assert.True(loaded.IsCached);
     }
 
+    [Fact]
+    public async Task AScanWriteThatCannotFinish_LeavesTheSavedScanAsync()
+    {
+        var paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
+        CacheManagementService service = CacheFileCountContractTests.NewServiceForCountState(pathResolver: paths);
+        string scanFile = Path.Combine(paths.GetStateDirectory(), "cached_cache_scan.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(scanFile)!);
+        string saved = LargeScanJson(entryCount: 3);
+        await File.WriteAllTextAsync(scanFile, saved);
+        // The new scan is written beside the saved one first; a folder of that name refuses the write.
+        Directory.CreateDirectory(scanFile + ".tmp");
+
+        await service.MarkCachedScanOutdatedAsync();
+        Assert.Equal(saved, await File.ReadAllTextAsync(scanFile));
+
+        Directory.Delete(scanFile + ".tmp");
+        await service.MarkCachedScanOutdatedAsync();
+        Assert.NotEqual(saved, await File.ReadAllTextAsync(scanFile));
+        Assert.False(File.Exists(scanFile + ".tmp"));
+    }
+
     private static string LargeScanJson(int entryCount = 60_000)
     {
         var roots = new Dictionary<string, CacheSizeResponse>();

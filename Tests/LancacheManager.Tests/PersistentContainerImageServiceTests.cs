@@ -1,8 +1,11 @@
+using System.Text.Json;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Models;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -178,6 +181,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             services.GetRequiredService<IServiceScopeFactory>());
 
         await service.RunOnceAsync(CancellationToken.None);
+        Assert.True(daemon.HasPersistentImageWork);
+        await service.RunOnceAsync(CancellationToken.None);
 
         Assert.True(gateway.IsAvailable);
         var successor = Assert.Single(SessionsOf(daemon).Values, current => current.IsPersistent);
@@ -210,5 +215,259 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         Assert.Single(gateway.ImagePulls);
         Assert.Equal(2, gateway.CountOf("InspectImage:"));
+    }
+
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart)]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task StartAsync_FinishesWhileImagePullHangsAndAdoptsRunningContainerAsync(PersistenceMode mode)
+    {
+        (DbContextOptions<AppDbContext> options, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string runningSessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(17));
+        string endedSessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(17));
+        await sessions.MarkOrphanedAsync(endedSessionId);
+        Guid endedRunId = await SeedOpenRunAsync(options, endedSessionId);
+        var gateway = new RecordingContainerGateway { HoldImagePull = true };
+        gateway.AddContainer(RunningPersistentContainer(runningSessionId));
+        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true);
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(mode, true)),
+            gateway,
+            () => client);
+
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, gateway.CountOf("DistributionDigest:"));
+        Assert.Equal(0, gateway.CountOf("CreateImage"));
+        Assert.Equal(runningSessionId, daemon.GetActivePersistentSession()?.Id);
+        Assert.Equal("failed", (await GetRunRowAsync(options, endedRunId)).State);
+        Assert.Equal(0, client.LogoutCount);
+
+        gateway.HoldImagePull = false;
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var service = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await service.RunOnceAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, gateway.CountOf("CreateImage"));
+        Assert.Equal(runningSessionId, daemon.GetActivePersistentSession()?.Id);
+        Assert.Equal(0, client.LogoutCount);
+    }
+
+    [Fact]
+    public async Task StartAsync_FullPersistenceWithMissingImageClosesRunsAndRecreatesAfterDownloadAsync()
+    {
+        (DbContextOptions<AppDbContext> options, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string deadSessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(17));
+        Guid openRunId = await SeedOpenRunAsync(options, deadSessionId);
+        var gateway = new RecordingContainerGateway { ImageExists = false, HoldImagePull = true };
+        FakeContainer dead = gateway.AddContainer(StoppedPersistentContainer(deadSessionId));
+        gateway.FailNextRemoveContainer(new IOException("simulated cleanup remove failure"));
+        var client = new ScriptedLoginDaemonClient();
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway,
+            () => client);
+
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, gateway.CountOf("DistributionDigest:"));
+        Assert.Equal(0, gateway.CountOf("CreateImage"));
+        Assert.Equal(1, gateway.CountOf("Remove:"));
+        Assert.True(gateway.ContainsContainer(dead.Id));
+        Assert.Null(daemon.GetActivePersistentSession());
+        Assert.Equal("failed", (await GetRunRowAsync(options, openRunId)).State);
+
+        gateway.HoldImagePull = false;
+        gateway.OnImagePull = () => gateway.ImageExists = true;
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var service = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await service.RunOnceAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        if (daemon.LastHeadlessSelfAuthAttempt is { } attempt)
+        {
+            await attempt.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        DaemonSession? recreated = daemon.GetActivePersistentSession();
+        Assert.NotNull(recreated);
+        Assert.NotEqual(deadSessionId, recreated.Id);
+        Assert.Equal(1, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
+        Assert.Equal(0, gateway.CountOf("RemoveVolume:"));
+        Assert.Equal(0, client.LogoutCount);
+        Assert.Equal(1, client.StartLoginCallCount);
+        Assert.Equal(DaemonAuthState.Authenticated, recreated.AuthState);
+    }
+
+    [Fact]
+    public async Task BackgroundDownloadThenCreateFailureKeepsEverythingAndNextPassCreatesAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        await SeedPriorPersistentRowAsync(sessions, PrefillSessionStatus.Orphaned, DateTime.UtcNow.AddDays(17));
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            gateway.ImagePullFailures.Enqueue(new IOException("registry unavailable"));
+        }
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway,
+            () => new ScriptedLoginDaemonClient(alreadyLoggedIn: true));
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var service = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await daemon.StartAsync(CancellationToken.None);
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(3, gateway.ImagePulls.Count);
+        Assert.Equal(0, gateway.DestructiveCallCount);
+        Assert.Equal(0, gateway.CountOf("RemoveVolume:"));
+        Assert.Null(daemon.GetActivePersistentSession());
+        Assert.True(daemon.HasPersistentImageWork);
+
+        gateway.OnImagePull = () => gateway.ImageExists = true;
+        gateway.FailNextCreateContainer(new IOException("simulated create failure"));
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(4, gateway.ImagePulls.Count);
+        Assert.Equal(1, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
+        Assert.Equal(0, gateway.DestructiveCallCount);
+        Assert.Equal(0, gateway.CountOf("RemoveVolume:"));
+        Assert.Null(daemon.GetActivePersistentSession());
+        Assert.True(daemon.HasPersistentImageWork);
+
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
+        Assert.Equal(0, gateway.DestructiveCallCount);
+        Assert.Equal(0, gateway.CountOf("RemoveVolume:"));
+        Assert.NotNull(daemon.GetActivePersistentSession());
+    }
+
+    [Fact]
+    public async Task StartupCreateFailureWithLocalImageRetriesOnNextImagePassAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        await SeedPriorPersistentRowAsync(sessions, PrefillSessionStatus.Orphaned, DateTime.UtcNow.AddDays(17));
+        var gateway = new RecordingContainerGateway { ImageExists = true };
+        gateway.FailNextCreateContainer(new IOException("simulated startup create failure"));
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway,
+            () => new ScriptedLoginDaemonClient(alreadyLoggedIn: true));
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var service = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.Equal(1, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
+        Assert.Equal(0, gateway.DestructiveCallCount);
+        Assert.Equal(0, gateway.CountOf("RemoveVolume:"));
+        Assert.Null(daemon.GetActivePersistentSession());
+        Assert.True(daemon.HasPersistentImageWork);
+
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
+        Assert.Equal(0, gateway.DestructiveCallCount);
+        Assert.Equal(0, gateway.CountOf("RemoveVolume:"));
+        Assert.NotNull(daemon.GetActivePersistentSession());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoppingImageServiceEndsDownloadOrCreateAsync(bool duringCreate)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        await SeedPriorPersistentRowAsync(sessions, PrefillSessionStatus.Orphaned, DateTime.UtcNow.AddDays(17));
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        if (duringCreate)
+        {
+            gateway.OnImagePull = () => gateway.ImageExists = true;
+            gateway.HoldCreateUntilCanceled = true;
+        }
+        else
+        {
+            gateway.HoldImagePull = true;
+        }
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway,
+            () => new ScriptedLoginDaemonClient(alreadyLoggedIn: true));
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var service = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+        Assert.True(service.DefaultRunOnStartup);
+
+        await daemon.StartAsync(CancellationToken.None);
+        using var stop = new CancellationTokenSource();
+        Task run = service.RunOnceAsync(stop.Token);
+        await (duringCreate ? gateway.CreateContainerEntered.Task : gateway.ImagePullEntered.Task)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.True(daemon.HasPersistentImageWork);
+        Assert.Null(daemon.GetActivePersistentSession());
+        Assert.Equal(0, gateway.CountOf("RemoveVolume:"));
+    }
+
+    private static async Task<Guid> SeedOpenRunAsync(DbContextOptions<AppDbContext> options, string sessionId)
+    {
+        Guid runId = Guid.NewGuid();
+        string instanceId = Guid.NewGuid().ToString();
+        await using (AppDbContext context = new AppDbContext(options))
+        {
+            context.PrefillRuns.Add(new PrefillRun
+            {
+                Id = runId,
+                SessionId = sessionId,
+                DaemonInstanceId = instanceId,
+                OptionsJson = "{}",
+                State = "running",
+                StartedAtUtc = DateTime.UtcNow.AddMinutes(-10),
+                SnapshotJson = JsonSerializer.Serialize(new DaemonRunSnapshot
+                {
+                    OperationId = runId.ToString(),
+                    DaemonInstanceId = instanceId,
+                    State = "running"
+                })
+            });
+            await context.SaveChangesAsync();
+        }
+
+        return runId;
     }
 }

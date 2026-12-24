@@ -10,7 +10,7 @@ import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { type AuthMode } from '@services/auth.service';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useNotifications } from '@contexts/notifications';
 import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
@@ -60,9 +60,6 @@ const MAIN_SERVICES = [
   'nintendo',
   'apple'
 ];
-
-// Delay after a queued answer arrives before asking again; chained per answer so requests never stack.
-const QUEUED_RETRY_DELAY_MS = 3000;
 
 const ServiceRow: React.FC<{
   service: string;
@@ -139,6 +136,15 @@ const ServiceRow: React.FC<{
   );
 };
 
+interface CountsRead {
+  countEventArrived: boolean;
+  permissionsEventArrived: boolean;
+}
+
+type ShownDatasourceCounts = DatasourceServiceCounts & {
+  hasEmptyAnswer?: boolean;
+};
+
 interface LogRemovalManagerProps {
   authMode: AuthMode;
   mockMode: boolean;
@@ -166,7 +172,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   );
 
   // State
-  const [datasourceCounts, setDatasourceCounts] = useState<DatasourceServiceCounts[]>([]);
+  const [datasourceCounts, setDatasourceCounts] = useState<ShownDatasourceCounts[]>([]);
   const [expandedDatasources, setExpandedDatasources] = useState<Set<string>>(new Set());
   const [pendingServiceRemoval, setPendingServiceRemoval] = useState<{
     datasource: string;
@@ -188,7 +194,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   const [showMoreServices, setShowMoreServices] = useState<Record<string, boolean>>({});
   const [showBatchConfirm, setShowBatchConfirm] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const countsRequestRef = useRef(0);
+  const countsRequestRef = useRef<CountsRead | null>(null);
 
   // Client-only selection of (datasource::service) pairs for the "Remove Selected"
   // batch. Toggling a checkbox never hits the network - the batch runs only on confirm.
@@ -268,33 +274,46 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   // purge, partial cache removals) - the backend broadcasts it from the one invalidation
   // choke point, so this panel never needs a manual refresh after a removal. A log folder
   // answering again after a mount stall also clears a failed count via DirectoryPermissionsChanged.
+  // One event read stays open at a time; events arriving meanwhile mark that read, and its answer
+  // is followed by one more read. Re-subscribe once hasInitiallyLoaded turns true so event reads
+  // refresh in place instead of showing the initial scanning state.
   useEffect(() => {
-    const handleServiceCountsChanged = () => {
+    const requestCountsFromEvent = (isPermissionsEvent: boolean) => {
+      const active = countsRequestRef.current;
+      if (active !== null) {
+        active.countEventArrived = true;
+        if (isPermissionsEvent) {
+          active.permissionsEventArrived = true;
+        }
+        return;
+      }
       void loadData(true);
     };
+    const handleServiceCountsChanged = () => {
+      requestCountsFromEvent(false);
+    };
+    const handleDirectoryPermissionsChanged = () => {
+      requestCountsFromEvent(true);
+    };
+    // A canceled removal has usually already deleted some entries, so it must reload the
+    // list exactly like a completed or failed one.
+    const handleLogRemovalComplete = () => {
+      requestCountsFromEvent(false);
+    };
     on('ServiceCountsChanged', handleServiceCountsChanged);
-    on('DirectoryPermissionsChanged', handleServiceCountsChanged);
+    on('DirectoryPermissionsChanged', handleDirectoryPermissionsChanged);
+    on('LogRemovalComplete', handleLogRemovalComplete);
     return () => {
       off('ServiceCountsChanged', handleServiceCountsChanged);
-      off('DirectoryPermissionsChanged', handleServiceCountsChanged);
+      off('DirectoryPermissionsChanged', handleDirectoryPermissionsChanged);
+      off('LogRemovalComplete', handleLogRemovalComplete);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [on, off]);
+  }, [on, off, hasInitiallyLoaded, mockMode]);
 
   // A ServiceCountsChanged broadcast during a socket drop is missed, leaving the per-service
   // counts stale until remount. Refetch once the connection re-establishes.
   useReconnectRefetch(isConnected, () => void loadData(true));
-
-  useEffect(() => {
-    // A canceled removal has usually already deleted some entries, so it must reload the
-    // list exactly like a completed or failed one.
-    const handleLogRemovalComplete = () => {
-      void loadData(true);
-    };
-    on('LogRemovalComplete', handleLogRemovalComplete);
-    return () => off('LogRemovalComplete', handleLogRemovalComplete);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [on, off]);
 
   // Clear optimistic pending as soon as the matching running removal appears
   useEffect(() => {
@@ -317,21 +336,67 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
       markLoaded();
       return;
     }
-    const request = ++countsRequestRef.current;
+    const request: CountsRead = {
+      countEventArrived: false,
+      permissionsEventArrived: false
+    };
+    countsRequestRef.current = request;
     // A failure on screen stays until this read answers, so its Retry keeps the box.
     beginLoad(forceRefresh);
-    try {
-      const dsCounts = await ApiService.getServiceLogCountsByDatasource();
-      if (request !== countsRequestRef.current) return;
-      setDatasourceCounts(dsCounts);
-      setLoadError(null);
-      markLoaded();
-    } catch (err: unknown) {
-      if (request !== countsRequestRef.current) return;
-      // markFailed only stops the spinner, which on its own reads as "this card has no logs".
-      console.error('Failed to load log data:', getErrorMessage(err));
-      setLoadError(getErrorMessage(err));
-      markFailed();
+    while (true) {
+      try {
+        const dsCounts = await ApiService.getServiceLogCountsByDatasource();
+        if (countsRequestRef.current !== request) return;
+        setDatasourceCounts((previous) => {
+          const previousByName = new Map(previous.map((row) => [row.datasource, row]));
+          return dsCounts.map((row) => {
+            if (!row.countQueued) return row;
+            const prior = previousByName.get(row.datasource);
+            if (!prior || prior.countFailed) return row;
+            const priorHasEntries = Object.values(prior.serviceCounts).some((count) => count > 0);
+            if (priorHasEntries) {
+              return {
+                ...row,
+                serviceCounts: prior.serviceCounts
+              };
+            }
+            if (!prior.countQueued || prior.hasEmptyAnswer) {
+              return {
+                ...row,
+                hasEmptyAnswer: true
+              };
+            }
+            return row;
+          });
+        });
+        setLoadError(null);
+        markLoaded();
+        // The log can have changed after these counts were taken. A row whose count failed shows
+        // no counts, so it waits for Retry or a permissions event.
+        const rerunForCounts = request.countEventArrived && dsCounts.some((ds) => !ds.countFailed);
+        const rerunForPermissions =
+          request.permissionsEventArrived && dsCounts.some((ds) => ds.countFailed);
+        if (rerunForCounts || rerunForPermissions) {
+          request.countEventArrived = false;
+          request.permissionsEventArrived = false;
+          continue;
+        }
+        countsRequestRef.current = null;
+        return;
+      } catch (err: unknown) {
+        if (countsRequestRef.current !== request) return;
+        if (request.permissionsEventArrived) {
+          request.countEventArrived = false;
+          request.permissionsEventArrived = false;
+          continue;
+        }
+        countsRequestRef.current = null;
+        // markFailed only stops the spinner, which on its own reads as "this card has no logs".
+        console.error('Failed to load log data:', getErrorMessage(err));
+        setLoadError(getErrorMessage(err));
+        markFailed();
+        return;
+      }
     }
   };
 
@@ -387,7 +452,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         pendingServiceRemovalRef.current?.datasource === datasourceName &&
         pendingServiceRemovalRef.current?.service === serviceName
       ) {
-        setServiceRemovalError(failedAttempt(getErrorMessage(err)));
+        setServiceRemovalError(failedAttempt(getChangeErrorMessage(err)));
       } else {
         onError?.(
           t('management.logRemoval.errors.removeServiceFailed', {
@@ -558,19 +623,6 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   // A datasource whose counts could not be read has no entries to show, but it is not empty.
   const hasCountFailure = datasourceCounts.some((ds) => ds.countFailed);
   const hasCountQueued = datasourceCounts.some((ds) => ds.countQueued);
-
-  // Lock holders release without a count event; ask again after each queued answer arrives rather
-  // than on a fixed interval so requests never stack, and stop on unmount or a non-queued answer.
-  useEffect(() => {
-    if (mockMode || isLoading || isRefreshing || loadError !== null || !hasCountQueued) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      void loadData(true);
-    }, QUEUED_RETRY_DELAY_MS);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mockMode, isLoading, isRefreshing, loadError, hasCountQueued, datasourceCounts]);
 
   const selectedDatasourceNames = [...selection.selected].map((key) =>
     key.slice(0, key.indexOf('::'))
@@ -781,7 +833,9 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                       }
                       statusIcons={statusIcons}
                     >
-                      {ds.countQueued ? null : ds.countFailed ? (
+                      {ds.countQueued &&
+                      !hasEntries &&
+                      !ds.hasEmptyAnswer ? null : ds.countFailed ? (
                         <div className="pt-3">
                           <ErrorBlock
                             title={t('management.logRemoval.errors.countFailedTitle')}

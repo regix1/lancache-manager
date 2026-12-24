@@ -4,6 +4,7 @@ import { createComponent, reactUrl, turn as settle } from './component-hooks.mjs
 import {
   bindLifted,
   compileToUrl,
+  compileTree,
   moduleUrl,
   parseSource,
   collectNodes
@@ -46,8 +47,16 @@ const ApiService = bindLifted(
   }
   return ApiService;
 }`,
-  { ApiError, buildApiError, isIntegrationReason, i18n: { t: (key) => key }, API_BASE: '/api' }
+  {
+    ApiError,
+    buildApiError,
+    isIntegrationReason,
+    i18n: { t: (key) => key },
+    API_BASE: '/api',
+    SAVE_TIMEOUT_MS: 30000
+  }
 )();
+const errorUrl = await compileTree('../src/utils/error.ts', { '@/i18n': i18nStub });
 const aliases = {
   react: reactUrl,
   'react-i18next': moduleUrl('const t=key=>key; export const useTranslation=()=>({t});'),
@@ -56,7 +65,7 @@ const aliases = {
     'const hub={on(){},off(){},isConnected:true};export const useSignalR=()=>hub;'
   ),
   '@contexts/notifications': moduleUrl(
-    'const n={addNotification:(card)=>{(globalThis.integrationTest.notifications??=[]).push(card);return "card"},updateNotification(){},removeNotification(){},scheduleAutoDismiss(){}};export const useNotifications=()=>n;export const NOTIFICATION_IDS={};'
+    'const n={addNotification:(card)=>{(globalThis.integrationTest.notifications??=[]).push(card);return "card"},updateNotification:(id,patch)=>{(globalThis.integrationTest.notificationUpdates??=[]).push({id,patch})},removeNotification(){},scheduleAutoDismiss(){}};export const useNotifications=()=>n;export const NOTIFICATION_IDS={};'
   ),
   '@services/api.service': moduleUrl(
     'export default new Proxy({}, {get:(_target,key)=>(...args)=>globalThis.integrationTest.api[key](...args)});'
@@ -65,7 +74,10 @@ const aliases = {
   '@utils/uuid': moduleUrl(
     'export const createUuid=()=>`attempt-${++globalThis.integrationTest.sequence}`;'
   ),
-  '@utils/error': moduleUrl('export const getErrorMessage=error=>error.message;'),
+  '@utils/error': moduleUrl(
+    `import { isTimeoutError } from '${errorUrl}'; export { isTimeoutError }; export const getErrorMessage = (error) => error.message; export const getChangeErrorMessage = (error) => isTimeoutError(error) ? 'common.errors.changeNoAnswer' : error.message;`
+  ),
+  '@utils/saveQueue': moduleUrl('export const SAVE_TIMEOUT_MS=30000;'),
   '../types': reasonUrl,
   './useErrorHandler': moduleUrl(
     'const handler={notifyError(){}};export const useErrorHandler=()=>handler;'
@@ -79,7 +91,7 @@ const aliases = {
   ),
   './loginAttemptTimeout': moduleUrl('export const STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS=60000;'),
   '@contexts/useSteamWebApiStatus': moduleUrl(
-    'const refresh=async()=>{};export const useSteamWebApiStatus=()=>({status:globalThis.integrationTest.keyStatus,error:globalThis.integrationTest.keyError,refresh});'
+    'const refresh=async()=>{globalThis.integrationTest.keyRefreshes=(globalThis.integrationTest.keyRefreshes??0)+1;};export const useSteamWebApiStatus=()=>({status:globalThis.integrationTest.keyStatus,error:globalThis.integrationTest.keyError,refresh});'
   )
 };
 aliases['./useSignInEndingWait'] = await compileToUrl(
@@ -155,7 +167,7 @@ const setup = (changes = {}) => {
     state.calls.push(['complete', code, id, signal]);
   };
   state.api.getJsonFetchOptions = (body, options) => ({ ...options, body: JSON.stringify(body) });
-  state.api.getFetchOptions = () => ({});
+  state.api.getFetchOptions = (options = {}) => options;
   state.api.handleResponse = ApiService.handleResponse;
   state.api.assertIntegrationAccess = ApiService.assertIntegrationAccess;
   state.api.cancelSteamLogin = async (id) => {
@@ -251,11 +263,9 @@ const steamContext = (steam) => {
     username: '',
     isLoading: false,
     revision: 0,
-    autoLogoutMessage: null,
     error: null,
     setSteamAuthMode: () => undefined,
     setUsername: () => undefined,
-    clearAutoLogoutMessage: () => undefined,
     refreshSteamAuth: async () => {
       Object.assign(
         context,
@@ -288,7 +298,7 @@ const steamStatus = (saved) =>
 
 /**
  * A Steam dialog whose sign-in answer was lost; `reads` are the status answers in the order they are asked (a function
- * entry is a read that is held until that function's promise settles). `refreshes()` counts the sign-in status reads the
+ * entry gets the read's fetch options and holds it until its promise settles). `refreshes()` counts the sign-in status reads the
  * dialog asks of its owner. `useLogin` is the hook drawn with the dialog's options; it is the Steam sign-in flow itself
  * unless a test draws the hook that wraps it.
  */
@@ -300,12 +310,12 @@ const loseSteamAnswer = async (t, reads, useLogin = useWaitingSteamLoginFlow) =>
   const fetchUrls = [];
   let refreshCount = 0;
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, options) => {
     fetchUrls.push(url);
     if (!url.startsWith('/api/steam-auth/status')) throw new TypeError('Failed to fetch');
     statusUrls.push(url);
     const body = reads.shift();
-    if (typeof body === 'function') return body();
+    if (typeof body === 'function') return body(options);
     if (body === null) throw new TypeError('Failed to fetch');
     return new Response(JSON.stringify(body));
   };

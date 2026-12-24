@@ -7,7 +7,6 @@ import {
   Radio,
   Info,
   ChevronDown,
-  Check,
   ChevronLeft,
   ChevronRight,
   Filter
@@ -72,14 +71,24 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
 
   const dropdownRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const datePickerWasOpenRef = useRef(false);
 
   const closeDropdown = useCallback((): void => setIsOpen(false), []);
+  const focusTrigger = useCallback((): void => buttonRef.current?.focus(), []);
+
+  useEffect(() => {
+    if (datePickerWasOpenRef.current && !showDatePicker) {
+      buttonRef.current?.focus();
+    }
+    datePickerWasOpenRef.current = showDatePicker;
+  }, [showDatePicker]);
 
   const { present, closing, position } = useAnchoredPanel({
     open: isOpen,
     anchorRef: buttonRef,
     panelRef: dropdownRef,
     onClose: closeDropdown,
+    onEscape: focusTrigger,
     gutter: MENU_GUTTER_PX,
     align: 'right'
   });
@@ -203,13 +212,15 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
         setPendingStartDate(customStartDate);
         setPendingEndDate(customEndDate);
         setShowDatePicker(true);
+        setIsOpen(false);
       } else {
         setShowDatePicker(false);
         setTimeRange(timeValue);
+        setIsOpen(false);
+        focusTrigger();
       }
-      setIsOpen(false);
     },
-    [setTimeRange, customStartDate, customEndDate]
+    [setTimeRange, customStartDate, customEndDate, focusTrigger]
   );
 
   const eventsPerPage = isMobile ? 2 : 5;
@@ -323,6 +334,7 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
             createPortal(
               <div
                 ref={dropdownRef}
+                data-closing={closing ? '' : undefined}
                 className="ed-dropdown absolute w-64 themed-border-radius-sm border overflow-hidden max-w-[calc(100vw-32px)] z-[85]"
                 style={{
                   top: position.top,
@@ -463,25 +475,11 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
                               <button
                                 key={event.id}
                                 type="button"
+                                aria-pressed={isSelected}
                                 onClick={(e) => handleEventToggle(e, event.id)}
                                 className={`ed-option w-full px-3 py-2.5 text-left text-sm cursor-pointer ${isSelected ? 'ed-option-selected' : ''}`}
                               >
                                 <div className="flex items-center gap-3">
-                                  {/* Checkbox */}
-                                  <div
-                                    className="flex-shrink-0 w-4 h-4 rounded flex items-center justify-center"
-                                    style={{
-                                      backgroundColor: isSelected ? colorVar : 'transparent',
-                                      border: isSelected
-                                        ? 'none'
-                                        : '2px solid var(--theme-border-primary)'
-                                    }}
-                                  >
-                                    {isSelected && (
-                                      <Check size={12} className="text-white" strokeWidth={3} />
-                                    )}
-                                  </div>
-
                                   {/* Color dot */}
                                   <div
                                     className="w-2 h-2 rounded-full flex-shrink-0"

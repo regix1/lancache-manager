@@ -1,12 +1,11 @@
 use anyhow::{Context, Result};
 use chrono::{TimeZone, Utc};
-use chrono_tz::Tz;
 use clap::Parser;
 use serde::Serialize;
 use sqlx::PgPool;
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
-use std::env;
+use std::fs::File;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,7 +56,10 @@ struct Args {
 }
 
 use log_discovery::LogFile;
-use log_layout::{discover_log_sources, IgnoredReason, LogSource, ParseOutcome, SourceKind};
+use log_layout::{
+    discover_log_sources, open_listed_files, open_log_sources, IgnoredReason, LogSource,
+    ParseOutcome, SourceKind,
+};
 use log_reader::LogFileReader;
 use models::*;
 use parser::LogParser;
@@ -102,6 +104,11 @@ fn classify_record(
     }
     if service_utils::is_manager_probe(line) {
         return ParseOutcome::RecognizedIgnored(IgnoredReason::Probe);
+    }
+    // A power cut can leave zero bytes in a line. PostgreSQL refuses them in text, and that
+    // refusal would stop every later pass at this line.
+    if raw.contains(&0) {
+        return ParseOutcome::InvalidEncoding;
     }
 
     // The cachelog parser runs first everywhere: an explicit `[service]` tag always
@@ -292,7 +299,7 @@ struct Progress {
     hintless_http_detailed_lines: u64,
     /// Records in fallback-access.log: position advances, never ingested.
     skipped_fallback_lines: u64,
-    /// Records with invalid UTF-8 that no recognizer accepted even after lossy decoding.
+    /// Records with a zero byte, or with invalid UTF-8 that no recognizer accepted after lossy decoding.
     invalid_encoding_lines: u64,
     /// Manager probes, heartbeats and blank records — recognized synthetic traffic,
     /// never a warning signal.
@@ -304,6 +311,7 @@ struct Progress {
     riot_hosts_mapped: u64,
     /// "path: error" for every file that failed mid-run. Non-empty ⇒ terminal is at best
     /// `partial`, never plain `completed`.
+    /// The fallback log is left out: none of its lines are ever imported.
     files_with_errors: Vec<String>,
     /// How many of `files_with_errors` still hold records this run did not read. A rotated member
     /// read up to a damaged or unfinished part is not counted: the position moves past it.
@@ -546,8 +554,7 @@ impl Processor {
         run_id: String,
     ) -> Self {
         // Get timezone from environment variable (same as C# uses)
-        let tz_str = env::var("TZ").unwrap_or_else(|_| "UTC".to_string());
-        let local_tz: Tz = tz_str.parse().unwrap_or(chrono_tz::UTC);
+        let local_tz = lancache_processor::content_scan::local_tz_from_env();
         eprintln!("Using timezone: {} (from TZ env var)", local_tz);
         eprintln!("Auto-map depots: {}", auto_map_depots);
         eprintln!("Datasource: {}", datasource_name);
@@ -714,8 +721,8 @@ impl Processor {
 
         // Discover every source: the access.log stem AND every *-access.log stem
         // (with the logs/ -> logs/http descent for the bare-metal parent-dir shape).
-        let source_set = match discover_log_sources(&self.log_dir) {
-            Ok(source_set) => source_set,
+        let (source_set, mut listed_files) = match open_log_sources(&self.log_dir) {
+            Ok(opened) => opened,
             Err(error) => {
                 let message = format!("Failed to discover log sources: {error:#}");
                 if let Err(write_error) = self.write_terminal("failed", "failed", &message) {
@@ -805,6 +812,7 @@ impl Processor {
             let start_offset = self.positions.get(&source.stem).copied().unwrap_or(0);
             let mut stem_files = source.files.clone();
             let mut stem_sizes = file_sizes[source_index].clone();
+            let mut stem_listed = std::mem::take(&mut listed_files[source_index]);
             let mut paths: Vec<PathBuf> = stem_files.iter().map(|file| file.path.clone()).collect();
             let stem_entry = resume_file
                 .stems
@@ -850,7 +858,10 @@ impl Processor {
                     .unwrap_or_default();
                 self.unread_members_resumed_past.insert(
                     source.stem.clone(),
-                    marks.iter().filter(|mark| mark.unread).count(),
+                    marks
+                        .iter()
+                        .filter(|mark| mark.unread && source.kind != SourceKind::Fallback)
+                        .count(),
                 );
                 let mut resumed_counts_pending = point.is_some();
                 let mut frozen_source_position: Option<u64> = None;
@@ -864,7 +875,9 @@ impl Processor {
                     }
                 }
 
-                for file_index in first_file_index..stem_files.len() {
+                for (file_index, listed) in
+                    stem_listed.into_iter().enumerate().skip(first_file_index)
+                {
                     let log_file = &stem_files[file_index];
                     eprintln!(
                         "\nProcessing {} file {}/{}: {}",
@@ -873,6 +886,16 @@ impl Processor {
                         stem_files.len(),
                         log_file.path.display()
                     );
+
+                    // The files after the resume target are read through their listed handles, so a
+                    // listing older than the resume point would read a renamed log twice.
+                    if point.is_some_and(|value| value.file_index == file_index)
+                        && listed.identity.as_ref()
+                            != stem_entry.as_ref().map(|entry| &entry.file_identity)
+                    {
+                        restart_with_line_skip = true;
+                        break;
+                    }
 
                     let file_size = stem_sizes[file_index];
                     let position_before_file = records_consumed;
@@ -903,8 +926,10 @@ impl Processor {
                     // that never opened and that log is read from its start.
                     let skip_held_for_unopened = if point.is_none()
                         && lines_to_skip > 0
-                        && log_purge::file_identity(&log_file.path)
-                            .is_ok_and(|identity| never_opened.contains(&identity))
+                        && listed
+                            .identity
+                            .as_ref()
+                            .is_some_and(|identity| never_opened.contains(identity))
                     {
                         std::mem::take(&mut lines_to_skip)
                     } else {
@@ -918,12 +943,12 @@ impl Processor {
                         )
                     {
                         file_resume.mark = stem_entry.as_ref().and_then(|entry| {
-                            let identity = log_purge::file_identity(&log_file.path).ok()?;
-                            let len = std::fs::metadata(&log_file.path).ok()?.len();
+                            let identity = listed.identity.as_ref()?;
+                            let len = listed.opened.as_ref().ok()?.metadata().ok()?.len();
                             entry
                                 .older_files
                                 .iter()
-                                .find(|mark| mark.identity == identity && len > mark.len)
+                                .find(|mark| mark.identity == *identity && len > mark.len)
                                 .cloned()
                         });
                     }
@@ -934,6 +959,7 @@ impl Processor {
                     let file_result = self
                         .process_single_file(
                             log_file,
+                            listed.opened,
                             file_size,
                             &mut lines_to_skip,
                             &source.kind,
@@ -985,7 +1011,7 @@ impl Processor {
                     let mark_identity = file_resume
                         .opened
                         .clone()
-                        .or_else(|| log_purge::file_identity(&log_file.path).ok());
+                        .or_else(|| listed.identity.clone());
                     if let Some(identity) = mark_identity {
                         let len = file_resume.observed_len.unwrap_or(file_size);
                         let proof = file_resume.opened.as_ref().and_then(|opened| {
@@ -1031,17 +1057,11 @@ impl Processor {
                             let read = records_consumed.saturating_sub(position_before_file);
                             if lines_to_skip > 0 {
                                 let marked = stem_entry.as_ref().and_then(|entry| {
-                                    let identity = file_resume.opened.clone().or_else(|| {
-                                        log_purge::file_identity(&log_file.path).ok()
-                                    })?;
-                                    let len = file_resume
-                                        .opened_len
-                                        .or_else(|| {
-                                            std::fs::metadata(&log_file.path)
-                                                .ok()
-                                                .map(|attributes| attributes.len())
-                                        })
-                                        .unwrap_or(file_size);
+                                    let identity = file_resume
+                                        .opened
+                                        .clone()
+                                        .or_else(|| listed.identity.clone())?;
+                                    let len = file_resume.opened_len.unwrap_or(file_size);
                                     let prefix_matched = file_resume.mark.is_some()
                                         || log_resume::target_matches(
                                             entry,
@@ -1065,18 +1085,21 @@ impl Processor {
                                     lines_to_skip = 0;
                                 }
                             }
-                            self.rotated_member_errors += 1;
-                            // A member that would not open was not read at all, so its records
-                            // stay unread. After any other problem the position moves on past
-                            // the member, keeping only the records read before the problem.
-                            if problem.kind != RotatedMemberProblemKind::Open {
-                                self.rotated_members_read_partway += 1;
+                            // The fallback log is never imported, so failing to read it loses nothing.
+                            if source.kind != SourceKind::Fallback {
+                                self.rotated_member_errors += 1;
+                                // A member that would not open was not read at all, so its records
+                                // stay unread. After any other problem the position moves on past
+                                // the member, keeping only the records read before the problem.
+                                if problem.kind != RotatedMemberProblemKind::Open {
+                                    self.rotated_members_read_partway += 1;
+                                }
+                                self.files_with_errors.push(format!(
+                                    "{}: {}",
+                                    log_file.path.display(),
+                                    problem.message
+                                ));
                             }
-                            self.files_with_errors.push(format!(
-                                "{}: {}",
-                                log_file.path.display(),
-                                problem.message
-                            ));
                             eprintln!(
                                 "Warning: rotated member {} ended early: {}",
                                 log_file.path.display(),
@@ -1095,11 +1118,14 @@ impl Processor {
                         Err(error) => {
                             let message = format!("{error}");
                             let database_error = is_database_error(&error);
-                            self.files_with_errors.push(format!(
-                                "{}: {}",
-                                log_file.path.display(),
-                                message
-                            ));
+                            // The fallback log is never imported, so failing to read it loses nothing.
+                            if source.kind != SourceKind::Fallback {
+                                self.files_with_errors.push(format!(
+                                    "{}: {}",
+                                    log_file.path.display(),
+                                    message
+                                ));
+                            }
                             if database_error {
                                 eprintln!(
                                     "ERROR: Database error processing {}: {}",
@@ -1120,13 +1146,15 @@ impl Processor {
                 }
 
                 if restart_with_line_skip {
-                    let refreshed = discover_log_sources(&self.log_dir)
+                    let (refreshed, refreshed_files) = open_log_sources(&self.log_dir)
                         .context("Failed to rediscover a rotated resume target")?;
-                    if let Some(refreshed_source) = refreshed
+                    if let Some((refreshed_source, refreshed_listed)) = refreshed
                         .sources
                         .into_iter()
-                        .find(|candidate| candidate.stem == source.stem)
+                        .zip(refreshed_files)
+                        .find(|(candidate, _)| candidate.stem == source.stem)
                     {
+                        stem_listed = refreshed_listed;
                         let old_size: u64 = stem_sizes.iter().sum();
                         stem_files = refreshed_source.files;
                         stem_sizes = stem_files
@@ -1143,6 +1171,8 @@ impl Processor {
                             .saturating_sub(old_size)
                             .saturating_add(new_size);
                         paths = stem_files.iter().map(|file| file.path.clone()).collect();
+                    } else {
+                        stem_listed = open_listed_files(&stem_files);
                     }
                     use_saved_point = false;
                     continue 'stem_attempt;
@@ -1316,9 +1346,11 @@ impl Processor {
     }
 
     /// Process a single log file belonging to one source's rotation series.
+    #[allow(clippy::too_many_arguments)]
     async fn process_single_file(
         &mut self,
         log_file: &LogFile,
+        listed: Result<File>,
         file_size: u64,
         lines_to_skip: &mut u64,
         kind: &SourceKind,
@@ -1327,6 +1359,7 @@ impl Processor {
     ) -> Result<FileProcessingOutcome> {
         self.process_single_file_with_cancel(
             log_file,
+            listed,
             file_size,
             lines_to_skip,
             kind,
@@ -1341,6 +1374,7 @@ impl Processor {
     async fn process_single_file_with_cancel<F>(
         &mut self,
         log_file: &LogFile,
+        listed: Result<File>,
         file_size: u64,
         lines_to_skip: &mut u64,
         kind: &SourceKind,
@@ -1397,24 +1431,28 @@ impl Processor {
                 Err(error) => Err(error),
             }
         } else {
-            LogFileReader::open_with_byte_counter_identity(
-                &log_file.path,
-                byte_counter.clone(),
-                mark.as_ref(),
-            )
-            .map(|(reader, identity, len, prefix_matched)| {
-                resume.opened_len = Some(len);
-                if prefix_matched {
-                    if let Some(mark) = mark {
-                        let local_skip = (*lines_to_skip).min(mark.records);
-                        resume.held_skip = lines_to_skip.saturating_sub(local_skip);
-                        *lines_to_skip = local_skip;
-                        resume.mark = Some(mark);
+            listed
+                .and_then(|file| {
+                    LogFileReader::open_with_byte_counter_identity(
+                        &log_file.path,
+                        file,
+                        byte_counter.clone(),
+                        mark.as_ref(),
+                    )
+                })
+                .map(|(reader, identity, len, prefix_matched)| {
+                    resume.opened_len = Some(len);
+                    if prefix_matched {
+                        if let Some(mark) = mark {
+                            let local_skip = (*lines_to_skip).min(mark.records);
+                            resume.held_skip = lines_to_skip.saturating_sub(local_skip);
+                            *lines_to_skip = local_skip;
+                            resume.mark = Some(mark);
+                        }
                     }
-                }
-                resume.opened = Some(identity);
-                reader
-            })
+                    resume.opened = Some(identity);
+                    reader
+                })
         };
         let mut reader = match opened {
             Ok(reader) => reader,
@@ -3787,6 +3825,20 @@ mod classification_tests {
     }
 
     #[test]
+    fn invalid_utf8_in_timezone_counts_invalid_encoding() {
+        let cachelog = b"[steam] 192.168.1.50 / - - - [01/Jan/2024:00:00:00 +\xff000] \"GET /depot/1/chunk/a HTTP/1.1\" 200 10 \"-\" \"Valve\" \"HIT\" \"-\" \"-\"\n";
+        let detailed = b"[01/Jan/2024:00:00:00 +\xff000] 192.0.2.10 GET \"/depot/42/chunk/a\" - HTTP/1.1 200 \"-\" 512 1040 1024 0.005 1024 MISS cdn.test 200 0.004 \"Test\"\n";
+        assert!(matches!(
+            classify(cachelog, true, &SourceKind::Monolithic),
+            ParseOutcome::InvalidEncoding
+        ));
+        assert!(matches!(
+            classify(detailed, true, &SourceKind::Service("steam".to_string())),
+            ParseOutcome::InvalidEncoding
+        ));
+    }
+
+    #[test]
     fn unterminated_final_record_is_incomplete() {
         assert!(matches!(
             classify(CACHELOG_LINE, false, &SourceKind::Monolithic),
@@ -3815,16 +3867,12 @@ mod classification_tests {
     #[tokio::test]
     async fn corrupt_member_freezes_position_but_newer_file_is_still_processed() {
         let tmp = tempfile::tempdir().expect("create fixture directory");
-        std::fs::write(
-            tmp.path().join("fallback-access.log.1.gz"),
-            b"not a gzip stream",
-        )
-        .expect("write corrupt rotation");
-        std::fs::write(tmp.path().join("fallback-access.log"), b"one\ntwo\n")
-            .expect("write live log");
+        std::fs::write(tmp.path().join("access.log.1.gz"), b"not a gzip stream")
+            .expect("write corrupt rotation");
+        std::fs::write(tmp.path().join("access.log"), b"one\ntwo\n").expect("write live log");
         let progress_path = tmp.path().join("progress.json");
         let mut positions = HashMap::new();
-        positions.insert("fallback-access.log".to_string(), 1);
+        positions.insert("access.log".to_string(), 1);
         let mut processor =
             test_processor(tmp.path().to_path_buf(), progress_path.clone(), positions);
         // Keep the fixture in the normal partial-terminal path without requiring a DB insert.
@@ -3837,7 +3885,7 @@ mod classification_tests {
         assert_eq!(progress["terminal_status"], "partial");
         // A rotated read failure no longer freezes the stem. With no saved mark, the pending
         // skip is cleared so both complete records in the current file remain reachable.
-        assert_eq!(progress["source_positions"]["fallback-access.log"], 2);
+        assert_eq!(progress["source_positions"]["access.log"], 2);
         assert_eq!(progress["lines_parsed"], 2);
         assert_eq!(progress["files_with_errors"].as_array().unwrap().len(), 1);
         assert_eq!(progress["files_left_unread"], 0);
@@ -3846,11 +3894,11 @@ mod classification_tests {
     #[tokio::test]
     async fn an_unopened_rotated_member_counts_as_left_unread() {
         let tmp = tempfile::tempdir().expect("create fixture directory");
-        let rotated = tmp.path().join("fallback-access.log.1");
+        let rotated = tmp.path().join("access.log.1");
         std::fs::write(&rotated, b"a\nb\n").expect("write rotation");
-        std::fs::write(tmp.path().join("fallback-access.log"), b"c\n").expect("write live log");
+        std::fs::write(tmp.path().join("access.log"), b"c\n").expect("write live log");
         let progress_path = tmp.path().join("progress.json");
-        let positions = HashMap::from([("fallback-access.log".to_string(), 0)]);
+        let positions = HashMap::from([("access.log".to_string(), 0)]);
         let mut processor =
             test_processor(tmp.path().to_path_buf(), progress_path.clone(), positions);
         processor.open_failure = Some(rotated);
@@ -3867,11 +3915,11 @@ mod classification_tests {
     async fn a_rotated_member_that_would_not_open_stays_unread_on_the_next_pass() {
         let tmp = tempfile::tempdir().expect("create fixture directory");
         let resume_path = tmp.path().join("resume.json");
-        let rotated = tmp.path().join("fallback-access.log.1");
-        let current = tmp.path().join("fallback-access.log");
+        let rotated = tmp.path().join("access.log.1");
+        let current = tmp.path().join("access.log");
         std::fs::write(&rotated, b"a\nb\n").expect("write rotation");
         std::fs::write(&current, b"c\n").expect("write live log");
-        let positions = HashMap::from([("fallback-access.log".to_string(), 0)]);
+        let positions = HashMap::from([("access.log".to_string(), 0)]);
         let mut first = test_processor(
             tmp.path().to_path_buf(),
             tmp.path().join("first.json"),
@@ -3882,7 +3930,7 @@ mod classification_tests {
         first.entries_saved.store(1, Ordering::Relaxed);
         first.process().await.expect("finish partial run");
         let position = read_progress(&tmp.path().join("first.json"))["source_positions"]
-            ["fallback-access.log"]
+            ["access.log"]
             .as_u64()
             .expect("read saved position");
 
@@ -3892,7 +3940,7 @@ mod classification_tests {
             .expect("open current fixture")
             .write_all(b"d\n")
             .expect("append current record");
-        let positions = HashMap::from([("fallback-access.log".to_string(), position)]);
+        let positions = HashMap::from([("access.log".to_string(), position)]);
         let mut second = test_processor(
             tmp.path().to_path_buf(),
             tmp.path().join("second.json"),
@@ -3956,14 +4004,9 @@ mod classification_tests {
         );
         control.process().await.expect("run line-skip control");
         let control_progress = read_progress(&directory.path().join("control.json"));
-        assert_eq!(control_progress["terminal_status"], "partial");
-        assert_eq!(
-            control_progress["files_with_errors"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
+        // Without the resume record the damaged rotation is opened again, so its 3 records are missing.
+        assert_eq!(position(&control_progress), 7);
+        assert_eq!(control_progress["lines_parsed"], 7);
     }
 
     #[tokio::test]
@@ -4221,9 +4264,11 @@ mod classification_tests {
             ..FileResume::default()
         };
 
+        let listed = log_reader::open_file_shared_read(&rotated);
         let outcome = processor
             .process_single_file(
                 &LogFile::from_path(rotated),
+                listed,
                 6,
                 &mut lines_to_skip,
                 &SourceKind::Fallback,
@@ -4301,13 +4346,10 @@ mod classification_tests {
             .expect("continue after rotated read failure");
         let progress = read_progress(&directory.path().join("second.json"));
 
-        assert_eq!(progress["terminal_status"], "partial");
+        assert_eq!(progress["terminal_status"], "completed");
         assert_eq!(position(&progress), 7);
         assert_eq!(progress["lines_parsed"], 7);
-        assert!(progress["files_with_errors"][0]
-            .as_str()
-            .unwrap()
-            .contains("fallback-access.log.2"));
+        assert!(progress["files_with_errors"].as_array().unwrap().is_empty());
         assert_eq!(progress["files_left_unread"], 0);
     }
 
@@ -4342,7 +4384,7 @@ mod classification_tests {
         let mut first = resume_processor(directory.path(), "first.json", &resume_path, 0);
         first.process().await.expect("process truncated series");
         let first_progress = read_progress(&directory.path().join("first.json"));
-        assert_eq!(first_progress["terminal_status"], "partial");
+        assert_eq!(first_progress["terminal_status"], "completed");
         assert_eq!(position(&first_progress), complete + 2);
 
         std::fs::remove_file(&resume_path).expect("remove resume sidecar");
@@ -4359,7 +4401,7 @@ mod classification_tests {
             resume_processor(directory.path(), "second.json", &resume_path, complete + 2);
         second.process().await.expect("recover through line skip");
         let second_progress = read_progress(&directory.path().join("second.json"));
-        assert_eq!(second_progress["terminal_status"], "partial");
+        assert_eq!(second_progress["terminal_status"], "completed");
         assert_eq!(position(&second_progress), complete + 4);
         assert!(resume_path.is_file());
 
@@ -4449,6 +4491,7 @@ mod classification_tests {
                     rotation_number: Some(3),
                     is_compressed: true,
                 },
+                log_reader::open_file_shared_read(&absent),
                 0,
                 &mut skip,
                 &SourceKind::Monolithic,
@@ -4470,10 +4513,11 @@ mod classification_tests {
         let current = processor
             .process_single_file_with_cancel(
                 &LogFile {
-                    path: absent,
+                    path: absent.clone(),
                     rotation_number: None,
                     is_compressed: true,
                 },
+                log_reader::open_file_shared_read(&absent),
                 0,
                 &mut skip,
                 &SourceKind::Monolithic,
@@ -4512,6 +4556,49 @@ mod classification_tests {
         let progress = read_progress(&directory.path().join("second.json"));
         assert_eq!(position(&progress), 8);
         assert_eq!(progress["lines_parsed"], 8);
+    }
+
+    #[tokio::test]
+    async fn a_source_rotated_while_an_earlier_one_is_read_is_read_once() {
+        let directory = tempfile::tempdir().expect("create two-source fixture");
+        let resume_path = directory.path().join("resume.json");
+        let log = |name: &str| directory.path().join(name);
+        std::fs::write(log("access.log"), b"x\n").expect("write first source");
+        std::fs::write(log("steam-access.log.1"), b"a\nb\n").expect("write rotation");
+        std::fs::write(log("steam-access.log"), b"c\n").expect("write second source");
+        resume_processor(directory.path(), "first.json", &resume_path, 0)
+            .process()
+            .await
+            .expect("process initial series");
+
+        let positions = HashMap::from([
+            ("access.log".to_string(), 1),
+            ("steam-access.log".to_string(), 3),
+        ]);
+        let mut second = test_processor(
+            directory.path().to_path_buf(),
+            directory.path().join("second.json"),
+            positions,
+        );
+        second.resume_path = Some(resume_path);
+        let (oldest, older, current) = (
+            log("steam-access.log.2"),
+            log("steam-access.log.1"),
+            log("steam-access.log"),
+        );
+        second.before_resume_open = Some(Box::new(move || {
+            if !oldest.exists() {
+                std::fs::rename(&older, &oldest).expect("shift rotation");
+                std::fs::rename(&current, &older).expect("rotate second source");
+                std::fs::write(&current, b"d\n").expect("write new second source");
+            }
+        }));
+        second.process().await.expect("process rotated source");
+
+        let progress = read_progress(&directory.path().join("second.json"));
+        assert_eq!(progress["source_positions"]["access.log"], 1);
+        assert_eq!(progress["source_positions"]["steam-access.log"], 4);
+        assert_eq!(progress["lines_parsed"], 5);
     }
 
     #[tokio::test]
@@ -4765,6 +4852,7 @@ mod classification_tests {
         let outcome = processor
             .process_single_file_with_cancel(
                 &log_file,
+                log_reader::open_file_shared_read(&log_file.path),
                 4,
                 &mut lines_to_skip,
                 &SourceKind::Fallback,
@@ -4796,6 +4884,7 @@ mod classification_tests {
         let outcome = processor
             .process_single_file_with_cancel(
                 &log_file,
+                log_reader::open_file_shared_read(&log_file.path),
                 contents.len() as u64,
                 &mut lines_to_skip,
                 &SourceKind::Fallback,
@@ -6131,8 +6220,9 @@ mod session_continuity_tests {
         } else {
             assert_eq!(first_marks, 1);
             assert_eq!(first_attempts, 1);
-            assert_eq!(second_attempts, first_attempts);
-            assert_eq!(third_attempts, first_attempts);
+            // Each pass opens every listed file once.
+            assert_eq!(second_attempts, first_attempts + 1);
+            assert_eq!(third_attempts, first_attempts + 2);
             assert_eq!(second.parsed_records, 1);
             assert_eq!(third.parsed_records, 0);
         }

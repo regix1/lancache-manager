@@ -123,15 +123,36 @@ struct PostgresSettings {
 fn resolve_postgres_settings() -> PostgresSettings {
     let creds = read_credentials_file();
 
+    // entrypoint.sh lowercases and trims this before exporting it, but that only covers the
+    // processes it launches. A binary started by hand, on bare metal or in a dev shell sees the
+    // raw value, and `External` resolving to embedded would send it to the container socket while
+    // its failure message named a path the operator never configured.
+    let external = env::var("POSTGRES_MODE")
+        .map(|mode| mode.trim().eq_ignore_ascii_case("external"))
+        .unwrap_or(false);
+
+    // The rule of postgres-setup.sh, for a start where that script could not read the file: the form
+    // stored these values together, so a value that only repeats the container template's gives way to
+    // the typed one.
+    let form_replaces_template = external
+        && creds
+            .as_ref()
+            .and_then(|c| c.host.as_deref())
+            .is_some_and(|host| !host.is_empty())
+        && !env::var("POSTGRES_PASSWORD").is_ok_and(|s| !s.is_empty());
+    let chosen = |name: &str, template: &str| {
+        env::var(name)
+            .ok()
+            .filter(|s| !(s.is_empty() || form_replaces_template && s == template))
+    };
+
     // Every field is filtered on both sources, and separately. entrypoint.sh exports these
     // unconditionally, so an empty env var is the normal shape for "not set" and has to fall
     // through to the file rather than shadow it; a hand-edited file can carry `"username": ""`
     // just as easily, and taking that would authenticate as a role that does not exist instead
     // of as the default the entrypoint actually created. The API reads them the same way, and
     // disagreeing would point the two halves of the app at different credentials.
-    let username = env::var("POSTGRES_USER")
-        .ok()
-        .filter(|s| !s.is_empty())
+    let username = chosen("POSTGRES_USER", "lancache")
         .or_else(|| creds.as_ref().and_then(|c| c.username.clone()))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "lancache".to_string());
@@ -142,9 +163,7 @@ fn resolve_postgres_settings() -> PostgresSettings {
         .or_else(|| creds.as_ref().and_then(|c| c.password.clone()))
         .unwrap_or_default();
 
-    let database = env::var("POSTGRES_DB")
-        .ok()
-        .filter(|s| !s.is_empty())
+    let database = chosen("POSTGRES_DB", "lancache")
         .or_else(|| creds.as_ref().and_then(|c| c.database.clone()))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "lancache".to_string());
@@ -155,20 +174,13 @@ fn resolve_postgres_settings() -> PostgresSettings {
         .or_else(|| creds.as_ref().and_then(|c| c.host.clone()))
         .filter(|s| !s.is_empty());
 
-    let port = env::var("POSTGRES_PORT")
-        .ok()
+    let port = chosen("POSTGRES_PORT", "5432")
         .and_then(|s| s.parse::<u16>().ok())
         .or_else(|| creds.as_ref().and_then(|c| c.port))
         .unwrap_or(5432);
 
-    // entrypoint.sh lowercases and trims this before exporting it, but that only covers the
-    // processes it launches. A binary started by hand, on bare metal or in a dev shell sees the
-    // raw value, and `External` resolving to embedded would send it to the container socket while
-    // its failure message named a path the operator never configured.
     PostgresSettings {
-        external: env::var("POSTGRES_MODE")
-            .map(|mode| mode.trim().eq_ignore_ascii_case("external"))
-            .unwrap_or(false),
+        external,
         host,
         port,
         username,
@@ -461,6 +473,23 @@ mod tests {
 
         assert_eq!(settings.username, "someone");
         assert_eq!(settings.password, "hunter2");
+    }
+
+    #[test]
+    fn embedded_mode_keeps_the_template_values_beside_a_saved_external_form() {
+        let _guard = lock_env();
+        env::set_var("POSTGRES_MODE", "embedded");
+        env::set_var("POSTGRES_USER", "lancache");
+        env::set_var("POSTGRES_DB", "lancache");
+        write_credentials(
+            "lancache-db-embedded-template.json",
+            r#"{"username":"someone","password":"p","host":"db.example.invalid","port":6543,"database":"other"}"#,
+        );
+
+        let settings = resolve_postgres_settings();
+
+        assert_eq!(settings.username, "lancache");
+        assert_eq!(settings.database, "lancache");
     }
 
     #[test]

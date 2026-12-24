@@ -544,8 +544,8 @@ public class GamesController : ControllerBase
                         Context: CacheManagementService.WithFailureValues(
                             CacheManagementService.RemovalContext(displayName, appId, epicAppId, errorDetail: ex.Message),
                             refusal?.Context),
-                        // The browser shows an error ahead of the stage key, so none is sent: the error key
-                        // names the text as its errorDetail value.
+                        // The browser shows an error ahead of the stage key, so none is sent: the error key's sentence
+                        // names the server log, and the text goes along as errorDetail.
                         Error: null);
                 },
                 ExecuteAsync: (opId, cancellationToken, onProgress) => removeFunc(

@@ -72,6 +72,7 @@ public class OperationsController : ControllerBase
                 response.Error = op.Status == OperationStatus.Failed ? op.ErrorDetail ?? op.Message : null;
                 response.FailedDatasource = op.FailedDatasource;
                 response.DatabaseError = op.DatabaseError;
+                response.Context = op.FailureReason?.Context;
             }
         }
         else

@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Models;
 using LancacheManager.Middleware;
 
@@ -64,7 +65,7 @@ public class XboxAuthClient
         {
             Content = new FormUrlEncodedContent(form)
         };
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -78,8 +79,9 @@ public class XboxAuthClient
 
     /// <summary>
     /// Polls the MSA token endpoint until the user approves the device code. Handles
-    /// <c>authorization_pending</c> (keep polling) and <c>slow_down</c> (increase interval); any other
-    /// error is fatal. Times out at the device code's <c>expires_in</c> deadline.
+    /// <c>authorization_pending</c> (keep polling) and <c>slow_down</c> (increase interval). An unreachable
+    /// host or a 5xx answer also increases the interval and polls on; any other error is fatal. Times out at
+    /// the device code's <c>expires_in</c> deadline.
     /// </summary>
     internal async Task<XboxMsaTokenResponse> PollForTokenAsync(
         XboxDeviceCodeResponse deviceCode,
@@ -106,7 +108,20 @@ public class XboxAuthClient
                 ["device_code"] = deviceCode.DeviceCode
             };
 
-            XboxMsaTokenResponse token = await PostTokenFormAsync(form, cancellationToken);
+            XboxMsaTokenResponse token;
+            try
+            {
+                token = await PostTokenFormAsync(form, cancellationToken);
+            }
+            catch (Exception ex) when (ex is ServiceUnavailableException
+                or HttpRequestException { StatusCode: >= System.Net.HttpStatusCode.InternalServerError })
+            {
+                interval = interval.Add(TimeSpan.FromSeconds(5));
+                // No further poll fits before the code expires, so this failure ends the sign-in and names the host.
+                if (DateTimeOffset.UtcNow + interval >= deadline) throw;
+                _logger.LogWarning(ex, "Xbox sign-in poll got no answer; polling again");
+                continue;
+            }
 
             if (token.AccessToken != null)
             {
@@ -171,7 +186,9 @@ public class XboxAuthClient
         {
             Content = new FormUrlEncodedContent(form)
         };
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
+        // Before the body is read: a 5xx answer can be empty or an HTML page, which is no token response.
+        if ((int)response.StatusCode >= 500) response.EnsureSuccessStatusCode();
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var token = JsonSerializer.Deserialize<XboxMsaTokenResponse>(json, _readOptions);
@@ -182,7 +199,6 @@ public class XboxAuthClient
             {
                 StageKey = "errors.integration.reauthenticationRequired"
             };
-        if ((int)response.StatusCode >= 500) response.EnsureSuccessStatusCode();
         return token ?? throw new InvalidOperationException("Microsoft returned an empty token response.");
     }
 
@@ -223,10 +239,11 @@ public class XboxAuthClient
     /// <summary>
     /// Enumerates the account's owned titles via titlehub and resolves each title to its per-file CDN
     /// fragments via DisplayCatalog + the signed GetBasePackage call. Returns the <see cref="CdnInfo"/> list
-    /// to feed into <c>MergeDaemonCatalogAsync</c>. <paramref name="onProgress"/> gets (titles read, titles
+    /// to feed into <c>MergeDaemonCatalogAsync</c> and how many titles could not be read; a title Microsoft
+    /// lists no package for is not one of them. <paramref name="onProgress"/> gets (titles read, titles
     /// owned) after every title, skipped ones included.
     /// </summary>
-    internal async Task<List<CdnInfo>> HarvestTitlesAsync(
+    internal async Task<(List<CdnInfo> Titles, int Failed)> HarvestTitlesAsync(
         XboxAccountTokens account, XblRequestSigner signer, Func<int, int, Task> onProgress, CancellationToken cancellationToken = default)
     {
         List<XboxTitleHubTitle> titles = await GetOwnedTitlesAsync(account.Xuid, account.TitleHubHeader, cancellationToken);
@@ -234,13 +251,23 @@ public class XboxAuthClient
 
         var cdnInfos = new List<CdnInfo>();
         var processed = 0;
+        int failed = 0;
         foreach (var title in titles)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!string.IsNullOrEmpty(title.ProductId)
-                && await ResolveTitleAsync(title, title.ProductId, account.UpdateHeader, signer, cancellationToken) is { } resolved)
+            try
             {
-                cdnInfos.Add(resolved);
+                if (!string.IsNullOrEmpty(title.ProductId)
+                    && await ResolveTitleAsync(title, title.ProductId, account.UpdateHeader, signer, cancellationToken) is { } resolved)
+                {
+                    cdnInfos.Add(resolved);
+                }
+            }
+            // An HttpClient timeout is a canceled task with an inner TimeoutException: a slow request, not a cancel, so it fails this title only.
+            catch (Exception ex) when (ex is not OperationCanceledException || ex.InnerException is TimeoutException)
+            {
+                failed++;
+                _logger.LogWarning(ex, "Failed to resolve Xbox package for product {ProductId} ({Title})", title.ProductId, title.Name);
             }
 
             processed++;
@@ -248,58 +275,45 @@ public class XboxAuthClient
         }
 
         _logger.LogInformation("Xbox catalog harvest produced CDN fragments for {Count} title(s)", cdnInfos.Count);
-        return cdnInfos;
+        return (cdnInfos, failed);
     }
 
     private async Task<CdnInfo?> ResolveTitleAsync(
         XboxTitleHubTitle title, string productId, string updateHeader, XblRequestSigner signer, CancellationToken cancellationToken)
     {
-        try
+        List<string> contentIds = await GetContentIdsAsync(productId, cancellationToken);
+        if (contentIds.Count == 0)
         {
-            List<string> contentIds = await GetContentIdsAsync(productId, cancellationToken);
-            if (contentIds.Count == 0)
-            {
-                return null;
-            }
-
-            var allFiles = new List<XboxPackageFile>();
-            foreach (var contentId in contentIds)
-            {
-                XboxGetBasePackageResponse package = await GetBasePackageAsync(contentId, updateHeader, signer, cancellationToken);
-                if (package.PackageFound && package.PackageFiles != null)
-                {
-                    allFiles.AddRange(package.PackageFiles);
-                }
-            }
-
-            var fragments = CollectFilePathFragments(allFiles, out var cdnHost);
-            if (fragments.Count == 0)
-            {
-                return null;
-            }
-
-            var resolved = new CdnInfo
-            {
-                AppId = productId,
-                Name = string.IsNullOrWhiteSpace(title.Name) ? productId : title.Name,
-                CdnHost = cdnHost ?? "assets1.xboxlive.com",
-                FilePathFragments = fragments
-            };
-
-            // Gentle pacing between titles, mirroring EpicApiDirectClient's catalog loop.
-            await Task.Delay(100, cancellationToken);
-            return resolved;
-        }
-        // An HttpClient timeout is a canceled task with an inner TimeoutException: a slow request, not a cancel, so the warning below skips it.
-        catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to resolve Xbox package for product {ProductId} ({Title})", productId, title.Name);
             return null;
         }
+
+        var allFiles = new List<XboxPackageFile>();
+        foreach (var contentId in contentIds)
+        {
+            XboxGetBasePackageResponse package = await GetBasePackageAsync(contentId, updateHeader, signer, cancellationToken);
+            if (package.PackageFound && package.PackageFiles != null)
+            {
+                allFiles.AddRange(package.PackageFiles);
+            }
+        }
+
+        var fragments = CollectFilePathFragments(allFiles, out var cdnHost);
+        if (fragments.Count == 0)
+        {
+            return null;
+        }
+
+        var resolved = new CdnInfo
+        {
+            AppId = productId,
+            Name = string.IsNullOrWhiteSpace(title.Name) ? productId : title.Name,
+            CdnHost = cdnHost ?? "assets1.xboxlive.com",
+            FilePathFragments = fragments
+        };
+
+        // Gentle pacing between titles, mirroring EpicApiDirectClient's catalog loop.
+        await Task.Delay(100, cancellationToken);
+        return resolved;
     }
 
     private async Task<string> AuthenticateUserAsync(string accessToken, CancellationToken cancellationToken)
@@ -315,7 +329,7 @@ public class XboxAuthClient
         request.Content = new ByteArrayContent(bodyBytes);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         await EnsureXblAuthSuccessAsync(response, cancellationToken);
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -348,7 +362,7 @@ public class XboxAuthClient
         request.Content = new ByteArrayContent(bodyBytes);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         await EnsureXblAuthSuccessAsync(response, cancellationToken);
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -384,7 +398,7 @@ public class XboxAuthClient
         request.Content = new ByteArrayContent(bodyBytes);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         await EnsureXblAuthSuccessAsync(response, cancellationToken);
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -405,7 +419,7 @@ public class XboxAuthClient
         request.Headers.Add("x-xbl-contract-version", "2");
         request.Headers.Add("Accept-Language", "en-US");
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -426,7 +440,7 @@ public class XboxAuthClient
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         // DisplayCatalog is anonymous - no auth header.
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -462,7 +476,7 @@ public class XboxAuthClient
         request.Headers.Add("Signature", signature);
         request.Headers.Add("x-xbl-contract-version", "1");
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -481,7 +495,7 @@ public class XboxAuthClient
             request.Headers.Add("x-xbl-contract-version", "2");
             request.Headers.Add("Accept-Language", "en-US");
 
-            using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+            using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
@@ -538,8 +552,12 @@ public class XboxAuthClient
 
         var (stageKey, context, message) = xErr switch
         {
+            2148916227 => ("signalr.xbox.mapping.errors.accountBanned", null,
+                "This account is banned from Xbox Live."),
             2148916233 => ("signalr.xbox.mapping.errors.noXboxProfile", (IReadOnlyDictionary<string, object>?)null,
                 "This Microsoft account has no Xbox profile. Sign in once at xbox.com to create one, then try again."),
+            2148916234 => ("signalr.xbox.mapping.errors.termsNotAccepted", null,
+                "This account has not accepted the current Xbox terms. Sign in at xbox.com to accept them, then try again."),
             2148916235 => ("signalr.xbox.mapping.errors.regionUnavailable", null,
                 "Xbox Live is not available in this account's country or region."),
             2148916236 or 2148916237 => ("signalr.xbox.mapping.errors.ageVerificationRequired", null,

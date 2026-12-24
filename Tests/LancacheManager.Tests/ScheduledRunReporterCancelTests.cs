@@ -50,4 +50,51 @@ public sealed class ScheduledRunReporterCancelTests
         Assert.True(ended.Canceled);
         Assert.Equal(OperationStatus.Canceled, ended.Status);
     }
+
+    [Fact]
+    public async Task RequestCancellation_ReturnsFalseWithoutThrowing_WhenUnstartedReporterIsDisposedAsync()
+    {
+        var notifications = new ScheduledRunReporterTests.CapturingNotificationService();
+        var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
+        var tracker = new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
+        var reporter = new ScheduledRunReporter(
+            notifications,
+            tracker,
+            "gameDetection",
+            OperationType.GameDetection,
+            Events,
+            "probe.complete",
+            new RunNotice(NotificationMode.All, RunTrigger.Manual),
+            CancellationToken.None);
+
+        await reporter.DisposeAsync();
+
+        bool canceled = reporter.RequestCancellation();
+
+        Assert.False(canceled);
+    }
+
+    [Fact]
+    public async Task RequestCancellation_ReturnsTrueAndCancelsToken_WhenUnstartedReporterIsAliveAsync()
+    {
+        var notifications = new ScheduledRunReporterTests.CapturingNotificationService();
+        var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
+        var tracker = new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
+        await using var reporter = new ScheduledRunReporter(
+            notifications,
+            tracker,
+            "gameDetection",
+            OperationType.GameDetection,
+            Events,
+            "probe.complete",
+            new RunNotice(NotificationMode.All, RunTrigger.Manual),
+            CancellationToken.None);
+
+        Assert.False(reporter.Token.IsCancellationRequested);
+
+        bool canceled = reporter.RequestCancellation();
+
+        Assert.True(canceled);
+        Assert.True(reporter.Token.IsCancellationRequested);
+    }
 }

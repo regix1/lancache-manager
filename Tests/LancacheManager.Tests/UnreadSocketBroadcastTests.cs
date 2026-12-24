@@ -5,27 +5,21 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Encodings.Web;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Security;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Xunit.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -104,36 +98,18 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
             new ConfigurationBuilder().Build());
         var token = (await sessions.CreateAdminSessionAsync(keys.GetApiKey(), new DefaultHttpContext()))!.Value.RawToken;
 
-        var setup = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = root });
-        setup.Logging.ClearProviders();
-        setup.WebHost.UseKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0));
-        // Program.cs's AddSignalR call, without its two hub filters.
-        setup.Services.AddSignalR(options =>
-        {
-            options.KeepAliveInterval = TimeSpan.FromSeconds(10);
-            options.ClientTimeoutInterval = TimeSpan.FromMinutes(10);
-            options.HandshakeTimeout = TimeSpan.FromSeconds(30);
-            options.EnableDetailedErrors = false;
-        }).AddJsonProtocol(options =>
-        {
-            options.PayloadSerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
-            options.PayloadSerializerOptions.DictionaryKeyPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
-        });
-        if (appManager)
-        {
-            setup.Services.AddSingleton<HubLifetimeManager<DownloadHub>, DownloadHubLifetimeManager>();
-        }
-        // The hub's [Authorize] passes; the hub itself still refuses a connection whose cookie names no live session.
-        setup.Services.AddAuthentication(SignedIn.Name).AddScheme<AuthenticationSchemeOptions, SignedIn>(SignedIn.Name, null);
-        setup.Services.AddAuthorization();
-        setup.Services.AddSingleton(new ConnectionTrackingService(NullLogger<ConnectionTrackingService>.Instance));
-        setup.Services.AddSingleton(sessions);
-        setup.Services.AddSingleton(DispatchProxy.Create<IActivityRegistry, NullReturningProxy>());
-        await using var app = setup.Build();
-        app.UseAuthentication();
-        app.UseAuthorization();
-        app.MapHub<DownloadHub>("/hubs/downloads");
-        await app.StartAsync();
+        await using WebApplication app = await SignedInHubSocket.StartHostAsync(
+            root,
+            sessions,
+            services =>
+            {
+                if (appManager)
+                {
+                    services.AddSingleton<HubLifetimeManager<DownloadHub>, DownloadHubLifetimeManager>();
+                }
+                services.AddSingleton(DispatchProxy.Create<IActivityRegistry, NullReturningProxy>());
+            },
+            webApp => webApp.MapHub<DownloadHub>("/hubs/downloads"));
 
         RawHubSocket? stalled = null;
         RawHubSocket? reading = null;
@@ -227,25 +203,6 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
         new { sequence, marker, games = new string('g', UpdateBytes - 64) };
 
     /// <summary>
-    /// Signs every request in, so the hub's [Authorize] attribute passes, and publishes the cookie's session on
-    /// the request as the app's own handler does, because the hub takes its session from there.
-    /// </summary>
-    private sealed class SignedIn(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
-        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
-    {
-        public const string Name = "SignedIn";
-
-        protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
-        {
-            // Every socket in this file connects with the session cookie (RawHubSocket.ConnectAsync).
-            var sessions = Context.RequestServices.GetRequiredService<SessionService>();
-            Context.Items["Session"] = await sessions.ValidateSessionAsync(SessionService.TokenFromCookie(Context)!);
-            return AuthenticateResult.Success(
-                new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(Name)), Name));
-        }
-    }
-
-    /// <summary>
     /// A browser's download hub connection over a raw socket: the WebSocket upgrade with the session cookie and
     /// the SignalR handshake, then reads only when told to. <see cref="ReadUntilAsync"/> matches the bytes read:
     /// the HTTP reply is not framed, and the ready marker is sent again until it is read, so a frame header that
@@ -276,7 +233,7 @@ public sealed class UnreadSocketBroadcastTests(ITestOutputHelper output)
                 $"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nCookie: LancacheManager.Session={token}\r\n\r\n"));
             await socket.ReadUntilAsync("\r\n\r\n");
             Assert.Contains("101", socket.Taken());
-            await socket.SendTextAsync("{\"protocol\":\"json\",\"version\":1}\u001e");
+            await socket.SendTextAsync(SignedInHubSocket.HandshakeFrame);
             return socket;
         }
 

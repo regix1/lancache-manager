@@ -9,7 +9,7 @@ export interface AccountCredentialErrors {
  * Same rules and same order as AccountCredentialsRequestValidator, so the user is told before
  * submitting rather than by a 400. The server stays the authority. Shared by the first-admin step
  * and the local-password panel an externally created owner fills in before choosing a password
- * mode, so both screens refuse the same passwords.
+ * mode, so both screens refuse the same passwords. The database step takes its password rule too.
  */
 export function validateAccountCredentials(
   rawUsername: string,

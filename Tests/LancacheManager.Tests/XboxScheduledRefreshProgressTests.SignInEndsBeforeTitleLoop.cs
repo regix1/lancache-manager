@@ -91,13 +91,7 @@ public partial class XboxScheduledRefreshProgressTests
         };
         using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
         using var harness = new Harness(catalog, auth);
-        using var signer = XblRequestSigner.CreateNew();
-        harness.AuthStorage.SaveAuthData(new XboxAuthData
-        {
-            OwnerAccountId = Guid.NewGuid(),
-            RefreshToken = "original",
-            DeviceKeyPkcs8 = signer.ExportPkcs8Base64()
-        });
+        SaveXboxLogin(harness);
         StateTestMethods.SignIn(harness.Service);
 
         await harness.Service.RefreshNowAsync();

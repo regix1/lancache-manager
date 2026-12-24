@@ -38,7 +38,7 @@ const errorUrl = await compileToUrl('../src/utils/error.ts', {
   '@/i18n': i18nStub,
   '../services/apiError': apiErrorUrl
 });
-const { isAbortError } = await import(errorUrl);
+const { isAbortError, isTimeoutError } = await import(errorUrl);
 
 globalThis.fullScanConflictPopups = [];
 const { useErrorHandler } = await import(
@@ -77,6 +77,7 @@ const click = async (handlerName, answer) => {
     },
     ApiError,
     isAbortError,
+    isTimeoutError,
     notifyError: useErrorHandler().notifyError,
     t,
     console: { error: ignore, warn: ignore, log: ignore }

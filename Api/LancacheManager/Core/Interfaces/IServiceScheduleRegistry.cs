@@ -1,3 +1,4 @@
+using LancacheManager.Controllers;
 using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Models;
 
@@ -57,8 +58,10 @@ public interface IServiceScheduleRegistry
     /// the service returns to its interval. Returns false when the key names a service whose loop
     /// cannot honor a schedule, in which case nothing is stored: a schedule the UI shows as active
     /// while the service keeps running on its old interval is worse than refusing to save one.
+    /// When <paramref name="expected"/> is given, compares it against the running interval and custom
+    /// schedule under lock before writing.
     /// </summary>
-    bool SetCustomSchedule(string serviceKey, CustomSchedule? schedule);
+    bool SetCustomSchedule(string serviceKey, CustomSchedule? schedule, StoredTiming? expected = null);
 
     /// <summary>
     /// Triggers an immediate run of the service, bypassing the scheduled interval, and reports the

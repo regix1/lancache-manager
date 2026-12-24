@@ -2,6 +2,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using SteamKit2;
@@ -27,6 +28,8 @@ public partial class SteamKit2Service
         {
             return false;
         }
+        // Set before the run's source is published, so a sign-out that finds the source also stops the crawl.
+        _picsCrawlRunning = true;
         // The progress answer must not carry the phase an earlier run ended on: a polled "completed"
         // reads as this run having finished.
         _currentStatus = DepotScanPhase.Connecting;
@@ -46,7 +49,10 @@ public partial class SteamKit2Service
         // since the last one, which is never rescanned until the process restarts, so it starts empty
         // on every run and not just on a full scan. Orphan resolution reads the set later in the same
         // run, so the reset belongs here rather than anywhere after the batch pass.
+        // _scanDepotListings holds only depots that got their first owner in this scan, so it resets
+        // with the scanned set before every run.
         _scannedApps.Clear();
+        _scanDepotListings.Clear();
 
         CancellationTokenSource runCts;
         try
@@ -76,7 +82,6 @@ public partial class SteamKit2Service
                 _currentPicsOperationId = reporter.OperationId;
                 // Lets a caller hold the queue lock until this run is registered, and no longer.
                 started?.TrySetResult(reporter.OperationId);
-                _picsCrawlRunning = true;
 
                 await ConnectAndBuildIndexAsync(incrementalOnly, reporter.Token).ConfigureAwait(false);
                 _logger.LogInformation("PICS crawl completed successfully");
@@ -112,13 +117,23 @@ public partial class SteamKit2Service
                 _logger.LogError(ex, "Steam PICS depot crawl failed during Steam logon ({Result})", ex.Result);
                 _currentStatus = DepotScanPhase.Failed;
                 _lastErrorMessage = ex.Message;
-                Dictionary<string, object?> context = CreateDepotContext();
-                context["result"] = ex.Result;
-                await reporter.CompleteAsync(
-                    success: false,
-                    error: ex.StageKey,
-                    stageKey: ex.StageKey,
-                    context: context);
+                await reporter.CompleteFailedAsync(
+                    new RunWarning(ex.StageKey, new Dictionary<string, object?> { ["result"] = ex.Result }),
+                    CreateDepotContext());
+            }
+            catch (AsyncJobFailedException ex)
+            {
+                _logger.LogError(ex, "Steam PICS depot crawl failed");
+                _currentStatus = DepotScanPhase.Failed;
+                _lastErrorMessage = ex.Message;
+                await reporter.CompleteFailedAsync(RunWarning.FromKey("errors.steam.connectionFailed"), CreateDepotContext());
+            }
+            catch (Exception ex) when (RefusalReason(ex) is { } reason)
+            {
+                _logger.LogError(ex, "Steam PICS depot crawl failed");
+                _currentStatus = DepotScanPhase.Failed;
+                _lastErrorMessage = ex.Message;
+                await reporter.CompleteFailedAsync(reason, CreateDepotContext());
             }
             catch (Exception ex)
             {
@@ -349,6 +364,26 @@ public partial class SteamKit2Service
         return reporter;
     }
 
+    /// <summary>
+    /// The sign-in a depot run's card and the status show. A saved login that cannot be read counts as none, so a run that
+    /// needs no Steam sign-in goes on; the Steam logon still refuses with the reason.
+    /// </summary>
+    public bool HasReadableSteamLogin
+    {
+        get
+        {
+            try
+            {
+                return IsSteamAuthenticated;
+            }
+            catch (Exception ex) when (ex is ServiceUnavailableException or IOException)
+            {
+                // The login store has already logged the reason.
+                return false;
+            }
+        }
+    }
+
     private ScheduledRunPayloadFactories CreateDepotPayloadFactories() =>
         new(
             started => new DepotMappingStarted(
@@ -357,7 +392,7 @@ public partial class SteamKit2Service
                 started.StageKey,
                 started.Context,
                 _activeDepotScanMode,
-                IsSteamAuthenticated,
+                HasReadableSteamLogin,
                 DateTime.UtcNow,
                 TotalApps: ContextInt(started.Context, "totalApps"),
                 ProcessedApps: ContextInt(started.Context, "processedApps")),
@@ -369,7 +404,7 @@ public partial class SteamKit2Service
                 progress.PercentComplete,
                 progress.Context,
                 _activeDepotScanMode,
-                IsSteamAuthenticated,
+                HasReadableSteamLogin,
                 DateTime.UtcNow,
                 TotalApps: ContextInt(progress.Context, "totalApps"),
                 ProcessedApps: ContextInt(progress.Context, "processedApps"),
@@ -392,7 +427,7 @@ public partial class SteamKit2Service
                 TotalMappings: ContextNullableInt(complete.Context, "totalMappings") ?? _emitTotalMappings,
                 DownloadsUpdated: ContextNullableInt(complete.Context, "mappingsApplied") ?? _emitDownloadsUpdated,
                 ScanMode: _activeDepotScanMode,
-                IsLoggedOn: IsSteamAuthenticated,
+                IsLoggedOn: HasReadableSteamLogin,
                 Error: complete.Error,
                 Timestamp: DateTime.UtcNow,
                 StageKey: complete.StageKey,
@@ -506,13 +541,14 @@ public partial class SteamKit2Service
         }
         finally
         {
-            // A full crawl empties the maps before it lists apps, and only a finished one saves what it
-            // found. One that stops early would leave them empty or partial while the table still holds
-            // the last saved set, so the progress count and readiness read the table again. The crawl still
-            // holds the depot lock here, so no other depot run can start before this read lands.
-            if (!incrementalOnly && !finished)
+            // A full crawl empties the maps before it lists apps, and an incremental crawl can leave
+            // newly discovered owners or orphan results in memory before finishing. A scan that stops
+            // early would leave them ahead of the table, so the progress count and readiness read the
+            // table again. The crawl still holds the depot lock here, so no other depot run can start
+            // before this read lands.
+            if (!finished)
             {
-                await ReadMappingsBackAsync("an unfinished full crawl");
+                await ReadMappingsBackAsync("an unfinished crawl");
             }
         }
     }
@@ -575,6 +611,7 @@ public partial class SteamKit2Service
             // of the rebuilt mappings.
             _depotOwners.Clear();
             _depotNames.Clear();
+            _appTypes.Clear();
             _lastChangeNumberSeen = 0; // Reset to ensure Web API enumeration is used
             // Downloads keep their names here; they are renamed only after the crawl's mappings are saved.
         }
@@ -675,52 +712,9 @@ public partial class SteamKit2Service
                 {
                     _logger.LogInformation("Found {Count} DLC apps to scan in this batch", dlcAppsToScan.Count);
 
-                    // Process DLC apps in smaller sub-batches
-                    var dlcAppsToFetch = dlcAppsToScan.Distinct().ToList();
-                    var dlcBatches = dlcAppsToFetch.Chunk(50).ToList();
-
-                    // DLC and owner apps surface mid-run and the crawl fetches them, so the total has
-                    // to grow with them. Crediting them against a total that never contained them is
-                    // what pushed processedApps past totalApps and finished the bar early.
-                    _totalAppsToProcess += dlcAppsToFetch.Count;
-
-                    var dlcBatchFailed = false;
-                    foreach (var dlcBatch in dlcBatches)
-                    {
-                        _processedApps += dlcBatch.Length;
-
-                        try
-                        {
-                            IReadOnlyList<SteamApps.PICSProductInfoCallback> dlcProductCallbacks = await FetchProductInfoBatchAsync(dlcBatch, cancellationToken);
-
-                            foreach (var dlcCb in dlcProductCallbacks)
-                            {
-                                foreach (var dlcApp in dlcCb.Apps.Values)
-                                {
-                                    ProcessAppDepots(dlcApp);  // Don't need to scan DLC's DLCs recursively
-                                }
-                            }
-
-                            // No delay between DLC batches - PostgreSQL MVCC handles concurrency without file locking
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            // Cancellation is expected, just rethrow
-                            throw;
-                        }
-                        catch (Exception ex) when (!IsSessionFatal(ex))
-                        {
-                            // Session-fatal failures abort the crawl - the session could not be
-                            // re-established, so every later batch would fail the same way.
-                            // Anything else is a per-batch hiccup.
-                            dlcBatchFailed = true;
-                            _logger.LogWarning(ex, "Failed to process DLC batch. Continuing...");
-                        }
-                    }
-
                     // A failed DLC fetch leaves this batch's DLC depots unmapped; it counts the batch once,
                     // so the warning's count stays within its total.
-                    if (dlcBatchFailed) _failedPicsBatches++;
+                    if (await FetchSubBatchAsync(dlcAppsToScan, cancellationToken)) _failedPicsBatches++;
                 }
 
                 _logger.LogTrace(
@@ -774,6 +768,10 @@ public partial class SteamKit2Service
         _currentStatus = DepotScanPhase.Saving;
         _logger.LogInformation("Depot index built. Total depot mappings: {Count}", _depotToAppMappings.Count);
 
+        HashSet<uint> queriedOwners = [];
+        HashSet<uint> failedOwners = [];
+        await ApplyOwnerRuleAsync(queriedOwners, failedOwners, cancellationToken);
+
         // Send progress update for post-processing phase
         await SendPostProcessingProgressAsync(
             80,
@@ -791,15 +789,10 @@ public partial class SteamKit2Service
             85,
             _depotToAppMappings.Count,
             "signalr.depotMapping.resolvingOrphans");
-        List<uint> orphanDepotIds = [];
+        List<uint> askedOrphanDepots = [];
         try
         {
-            orphanDepotIds = await ResolveOrphanDepotsAsync(cancellationToken);
-            if (orphanDepotIds.Count > 0)
-            {
-                _logger.LogInformation("Resolved {Count} orphan depots - saving updated mappings", orphanDepotIds.Count);
-                // JSON save picks up orphan-resolved mappings before the single DB import below
-            }
+            await ResolveOrphanDepotsAsync(askedOrphanDepots, cancellationToken);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -807,7 +800,13 @@ public partial class SteamKit2Service
             _logger.LogWarning(ex, "Orphan depot resolution failed (non-fatal)");
             _failedOrphanBatches++;
         }
-        if (orphanDepotIds.Count > 0) await SaveAllMappingsToJsonAsync(incrementalOnly, cancellationToken);
+        List<uint> orphanDepotIds = askedOrphanDepots.Where(_scanDepotListings.ContainsKey).ToList();
+        if (orphanDepotIds.Count > 0)
+        {
+            _logger.LogInformation("Resolved {Count} orphan depots - saving updated mappings", orphanDepotIds.Count);
+        }
+        bool ownersUpdated = await ApplyOwnerRuleAsync(queriedOwners, failedOwners, cancellationToken);
+        if (orphanDepotIds.Count > 0 || ownersUpdated) await SaveAllMappingsToJsonAsync(incrementalOnly, cancellationToken);
 
         _currentStatus = DepotScanPhase.Importing;
         await SendPostProcessingProgressAsync(
@@ -894,6 +893,143 @@ public partial class SteamKit2Service
             });
     }
 
+    private readonly record struct ScanDepotListing(uint FirstGameAppId, uint DefiningOwnerAppId, bool HasMultipleGames);
+
+    private static bool IsGameAppType(string? appType) =>
+        string.Equals(appType, "game", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<bool> FetchSubBatchAsync(List<uint> appsToScan, CancellationToken cancellationToken)
+    {
+        // Process follow-up apps (DLC and depot owners) in smaller sub-batches
+        var appsToFetch = appsToScan.Distinct().ToList();
+        var appBatches = appsToFetch.Chunk(50).ToList();
+
+        // DLC and owner apps surface mid-run and the crawl fetches them, so the total has
+        // to grow with them. Crediting them against a total that never contained them is
+        // what pushed processedApps past totalApps and finished the bar early.
+        _totalAppsToProcess += appsToFetch.Count;
+
+        var batchFailed = false;
+        foreach (var appBatch in appBatches)
+        {
+            _processedApps += appBatch.Length;
+
+            try
+            {
+                IReadOnlyList<SteamApps.PICSProductInfoCallback> productCallbacks = await FetchProductInfoBatchAsync(appBatch, cancellationToken);
+
+                foreach (var cb in productCallbacks)
+                {
+                    foreach (var app in cb.Apps.Values)
+                    {
+                        ProcessAppDepots(app);  // Do not scan nested DLCs recursively
+                    }
+                }
+
+                // No delay between app batches - PostgreSQL MVCC handles concurrency without file locking
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancellation is expected, just rethrow
+                throw;
+            }
+            catch (Exception ex) when (!IsSessionFatal(ex))
+            {
+                // Session-fatal failures abort the crawl - the session could not be
+                // re-established, so every later batch would fail the same way.
+                // Anything else is a per-batch hiccup.
+                batchFailed = true;
+                _logger.LogWarning(ex, "Failed to process app sub-batch. Continuing...");
+            }
+        }
+
+        return batchFailed;
+    }
+
+    private async Task<bool> ApplyOwnerRuleAsync(
+        HashSet<uint> queriedOwners,
+        HashSet<uint> failedOwners,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            List<uint> missingOwners = _scanDepotListings.Values
+                .Where(listing => listing.DefiningOwnerAppId != 0
+                    && listing.FirstGameAppId != 0
+                    && !listing.HasMultipleGames
+                    && !_appTypes.ContainsKey(listing.DefiningOwnerAppId)
+                    && !queriedOwners.Contains(listing.DefiningOwnerAppId)
+                    && !failedOwners.Contains(listing.DefiningOwnerAppId))
+                .Select(listing => listing.DefiningOwnerAppId)
+                .Distinct()
+                .ToList();
+            if (missingOwners.Count == 0)
+            {
+                break;
+            }
+
+            foreach (uint[] chunk in missingOwners.Chunk(50))
+            {
+                queriedOwners.UnionWith(chunk);
+                if (_steamApps == null || !_isLoggedOn)
+                {
+                    _logger.LogWarning(
+                        "Skipping type lookup for {Count} depot owner app(s) because Steam is not connected",
+                        chunk.Length);
+                    failedOwners.UnionWith(chunk);
+                    _failedOrphanBatches++;
+                    continue;
+                }
+
+                try
+                {
+                    if (await FetchSubBatchAsync(chunk.ToList(), cancellationToken))
+                    {
+                        failedOwners.UnionWith(chunk);
+                        _failedOrphanBatches++;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to read type for {Count} depot owner app(s)", chunk.Length);
+                    failedOwners.UnionWith(chunk);
+                    _failedOrphanBatches++;
+                }
+            }
+        }
+
+        bool updated = false;
+        foreach ((uint depotId, ScanDepotListing listing) in _scanDepotListings)
+        {
+            if (listing.DefiningOwnerAppId == 0 || failedOwners.Contains(listing.DefiningOwnerAppId))
+            {
+                continue;
+            }
+
+            _appTypes.TryGetValue(listing.DefiningOwnerAppId, out string? ownerType);
+            bool keepsDefiningOwner =
+                IsGameAppType(ownerType) ||
+                string.Equals(ownerType, "dlc", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ownerType, "music", StringComparison.OrdinalIgnoreCase);
+            uint desiredOwner = !keepsDefiningOwner && listing.FirstGameAppId != 0 && !listing.HasMultipleGames
+                ? listing.FirstGameAppId
+                : listing.DefiningOwnerAppId;
+
+            if (_depotOwners.TryGetValue(depotId, out uint currentOwner) && currentOwner != desiredOwner)
+            {
+                _depotToAppMappings.GetOrAdd(depotId, _ => new HashSet<uint>()).Add(desiredOwner);
+                _depotOwners[depotId] = desiredOwner;
+                updated = true;
+            }
+        }
+
+        return updated;
+    }
+
     private List<uint> ProcessAppDepots(SteamApps.PICSProductInfoCallback.PICSProductInfo app)
     {
         var dlcAppIdsToScan = new List<uint>();
@@ -908,7 +1044,13 @@ public partial class SteamKit2Service
             var depots = appinfo != KeyValue.Invalid ? appinfo["depots"] : kv["depots"];
 
             var appName = common?["name"]?.AsString();
-            var appType = common?["type"]?.AsString()?.ToLower() ?? "unknown";
+            string? answeredType = common?["type"]?.AsString()?.ToLowerInvariant();
+            if (answeredType != null)
+            {
+                _appTypes[appId] = answeredType;
+            }
+            // An answer without a type keeps the one an earlier answer gave.
+            string appType = _appTypes.GetOrAdd(appId, "unknown");
             if (appName != null)
             {
                 _appNames[appId] = appName;
@@ -920,7 +1062,7 @@ public partial class SteamKit2Service
             {
                 foreach (var dlcChild in listofdlc.Children)
                 {
-                    if (uint.TryParse(dlcChild.AsString(), out var dlcAppId))
+                    if (uint.TryParse(dlcChild.AsString(), out var dlcAppId) && dlcAppId != 0)
                     {
                         // Add DLC to scan list if not already processed
                         if (!_appNames.ContainsKey(dlcAppId))
@@ -940,19 +1082,55 @@ public partial class SteamKit2Service
 
             foreach (var child in depots.Children)
             {
-                if (!uint.TryParse(child.Name, out var depotId))
+                if (!uint.TryParse(child.Name, out var depotId) || depotId == 0)
                     continue;
 
                 var ownerFromPics = AsUInt(child["depotfromapp"]);
                 var ownerAppId = ownerFromPics ?? appId;
+                uint definingOwner = ownerFromPics.HasValue && ownerFromPics.Value != appId ? ownerFromPics.Value : 0;
 
                 // Self-referencing depots (depot ID = app ID) are valid owner depots
                 // This includes both base games and DLCs
                 var set = _depotToAppMappings.GetOrAdd(depotId, _ => new HashSet<uint>());
                 set.Add(ownerAppId);
 
-                // Store the owner app for this depot
-                _depotOwners.TryAdd(depotId, ownerAppId);
+                // Store the owner app for this depot; record listing state only for depots that get
+                // their first owner in this scan so an incremental scan keeps existing table owners.
+                if (_depotOwners.TryAdd(depotId, ownerAppId))
+                {
+                    uint firstGame = IsGameAppType(appType) ? appId : 0;
+                    _scanDepotListings[depotId] = new ScanDepotListing(firstGame, definingOwner, HasMultipleGames: false);
+                }
+                else if (_scanDepotListings.TryGetValue(depotId, out ScanDepotListing existing))
+                {
+                    uint firstGame = existing.FirstGameAppId;
+                    bool hasMultipleGames = existing.HasMultipleGames;
+                    if (IsGameAppType(appType))
+                    {
+                        if (firstGame == 0)
+                        {
+                            firstGame = appId;
+                        }
+                        else if (firstGame != appId)
+                        {
+                            hasMultipleGames = true;
+                        }
+                    }
+
+                    uint newDefiningOwner = existing.DefiningOwnerAppId;
+                    if (newDefiningOwner == 0 && definingOwner != 0
+                        && _depotOwners.TryGetValue(depotId, out uint currentOwner) && currentOwner == definingOwner)
+                    {
+                        newDefiningOwner = definingOwner;
+                    }
+
+                    if (firstGame != existing.FirstGameAppId
+                        || hasMultipleGames != existing.HasMultipleGames
+                        || newDefiningOwner != existing.DefiningOwnerAppId)
+                    {
+                        _scanDepotListings[depotId] = new ScanDepotListing(firstGame, newDefiningOwner, hasMultipleGames);
+                    }
+                }
 
                 // Extract and store depot name from PICS (e.g., "Ubisoft Connect PC Client Content")
                 var depotName = child["name"]?.AsString();
@@ -1042,18 +1220,17 @@ public partial class SteamKit2Service
                 // The person canceled the run (X or force stop); wrapping the cancel would end the card red.
                 throw;
             }
+            catch (Exception webApiEx) when (webApiEx is SteamLogonException || RefusalReason(webApiEx) is not null)
+            {
+                throw;
+            }
             catch (Exception webApiEx)
             {
                 _logger.LogError(webApiEx, "Failed to enumerate via Web API for full scan");
-
-                // Provide helpful error message
-                var errorMessage = webApiEx.Message;
-                if (string.IsNullOrEmpty(errorMessage))
+                throw new ServiceUnavailableException(webApiEx.Message, webApiEx)
                 {
-                    errorMessage = "Full scan requires Steam Web API, but it is unavailable. Please download the latest depot mappings by choosing 'Download from GitHub', or configure a Steam Web API key for V1 fallback.";
-                }
-
-                throw new InvalidOperationException(errorMessage, webApiEx);
+                    StageKey = "errors.steam.connectionFailed"
+                };
             }
         }
 
@@ -1181,25 +1358,14 @@ public partial class SteamKit2Service
         // Check if Web API is operational (force refresh to ensure latest configuration)
         SteamWebApiService.ApiStatus status = await _steamWebApiService.GetApiStatusAsync(forceRefresh: true, cancellationToken);
 
-        if (!status.IsFullyOperational)
+        if (status.FailureReason is { } reason)
         {
-            _logger.LogWarning("Steam Web API is not operational: {Message}", status.Message);
-
-            // If V1 needs an API key but none is configured, provide helpful guidance
-            if (status.Version == SteamWebApiService.SteamApiVersion.V1NoKey)
+            _logger.LogWarning("Steam Web API is not operational ({StageKey})", reason.StageKey);
+            throw new ServiceUnavailableException("Steam Web API is not operational.")
             {
-                throw new InvalidOperationException(
-                    "Cannot perform full PICS scan: Steam Web API V2 is currently unavailable and no V1 API key is configured. " +
-                    "To resolve this issue, either: " +
-                    "(1) Configure a Steam Web API key on the Steam card in Management, Integrations, OR " +
-                    "(2) Download depot mappings by choosing 'Download from GitHub'.");
-            }
-            else
-            {
-                throw new InvalidOperationException(
-                    "Cannot perform full PICS scan: Steam Web API is currently unavailable. " +
-                    "To resolve this issue, download depot mappings by choosing 'Download from GitHub'.");
-            }
+                StageKey = reason.StageKey,
+                Context = new Dictionary<string, object?>(reason.Context)
+            };
         }
 
         // Get app list from Web API (V2 or V1 with key)
@@ -1208,7 +1374,10 @@ public partial class SteamKit2Service
         if (apps == null || apps.Count == 0)
         {
             _logger.LogError("Steam Web API returned no apps");
-            throw new InvalidOperationException("Steam Web API returned no apps - service may be temporarily unavailable");
+            throw new ServiceUnavailableException("Steam Web API returned no apps")
+            {
+                StageKey = "errors.steam.connectionFailed"
+            };
         }
 
         _logger.LogInformation("Steam Web API enumeration complete using {Version}. Found {Count} apps",
@@ -1243,6 +1412,9 @@ public partial class SteamKit2Service
         // Use longer timeout for PICS operations which can be slow with unreliable connections
         var limit = timeout ?? TimeSpan.FromMinutes(5);
         linkedCts.CancelAfter(limit);
+        // SteamKit2 stops tracking a job at its own 10 s default, and a failure Steam reports after that is lost.
+        job.Timeout = limit;
+        Task<T> outcome = job.ToTask();
 
         while (!tcs.Task.IsCompleted)
         {
@@ -1255,6 +1427,11 @@ public partial class SteamKit2Service
             }
 
             _manager.RunWaitCallbacks(TimeSpan.FromMilliseconds(50));
+            // A job Steam reports as failed gets no callback; only its own task says so.
+            if (outcome.IsFaulted && !tcs.Task.IsCompleted)
+            {
+                throw new AsyncJobFailedException("Steam dropped the PICS request");
+            }
             // A job Steam answered in the same turn its limit fired was answered; the loop returns it.
             if (linkedCts.Token.IsCancellationRequested && !tcs.Task.IsCompleted)
             {
@@ -1298,6 +1475,9 @@ public partial class SteamKit2Service
         using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var limit = TimeSpan.FromMinutes(10);
         linkedCts.CancelAfter(limit); // batches can be slow, especially with reconnections
+        // SteamKit2 stops tracking a job at its own 10 s default, and a failure Steam reports after that is lost.
+        job.Timeout = limit;
+        Task<AsyncJobMultiple<SteamApps.PICSProductInfoCallback>.ResultSet> outcome = job.ToTask();
 
         while (!isCompleted && !linkedCts.Token.IsCancellationRequested)
         {
@@ -1310,6 +1490,12 @@ public partial class SteamKit2Service
             }
 
             _manager.RunWaitCallbacks(TimeSpan.FromMilliseconds(100));
+            // A job Steam reports as failed gets no last callback. Its task faults when no part had arrived, and
+            // ends with Failed set when some had.
+            if (!isCompleted && (outcome.IsFaulted || (outcome.IsCompletedSuccessfully && (await outcome).Failed)))
+            {
+                throw new AsyncJobFailedException("Steam dropped the PICS request");
+            }
             await Task.Yield();
         }
 
@@ -1327,7 +1513,7 @@ public partial class SteamKit2Service
     private static uint? AsUInt(KeyValue kv)
     {
         if (kv == KeyValue.Invalid || kv.Value == null) return null;
-        if (uint.TryParse(kv.AsString() ?? string.Empty, out var v)) return v;
+        if (uint.TryParse(kv.AsString() ?? string.Empty, out var v) && v != 0) return v;
         return null;
     }
 

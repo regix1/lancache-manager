@@ -20,7 +20,11 @@ import {
 const SECTION = 'src/components/features/management/status-check/StatusCheckSection.tsx';
 
 test('the refresh failure line changes only when a refresh answers', async () => {
-  const page = { refreshError: 'earlier failure', refreshing: false, reloaded: 0 };
+  const page = {
+    refreshError: { text: 'earlier failure', unanswered: null },
+    refreshing: false,
+    reloaded: 0
+  };
   const answers = [];
   const handleRefreshDomains = bindLifted(
     liftHookCallback(SECTION, 'useCallback', 'refreshCacheDomains'),
@@ -40,22 +44,37 @@ test('the refresh failure line changes only when a refresh answers', async () =>
       reloadDomains: async () => {
         page.reloaded += 1;
       },
-      getErrorMessage: (error) => error.message
+      fetchedAtUtc: null,
+      isTimeoutError: () => false,
+      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message
     }
   );
 
   const failing = handleRefreshDomains();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(page.refreshing, true);
-  assert.equal(page.refreshError, 'earlier failure', 'the click leaves the failure line in place');
+  assert.equal(
+    page.refreshError.text,
+    'earlier failure',
+    'the click leaves the failure line in place'
+  );
   answers[0].reject(new Error('resolver unreachable'));
   await failing;
-  assert.equal(page.refreshError, 'resolver unreachable', 'a new failure replaces the old one');
+  assert.equal(
+    page.refreshError.text,
+    'resolver unreachable',
+    'a new failure replaces the old one'
+  );
   assert.equal(page.refreshing, false);
 
   const succeeding = handleRefreshDomains();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(page.refreshError, 'resolver unreachable', 'the retry click leaves it in place');
+  assert.equal(
+    page.refreshError.text,
+    'resolver unreachable',
+    'the retry click leaves it in place'
+  );
   answers[1].resolve({ domainsSource: 'uklans' });
   await succeeding;
   assert.equal(page.refreshError, null, 'a successful refresh removes the failure line');
@@ -74,6 +93,8 @@ test('a list reload that fails after a refresh that worked shows its own line', 
   let listAnswer = () => Promise.reject(new Error('list read failed'));
   const reloadDomains = bindLifted(liftHookCallback(SECTION, 'useCallback', 'getCacheDomains()'), {
     statusVersionRef: { current: 0 },
+    domainsRequestRef: { current: 0 },
+    domainsShownRef: { current: 0 },
     setStatus: (update) => {
       page.status = update(page.status);
     },
@@ -97,7 +118,10 @@ test('a list reload that fails after a refresh that worked shows its own line', 
       },
       ApiService: { refreshCacheDomains: async () => ({ domainsSource: 'uklans' }) },
       reloadDomains,
-      getErrorMessage: (error) => error.message
+      fetchedAtUtc: null,
+      isTimeoutError: () => false,
+      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message
     }
   );
 
@@ -126,6 +150,8 @@ test('a list reload that fails after a refresh that worked shows its own line', 
     finishedOperationIdsRef: { current: new Set() },
     currentOperationRef: { current: null },
     statusVersionRef: { current: 0 },
+    domainsRequestRef: { current: 0 },
+    domainsShownRef: { current: 0 },
     setStatus: () => undefined,
     setIsRunning: () => undefined,
     setStatusError: () => undefined,
@@ -160,6 +186,8 @@ test('the footer names a failed list reload apart from a failed refresh', () => 
     {
       React,
       useTranslation: () => ({ t: translator('en') }),
+      useMockMode: () => ({ mockMode: false }),
+      DisabledActionGate: ({ children }) => children,
       Button: ({ children }) => React.createElement('button', null, children),
       formatRelativeTime: () => 'now',
       formatRepoShortName: () => 'repo'
@@ -182,6 +210,12 @@ test('the footer names a failed list reload apart from a failed refresh', () => 
   assert.match(reloadFailed, /The domain list could not be reloaded: list read failed/);
   assert.doesNotMatch(reloadFailed, /Refresh failed/);
   assert.doesNotMatch(render({}), /could not be reloaded/);
+  assert.match(reloadFailed, /<p [^>]*role="alert"[^>]*>The domain list could not be reloaded/);
+  assert.match(
+    render({ refreshError: 'resolver unreachable' }),
+    /<p [^>]*role="alert"[^>]*>Refresh failed: resolver unreachable/
+  );
+  assert.doesNotMatch(render({}), /role="alert"/);
 
   const unknownSource = render({
     source: {
@@ -197,4 +231,305 @@ test('the footer names a failed list reload apart from a failed refresh', () => 
   });
   assert.match(unknownSource, /Domain list from an unknown source/);
   assert.doesNotMatch(unknownSource, /Domain list from @/);
+});
+
+test('the footer renders the domain source stage key in en and zh, and hides without a key or during refresh errors', () => {
+  const footer = parseSource(
+    'src/components/features/management/status-check/DomainSourceFooter.tsx',
+    typescript.ScriptKind.TSX
+  );
+  const arrow = findSoleNode(
+    footer,
+    'DomainSourceFooter declaration',
+    (node) =>
+      typescript.isVariableDeclaration(node) && node.name.getText(footer) === 'DomainSourceFooter'
+  ).initializer.getText(footer);
+  const renderIn = (locale, props) => {
+    const DomainSourceFooter = bindLifted(
+      arrow,
+      {
+        React,
+        useTranslation: () => ({ t: translator(locale) }),
+        useMockMode: () => ({ mockMode: false }),
+        DisabledActionGate: ({ children }) => children,
+        Button: ({ children }) => React.createElement('button', null, children),
+        formatRelativeTime: () => 'now',
+        formatRepoShortName: () => 'repo'
+      },
+      { jsx: typescript.JsxEmit.React }
+    );
+    return renderToStaticMarkup(
+      React.createElement(DomainSourceFooter, {
+        source: null,
+        onRefresh: () => undefined,
+        refreshing: false,
+        refreshError: null,
+        reloadError: null,
+        ...props
+      })
+    );
+  };
+  const baseSource = {
+    repoUrl: 'https://github.com/uklans/cache-domains.git',
+    branch: 'master',
+    envFilePath: null,
+    envSource: 'defaults',
+    noFetch: false,
+    fetchedAtUtc: '2026-11-10T09:00:00Z',
+    fromCache: true
+  };
+
+  for (const locale of ['en', 'zh']) {
+    const t = translator(locale);
+    const unreachable = renderIn(locale, {
+      source: {
+        ...baseSource,
+        error: 'English fallback unreachable',
+        stageKey: 'errors.http.hostUnreachable',
+        context: { host: 'codeload.github.com' }
+      }
+    }).replaceAll('&#x27;', "'");
+    assert.ok(
+      unreachable.includes(
+        t('management.sections.statusCheck.footerError', {
+          error: t('errors.http.hostUnreachable', { host: 'codeload.github.com' })
+        })
+      ),
+      `${locale}: expected localized hostUnreachable message, got: ${unreachable}`
+    );
+    assert.doesNotMatch(unreachable, /English fallback unreachable/);
+    assert.match(unreachable, /<p [^>]*role="alert"/);
+
+    for (const [stageKey, fallback] of [
+      ['errors.statusCheck.domainsNotSaved', 'English NOFETCH fallback'],
+      ['errors.statusCheck.domainsDownloadFailed', 'English download fallback']
+    ]) {
+      const html = renderIn(locale, {
+        source: {
+          ...baseSource,
+          error: fallback,
+          stageKey,
+          context: null
+        }
+      });
+      assert.ok(
+        html.includes(t('management.sections.statusCheck.footerError', { error: t(stageKey) })),
+        `${locale}: expected localized ${stageKey} message, got: ${html}`
+      );
+      assert.ok(!html.includes(fallback), `${locale}: leaked English fallback for ${stageKey}`);
+    }
+  }
+
+  const withoutKey = renderIn('en', {
+    source: {
+      ...baseSource,
+      error: 'Legacy English error without stage key',
+      stageKey: null,
+      context: null
+    }
+  });
+  assert.doesNotMatch(withoutKey, /Domain list problem/);
+  assert.doesNotMatch(withoutKey, /Legacy English error without stage key/);
+
+  const maskedByRefreshError = renderIn('en', {
+    refreshError: 'NOFETCH is enabled',
+    source: {
+      ...baseSource,
+      error: 'English fallback unreachable',
+      stageKey: 'errors.http.hostUnreachable',
+      context: { host: 'github.com' }
+    }
+  });
+  assert.match(maskedByRefreshError, /Refresh failed: NOFETCH is enabled/);
+  assert.doesNotMatch(maskedByRefreshError, /Domain list problem/);
+  assert.doesNotMatch(maskedByRefreshError, /could not reach github\.com/);
+});
+
+test('overlapping domain-list reads keep the newer result or error in all eight orders', async () => {
+  const deferredRead = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const makeHarness = () => {
+    const page = {
+      domains: ['initial'],
+      status: { domainsSource: 'initial' },
+      reloadError: null,
+      loadCalls: 0
+    };
+    const statusVersionRef = { current: 0 };
+    const domainsRequestRef = { current: 0 };
+    const domainsShownRef = { current: 0 };
+    const reads = [];
+    const ApiService = {
+      getStatusCheck: async () => ({ isRunning: false, operationId: null }),
+      getCacheDomains: () => {
+        const read = deferredRead();
+        reads.push(read);
+        return read.promise;
+      }
+    };
+    const reloadDomains = bindLifted(
+      liftHookCallback(SECTION, 'useCallback', 'getCacheDomains()'),
+      {
+        statusVersionRef,
+        domainsRequestRef,
+        domainsShownRef,
+        ApiService,
+        setDomainGroups: (value) => {
+          page.domains = value;
+        },
+        setStatus: (update) => {
+          page.status = typeof update === 'function' ? update(page.status) : update;
+        },
+        setReloadError: (value) => {
+          page.reloadError = value;
+        },
+        getErrorMessage: (error) => error.message
+      }
+    );
+    let loadAll;
+    loadAll = bindLifted(liftHookCallback(SECTION, 'useCallback', 'getCacheDomains(signal)'), {
+      mockMode: false,
+      statusVersionRef,
+      domainsRequestRef,
+      domainsShownRef,
+      ApiService,
+      finishedOperationIdsRef: { current: new Set() },
+      currentOperationRef: { current: null },
+      loadAll: (signal) => loadAll(signal),
+      setStatus: (update) => {
+        page.status = typeof update === 'function' ? update(page.status) : update;
+      },
+      setIsRunning: () => undefined,
+      setStatusError: () => undefined,
+      setDomainGroups: (value) => {
+        page.domains = value;
+      },
+      setReloadError: (value) => {
+        page.reloadError = value;
+      },
+      setIsLoading: () => undefined,
+      clearCancel: () => undefined,
+      isAbortError: () => false,
+      getErrorMessage: (error) => error.message
+    });
+    const run = (kind) => {
+      if (kind === 'L') page.loadCalls += 1;
+      return kind === 'R' ? reloadDomains() : loadAll();
+    };
+    return { page, reads, run };
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const okList = (name) => ({ services: [name], domainsSource: name });
+
+  const cases = [
+    {
+      name: 'R1, L2; L2 answers first, R1 last',
+      order: ['R', 'L'],
+      settle: [
+        [1, 'ok', 'list-2'],
+        [0, 'ok', 'list-1']
+      ],
+      domains: ['list-2'],
+      error: null
+    },
+    {
+      name: 'R1, L2; L2 first, R1 fails last',
+      order: ['R', 'L'],
+      settle: [
+        [1, 'ok', 'list-2'],
+        [0, 'err', 'err-1']
+      ],
+      domains: ['list-2'],
+      error: null
+    },
+    {
+      name: 'L1, R2; L1 first, R2 last',
+      order: ['L', 'R'],
+      settle: [
+        [0, 'ok', 'list-1'],
+        [1, 'ok', 'list-2']
+      ],
+      domains: ['list-2'],
+      error: null
+    },
+    {
+      name: 'L1, R2; R2 first, L1 last (loadAll asks again)',
+      order: ['L', 'R'],
+      settle: [
+        [1, 'ok', 'list-2'],
+        [0, 'ok', 'list-1']
+      ],
+      third: 'list-3',
+      domains: ['list-3'],
+      error: null
+    },
+    {
+      name: 'L1, R2; R2 fails first, L1 last',
+      order: ['L', 'R'],
+      settle: [
+        [1, 'err', 'err-2'],
+        [0, 'ok', 'list-1']
+      ],
+      domains: ['initial'],
+      error: 'err-2'
+    },
+    {
+      name: 'R1, L2; L2 fails first, R1 last',
+      order: ['R', 'L'],
+      settle: [
+        [1, 'err', 'err-2'],
+        [0, 'ok', 'list-1']
+      ],
+      domains: ['list-1'],
+      error: null
+    },
+    {
+      name: 'R1, R2; R2 first, R1 last',
+      order: ['R', 'R'],
+      settle: [
+        [1, 'ok', 'list-2'],
+        [0, 'ok', 'list-1']
+      ],
+      domains: ['list-2'],
+      error: null
+    },
+    {
+      name: 'R1, R2; R2 first, R1 fails last',
+      order: ['R', 'R'],
+      settle: [
+        [1, 'ok', 'list-2'],
+        [0, 'err', 'err-1']
+      ],
+      domains: ['list-2'],
+      error: null
+    }
+  ];
+
+  for (const item of cases) {
+    const h = makeHarness();
+    const first = h.run(item.order[0]);
+    const second = h.run(item.order[1]);
+    await flush();
+    const [s0, s1] = item.settle;
+    if (s0[1] === 'ok') h.reads[s0[0]].resolve(okList(s0[2]));
+    else h.reads[s0[0]].reject(new Error(s0[2]));
+    await flush();
+    if (s1[1] === 'ok') h.reads[s1[0]].resolve(okList(s1[2]));
+    else h.reads[s1[0]].reject(new Error(s1[2]));
+    await flush();
+    if (item.third) {
+      assert.equal(h.reads.length, 3, `${item.name}: loadAll should read again`);
+      h.reads[2].resolve(okList(item.third));
+    }
+    await Promise.all([first, second]);
+    assert.deepEqual(h.page.domains, item.domains, `${item.name}: domains`);
+    assert.equal(h.page.reloadError, item.error, `${item.name}: reloadError`);
+  }
 });

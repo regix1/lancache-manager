@@ -295,10 +295,7 @@ public sealed class NamedGameRemovalArgumentTests
                          pathResolver.GetRustServiceRemoverPath()
                      }.Distinct(StringComparer.Ordinal))
             {
-                File.WriteAllText(remover, script);
-                File.SetUnixFileMode(
-                    remover,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                ExecutableFile.Write(remover, script);
             }
 
             var configuration = new ConfigurationBuilder()

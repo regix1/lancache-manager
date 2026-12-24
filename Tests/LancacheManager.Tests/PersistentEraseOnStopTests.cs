@@ -15,6 +15,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using static LancacheManager.Tests.DaemonTestMethods;
+using static LancacheManager.Tests.TestableSteamDaemonService;
 
 namespace LancacheManager.Tests;
 
@@ -31,8 +32,8 @@ namespace LancacheManager.Tests;
 /// (isReconnect:true) or a non-persistent one - an adopted running container's login IS its current
 /// life and must be preserved. Both failure paths (daemon reports failure / round-trip throws) must
 /// be swallowed so a dead socket can never block teardown or startup.
-/// Mirrors the exact fake-<see cref="IDaemonClient"/> + <c>TestableSteamDaemonService</c> harness in
-/// the sibling PersistentLogoutTests.cs.
+/// Mirrors the shared <c>TestableSteamDaemonService</c> session builder and <see cref="TestDaemonClientBase"/>
+/// harness in TestableSteamDaemonService.cs / PersistentLogoutTests.cs.
 /// </summary>
 public class PersistentEraseOnStopTests
 {
@@ -945,44 +946,9 @@ public class PersistentEraseOnStopTests
         return (session, sessionDir, client);
     }
 
-    private static (PrefillDaemonServiceBase Daemon, DaemonSession Session) CreateSessionWithClient(
-        IDaemonClient client, bool isPersistent, ILogger<SteamDaemonService>? logger = null)
-    {
-        var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"persistent_erase_on_stop_{Guid.NewGuid():N}")
-            .Options;
-        var dbFactory = new TestDbContextFactory(dbOptions);
-        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-        var cacheService = new PrefillCacheService(dbFactory, NullLogger<PrefillCacheService>.Instance);
-        var notifications = (ISignalRNotificationService)DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
-        var configuration = new ConfigurationBuilder().Build();
-        var pathResolver = (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>();
-        var stateService = (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>();
-        var networkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions());
-
-        var daemon = new TestableSteamDaemonService(
-            logger ?? NullLogger<SteamDaemonService>.Instance, notifications, configuration, pathResolver,
-            stateService, sessionService, cacheService, networkOptions);
-
-        var session = new DaemonSession
-        {
-            Id = Guid.NewGuid().ToString("N")[..16],
-            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
-            Status = DaemonSessionStatus.Active,
-            IsPersistent = isPersistent,
-            AuthState = DaemonAuthState.NotAuthenticated,
-            CreatedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddDays(30),
-            Client = client
-        };
-        daemon.InjectSession(session);
-
-        return (daemon, session);
-    }
-
     // Test-only seam: _sessions is protected on PrefillDaemonServiceBase, so production code never
-    // exposes a way to inject a session without a real daemon round-trip. Mirrors the InjectSession
-    // seam in PersistentLogoutTests.cs / PersistentLoginChallengeResumeTests.cs.
+    // exposes a way to inject a session without a real daemon round-trip. Accepts a container gateway
+    // for the mode-aware shutdown tests below.
     private sealed class TestableSteamDaemonService : SteamDaemonService
     {
         public TestableSteamDaemonService(

@@ -25,8 +25,7 @@ public sealed class LogManagerCountTempFileTests
             // the log manager binary after the method that resolves it.
             var outputFileRecord = Path.Combine(root, "output-file.txt");
             var child = Path.Combine(root, nameof(IPathResolver.GetRustLogManagerPath));
-            File.WriteAllText(child, $"#!/bin/sh\nprintf '%s' \"$3\" > '{outputFileRecord}'\nexit 1\n");
-            File.SetUnixFileMode(child, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(child, $"#!/bin/sh\nprintf '%s' \"$3\" > '{outputFileRecord}'\nexit 1\n");
             var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
             ((PathResolverProxy)(object)pathResolver).Root = root;
             using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);

@@ -1,12 +1,12 @@
 # API 参考
 
-Web 界面完全构建在 LANCache Manager 自身的 HTTP API 之上，因此凡是能点击完成的操作都可以脚本化。API 共有 283 个端点，分为六组。
+本页适合为 LANCache Manager 编写脚本或把其他工具接入它的管理员，说明在哪里查找所有端点，以及脚本如何登录。Web 界面完全构建在同一套 HTTP API 之上，因此凡是能点击完成的操作都可以脚本化。
 
 ## 下载端点列表
 
-[下载 api-reference.txt](api-reference.txt){ download }（约 88 KB）
+[下载 api-reference.txt](api-reference.txt){ download }
 
-其中包含每个端点的请求方法、路径、认证要求、用途，以及请求和响应结构。该文件由运行中的应用生成，因此描述的是代码的实际行为，而不是设计意图。
+该文件列出每个端点的请求方法、路径、认证要求、用途，以及请求和响应结构。文件开头给出端点总数和各分组的数量。该文件由运行中的应用生成，因此描述的是代码的实际行为，而不是设计意图。
 
 ## 交互式浏览
 
@@ -34,7 +34,7 @@ Web 界面完全构建在 LANCache Manager 自身的 HTTP API 之上，因此凡
 | 路由 | 密钥的传递方式 |
 |---|---|
 | `GET /scalar` 和 `GET /openapi/v1.json` | `X-Api-Key` 请求头 |
-| `/metrics`（开启 `Security:RequireAuthForMetrics` 时） | `X-Api-Key` 请求头。Prometheus 抓取端无需改动。 |
+| `/metrics`（要求密钥时，即设置了 `Security__RequireAuthForMetrics=true` 或在应用中开启了该设置） | `X-Api-Key` 请求头或 `Authorization: Bearer <key>`。Prometheus 抓取端无需改动。 |
 | `POST /api/setup/credentials`、`POST /api/setup/external` | `X-Api-Key` 请求头 |
 | `POST /api/account-setup/first-admin`、`POST /api/account-setup/open-main-admin-recovery`、`POST /api/account-setup/recover-main-admin` | 请求体中的 `apiKey` 字段 |
 | 其他所有路由 | 不接受，返回 `401` |
@@ -54,11 +54,11 @@ Web 界面完全构建在 LANCache Manager 自身的 HTTP API 之上，因此凡
 
 | 访问模式 | `POST /api/auth/login` 的请求体 |
 |---|---|
-| 用户名和密码 | `username`、`password` |
-| API 密钥、用户名和密码 | `apiKey`、`username`、`password` |
-| 免认证访问 | 无需任何内容。不需要登录，登录关闭时也不存在任何账户。 |
-| API 密钥和单点登录 | 仅限主管理员的 `apiKey`、`username`、`password` |
-| 单点登录 | 仅限主管理员的 `username`、`password` |
+| **用户名和密码** | `username`、`password` |
+| **API 密钥、用户名和密码** | `apiKey`、`username`、`password` |
+| **无需身份验证** | 无需任何内容。不需要登录，登录关闭时也不存在任何账户。 |
+| **API 密钥和单点登录** | 仅限主管理员的 `apiKey`、`username`、`password` |
+| **单点登录** | 仅限主管理员的 `username`、`password` |
 
 在两种单点登录模式下，只有主管理员的本地密码有效。其他账户会被拒绝，返回 `401`。
 
@@ -94,30 +94,73 @@ curl -b jar.txt http://cache.lan:8080/api/dashboard/batch
 
 令牌属于某一个会话，而登录会开始一个新会话。登录之后、第一个写请求之前，请重新获取令牌。
 
+### 并发编辑
+
+以下写路由接受可选的版本字段，防止两名管理员互相覆盖更改。不传该字段时会跳过检查，现有脚本可继续使用。
+
+如果已保存的值自你传入的版本之后发生了变化，服务器不会保存，而是返回 `409 Conflict` 及较新的值：
+
+| 资源 | 路由 | 传入的版本字段 | `409` 响应体 |
+|---|---|---|---|
+| 账户 | `PUT /api/accounts/{id}` | `expectedUpdatedAtUtc`（取自 `updatedAtUtc`；为空时取 `createdAtUtc`） | `error: "changed-elsewhere"`、`current` |
+| 事件 | `PUT /api/events/{id}` | `expectedUpdatedAtUtc`（取自 `updatedAtUtc`；为空时取 `createdAtUtc`） | `error: "changed-elsewhere"`、`current` |
+| 客户端分组 | `PUT /api/client-groups/{id}`、`PUT /api/client-groups/{id}/members` | `expectedUpdatedAtUtc`（取自 `updatedAtUtc`；为空时取 `createdAtUtc`） | `error: "client-group-changed"`、`currentGroup` |
+| 服务自定义计划 | `PUT /api/system/schedules/{serviceKey}/customSchedule` | `expected`（`intervalHours`、`customSchedule`） | `error: "changed-elsewhere"`、`current` |
+| 计划预填充计划 | `PUT /api/system/schedules/scheduledPrefill/services/{platform}/schedules/{scheduleId}` | `expected`（已保存的计划） | `error: "changed-elsewhere"`、`current` |
+| 计划预填充时间 | `PUT /api/system/schedules/scheduledPrefill/services/{platform}/schedules/{scheduleId}/timing` | `expected`（`intervalHours`、`customSchedule`） | `error: "changed-elsewhere"`、`current` |
+| 主题文件（TOML） | `POST /api/themes/upload` | `expectedVersion` 表单字段（取自 `GET /api/themes/{id}` 的 `X-Theme-Version` 响应头，或前一次上传返回的 `version`） | `error: "changed-elsewhere"`、`current`（`version`、`content`） |
+
+- 在界面中，对话框会保持打开并显示较新的版本，并提供**恢复我的更改**以填回之前输入的内容。**管理 → 客户端**中的昵称没有该按钮：应用会载入较新的名称和描述，你需要重新输入更改。
+- `POST /api/themes/upload` 也接受 `createOnly` 表单字段；设为 `true` 时，若同名主题已存在且内容不同则返回 `409`；若 ID 已被其他名称的主题占用，则分配一个空闲 ID，并在 `themeId` 中返回。若同时将 `keepId` 设为 `true`，ID 已被占用时则返回 `409`。不传 `createOnly` 和 `expectedVersion` 上传 TOML 文件会覆盖同 ID 的现有主题。
+- `DELETE /api/themes/{id}` 只删除一个主题。TOML 主题和 JSON 主题可以使用相同的 ID：可用 `?format=toml` 或 `?format=json` 指定；未指定时先删除 TOML 主题。
+- `/api/user-preferences` 下的 `PUT` 和 `PATCH` 路由在 `selectedTheme` 指定的主题不存在时返回 `404`。
+- 请求的用户名已被占用时，`PUT /api/accounts/{id}` 也会返回 `409`。
+
+### 脚本可能遇到的错误响应
+
+可下载的列表只列出请求成功时的响应。以下路由会按下表拒绝请求：
+
+| 路由 | 状态码 | 出现条件 |
+|---|---|---|
+| `/api` 下的所有路由 | `503` | 启动时正在运行数据库升级（`code: "databaseUpgradeRunning"`），或升级失败（`code: "databaseUpgradeFailed"`，原因见 `stageKey`）。 |
+| `PUT /api/system/schedules/{serviceKey}` | `400` | `intervalHours` 不是 `-1`（仅启动时运行）、`0`（禁用）或不超过 `8760` 的正数。 |
+| `PUT /api/depots/rebuild/config/interval`、`PUT /api/epic/game-mappings/schedule/interval` | `400` | 间隔为负数或大于 `8760`。 |
+| 同上两个路由 | `404` | 映射计划未在运行，因此间隔没有保存。 |
+| `PATCH /api/logs/position`、`PATCH /api/logs/position/{datasourceName}` | `503` | 无法读取某个数据源的日志（`stageKey: "errors.logs.countFailed"`，名称见 `context.datasource`）。所有位置保持不变。 |
+| `POST /api/{platform}-daemon/sessions/{sessionId}/login` | `400` | 缺少 `loginId` 或其值为空。每次登录都应发送一个新的 GUID。 |
+
+预填充封禁没有结束日期，在你解除之前一直有效。封禁路由会忽略 `expiresAt` 字段。
+
 ### 获取密钥
 
 ```bash
 docker exec lancache-manager cat /data/security/api_key.txt
 ```
 
-- **管理 → 设置**中的**重新生成 API 密钥**会替换密钥，旧密钥随即失效。
+- **管理 → 设置**中的**重新生成**会替换密钥，旧密钥立即失效。
 - 完整密钥只在创建或轮换时出现在容器日志中，之后的启动只打印提示。
 - 如果主管理员密码丢失，请在主机上运行 `./data/scripts/reset-main-admin-password.sh`。见[密码恢复](password-recovery.md)。
 
+!!! warning "重新生成密钥还会重置访问权限"
+
+    - 所有会话都会结束，包括脚本正在使用的会话。
+    - 已保存的 Steam、Xbox 和 Epic 登录以及已保存的 Steam Web API 密钥会被清除。
+    - 登录开启时，其他所有用户账户都会被删除。主管理员保留其用户名和密码。使用独立账户登录的脚本需要重新创建该账户。
+
 !!! note "无需会话即可应答的端点"
 
-    283 个端点中有 23 个必须在调用方尚无凭据时就能工作：登录、访客模式配置、首次运行初始化、密码恢复、游戏封面图、版本横幅，以及容器健康检查。它们在下载的参考文件中标记为 **public**，其余端点标记为 **requires a signed-in session**。
+    部分端点必须在调用方尚无凭据时就能工作：登录、访客模式配置、首次运行初始化、密码恢复、主题、游戏封面图、版本横幅，以及容器健康检查。它们在下载的参考文件中标记为 **public**，其余端点标记为 **requires a signed-in session**。
 
 ## 各分组的内容
 
-| 分组 | 端点数 | 涵盖内容 |
-|---|---:|---|
-| Access | 65 | 登录、会话、账户、API 密钥、访客模式、用户级设置 |
-| Cache and Games | 58 | 缓存内容、游戏与 depot 识别、损坏扫描、封面图 |
-| Clients | 10 | 缓存客户端、客户端分组、主机名映射 |
-| Downloads and Reporting | 40 | 下载历史、仪表板数据、统计、速度、事件、日志 |
-| Prefill | 62 | Steam、Epic、Battle.net、Riot、Xbox 预填充守护进程及其计划任务 |
-| System | 48 | 服务健康状况、指标、数据库维护、数据迁移、后台操作 |
+| 分组 | 涵盖内容 |
+|---|---|
+| Access | 登录、会话、账户、API 密钥、访客模式、用户级设置 |
+| Cache and Games | 缓存内容、游戏与 depot 识别、损坏扫描、封面图 |
+| Clients | 缓存客户端、客户端分组、主机名映射 |
+| Downloads and Reporting | 下载历史、仪表板数据、统计、速度、事件、日志 |
+| Prefill | Steam、Epic、Battle.net、Riot、Xbox 预填充守护进程及其计划任务 |
+| System | 服务健康状况、指标、数据库维护、数据迁移、后台操作 |
 
 ## 几个可以先试试的调用
 

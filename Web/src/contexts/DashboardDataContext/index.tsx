@@ -13,6 +13,7 @@ import { useAuth } from '../useAuth';
 import {
   SIGNALR_REFRESH_EVENTS,
   isSkippedRun,
+  type DefaultGuestPreferencesChangedEvent,
   type EvictionScanCompleteEvent,
   type GameDetectionCompleteEvent,
   type EventHandler
@@ -647,6 +648,13 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       ClientGroupUpdated: () => handleForcedRefreshEvent('ClientGroupUpdated'),
       ClientGroupDeleted: () => handleForcedRefreshEvent('ClientGroupDeleted'),
       ClientGroupsCleared: () => handleForcedRefreshEvent('ClientGroupsCleared'),
+      // The server writes the nicknames and host names into the client rows of every range, so a
+      // change of the lookup, or of what a guest may see, leaves the names on screen wrong.
+      ClientHostnamesChanged: () => handleForcedRefreshEvent('ClientHostnamesChanged'),
+      DefaultGuestPreferencesChanged: (event: DefaultGuestPreferencesChangedEvent) => {
+        if (event.key !== 'showClientNicknames') return;
+        handleForcedRefreshEvent('DefaultGuestPreferencesChanged');
+      },
       // A depot mapping or a removal fires once, right after an action the user just took, and
       // changes which rows exist in every time range — a removed game stays on screen on 24h or
       // 7d otherwise. handleRefreshEvent's live-only gate exists to stop a continuous download
@@ -670,7 +678,9 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       // A prefill rule change changes the totals, clients and sparklines in every time range.
       PrefillTrafficSettingChanged: () => handleForcedRefreshEvent('PrefillTrafficSettingChanged'),
       // The evicted display mode changes which rows every range shows.
-      EvictionSettingsChanged: () => handleForcedRefreshEvent('EvictionSettingsChanged')
+      EvictionSettingsChanged: () => handleForcedRefreshEvent('EvictionSettingsChanged'),
+      // A datasource's size limit is part of the cache total, which every range shows.
+      DatasourceCacheSizeChanged: () => handleForcedRefreshEvent('DatasourceCacheSizeChanged')
     };
     const throttledEvents = SIGNALR_REFRESH_EVENTS.filter((event) => !(event in dedicatedHandlers));
     const eventHandlers: Record<string, () => void> = {};

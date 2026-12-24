@@ -46,18 +46,10 @@ public sealed class ClearRunCacheScanTests
         var operationId = await route.StartAsync(datasource: null);
         Assert.True(operationId is not null, "the Clear all route did not start a clear, so this case proves nothing");
         route.Notifications.ReleaseBlockedSend();
-        var deadline = DateTime.UtcNow.AddSeconds(20);
         // The repair runs beside the clear's own end, so it can fail out before the clear completes.
-        while (harness.Repairs.Tracker.GetOperation(operationId.Value) is not { RepairError: not null } failedOut
-            || !failedOut.Status.IsTerminal())
-        {
-            var run = harness.Repairs.Tracker.GetOperation(operationId.Value);
-            var phase = harness.Owner.GetPendingRepairs().SingleOrDefault(repair => repair.Id == operationId.Value)?.Phase;
-            Assert.True(DateTime.UtcNow < deadline,
-                $"the clear's repair did not fail out within 20 seconds (run {run?.Status}, repairing {run?.Repairing}, "
-                + $"record {phase}, repair scans {harness.Scans}), so this case proves nothing");
-            await Task.Delay(10);
-        }
+        await OperationRepairTests.WaitForAsync(() =>
+            harness.Repairs.Tracker.GetOperation(operationId.Value) is { RepairError: not null } failedOut
+            && failedOut.Status.IsTerminal());
         Assert.Equal(OperationStatus.Completed, harness.Repairs.Tracker.GetOperation(operationId.Value)!.Status);
 
         // A failed-out repair holds back no Cache Size scan, so a scheduled one runs and saves the emptied cache. Its

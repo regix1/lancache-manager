@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openNewNickname, PICKED, pickAnswers } from './clients-new-nickname.mjs';
 import { CARD, GEAR, openDemo } from './downloads-demo.mjs';
-import { adminAnswers, dashboardBatch } from './live-refetch-harness.mjs';
+import { SESSION_ADDRESSES, SESSION_GROUP, sessionGroupRoute } from './downloads-page.mjs';
 import { closeMenu, openTab, resize, showing, showTab } from './tab-page.mjs';
-import { builtAppOrigin, server, settle, translator, withBrowser } from './transpile-module.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // The removable filter chips (the shared IpChip) in the built app (run `npm run build` first), at
 // 1440 px. On the Dashboard Downloads card, filled by Demo Mode: with motion allowed, each change
@@ -28,10 +28,6 @@ const CHIP = '.ip-chip';
 // A Downloads group's session filter choice "Cached" and the cache-result chip that choice draws.
 const CACHED_CHOICE = t('downloads.tab.sessionFilters.cacheStatus.cached');
 const REMOVE_CACHE_STATUS = t('downloads.tab.sessionFilters.chips.removeCacheStatus');
-// One Downloads group of 12 sessions from two addresses, so its session filters show.
-const SESSION_ADDRESSES = ['10.0.0.21', '10.0.0.22'];
-const SESSION_IDS = Array.from({ length: 12 }, (_, index) => index + 1);
-const SESSION_GROUP = 'game-appid-730';
 const removeAddress = (address) =>
   t('downloads.tab.sessionFilters.chips.removeIp', { value: address });
 // Less than the 150 ms the review names between two removals.
@@ -319,92 +315,6 @@ test(
       );
     })
 );
-
-/** One session of `SESSION_GROUP`, from the address its id picks. */
-const session = (id) => {
-  const at = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
-  return {
-    id,
-    service: 'steam',
-    clientIp: SESSION_ADDRESSES[id % SESSION_ADDRESSES.length],
-    startTimeUtc: at(id * 10),
-    endTimeUtc: at(id * 10 - 5),
-    cacheHitBytes: 1e9,
-    cacheMissBytes: 1e9,
-    totalBytes: 2e9,
-    cacheHitPercent: 50,
-    isActive: false,
-    gameName: 'Counter-Strike 2',
-    steamAppId: 730,
-    depotId: 731,
-    datasource: 'default',
-    averageBytesPerSecond: 1e6,
-    isEvicted: false
-  };
-};
-
-/**
- * A `server` handler for the Downloads page holding only `SESSION_GROUP`: its row in the
- * Downloads list and its sessions when the page asks for them by id.
- */
-const sessionGroupRoute = () => {
-  const answer = server(adminAnswers);
-  const newest = session(1);
-  const group = {
-    id: SESSION_GROUP,
-    startTimeUtc: session(SESSION_IDS.length).startTimeUtc,
-    endTimeUtc: newest.endTimeUtc,
-    lastStartTimeUtc: newest.startTimeUtc,
-    depotId: 731,
-    appName: 'Counter-Strike 2',
-    steamAppId: 730,
-    epicAppId: null,
-    battleNetAppId: null,
-    riotAppId: null,
-    xboxAppId: null,
-    service: 'steam',
-    datasource: 'default',
-    clientIp: SESSION_ADDRESSES[0],
-    averageBytesPerSecond: 1e6,
-    cacheHitBytes: SESSION_IDS.length * 1e9,
-    cacheMissBytes: SESSION_IDS.length * 1e9,
-    cacheHitPercent: 50,
-    totalBytes: SESSION_IDS.length * 2e9,
-    requestCount: SESSION_IDS.length,
-    downloadIds: SESSION_IDS,
-    clientIps: SESSION_ADDRESSES,
-    depotIds: [731],
-    isEvicted: false,
-    isPartiallyEvicted: false,
-    primaryDownload: newest,
-    hasRealGameName: true,
-    groupType: 'game'
-  };
-  return async (route) => {
-    const url = route.request().url();
-    const path = new URL(url).pathname;
-    if (url.startsWith(`${builtAppOrigin}/api/dashboard/batch`)) {
-      return route.fulfill({ json: dashboardBatch() });
-    }
-    if (path === '/api/downloads/retro') {
-      return route.fulfill({
-        json: {
-          items: [group],
-          totalItems: 1,
-          totalDownloads: SESSION_IDS.length,
-          totalPages: 1,
-          currentPage: 1,
-          pageSize: 50
-        }
-      });
-    }
-    if (path === '/api/downloads/by-ids') {
-      const { downloadIds } = JSON.parse(route.request().postData());
-      return route.fulfill({ json: downloadIds.map(session) });
-    }
-    return answer(route);
-  };
-};
 
 /**
  * Runs in the page: clicks the remove control labeled `first`, then `gapMs` later the one labeled

@@ -1,3 +1,5 @@
+using LancacheManager.Core.Interfaces;
+using LancacheManager.Hubs;
 using LancacheManager.Models;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Core.Services.SteamKit2;
@@ -17,13 +19,16 @@ namespace LancacheManager.Controllers;
 public class SteamApiKeysController : ControllerBase
 {
     private readonly SteamWebApiService _steamWebApiService;
+    private readonly ISignalRNotificationService _notifications;
     private readonly ILogger<SteamApiKeysController> _logger;
 
     public SteamApiKeysController(
         SteamWebApiService steamWebApiService,
+        ISignalRNotificationService notifications,
         ILogger<SteamApiKeysController> logger)
     {
         _steamWebApiService = steamWebApiService;
+        _notifications = notifications;
         _logger = logger;
     }
 
@@ -107,15 +112,17 @@ public class SteamApiKeysController : ControllerBase
             return BadRequest(new ErrorResponse
             {
                 Error = "Invalid API key",
-                Message = "The provided API key is invalid or Steam Web API V1 is unavailable. Please verify your key at https://steamcommunity.com/dev/apikey",
+                Message = "Steam refused this Steam Web API key. Check it at https://steamcommunity.com/dev/apikey",
                 StageKey = "errors.steam.apiKeyInvalid"
             });
         }
 
         // Save the key
-        _steamWebApiService.SaveApiKey(request.ApiKey, version);
+        _steamWebApiService.SaveApiKey(request.ApiKey, version, caller.AuthenticationEnabled ? caller.AccountId : null);
 
         _logger.LogInformation("Steam Web API key saved successfully");
+
+        await _notifications.NotifyAdminAsync(SignalREvents.SteamWebApiKeyChanged);
 
         return Created("/api/steam-api-keys/status", new ApiKeySaveResponse
         {
@@ -137,9 +144,11 @@ public class SteamApiKeysController : ControllerBase
     {
         var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
         if (caller.AuthenticationEnabled && !caller.OwnsInstallation) IntegrationLease.Refuse("main-owner-required");
-        _steamWebApiService.RemoveApiKey();
+        _steamWebApiService.RemoveApiKey(caller.AuthenticationEnabled ? caller.AccountId : null);
 
         _logger.LogInformation("Steam Web API key removed successfully");
+
+        await _notifications.NotifyAdminAsync(SignalREvents.SteamWebApiKeyChanged);
 
         return Ok(MessageResponse.Ok("Steam Web API key removed successfully"));
     }

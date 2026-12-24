@@ -1,24 +1,15 @@
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import test from 'node:test';
-import React from 'react';
-import { createComponent, hookStore, turn } from './component-hooks.mjs';
-import { elementsIn, withStubs } from './component-tree.mjs';
+import { createComponent, turn, turns } from './component-hooks.mjs';
+import { ask, challenge, codeDuringPhoneWait, persistent } from './login-hook-drivers.mjs';
 import {
-  challenge,
-  codeDuringPhoneWait,
-  guest,
-  persistent,
-  useGuest
-} from './login-hook-drivers.mjs';
-import {
-  attributesOf,
-  normalizePath,
-  parseSource,
-  repository,
-  sourceFiles
-} from './source-contracts.mjs';
-import { make, MemoryStorage } from './transpile-module.mjs';
+  CODE_BUTTON,
+  CODE_INPUT,
+  drawModal,
+  integrationFlow,
+  mounts
+} from './steam-auth-modal.mjs';
+import { MemoryStorage } from './transpile-module.mjs';
 
 /**
  * Every Steam sign-in window offers a Steam Guard code while it waits for the phone approval, and
@@ -28,75 +19,7 @@ import { make, MemoryStorage } from './transpile-module.mjs';
  * is what an older daemon gets.
  */
 
-const MODAL = 'src/components/modals/auth/SteamAuthModal.tsx';
-const CODE_BUTTON = 'modals.steamAuth.actions.enterCodeManually';
-const CODE_INPUT = 'modals.steamAuth.placeholders.guardCode';
 const noop = () => undefined;
-
-/** Every `<SteamAuthModal>` in the shipped web sources, with the file it is in and its literal props. */
-const mounts = sourceFiles()
-  .filter(({ file }) => file.endsWith('.tsx'))
-  .flatMap(({ file, text }) => {
-    // The line of each `<SteamAuthModal`, in the order the parser meets them.
-    const lines = [...text.matchAll(/<SteamAuthModal\b/g)].map(
-      (match) => text.slice(0, match.index).split('\n').length
-    );
-    return attributesOf(parseSource(file, text), 'SteamAuthModal').map((props, index) => ({
-      file: normalizePath(path.relative(repository, file)).replace(/^Web\//, ''),
-      line: lines[index],
-      props: Object.fromEntries(
-        Object.entries(props).map(([name, value]) => [
-          name,
-          value === null ? true : value.replace(/^\{(.*)\}$/s, '$1')
-        ])
-      )
-    }));
-  });
-
-/**
- * Draws the modal as `mount` draws it, with `state` and `actions`, and says what it offers; `elements` is
- * every element it drew, so a test can press its controls.
- */
-const drawModal = (mount, state, actions) => {
-  const store = hookStore();
-  const Modal = make(
-    MODAL,
-    'SteamAuthModal',
-    withStubs(MODAL, {
-      // The modal calls some hooks through `React.`, so those come from the same store.
-      React: { ...React, ...store.hooks },
-      ...store.hooks,
-      useTranslation: () => ({ t: (key) => key }),
-      useSignalR: () => ({ on: noop, off: noop })
-    })
-  );
-  const elements = elementsIn(
-    store.draw(() =>
-      Modal({
-        opened: true,
-        onClose: noop,
-        state,
-        actions,
-        isPrefillMode: mount.props.isPrefillMode === 'true',
-        dismissBehavior: mount.props.dismissBehavior?.replace(/^"(.*)"$/, '$1'),
-        disableAutoLogoutClose: mount.props.disableAutoLogoutClose === true,
-        onCancelLogin: noop
-      })
-    ),
-    // FormField hands its input the field props through a render-prop child.
-    {}
-  );
-  store.unmount();
-  return {
-    elements,
-    phoneWait: state.waitingForMobileConfirmation === true,
-    code: elements.some(
-      (element) =>
-        element.props.children === CODE_BUTTON ||
-        (element.type === 'input' && element.props.placeholder === CODE_INPUT)
-    )
-  };
-};
 
 /** The manager's own sign-in waiting for the phone approval, as its hook leaves it. */
 const integrationWindow = (mount) => {
@@ -116,21 +39,22 @@ const integrationWindow = (mount) => {
   return { offeredWhenAsked: drawModal(mount, state, actions) };
 };
 
-/** The prefill window (`usePrefillSteamAuth`) after the phone wait starts, then after the daemon asks for a code. */
+/** The Prefill page window (`usePersistentSteamAuth` on a page key) across phone wait and code ask. */
 const prefillWindow = async (mount) => {
-  const flow = guest(useGuest, 'steam');
+  const flow = await persistent(new MemoryStorage(), 'Steam');
   try {
-    const waiting = (await flow.start()).state;
-    const phoneOnly = drawModal(mount, waiting, flow.render().actions);
-    await flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: codeDuringPhoneWait()
-    });
+    const page = await flow.sessionDriver('Steam');
+    flow.startReply = async () => ask('first', 'device-confirmation');
+    void page.logIn();
+    await turns(2);
+    const waiting = page.render();
+    const phoneOnly = drawModal(mount, waiting.state, waiting.actions);
+    page.prompt(ask('code', '2fa', { duringPhoneApproval: true }));
     await turn();
-    const asked = flow.render();
+    const asked = page.render();
     return { phoneOnly, offeredWhenAsked: drawModal(mount, asked.state, asked.actions) };
   } finally {
-    flow.unmount();
+    flow.close();
   }
 };
 
@@ -194,7 +118,6 @@ test('every Steam sign-in window offers a code while the phone approval keeps wa
   assert.deepEqual(broken, [], 'every Steam sign-in window offers a code during the phone wait');
 });
 
-const LOGIN_FLOW = 'src/hooks/useSteamLoginFlow.ts';
 const CONFIRM = 'modals.steamAuth.actions.confirm';
 
 /** The drawn code box, or undefined when the window shows none. */
@@ -211,56 +134,6 @@ const openCodeBox = async (mount, drawn, view) => {
   await turn();
   const next = view();
   return drawModal(mount, next.state, next.actions);
-};
-
-/**
- * The manager's own sign-in (`useSteamLoginFlow`) on a hook store. Every request it sends is held, and
- * the server's cancel of a sign-in is recorded.
- */
-const integrationFlow = () => {
-  const store = hookStore();
-  const requests = [];
-  const cancels = [];
-  const fetch = (url, options) =>
-    new Promise((_resolve, reject) => {
-      requests.push({ url, body: JSON.parse(options.body) });
-      options.signal?.addEventListener('abort', () =>
-        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
-      );
-    });
-  const useFlow = make(
-    LOGIN_FLOW,
-    'useSteamLoginFlow',
-    withStubs(LOGIN_FLOW, {
-      ...store.hooks,
-      useTranslation: () => ({ t: (key) => key }),
-      useNotifications: () => ({ addNotification: noop }),
-      useSignInEndingWait: noop,
-      ApiService: {
-        getFetchOptions: () => ({}),
-        getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) }),
-        handleResponse: async (response) => response.json(),
-        cancelSteamLogin: async (attemptId) => {
-          cancels.push(attemptId);
-        }
-      },
-      getErrorMessage: (error) => error.message,
-      createUuid: () => 'attempt-1',
-      getIntegrationReasonKey: (reason) => reason,
-      STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS: 120000,
-      // The request's own two-minute timer is not what this test waits on.
-      setTimeout: () => 0,
-      clearTimeout: noop,
-      fetch
-    })
-  );
-  const integration = {
-    identity: 'admin',
-    access: { canSignIn: true },
-    refresh: async () => undefined
-  };
-  const view = () => store.draw(() => useFlow({ loginUrl: '/api/steam-auth/login', integration }));
-  return { view, requests, cancels, unmount: store.unmount };
 };
 
 const INTEGRATION_FILES = Object.entries(WINDOWS)
@@ -321,6 +194,36 @@ test('a code typed on the manager sign-in window is sent while the phone approva
   );
 });
 
+const LEAVE_EMPTY_HINT = 'modals.steamAuth.twoFactor.leaveEmptyHint';
+
+test('a daemon that asks for a code without a phone approval gets one, and no window says to leave it empty', async () => {
+  const daemonMounts = mounts.filter((mount) => !INTEGRATION_FILES.includes(mount.file));
+  assert.equal(daemonMounts.length, 2, 'the two daemon sign-in windows were not found');
+  const flow = await persistent(new MemoryStorage(), 'Steam');
+  try {
+    const page = await flow.sessionDriver('Steam');
+    flow.startReply = async () => ask('first', '2fa');
+    void page.logIn();
+    await turns(2);
+    for (const typed of ['', 'ABCDE']) {
+      page.render().actions.setTwoFactorCode(typed);
+      const { state, actions } = page.render();
+      for (const mount of daemonMounts) {
+        const { elements } = drawModal(mount, state, actions);
+        const confirm = elements.find((element) => element.props.children === CONFIRM);
+        assert.equal(confirm.props.disabled, typed === '', `${mount.file}: code "${typed}"`);
+        assert.equal(
+          elements.some((element) => [element.props.children].flat().includes(LEAVE_EMPTY_HINT)),
+          false,
+          `${mount.file}: the window says to leave the code empty`
+        );
+      }
+    }
+  } finally {
+    flow.close();
+  }
+});
+
 const PREFILL_FILE = 'src/components/features/prefill/PrefillPanel.tsx';
 const ASKED_BY_THE_WAIT = 'the daemon asks again in its answer to the wait after the code';
 const ASKED_BY_A_PUSH = 'the daemon asks again in a push after the code was taken';
@@ -332,19 +235,19 @@ test('a daemon that asks for a code again after one was sent keeps the code box 
   for (const mount of prefillMounts) {
     for (const order of [ASKED_BY_THE_WAIT, ASKED_BY_A_PUSH]) {
       const where = `${mount.file}:${mount.line} (${order})`;
-      const flow = guest(useGuest, 'steam');
+      const flow = await persistent(new MemoryStorage(), 'Steam');
       try {
-        await flow.start();
-        await flow.socket.handlers.get('CredentialChallenge')({
-          sessionId: 'session',
-          challenge: codeDuringPhoneWait()
-        });
+        const page = await flow.sessionDriver('Steam');
+        flow.startReply = async () => ask('first', 'device-confirmation');
+        void page.logIn();
+        await turns(2);
+        page.prompt(ask('code-1', '2fa', { duringPhoneApproval: true }));
         await turn();
-        let view = flow.render();
+        let view = page.render();
         let drawn = await openCodeBox(
           mount,
           drawModal(mount, view.state, view.actions),
-          flow.render
+          page.render
         );
         const box = codeInput(drawn);
         if (box === undefined) {
@@ -352,26 +255,22 @@ test('a daemon that asks for a code again after one was sent keeps the code box 
           continue;
         }
         box.props.onChange({ target: { value: 'abcde' } });
-        const askedAgain = codeDuringPhoneWait('code-again');
-        if (order === ASKED_BY_THE_WAIT) flow.wait(askedAgain);
-        view = flow.render();
+        const askedAgain = ask('code-again', '2fa', { duringPhoneApproval: true });
+        view = page.render();
         drawn = drawModal(mount, view.state, view.actions);
         codeInput(drawn).props.onKeyPress({ key: 'Enter' });
-        await turn();
-        await turn();
-        if (order === ASKED_BY_A_PUSH) {
-          await flow.socket.handlers.get('CredentialChallenge')({
-            sessionId: 'session',
-            challenge: askedAgain
-          });
-          await turn();
+        await turns(2);
+        if (order === ASKED_BY_THE_WAIT) {
+          flow.poll = async () => askedAgain;
+          await page.read();
+        } else {
+          page.prompt(askedAgain);
         }
+        await turns(2);
 
-        view = flow.render();
+        view = page.render();
         drawn = drawModal(mount, view.state, view.actions);
-        const sent = flow.calls.some(
-          ([name, , , credential]) => name === 'ProvideCredentialAsync' && credential === 'ABCDE'
-        );
+        const sent = page.sent('submit').some(([, , , credential]) => credential === 'ABCDE');
         // The exact sentence is not asserted: only that one is shown.
         if (!sent || codeInput(drawn) === undefined || !view.state.error) {
           broken.push(
@@ -380,7 +279,7 @@ test('a daemon that asks for a code again after one was sent keeps the code box 
           );
         }
       } finally {
-        flow.unmount();
+        flow.close();
       }
     }
   }

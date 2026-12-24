@@ -64,6 +64,10 @@ public sealed record GameDetectionRequestKey(DetectionScanType ScanType) : Opera
 /// reads the stored URLs.</summary>
 public sealed record GameImageFetchRequestKey(bool RefreshEpicImageUrls) : OperationRequestKey;
 
+/// <summary>The removal of evicted data that a save of the Remove mode queues. A save of another mode cancels it
+/// while it waits, so it never joins a removal a person asked for, which passes the plain key.</summary>
+public sealed record RemoveModeRequestKey : OperationRequestKey;
+
 /// <summary>A depot mapping run: a crawl joins only a crawl of the same mode, and neither import joins a crawl
 /// or the other import.</summary>
 public sealed record DepotMappingRequestKey(DepotMappingWork Work) : OperationRequestKey

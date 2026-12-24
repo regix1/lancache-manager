@@ -479,7 +479,7 @@ test('(7) a row another session changed asks for a review, and the re-picked mod
   });
   await page.settle();
   const row = () => page.trafficRow();
-  row().props.onPickRow('hide');
+  row().props.onPickRow('count');
   await page.settle();
 
   // Another session changes the same rule; the page reloads it.
@@ -684,6 +684,8 @@ test('(8) while nicknames load the card shows its loading state, a new entry wai
     ['10.0.0.6', '10.0.0.7']
   );
 
+  // The first read failed, so there is no list yet.
+  page.nicknames.loaded = false;
   page.nicknames.error = 'Failed to fetch client groups';
   await page.settle();
   const box = sole(page.of(page.stubFor('ErrorBlock')), 'error box').props;

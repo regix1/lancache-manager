@@ -122,10 +122,26 @@ test("a lost completion event of a datasource failure shows the run's datasource
   const view = wizard.view();
   assert.ok(
     view.texts.includes(
-      'translated signalr.logProcessing.failedForDatasourceWithError {"datasource":"alpha","databaseError":"pool timed out"}'
+      'translated signalr.logProcessing.failedForDatasourceWithError {"datasource":"alpha"}'
     )
   );
   assert.ok(!view.texts.includes('initialization.logProcessing.failedToProcess'));
+  wizard.dispose();
+});
+
+test('a lost completion event of a log folder that did not answer names the folder', async () => {
+  const wizard = await startWizard({});
+  wizard.server.processing = false;
+  wizard.server.runs.set('op', {
+    status: 'failed',
+    endedAt: 0,
+    error: 'errors.logs.mountNotAnswering',
+    context: { path: '/logs/nas' }
+  });
+  await wizard.advanceTo(40);
+  assert.ok(
+    wizard.view().texts.includes('translated errors.logs.mountNotAnswering {"path":"/logs/nas"}')
+  );
   wizard.dispose();
 });
 
@@ -219,9 +235,23 @@ test('a pass that failed for a datasource shows its key with the values the serv
   const view = wizard.view();
   assert.ok(
     view.texts.includes(
-      'translated signalr.logProcessing.failedForDatasourceWithError {"datasource":"alpha","databaseError":"pool timed out"}'
+      'translated signalr.logProcessing.failedForDatasourceWithError {"datasource":"alpha"}'
     )
   );
+  wizard.dispose();
+});
+
+test('a pass that failed with event context passes that context to the message key', async () => {
+  const wizard = await startWizard({});
+  await wizard.emit('LogProcessingComplete', {
+    operationId: 'op',
+    success: false,
+    message: 'errors.logs.mountNotAnswering',
+    context: { path: '/logs/alpha' }
+  });
+  const view = wizard.view();
+  assert.ok(view.texts.includes('translated errors.logs.mountNotAnswering {"path":"/logs/alpha"}'));
+  assert.ok(!view.texts.includes('initialization.logProcessing.failedToProcess'));
   wizard.dispose();
 });
 

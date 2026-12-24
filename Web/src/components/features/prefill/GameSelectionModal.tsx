@@ -1,6 +1,15 @@
 import { noAutofill } from '@utils/autofill';
 import { formatBytes } from '@utils/formatters';
-import { useState, useMemo, useCallback, useEffect, useRef, type ChangeEvent } from 'react';
+import { isTimeoutError } from '@utils/error';
+import {
+  useState,
+  useMemo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ChangeEvent
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '../../ui/Modal';
 import { Button } from '../../ui/Button';
@@ -23,6 +32,11 @@ import './GameSelectionModal.css';
 export interface OwnedGame {
   appId: string;
   name: string;
+}
+
+interface ListedGame extends OwnedGame {
+  /** True when the platform gave no name, so `name` already shows the app id. */
+  unnamed?: boolean;
 }
 
 interface GameSelectionModalProps {
@@ -53,7 +67,7 @@ export function GameSelectionModal({
   opened,
   onClose,
   serviceId,
-  games,
+  games: ownedGames,
   selectedAppIds,
   onSave,
   confirmDiscard = false,
@@ -70,6 +84,16 @@ export function GameSelectionModal({
   isClearingAllCache = false
 }: GameSelectionModalProps) {
   const { t } = useTranslation();
+  // The platform can list a game it has no name for. Named here, so search, sort and the row agree.
+  const games = useMemo(
+    (): ListedGame[] =>
+      ownedGames.map((game) =>
+        game.name
+          ? game
+          : { ...game, name: t('prefill.progress.appId', { id: game.appId }), unnamed: true }
+      ),
+    [ownedGames, t]
+  );
   const { notifyError } = useErrorHandler();
   const [search, setSearch] = useState('');
   const [localSelected, setLocalSelected] = useState<Set<string>>(new Set());
@@ -129,8 +153,9 @@ export function GameSelectionModal({
     notInLibrary: string[];
   } | null>(null);
 
-  // Reset local selection when modal opens - start fresh each time
-  useEffect(() => {
+  // Reset local selection when modal opens - start fresh each time.
+  // Run before paint so a click on Save cannot land between the draw and this sync.
+  useLayoutEffect(() => {
     if (opened !== openedRef.current) openEpochRef.current += 1;
     if (opened && !openedRef.current) {
       const selection = new Set(selectedAppIds);
@@ -142,7 +167,19 @@ export function GameSelectionModal({
       setImportResult(null);
       setClearCacheConfirmOpen(false);
       setDiscardConfirmOpen(false);
-    } else if (!opened && openedRef.current) {
+    } else if (opened) {
+      // A save from an earlier opening can store its picks while this one is open. The person's own
+      // additions and removals move onto them, or the next save would erase what was just stored.
+      const baseline = openingSelectionRef.current;
+      openingSelectionRef.current = new Set(selectedAppIds);
+      setLocalSelected(
+        (draft) =>
+          new Set([
+            ...selectedAppIds.filter((id) => draft.has(id) || !baseline.has(id)),
+            ...[...draft].filter((id) => !baseline.has(id))
+          ])
+      );
+    } else if (openedRef.current) {
       openingSelectionRef.current = new Set();
       setDiscardConfirmOpen(false);
     }
@@ -209,26 +246,25 @@ export function GameSelectionModal({
     let alreadySelected = 0;
     const notInLibrary: string[] = [];
 
-    setLocalSelected((prev) => {
-      const next = new Set(prev);
-      for (const appId of appIds) {
-        if (!gameIdSet.has(appId)) {
-          notInLibrary.push(appId);
-        } else if (next.has(appId)) {
-          alreadySelected++;
-        } else {
-          next.add(appId);
-          added++;
-        }
+    // Counted before the selection is set: React can run a state updater after this handler ends.
+    const next = new Set(localSelected);
+    for (const appId of appIds) {
+      if (!gameIdSet.has(appId)) {
+        notInLibrary.push(appId);
+      } else if (next.has(appId)) {
+        alreadySelected++;
+      } else {
+        next.add(appId);
+        added++;
       }
-      return next;
-    });
+    }
+    setLocalSelected(next);
 
     setImportResult({ added, alreadySelected, notInLibrary });
     if (added > 0) {
       setImportText('');
     }
-  }, [importText, gameIdSet, parseImportText]);
+  }, [importText, gameIdSet, localSelected, parseImportText]);
 
   // Search is shared by all three groups; selection and cache membership partition the result.
   const filteredGames = useMemo(() => {
@@ -368,12 +404,12 @@ export function GameSelectionModal({
     searchInputRef.current?.focus();
   }, []);
 
-  // The rows on screen across all groups: hiding cached games has to keep them out of Select All too,
-  // or the button hands back a selection the user asked not to see.
+  // Adds the rows on screen across all groups to the selection, so a pick the search hides stays.
+  // Hiding cached games has to keep them out of Select All too, or the button hands back a
+  // selection the user asked not to see.
   const selectAll = useCallback(() => {
-    setLocalSelected(
-      new Set([...selectedGames, ...cachedGames, ...availableGames].map((g) => g.appId))
-    );
+    const shown = [...selectedGames, ...cachedGames, ...availableGames].map((g) => g.appId);
+    setLocalSelected((prev) => new Set([...prev, ...shown]));
   }, [selectedGames, cachedGames, availableGames]);
 
   const selectNone = useCallback(() => {
@@ -392,9 +428,13 @@ export function GameSelectionModal({
       setDiscardConfirmOpen(false);
       onClose();
     } catch (err) {
-      notifyError(t('prefill.errors.saveSelectionFailed'), err, {
-        logLabel: 'Failed to save selection'
-      });
+      if (isTimeoutError(err)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('prefill.errors.saveSelectionFailed'), err, {
+          logLabel: 'Failed to save selection'
+        });
+      }
     } finally {
       setIsSaving(false);
     }
@@ -409,7 +449,7 @@ export function GameSelectionModal({
     onClose();
   }, [confirmDiscard, discardConfirmOpen, isSaving, onClose, selectionChanged]);
 
-  const renderGameRow = (game: OwnedGame, selected: boolean) => {
+  const renderGameRow = (game: ListedGame, selected: boolean) => {
     const appKey = game.appId.toLowerCase();
     const cacheState = resolveCacheStatus(
       game.appId,
@@ -474,17 +514,21 @@ export function GameSelectionModal({
                 {game.name}
               </div>
             </Tooltip>
-            <div className="game-selection-modal__row-details text-xs text-[var(--theme-text-muted)]">
-              <span className="min-w-0 truncate">
-                {t('prefill.gameSelection.appId', { id: game.appId })}
-              </span>
-              {cacheStatus && <span className={cacheStatus.className}>{cacheStatus.label}</span>}
-              {cacheReason && (
-                <span id={cacheReasonId} className="w-full whitespace-normal">
-                  {t(CACHE_REASON_KEYS[cacheReason])}
-                </span>
-              )}
-            </div>
+            {(!game.unnamed || cacheStatus || cacheReason) && (
+              <div className="game-selection-modal__row-details text-xs text-[var(--theme-text-muted)]">
+                {!game.unnamed && (
+                  <span className="min-w-0 truncate">
+                    {t('prefill.gameSelection.appId', { id: game.appId })}
+                  </span>
+                )}
+                {cacheStatus && <span className={cacheStatus.className}>{cacheStatus.label}</span>}
+                {cacheReason && (
+                  <span id={cacheReasonId} className="w-full whitespace-normal">
+                    {t(CACHE_REASON_KEYS[cacheReason])}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </Button>
       </div>

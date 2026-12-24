@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { elementsIn, inert } from './component-tree.mjs';
+import { readsSentBy } from './component-hooks.mjs';
+import { inert } from './component-tree.mjs';
+import { refuse } from './event-boundary.mjs';
 import { mountSection } from './log-sources-section.mjs';
-import { countsRow, heldTimers, mountLogRemoval } from './removal-managers.mjs';
+import { countsRow, heldTimers, inspectLogRemoval, mountLogRemoval } from './removal-managers.mjs';
 
 const DatasourceListItem = inert('DatasourceListItem');
 const LoadingState = inert('LoadingState');
 const Badge = inert('Badge');
 
-test('a single queued Log Removal read shows the Queued row, chains one retry, and stops on counts or unmount', async () => {
+test('queued Log Removal starts no timer, keeps rows and selection, and coalesces events', async () => {
   const timers = heldTimers();
   let scheduled = 0;
   const trackedTimers = {
@@ -25,84 +27,154 @@ test('a single queued Log Removal read shows the Queued row, chains one retry, a
     ...trackedTimers,
     window: trackedTimers
   });
-  const inspect = () => {
-    const elements = elementsIn(card.drawOnce());
-    const item = elements.find((element) => element.type === DatasourceListItem);
-    const queuedBadge = item?.props.statusIcons
-      ? elementsIn(item.props.statusIcons).some(
-          (element) => element.type === Badge && element.props.children === 'status.words.queued'
-        )
-      : false;
-    return {
-      loading: elements.some((element) => element.type === LoadingState),
-      queuedBadge,
-      statusBadge: item?.props.statusBadge
-    };
-  };
   try {
     await card.settle();
     assert.equal(card.reads.length, 1);
 
+    // Queued with no earlier answer schedules no timer and shows no service rows.
     await card.answer([card.reads[0]], [countsRow(true)]);
-    const afterFirstQueued = inspect();
-    assert.equal(afterFirstQueued.loading, false);
-    assert.equal(afterFirstQueued.queuedBadge, true);
-    assert.equal(afterFirstQueued.statusBadge, undefined);
-    assert.equal(scheduled, 1);
-
-    // Firing the retry starts one new read and does not arm another timer while that read is out.
+    const noPrior = inspectLogRemoval(card);
+    assert.equal(noPrior.loading, false);
+    assert.equal(noPrior.queuedBadge, true);
+    assert.equal(noPrior.statusBadge, undefined);
+    assert.equal(noPrior.serviceRows.length, 0);
+    assert.equal(scheduled, 0);
     timers.fireAll();
     await card.settle();
-    assert.equal(card.reads.length, 1);
-    assert.equal(scheduled, 1);
+    assert.equal(card.reads.length, 0);
 
-    // A second queued answer arms one more chained retry after the answer arrives.
-    await card.answer([card.reads[0]], [countsRow(true)]);
-    assert.equal(scheduled, 2);
+    // ServiceCountsChanged starts one read that loads rows.
+    const [firstCountRead] = await readsSentBy(card, () =>
+      card.hub.deliver('ServiceCountsChanged', {})
+    );
+    assert.ok(firstCountRead);
+    await card.answer([firstCountRead], [countsRow(false, 42)]);
+    const loaded = inspectLogRemoval(card);
+    assert.equal(loaded.queuedBadge, false);
+    assert.equal(loaded.statusBadge, '42 management.logRemoval.labels.entries');
+    assert.equal(loaded.serviceRows.length, 1);
+    assert.equal(loaded.serviceRows[0].props.count, 42);
 
-    // A counted answer replaces the Queued row and stops scheduling retries.
+    // Select steam, then queue the datasource: rows and selection stay, Queued replaces the total.
+    loaded.serviceRows[0].props.onSelectToggle();
+    await card.settle();
+    assert.equal(inspectLogRemoval(card).serviceRows[0].props.selected, true);
+
+    const [queuedRead] = await readsSentBy(card, () =>
+      card.hub.deliver('ServiceCountsChanged', {})
+    );
+    assert.ok(queuedRead);
+    await card.answer([queuedRead], [countsRow(true)]);
+    const queuedWithPrior = inspectLogRemoval(card);
+    assert.equal(queuedWithPrior.loading, false);
+    assert.equal(queuedWithPrior.queuedBadge, true);
+    assert.equal(queuedWithPrior.statusBadge, undefined);
+    assert.equal(queuedWithPrior.serviceRows.length, 1);
+    assert.equal(queuedWithPrior.serviceRows[0].props.count, 42);
+    assert.equal(queuedWithPrior.serviceRows[0].props.selected, true);
+    assert.equal(scheduled, 0);
     timers.fireAll();
     await card.settle();
+    assert.equal(card.reads.length, 0);
+
+    // While the event's read is out, rows and selection stay visible without the scanning state.
+    const [afterQueuedRead] = await readsSentBy(card, () =>
+      card.hub.deliver('ServiceCountsChanged', {})
+    );
+    assert.ok(afterQueuedRead);
+    const inFlight = inspectLogRemoval(card);
+    assert.equal(inFlight.loading, false);
+    assert.equal(inFlight.serviceRows.length, 1);
+    assert.equal(inFlight.serviceRows[0].props.count, 42);
+    assert.equal(inFlight.serviceRows[0].props.selected, true);
+
+    // Three events arriving during that open read open no second request; one follows its answer.
+    card.hub.deliver('ServiceCountsChanged', {});
+    card.hub.deliver('LogRemovalComplete', {});
+    card.hub.deliver('DirectoryPermissionsChanged', {});
+    await card.settle();
     assert.equal(card.reads.length, 1);
-    await card.answer([card.reads[0]], [countsRow(false, 42)]);
-    const afterCounted = inspect();
-    assert.equal(afterCounted.loading, false);
-    assert.equal(afterCounted.queuedBadge, false);
-    assert.equal(afterCounted.statusBadge, '42 management.logRemoval.labels.entries');
-    assert.equal(scheduled, 2);
+    await card.answer([afterQueuedRead], [countsRow(false, 98)]);
+    assert.equal(card.reads.length, 1);
+    await card.answer([card.reads[0]], [countsRow(false, 99)]);
+    assert.equal(card.reads.length, 0);
+    const updated = inspectLogRemoval(card);
+    assert.equal(updated.queuedBadge, false);
+    assert.equal(updated.statusBadge, '99 management.logRemoval.labels.entries');
+    assert.equal(updated.serviceRows[0].props.count, 99);
+    assert.equal(updated.serviceRows[0].props.selected, true);
+    assert.equal(scheduled, 0);
+
+    // Event reaching the page before a Queued answer triggers one follow-up read.
+    const [racedQueuedRead] = await readsSentBy(card, () =>
+      card.hub.deliver('ServiceCountsChanged', {})
+    );
+    assert.ok(racedQueuedRead);
+    card.hub.deliver('ServiceCountsChanged', {});
+    await card.settle();
+    assert.equal(card.reads.length, 1);
+    await card.answer([racedQueuedRead], [countsRow(true)]);
+    assert.equal(card.reads.length, 1);
+    await card.answer([card.reads[0]], [countsRow(false, 123)]);
+    assert.equal(card.reads.length, 0);
+    assert.equal(inspectLogRemoval(card).statusBadge, '123 management.logRemoval.labels.entries');
+
+    // Reconnect starts a new read even while one is already out, and the newer read wins.
+    const [deadRead] = await readsSentBy(card, () => card.hub.deliver('ServiceCountsChanged', {}));
+    assert.ok(deadRead);
+    const [reconnectRead] = await readsSentBy(card, () => card.reconnect());
+    assert.ok(reconnectRead);
+    assert.equal(card.reads.length, 2);
+    await card.answer([reconnectRead], [countsRow(false, 77)]);
+    await card.answer([deadRead], [countsRow(false, 1)]);
+    assert.equal(inspectLogRemoval(card).statusBadge, '77 management.logRemoval.labels.entries');
+
+    // DirectoryPermissionsChanged during a read followed by countFailed triggers one follow-up read.
+    const [failedCountRead] = await readsSentBy(card, () =>
+      card.hub.deliver('ServiceCountsChanged', {})
+    );
+    assert.ok(failedCountRead);
+    card.hub.deliver('DirectoryPermissionsChanged', {});
+    await card.settle();
+    assert.equal(card.reads.length, 1);
+    await card.answer(
+      [failedCountRead],
+      [{ ...countsRow(false, 0), countFailed: true, serviceCounts: {} }]
+    );
+    assert.equal(card.reads.length, 1);
+    await card.answer([card.reads[0]], [countsRow(false, 55)]);
+    assert.equal(card.reads.length, 0);
+    assert.equal(inspectLogRemoval(card).statusBadge, '55 management.logRemoval.labels.entries');
+
+    // A counts event during a read whose count failed starts no further read.
+    const [failedAloneRead] = await readsSentBy(card, () =>
+      card.hub.deliver('ServiceCountsChanged', {})
+    );
+    assert.ok(failedAloneRead);
+    card.hub.deliver('ServiceCountsChanged', {});
+    await card.settle();
+    await card.answer(
+      [failedAloneRead],
+      [{ ...countsRow(false, 0), countFailed: true, serviceCounts: {} }]
+    );
+    assert.equal(card.reads.length, 0);
+
+    // DirectoryPermissionsChanged during a read followed by a rejected request triggers one follow-up read.
+    const [rejectedRead] = await readsSentBy(card, () =>
+      card.hub.deliver('ServiceCountsChanged', {})
+    );
+    assert.ok(rejectedRead);
+    card.hub.deliver('DirectoryPermissionsChanged', {});
+    await card.settle();
+    assert.equal(card.reads.length, 1);
+    await refuse(card, rejectedRead);
+    assert.equal(card.reads.length, 1);
+    await card.answer([card.reads[0]], [countsRow(false, 66)]);
+    assert.equal(card.reads.length, 0);
+    assert.equal(inspectLogRemoval(card).statusBadge, '66 management.logRemoval.labels.entries');
   } finally {
     card.unmount();
   }
-
-  // Unmounting while a queued retry timer is armed clears it cleanly.
-  const unmountTimers = heldTimers();
-  let unmountScheduled = 0;
-  let unmountCleared = 0;
-  const unmountTrackedTimers = {
-    setTimeout: (callback, delay) => {
-      unmountScheduled += 1;
-      return unmountTimers.setTimeout(callback, delay);
-    },
-    clearTimeout: (id) => {
-      unmountCleared += 1;
-      return unmountTimers.clearTimeout(id);
-    }
-  };
-  const unmountedCard = mountLogRemoval({
-    DatasourceListItem,
-    LoadingState,
-    Badge,
-    ...unmountTrackedTimers,
-    window: unmountTrackedTimers
-  });
-  await unmountedCard.settle();
-  await unmountedCard.answer([unmountedCard.reads[0]], [countsRow(true)]);
-  assert.equal(unmountScheduled, 1);
-  const clearedBeforeUnmount = unmountCleared;
-  unmountedCard.unmount();
-  assert.ok(unmountCleared > clearedBeforeUnmount);
-  unmountTimers.fireAll();
-  assert.equal(unmountedCard.reads.length, 0);
 });
 
 const positionRow = (totalLinesUnknown) => [

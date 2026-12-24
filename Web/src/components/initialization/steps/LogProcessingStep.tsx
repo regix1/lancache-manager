@@ -25,8 +25,9 @@ import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { useConfig } from '@contexts/useConfig';
 import { useSelectionSet } from '@hooks/useSelectionSet';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { formatCount } from '@utils/formatters';
+import { rowToggleHandlers } from '@utils/rowToggle';
 import { datasourceFailureValues, translateRecoveryStage } from '@utils/stageKeyMessage';
 import { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } from '@utils/statusVariant';
 
@@ -196,7 +197,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
           // reads as the step's own failure line, as the card and the reloaded step do.
           message: translateRecoveryStage(
             data.message,
-            datasourceFailureValues(data.datasource, data.databaseError),
+            { ...datasourceFailureValues(data.datasource), ...data.context },
             'initialization.logProcessing.failedToProcess'
           )
         });
@@ -334,7 +335,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
               tone: 'error',
               message: translateRecoveryStage(
                 run.error,
-                datasourceFailureValues(run.failedDatasource, run.databaseError),
+                { ...datasourceFailureValues(run.failedDatasource), ...run.context },
                 'initialization.logProcessing.failedToProcess'
               )
             });
@@ -407,6 +408,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
 
     setProcessing(true);
     setComplete(false);
+    setProgress(null);
     setForceStopConfirmOpen(false);
     setActionLoading('all');
     completionHandledRef.current = false;
@@ -431,7 +433,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
     } catch (err: unknown) {
       setNotice({
         tone: 'error',
-        message: getErrorMessage(err)
+        message: getChangeErrorMessage(err)
       });
       setProcessing(false);
     } finally {
@@ -445,6 +447,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
 
     setProcessing(true);
     setComplete(false);
+    setProgress(null);
     setForceStopConfirmOpen(false);
     setActionLoading(datasourceName);
     completionHandledRef.current = false;
@@ -468,7 +471,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
     } catch (err: unknown) {
       setNotice({
         tone: 'error',
-        message: getErrorMessage(err)
+        message: getChangeErrorMessage(err)
       });
       setProcessing(false);
     } finally {
@@ -504,8 +507,9 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       try {
         await ApiService.forceKillOperation(operationId);
       } catch (err: unknown) {
-        // The run already ended and was dropped; the watchdog reads how the step ends.
-        if (!(err instanceof ApiError && err.status === 404)) throw err;
+        // The run already ended and was dropped, or the stop got no answer in time and may be under way; the
+        // watchdog reads how the step ends.
+        if (!isTimeoutError(err) && !(err instanceof ApiError && err.status === 404)) throw err;
       }
       endingPendingRef.current = true;
       setLastEventAt(Date.now());
@@ -558,10 +562,10 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
             : t('initialization.logProcessing.title')}
         </h3>
         <p className="text-sm text-themed-secondary max-w-md">
-          {complete
-            ? t('initialization.logProcessing.subtitleComplete')
-            : hasMultiple
-              ? t('initialization.logProcessing.subtitleMultiple', { count: datasources.length })
+          {hasMultiple
+            ? t('initialization.logProcessing.subtitleMultiple', { count: datasources.length })
+            : complete
+              ? t('initialization.logProcessing.subtitleComplete')
               : t('initialization.logProcessing.subtitle')}
         </p>
       </div>
@@ -627,16 +631,21 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
         </div>
       )}
 
-      {/* Datasource List (when not processing and not complete) */}
-      {!processing && !complete && (
+      {/* Datasource list: while nothing runs. With several datasources it stays after an import, so
+          the next one can be started. */}
+      {!processing && (!complete || hasMultiple) && (
         <>
           {/* Info text */}
-          <div className="p-4 rounded-lg bg-themed-tertiary">
-            <p className="text-sm text-themed-secondary mb-2">
-              {t('initialization.logProcessing.description')}
-            </p>
-            <p className="text-sm text-themed-muted">{t('initialization.logProcessing.canSkip')}</p>
-          </div>
+          {!complete && (
+            <div className="p-4 rounded-lg bg-themed-tertiary">
+              <p className="text-sm text-themed-secondary mb-2">
+                {t('initialization.logProcessing.description')}
+              </p>
+              <p className="text-sm text-themed-muted">
+                {t('initialization.logProcessing.canSkip')}
+              </p>
+            </div>
+          )}
 
           {/* Process All button */}
           <Button
@@ -666,7 +675,11 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
                   }`}
                 >
                   {/* Header - clickable to expand */}
-                  <div className="p-3 cursor-pointer" onClick={() => toggleExpanded(ds.name)}>
+                  <div
+                    className="p-3 rounded-lg cursor-pointer focus-ring--inset"
+                    aria-expanded={isExpanded}
+                    {...rowToggleHandlers(() => toggleExpanded(ds.name))}
+                  >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-themed-primary">{ds.name}</span>

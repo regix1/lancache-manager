@@ -57,8 +57,9 @@ public class NginxLogRotationHostedService : ScheduledBackgroundService
         _operationTracker = operationTracker;
         _operationStateService = operationStateService;
 
-        var configHours = configuration.GetValue<int>("NginxLogRotation:ScheduleHours", 24);
-        _defaultInterval = TimeSpan.FromHours(configHours);
+        int configHours = configuration.GetValue<int>("NginxLogRotation:ScheduleHours", 24);
+        // Kept within the interval limit: a number too large for a TimeSpan or a date would stop the app at its start.
+        _defaultInterval = TimeSpan.FromHours(Math.Clamp(configHours, -1d, ScheduledPrefillConfigFactory.MaxIntervalHours));
 
         // One-time migration: copy any legacy log-rotation-settings.json value into state.json,
         // then delete the file. After this runs, state.json is the sole source of truth and

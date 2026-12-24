@@ -44,7 +44,7 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
     private readonly GitHubHandler _handler = new();
     private readonly CacheDomainsTestEnvironment _environment = new();
     private readonly CapturingLogger<CacheDomainsService> _logger = new();
-    private readonly MutableClock _clock = new(new DateTimeOffset(2026, 11, 1, 20, 0, 0, TimeSpan.Zero));
+    private readonly TestClock _clock = new(new DateTimeOffset(2026, 11, 1, 20, 0, 0, TimeSpan.Zero));
 
     public CacheDomainsAddedDatesTests()
     {
@@ -413,6 +413,188 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
             ("large.txt", null)));
 
         Assert.Equal(new[] { "*.cdn.shop.wii.com" }, added);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OversizedArchive_PrintsHttpExceptionAndReportsDownloadFailedAsync(bool withContentLength)
+    {
+        const int maxBytes = 16 * 1024 * 1024;
+        byte[] oversized = new byte[maxBytes + 1];
+        HttpContent CreateContent() => withContentLength
+            ? new ByteArrayContent(oversized)
+            : new UnknownLengthStreamContent(oversized);
+
+        using var probeHandler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = CreateContent() }));
+        using var probeClient = new HttpClient(probeHandler) { MaxResponseContentBufferSize = maxBytes };
+        using var request = new HttpRequestMessage(HttpMethod.Get, ArchiveUrl);
+        HttpRequestException probeEx = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+        {
+            using HttpResponseMessage response = await probeClient.SendAsync(request, CancellationToken.None);
+            _ = await response.Content.ReadAsByteArrayAsync(CancellationToken.None);
+        });
+        Console.WriteLine($"SIZE_LIMIT_PROBE contentLength={withContentLength} statusCode={(probeEx.StatusCode?.ToString() ?? "null")} httpRequestError={probeEx.HttpRequestError} message={probeEx.Message}");
+
+        using var serviceHandler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = CreateContent() }));
+        CacheDomainsService service = _environment.NewService(_rootDirectory, serviceHandler, _logger, _clock);
+        (_, DomainsSource source) = await service.GetDomainsAsync(forceRefresh: true, CancellationToken.None);
+
+        Assert.NotNull(source.Error);
+        Assert.Equal("errors.statusCheck.domainsDownloadFailed", source.StageKey);
+        Assert.Null(source.Context);
+    }
+
+    [Fact]
+    public async Task NoFetchWithNoSavedList_SetsDomainsNotSavedStageKeyAsync()
+    {
+        _environment.NoFetch = "true";
+        CacheDomainsService service = NewService();
+
+        (CacheDomainsList list, DomainsSource source) = await service.GetDomainsAsync(forceRefresh: false, CancellationToken.None);
+
+        Assert.Empty(list.Services);
+        Assert.NotNull(source.Error);
+        Assert.Equal("errors.statusCheck.domainsNotSaved", source.StageKey);
+        Assert.Null(source.Context);
+    }
+
+    [Fact]
+    public async Task NonGitHubRepo_SetsDomainsDownloadFailedStageKeyAsync()
+    {
+        _environment.Repo = "https://example.invalid/custom/cache-domains.git";
+        CacheDomainsService service = NewService();
+
+        (_, DomainsSource source) = await service.GetDomainsAsync(forceRefresh: true, CancellationToken.None);
+
+        Assert.NotNull(source.Error);
+        Assert.Equal("errors.statusCheck.domainsDownloadFailed", source.StageKey);
+        Assert.Null(source.Context);
+    }
+
+    [Theory]
+    [InlineData("unreachable")]
+    [InlineData("timeout")]
+    public async Task UnansweredArchiveFetch_SetsHostUnreachableWithHostAsync(string mode)
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+            throw StubHttpMessageHandler.UnreachableException(mode == "timeout", "github.com"));
+        CacheDomainsService service = _environment.NewService(_rootDirectory, handler, _logger, _clock);
+
+        (_, DomainsSource source) = await service.GetDomainsAsync(forceRefresh: true, CancellationToken.None);
+
+        Assert.NotNull(source.Error);
+        Assert.Equal("errors.http.hostUnreachable", source.StageKey);
+        Assert.NotNull(source.Context);
+        Assert.Equal("github.com", source.Context.Host);
+    }
+
+    [Fact]
+    public async Task RedirectedUnansweredArchiveFetch_NamesRedirectHostAsync()
+    {
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            request.RequestUri = new Uri("https://codeload.github.com/uklans/cache-domains/legacy.tar.gz/master");
+            throw StubHttpMessageHandler.UnreachableException(timeout: false, "codeload.github.com");
+        });
+        CacheDomainsService service = _environment.NewService(_rootDirectory, handler, _logger, _clock);
+
+        (_, DomainsSource source) = await service.GetDomainsAsync(forceRefresh: true, CancellationToken.None);
+
+        Assert.NotNull(source.Error);
+        Assert.Equal("errors.http.hostUnreachable", source.StageKey);
+        Assert.NotNull(source.Context);
+        Assert.Equal("codeload.github.com", source.Context.Host);
+    }
+
+    [Theory]
+    [InlineData("404")]
+    [InlineData("500")]
+    [InlineData("corrupt")]
+    [InlineData("missing-manifest")]
+    [InlineData("invalid-json")]
+    public async Task FailedArchiveDownloadModes_SetDomainsDownloadFailedStageKeyAsync(string mode)
+    {
+        using var handler = new StubHttpMessageHandler((_, _) => mode switch
+        {
+            "404" => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)),
+            "500" => Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)),
+            "corrupt" => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3, 4]) }),
+            "missing-manifest" => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(CacheDomainsTestEnvironment.Archive(("steam.txt", "lancache.steamcontent.com\n"))) }),
+            "invalid-json" => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(CacheDomainsTestEnvironment.Archive(("cache_domains.json", "{not-json"))) }),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unexpected test mode.")
+        });
+        CacheDomainsService service = _environment.NewService(_rootDirectory, handler, _logger, _clock);
+
+        (_, DomainsSource source) = await service.GetDomainsAsync(forceRefresh: true, CancellationToken.None);
+
+        Assert.NotNull(source.Error);
+        Assert.Equal("errors.statusCheck.domainsDownloadFailed", source.StageKey);
+        Assert.Null(source.Context);
+    }
+
+    [Fact]
+    public async Task FailedArchiveDownloadWithSavedList_ServesSavedListAndKeepsReasonUntilRetryAsync()
+    {
+        byte[] initialArchive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
+            ("steam.txt", "lancache.steamcontent.com\n"));
+        byte[] refreshedArchive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
+            ("steam.txt", "refreshed.steamcontent.com\n"));
+
+        _handler.OnRequest = (url, _) => url == ArchiveUrl
+            ? Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(initialArchive) })
+            : Task.FromResult<HttpResponseMessage?>(null);
+        CacheDomainsService firstService = NewService();
+        (CacheDomainsList initialList, DomainsSource initialSource) = await firstService.GetDomainsAsync(forceRefresh: false, CancellationToken.None);
+        Assert.Equal(["lancache.steamcontent.com"], Assert.Single(initialList.Services).Domains);
+        Assert.Null(initialSource.StageKey);
+
+        // Fresh instance reads from disk when its refresh fails.
+        _handler.OnRequest = (url, _) => url == ArchiveUrl
+            ? throw StubHttpMessageHandler.UnreachableException(timeout: false, "github.com")
+            : Task.FromResult<HttpResponseMessage?>(null);
+        CacheDomainsService restartedService = NewService();
+        (CacheDomainsList diskList, DomainsSource diskSource) = await restartedService.GetDomainsAsync(forceRefresh: true, CancellationToken.None);
+        Assert.Equal(["lancache.steamcontent.com"], Assert.Single(diskList.Services).Domains);
+        Assert.NotNull(diskSource.Error);
+        Assert.Equal("errors.http.hostUnreachable", diskSource.StageKey);
+        Assert.NotNull(diskSource.Context);
+        Assert.Equal("github.com", diskSource.Context.Host);
+
+        // Re-reading the in-memory saved list before the retry wait expires keeps the reason.
+        _clock.UtcNow += TimeSpan.FromMinutes(4);
+        (CacheDomainsList retainedList, DomainsSource retainedSource) = await restartedService.GetDomainsAsync(forceRefresh: false, CancellationToken.None);
+        Assert.Equal(["lancache.steamcontent.com"], Assert.Single(retainedList.Services).Domains);
+        Assert.NotNull(retainedSource.Error);
+        Assert.Equal("errors.http.hostUnreachable", retainedSource.StageKey);
+        Assert.NotNull(retainedSource.Context);
+        Assert.Equal("github.com", retainedSource.Context.Host);
+
+        // A succeeding refresh clears the reason.
+        _handler.OnRequest = (url, _) => url == ArchiveUrl
+            ? Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(refreshedArchive) })
+            : Task.FromResult<HttpResponseMessage?>(null);
+        (CacheDomainsList refreshedList, DomainsSource refreshedSource) = await restartedService.GetDomainsAsync(forceRefresh: true, CancellationToken.None);
+        Assert.Equal(["refreshed.steamcontent.com"], Assert.Single(refreshedList.Services).Domains);
+        Assert.Null(refreshedSource.Error);
+        Assert.Null(refreshedSource.StageKey);
+        Assert.Null(refreshedSource.Context);
+    }
+
+    private sealed class UnknownLengthStreamContent(byte[] bytes) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            stream.WriteAsync(bytes, 0, bytes.Length);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
     }
 
     internal static object Commit(string sha, string date) =>

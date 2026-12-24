@@ -31,11 +31,12 @@ import { useAccordionGroupItem } from '@contexts/AccordionGroupContext';
 import { EnhancedDropdown, type DropdownOption } from '@components/ui/EnhancedDropdown';
 import { useNotifications } from '@contexts/notifications';
 import { FAILED_TO_REMOVE_GAME_I18N_KEY } from '@contexts/notifications/constants';
+import { labelService } from '@contexts/notifications/detailMessageFormatters';
+import type { StageContext } from '@contexts/notifications/types';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { ApiError } from '@services/apiError';
-import { isConfirmedScanRefusalStatus } from './scanAdmission';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import {
   failedResetIncludes,
@@ -657,17 +658,10 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         // the GameDetectionComplete listener reloads the results.
         await ApiService.startGameCacheDetection(forceRefresh);
       } catch (err: unknown) {
-        // A server error answered before the run row exists has no card to say it, so it is
-        // shown here like a refusal.
-        if (
-          err instanceof ApiError &&
-          (isConfirmedScanRefusalStatus(err.status) || err.status >= 500)
-        ) {
+        // With no answer in time the scan may still have started, so the notice does not say it failed.
+        if (isTimeoutError(err)) notifyError(t('common.errors.changeNoAnswer'));
+        else if (!isAbortError(err))
           notifyError(t('management.gameDetection.errors.startFailed'), err);
-        } else if (!isAbortError(err)) {
-          // A timeout or dropped connection may still have started the scan; its run row says so.
-          console.error('Detection error:', err);
-        }
       } finally {
         detectionInFlightRef.current = false;
         setIsStartingDetection(false);
@@ -751,7 +745,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         game,
         notifyError: (_message: string, err?: unknown) => {
           refused = true;
-          setRemovalError(failedAttempt(getErrorMessage(err)));
+          setRemovalError(failedAttempt(getChangeErrorMessage(err)));
         },
         t,
         scheduleRemovalRefresh,
@@ -977,7 +971,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           )
         )
         .catch((err: unknown) => {
-          notifyError(t('common.notifications.cancelOperationFailed'), err);
+          if (isTimeoutError(err)) notifyError(t('common.errors.changeNoAnswer'));
+          else notifyError(t('common.notifications.cancelOperationFailed'), err);
         });
     };
 
@@ -1087,7 +1082,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         setRemovalError(null);
         await countSession.poll(operationId);
       } else {
-        setRemovalError(failedAttempt(getErrorMessage(err)));
+        setRemovalError(failedAttempt(getChangeErrorMessage(err)));
       }
     } finally {
       if (countBackgroundBusyRef.current === operationId) {
@@ -1145,7 +1140,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // walk that has been running for minutes.
   const countStatusMessage = translateRecoveryStage(
     countStage?.key,
-    countStage?.context,
+    labelService(countStage?.context ?? {}) as StageContext,
     countFailed ? 'modals.cacheRemoval.countFailed' : 'modals.cacheRemoval.counting'
   );
 
@@ -1159,7 +1154,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       await ApiService.removeUnmappedFiles(cacheFileCount, cacheFileBytes);
       setUnmappedRemovalOpen(false);
     } catch (err) {
-      setUnmappedRemovalError(failedAttempt(getErrorMessage(err)));
+      setUnmappedRemovalError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       setUnmappedRemoving(false);
     }
@@ -1181,7 +1176,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         limits,
         notifyError: (_message: string, err?: unknown) => {
           refused = true;
-          setRemovalError(failedAttempt(getErrorMessage(err)));
+          setRemovalError(failedAttempt(getChangeErrorMessage(err)));
         },
         t,
         scheduleRemovalRefresh,
@@ -1304,6 +1299,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     setSectionExpanded(true);
     const canOpenRow = (itemDatasources: readonly string[]) =>
       isAdmin &&
+      !mockMode &&
       !diskActionBlocked &&
       getNginxReopenGate(datasources, itemDatasources).available &&
       !isCacheRemovalActive &&
@@ -1334,6 +1330,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     games,
     services,
     isAdmin,
+    mockMode,
     diskActionBlocked,
     datasources,
     isCacheRemovalActive,

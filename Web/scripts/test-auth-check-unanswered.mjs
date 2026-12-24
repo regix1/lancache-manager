@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { quietConsole, turns } from './component-hooks.mjs';
+import { quietConsole, stubTimeout, turns } from './component-hooks.mjs';
 import { compileToUrl } from './transpile-module.mjs';
 
 /**
@@ -48,7 +48,8 @@ const loadAuthService = async () => {
       export const assertOk = async (response) => {
         if (response.ok === false) throw new ApiError(response.status);
         return response;
-      };`
+      };
+      export const assertOkOrGone = assertOk;`
     )
   });
   const { default: authService } = await import(authServiceUrl);
@@ -167,12 +168,7 @@ test('access setup remains required across unanswered checks until the server co
  * every later status check and sign-in for as long as the tab lives. Its deadline ends it.
  */
 test('a sign-in nothing answers ends by its deadline, so the status check behind it goes out', async (t) => {
-  const deadlines = [];
-  t.mock.method(AbortSignal, 'timeout', () => {
-    const deadline = new AbortController();
-    deadlines.push(deadline);
-    return deadline.signal;
-  });
+  const { controllers: deadlines } = stubTimeout(t);
   const authService = await loadAuthService();
   const sent = [];
   globalThis.fetch = (url, options) => {

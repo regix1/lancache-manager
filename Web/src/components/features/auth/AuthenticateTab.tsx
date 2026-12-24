@@ -7,7 +7,7 @@ import { Alert } from '@components/ui/Alert';
 import CredentialFields from '@components/ui/CredentialFields';
 import type { CredentialField } from '@components/ui/CredentialFields.types';
 import { LoginServiceButtons } from './LoginServiceButtons';
-import authService from '@services/auth.service';
+import authService, { isAccountHolder } from '@services/auth.service';
 import { requiresApiKey, usesOidc } from '@utils/accountMode';
 import { signInServices, type LoginService } from '@utils/loginService';
 import { useAuth } from '@contexts/useAuth';
@@ -52,25 +52,28 @@ const AuthenticateTab: React.FC = () => {
       }
       const result = await authService.login(apiKey, username.trim(), password);
 
-      if (result.success) {
-        setAuthError(null);
-        notifySuccess(t('auth.success'));
-        await refreshAuth();
-        setApiKey('');
-        setUsername('');
-        setPassword('');
-
-        setTimeout(() => {
-          window.location.reload();
-        }, 1500);
-      } else {
-        // The server answers every credential refusal the same way on purpose, so this names all
-        // three fields rather than the one that was wrong. Telling them apart is what lets somebody
-        // work out which usernames exist.
-        setAuthError(failedAttempt(result.message));
-        // No answer: the server may have started the session anyway.
-        if (!result.refused) await refreshAuth();
+      if (!result.success) {
+        // No answer: the server may have started the session anyway, so the status read decides.
+        const status = result.refused ? null : await refreshAuth();
+        if (!status || !isAccountHolder(status.sessionType)) {
+          // The server answers every credential refusal the same way on purpose, so this names all
+          // three fields rather than the one that was wrong. Telling them apart is what lets
+          // somebody work out which usernames exist.
+          setAuthError(failedAttempt(result.message));
+          return;
+        }
       }
+
+      setAuthError(null);
+      notifySuccess(t('auth.success'));
+      if (result.success) await refreshAuth();
+      setApiKey('');
+      setUsername('');
+      setPassword('');
+
+      setTimeout(() => {
+        window.location.reload();
+      }, 1500);
     } catch (err: unknown) {
       setAuthError(failedAttempt(getErrorMessage(err)));
       notifyError(t('auth.errors.failed'), err, { logLabel: 'Authentication error' });

@@ -43,7 +43,7 @@ public sealed class PicsDataServiceCacheTests : IDisposable
     [Fact]
     public async Task LoadFromJsonAsync_AfterExpiry_ReturnsANewlyParsedGraph()
     {
-        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var clock = new SteppedClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var service = CreateService(clock);
 
         var first = await service.LoadFromJsonAsync();
@@ -63,7 +63,7 @@ public sealed class PicsDataServiceCacheTests : IDisposable
     [Fact]
     public async Task LoadFromJsonAsync_WhenTheExpiredEntryCannotBeReplaced_StillLetsTheGraphGo()
     {
-        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var clock = new SteppedClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var service = CreateService(clock);
 
         Assert.NotNull(await service.LoadFromJsonAsync());
@@ -126,7 +126,7 @@ public sealed class PicsDataServiceCacheTests : IDisposable
     [Fact]
     public async Task PublicationCannotBeFollowedByAnOlderCacheInstallation()
     {
-        var clock = new MutableTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new SteppedClock(DateTimeOffset.UtcNow);
         var service = CreateService(clock);
         var replacement = File.ReadAllText(_mappingFile).Replace("\"lastChangeNumber\": 42", "\"lastChangeNumber\": 84", StringComparison.Ordinal);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -163,7 +163,7 @@ public sealed class PicsDataServiceCacheTests : IDisposable
         Assert.Contains("\"lastChangeNumber\": 42", File.ReadAllText(_mappingFile));
     }
 
-    internal sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
+    internal sealed class SteppedClock(DateTimeOffset now) : TimeProvider
     {
         private DateTimeOffset _now = now;
         public Action? BeforeRead { get; set; }

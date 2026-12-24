@@ -2,6 +2,7 @@ import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make, translator } from './transpile-module.mjs';
+import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
 
 /**
  * The shipped Settings card that rotates the API key, and the shipped new-key dialog it opens.
@@ -19,6 +20,7 @@ export const SESSIONS_KEPT = 'management.auth.rotatedModal.sessionsKept';
 export const ConfirmationModal = stub('ConfirmationModal');
 export const ApiKeyRotatedModal = stub('ApiKeyRotatedModal');
 export const Modal = stub('Modal');
+export const Button = stub('Button');
 
 /**
  * The shipped card on its own hook store, reading the provider through `auth`.
@@ -36,6 +38,8 @@ export const mountCard = (auth) => {
     ConfirmationModal,
     ApiKeyRotatedModal,
     Modal,
+    Button,
+    failedAttempt,
     useTranslation: () => ({ t: (key) => key }),
     useGuestConfig: () => ({ guestDurationHours: 6 }),
     useAuth: auth,
@@ -48,6 +52,9 @@ export const mountCard = (auth) => {
     signInServices: () => [],
     formatSessionTimeRemaining: () => null,
     getErrorMessage: (error) => String(error),
+    getChangeErrorMessage: (error) => String(error),
+    isTimeoutError,
+    LONG_CHANGE_TIMEOUT_MS: 120000,
     ApiService: {
       getFetchOptions: (init) => init,
       handleResponse: async (response) => {

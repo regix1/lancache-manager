@@ -250,7 +250,8 @@ const buildLiveStep = () => {
     },
     ApiError,
     isAbortError: () => false,
-    getErrorMessage
+    getErrorMessage,
+    getChangeErrorMessage: getErrorMessage
   };
   bindLifted(
     liftHookCallback(componentPath, 'useEffect', 'handleDepotMappingComplete'),

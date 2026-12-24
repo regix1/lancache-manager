@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { adminName, answers, openClients, openUsers, showList } from './tab-page.mjs';
+import { adminName, answers, openClients, openPane, openUsers } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, on the
@@ -137,19 +137,8 @@ const openPage = (browser, width, open) =>
   });
 
 /** Picks the list row titled `title`, waits for its pane's Save bar and scrolls the card's foot in. */
-const pickPane = async (page, title, filter) => {
-  await showList(page, translate);
-  if (filter) {
-    await page
-      .locator('.split-view .segmented-control-button', { hasText: filter })
-      .first()
-      .click();
-    await page.evaluate(settle);
-  }
-  await page
-    .locator('.split-view li > button', { has: page.getByText(title, { exact: true }) })
-    .first()
-    .click();
+const pickPane = async (page, title, filterKey) => {
+  await openPane(page, translate, title, filterKey);
   await page.locator('.split-view-detail .save-bar').first().waitFor();
   await page.evaluate(() => {
     globalThis.document.querySelector('.split-view-card').scrollIntoView({ block: 'end' });
@@ -163,7 +152,7 @@ const pages = [
     open: openUsers,
     panes: [
       { title: translate('activeSessions.access.title') },
-      { title: adminName, filter: translate('user.panes.list.filters.signedIn') }
+      { title: adminName, filterKey: 'user.panes.list.filters.signedIn' }
     ]
   },
   {
@@ -187,8 +176,8 @@ test(
         for (const width of [1440, 390]) {
           const { context, page } = await openPage(browser, width, open);
           try {
-            for (const { title, filter } of panes) {
-              await pickPane(page, title, filter);
+            for (const { title, filterKey } of panes) {
+              await pickPane(page, title, filterKey);
               const measured = await page.evaluate(squareCorners);
               assert.equal(measured.width, width, `the ${name} page opens ${width} wide`);
               assert.ok(

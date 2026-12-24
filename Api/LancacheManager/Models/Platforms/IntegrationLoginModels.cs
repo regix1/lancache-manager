@@ -33,7 +33,11 @@ public sealed record IntegrationLoginEnding(
 /// the ending. The prefill counterpart of <see cref="IntegrationLoginEnding"/>: a daemon session numbers its sign-ins
 /// instead of giving each one an id.
 /// </summary>
-public sealed record PrefillLoginEnding(long LoginAttempt, OperationStatus Status, string StageKey);
+public sealed record PrefillLoginEnding(
+    long LoginAttempt,
+    OperationStatus Status,
+    string StageKey,
+    IReadOnlyDictionary<string, object?>? Context = null);
 
 public sealed class IntegrationLoginRequest
 {

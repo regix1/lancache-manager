@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
+import { hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, moduleUrl } from './transpile-module.mjs';
 import { USERS, sessionRow } from './users-page.mjs';
@@ -22,6 +22,11 @@ const CREATE_ACCOUNT = 'user.accounts.actions.create';
 const USE_DEFAULT = 'actions.useDefault';
 
 const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
+const { getChangeErrorMessage, isTimeoutError } = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
 const { PREFILL_SERVICES, prefillServiceRecord } = await import(
   await compileTree(
     '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
@@ -126,9 +131,11 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
     useAuth: () => viewer,
     useIsDesktop: () => true,
     useErrorHandler: () => ({ notifyError: () => undefined }),
+    useSaveFailure: saveFailure(hooks),
     useReconnectRefetch: () => undefined,
     useActiveExpiry: () => null,
     useHeldValue: (value) => value,
+    AccountDialogs: inert('AccountDialogs'),
     useCopyFeedback: () => [false, () => undefined],
     useFormattedDateTime: (value) => String(value ?? ''),
     useRefreshRate: () => ({
@@ -177,15 +184,17 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
       setItem: () => undefined
     },
     ApiService: api,
+    SAVE_TIMEOUT_MS: 30000,
     themeService: {
       loadThemes: async () => ({
         themes: [{ meta: { id: 'dark-default', name: 'Dark' } }],
         loadError: null
       })
     },
+    getChangeErrorMessage,
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
-    isTimeoutError: () => false,
+    isTimeoutError,
     useReaderClock: () => ({}),
     formatTimestamp: (value) => String(value ?? ''),
     authService: { authMode: 'authenticated' },

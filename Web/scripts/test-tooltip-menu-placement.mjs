@@ -365,7 +365,9 @@ const renderedPanel = (source, marker, className, closing) => {
     const name = attribute.name.getText(source);
     if (!name.startsWith('data-')) continue;
     const value = bindLifted(`() => (${attribute.initializer.expression.getText(source)})`, {
-      closing
+      closing,
+      dropdownClosing: closing,
+      isPopoverClosing: closing
     })();
     if (value !== undefined) attributes[name] = value;
   }
@@ -389,6 +391,12 @@ const fadingPanels = [
     'src/components/features/events/CalendarSettingsPopover.tsx',
     'calendar-settings-popover',
     'calendar-settings-popover'
+  ],
+  ['src/components/common/TimeFilter.tsx', 'ed-dropdown', 'ed-dropdown'],
+  [
+    'src/components/features/dashboard/Dashboard.tsx',
+    'dash-hidden-dropdown',
+    'dash-hidden-dropdown'
   ]
 ].map(([path, marker, className]) => ({
   className,
@@ -464,6 +472,35 @@ test('the trigger Escape returns focus to keeps its box while its dropdown or po
   }
 });
 
+test('the color picker, help popover and calendar day popover set data-closing only while closing', () => {
+  const panels = [
+    [
+      'src/components/features/management/theme/ImprovedColorPicker.tsx',
+      'theme-color-popup',
+      'theme-color-popup'
+    ],
+    ['src/components/ui/HelpPopover.tsx', 'help-popover themed-card', 'help-popover'],
+    [
+      'src/components/features/events/EventCalendar.tsx',
+      'calendar-day-popover absolute',
+      'calendar-day-popover'
+    ]
+  ];
+  for (const [path, marker, className] of panels) {
+    const source = parseSource(path, ts.ScriptKind.TSX);
+    assert.equal(
+      renderedPanel(source, marker, className, true).hasAttribute('data-closing'),
+      true,
+      `${className} sets data-closing while closing`
+    );
+    assert.equal(
+      renderedPanel(source, marker, className, false).hasAttribute('data-closing'),
+      false,
+      `${className} omits data-closing while open`
+    );
+  }
+});
+
 test('a control under a resting pointer shows its box once the menu that held it back closes', () => {
   for (const stillHovered of [true, false]) {
     const page = pageWith([panel('am-dropdown')]);
@@ -531,8 +568,7 @@ const replayEffectSource = liftHookCallback(TOOLTIP_PATH, 'useEffect', 'hoverHel
 // Runs the effect that replays a held pointer arrival, and returns the page mutation it waits for
 // and the cleanup React calls when the hold changes.
 const mountReplay = (bindings) => {
-  let observing = false;
-  let onChange = null;
+  const watchers = [];
   const cleanup = bindLifted(replayEffectSource, {
     hoverHeldByMenu: false,
     focusHeldByMenu: false,
@@ -541,23 +577,69 @@ const mountReplay = (bindings) => {
     ...bindings,
     MutationObserver: class {
       constructor(callback) {
-        onChange = callback;
+        this.callback = callback;
       }
-      observe = () => {
-        observing = true;
+      observe = (target, options) => {
+        this.watcher = { target, options, callback: this.callback, active: true };
+        watchers.push(this.watcher);
       };
       disconnect = () => {
-        observing = false;
+        this.watcher.active = false;
       };
     }
   })();
   return {
     mutate: () => {
-      if (observing) onChange([]);
+      for (const { active, callback } of watchers) {
+        if (active) callback([]);
+      }
+    },
+    mutateSubtree: (target) => {
+      for (const { active, target: observed, options, callback } of watchers) {
+        if (active && observed === target && options?.subtree === true) callback([]);
+      }
     },
     cleanup: () => cleanup?.()
   };
 };
+
+test('a held hint shows when a menu inside the page leaves it', () => {
+  for (const holdKind of ['hover', 'focus']) {
+    const page = pageWith([panel('dash-hidden-dropdown')]);
+    const control = {};
+    if (holdKind === 'focus') page.activeElement = control;
+    const shows = [];
+    let held = true;
+    const replay = mountReplay({
+      hoverHeldByMenu: holdKind === 'hover',
+      focusHeldByMenu: holdKind === 'focus',
+      menuCoversTrigger: liftMenuCoversTrigger(page),
+      triggerRef: {
+        current: {
+          closest: () => null,
+          matches: (selector) => holdKind === 'hover' && selector === ':hover',
+          contains: (node) => holdKind === 'focus' && node === control
+        }
+      },
+      setShow: (value) => shows.push(value),
+      setHoverHeldByMenu: (value) => {
+        if (holdKind === 'hover') held = value;
+      },
+      setFocusHeldByMenu: (value) => {
+        if (holdKind === 'focus') held = value;
+      },
+      closeOpenTooltip: null,
+      closeNow: () => undefined,
+      document: page
+    });
+    // The hidden-cards menu leaves inside the Dashboard toolbar, not as a child of the body, so
+    // only an observer on the body's whole subtree hears it go.
+    page.panels.length = 0;
+    replay.mutateSubtree(page.body);
+    assert.deepEqual(shows, [true], `held by ${holdKind}`);
+    assert.equal(held, false, `hold cleared for ${holdKind}`);
+  }
+});
 
 test('a box the fading menu held back replaces the focus box Tab out put up, so one box shows', () => {
   const page = pageWith([actionMenuPanel(false)]);

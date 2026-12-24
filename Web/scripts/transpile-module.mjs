@@ -88,19 +88,50 @@ export const loadApi = async (nonce) => {
   const interactionUrl = moduleUrl(
     `// ${nonce}\nexport const hasRecentUserInteraction = () => false;`
   );
+  const authUrl = moduleUrl(`// ${nonce}\nexport default { sessionId: null };`);
   const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
     '@/i18n': i18nUrl,
     '@utils/constants': constantsUrl
   });
   const reasonUrl = await compileToUrl('../src/types.ts');
+  const persistentPrefillConstantsUrl = await compileToUrl(
+    '../src/components/features/prefill/persistentPrefillConstants.ts'
+  );
+  const prefillConstantsUrl = await compileToUrl(
+    '../src/components/features/prefill/hooks/prefillConstants.ts'
+  );
+  const persistentPrefillSignalREventsUrl = await compileToUrl(
+    '../src/components/features/management/schedules/scheduled-prefill/persistentPrefillSignalREvents.ts',
+    {
+      '@components/features/prefill/persistentPrefillConstants': persistentPrefillConstantsUrl,
+      '@components/features/prefill/hooks/prefillConstants': prefillConstantsUrl
+    }
+  );
+  const iconStubs = Object.fromEntries(
+    ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
+      `@components/ui/${name}`,
+      moduleUrl(`// ${nonce}\nexport const ${name} = () => null;`)
+    ])
+  );
+  const prefillServiceConfigUrl = await compileToUrl(
+    '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
+    iconStubs
+  );
   const apiUrl = await compileToUrl('../src/services/api.service.ts', {
     '@/i18n': i18nUrl,
     '../types': reasonUrl,
+    '../components/features/prefill/persistentPrefillConstants': persistentPrefillConstantsUrl,
+    '../components/features/management/schedules/scheduled-prefill/persistentPrefillSignalREvents':
+      persistentPrefillSignalREventsUrl,
+    '../components/features/prefill/hooks/prefillServiceConfig': prefillServiceConfigUrl,
     '../utils/antiforgery': antiforgeryUrl,
     '../utils/constants': constantsUrl,
     '../utils/error': errorUrl,
     '../utils/timezone': timezoneUrl,
     '../utils/userInteractionTracker': interactionUrl,
+    '../utils/saveQueue': await compileToUrl('../src/utils/saveQueue.ts', {
+      '@services/auth.service': authUrl
+    }),
     './apiError': apiErrorUrl
   });
   return (await import(apiUrl)).default;
@@ -169,21 +200,45 @@ export const preferencesServiceUrl = async (aliases = {}) => {
     `export const API_BASE = '/api';
      export const APP_EVENTS = { PREFERENCES_RESET: 'preferences-reset' };`
   );
+  const authUrl =
+    aliases['@services/auth.service'] ?? moduleUrl(`export default { sessionId: null };`);
   return compileToUrl('../src/services/preferences.service.ts', {
     '../utils/constants': constants,
     '@utils/constants': constants,
-    './api.service': moduleUrl('export default class ApiService {}'),
+    './api.service': moduleUrl(
+      `export default class ApiService {
+         static getJsonFetchOptions(body, options = {}) {
+           return { ...options, body: JSON.stringify(body) };
+         }
+       }`
+    ),
     '@/types/userPreferences': await compileToUrl('../src/types/userPreferences.ts'),
     '../contexts/SignalRContext/types': await compileTree(
       '../src/contexts/SignalRContext/types.ts'
     ),
+    '@utils/saveQueue': await compileToUrl('../src/utils/saveQueue.ts', {
+      '@services/auth.service': authUrl
+    }),
     ...aliases
   });
 };
 
-export const loadPreferencesService = async () => {
-  const { default: preferencesService } = await import(await preferencesServiceUrl());
-  return preferencesService;
+let authModules = 0;
+
+/** A new stand-in for the auth service on each call, with a session id the test can change. */
+export const authModule = async (sessionId) => {
+  const url = moduleUrl(
+    `// ${++authModules}\nexport default { sessionId: ${JSON.stringify(sessionId)} };`
+  );
+  return { url, auth: (await import(url)).default };
+};
+
+export const loadPreferencesService = async (sessionId = 'session-1') => {
+  const { url, auth } = await authModule(sessionId);
+  const { default: preferencesService } = await import(
+    await preferencesServiceUrl({ '@services/auth.service': url })
+  );
+  return { preferencesService, auth };
 };
 
 /** `theme.service.ts` with its edges stubbed; `aliases` replaces any of them. */
@@ -193,12 +248,17 @@ export const loadThemeService = (aliases = {}) =>
     '../utils/constants': moduleUrl(`export const API_BASE = '/api';`),
     '@utils/constants': moduleUrl(`export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`),
     '@utils/error': moduleUrl(`export const getErrorMessage = (error) => error.message;`),
+    '@utils/saveQueue': moduleUrl(`export const SAVE_TIMEOUT_MS = 30000;`),
     '@utils/storage': moduleUrl(
       `export const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };`
     ),
     './auth.service': moduleUrl(`export default { authMode: 'authenticated' };`),
     './preferences.service': moduleUrl(
-      `export default { setPreference: async () => 'saved', loadPreferences: async () => ({}) };`
+      `export default {
+         setPreference: async () => 'saved',
+         loadPreferences: async () => ({}),
+         readPreferences: async () => ({})
+       };`
     ),
     toml: moduleUrl(`export const parse = () => ({});`),
     './themeSchema': moduleUrl(
@@ -466,7 +526,10 @@ export const english = (key, values) => appTranslator.t(key, values);
 /** The `@/i18n` module the app's own modules read, answering through `english`. */
 export const englishI18n = moduleUrl(
   `import { appTranslator } from '${new URL('./transpile-module.mjs', import.meta.url).href}';
-  export default { t: (key, values) => appTranslator.t(key, values) };`
+  export default {
+    t: (key, values) => appTranslator.t(key, values),
+    exists: (key, options) => appTranslator.exists(key, options)
+  };`
 );
 
 /**
@@ -758,6 +821,27 @@ export const builtStyles = () => {
 /** The origin a browser test loads the built app from; nothing listens there, `server` answers it. */
 export const builtAppOrigin = 'http://lancache.test';
 
+const REACT_MODULES = {
+  react: '../node_modules/react/cjs/react.production.js',
+  scheduler: '../node_modules/scheduler/cjs/scheduler.production.js',
+  'react-dom': '../node_modules/react-dom/cjs/react-dom.production.js',
+  'react-dom/client': '../node_modules/react-dom/cjs/react-dom-client.production.js'
+};
+
+/** React's production build as one script that defines `window.React`, `window.ReactDOM` and `window.ReactDOMClient`. */
+export const reactScript = () =>
+  [
+    'var __modules = {}, __cache = {};',
+    'function require(name) { if (__cache[name]) return __cache[name].exports;',
+    '  var module = { exports: {} }; __cache[name] = module; __modules[name](module, module.exports); return module.exports; }',
+    'var process = { env: { NODE_ENV: "production" } };',
+    ...Object.entries(REACT_MODULES).map(
+      ([name, path]) =>
+        `__modules[${JSON.stringify(name)}] = function (module, exports) {\n${readFileSync(new URL(path, import.meta.url), 'utf8')}\n};`
+    ),
+    'window.React = require("react"); window.ReactDOM = require("react-dom"); window.ReactDOMClient = require("react-dom/client");'
+  ].join('\n');
+
 /**
  * Runs `body` with a fresh Chromium from the playwright-core install `PLAYWRIGHT_PATH` names,
  * closed afterwards. Asserts first that `npm run build` wrote the app the browser test loads.
@@ -789,6 +873,22 @@ const contentTypes = {
   '.woff2': 'font/woff2',
   '.json': 'application/json'
 };
+
+/**
+ * `value` without the fields that hold null or undefined, at every depth: the server leaves empty
+ * fields out of its JSON.
+ */
+export function stripNulls(value) {
+  if (Array.isArray(value)) return value.map(stripNulls);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== null && entry !== undefined) out[key] = stripNulls(entry);
+    }
+    return out;
+  }
+  return value;
+}
 
 /**
  * A Playwright route handler for `page.route('**\/*', ...)` that serves the built app from `dist/`
@@ -824,7 +924,9 @@ const record = '\u001e';
  * The download hub of the live connection (or the hub `hub` names), faked over Playwright's
  * WebSocket routing for a page on `builtAppOrigin`. It answers the negotiate request and the
  * handshake, answers the page's hub calls (its group joins) as done, with the result `results`
- * holds for their target, counts the handshakes, sends events, and drops a socket. Set up after
+ * holds for their target, counts the handshakes, sends events, and drops or closes a socket. It
+ * answers one call of a socket after another, as the server does, so a result that is a promise
+ * holds the later calls until it resolves. Set up after
  * `page.route('**\/*', server(answers))`, so its routes are the ones the hub requests take.
  *
  * @param {import('playwright-core').Page} page The page whose hub is faked.
@@ -833,8 +935,10 @@ const record = '\u001e';
  * @returns {Promise<{
  *   handshakesReach: (count: number) => Promise<void>,
  *   send: (target: string, argument: unknown) => void,
- *   drop: () => void
- * }>} Waits for the page's handshake count, sends an event on the newest socket, and closes it.
+ *   drop: () => void,
+ *   close: () => Promise<void>
+ * }>} Waits for the page's handshake count, sends an event on the newest socket, drops it, and
+ *   closes it the way a server does that forbids the client's own reconnect.
  */
 export const fakeHub = async (page, hub = 'downloads', results = {}) => {
   const sockets = [];
@@ -852,6 +956,7 @@ export const fakeHub = async (page, hub = 'downloads', results = {}) => {
   );
   await page.routeWebSocket(new RegExp(`/hubs/${hub}`), (socket) => {
     sockets.push(socket);
+    let answered = Promise.resolve();
     socket.onMessage((message) => {
       if (typeof message !== 'string') return;
       for (const text of message.split(record).filter(Boolean)) {
@@ -861,10 +966,12 @@ export const fakeHub = async (page, hub = 'downloads', results = {}) => {
           handshakes += 1;
           for (const waiter of waiters.splice(0)) waiter();
         } else if (sent.type === 1 && sent.invocationId) {
-          const result = results[sent.target];
-          socket.send(
-            `${JSON.stringify({ type: 3, invocationId: sent.invocationId, result })}${record}`
-          );
+          answered = answered.then(async () => {
+            const result = await results[sent.target];
+            socket.send(
+              `${JSON.stringify({ type: 3, invocationId: sent.invocationId, result })}${record}`
+            );
+          });
         }
       }
     });
@@ -878,7 +985,11 @@ export const fakeHub = async (page, hub = 'downloads', results = {}) => {
     handshakesReach,
     send: (target, argument) =>
       sockets.at(-1).send(`${JSON.stringify({ type: 1, target, arguments: [argument] })}${record}`),
-    drop: () => sockets.at(-1).close({ code: 4000, reason: 'connection lost' })
+    drop: () => sockets.at(-1).close({ code: 4000, reason: 'connection lost' }),
+    close: () => {
+      sockets.at(-1).send(`${JSON.stringify({ type: 7 })}${record}`);
+      return sockets.at(-1).close();
+    }
   };
 };
 

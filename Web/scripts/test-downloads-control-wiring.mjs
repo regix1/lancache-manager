@@ -203,7 +203,8 @@ const PAGE_CONTEXT = {
   evictedDataMode: 'show',
   mockMode: false,
   retroTimeParams: {},
-  retroEventId: undefined
+  retroEventId: undefined,
+  waitingForGroups: false
 };
 
 const pageBindings = (settings, { clientGroups = [], ...context }) => ({

@@ -49,6 +49,7 @@ public sealed class StalledLogMountRouteTests
         "GetCapabilitiesAsync",
         "RefreshPermissions",
         "RefreshPermissionsAsync",
+        "CheckCacheWriteAccessAsync",
         "RefreshLogSources",
         "IsLogsWritable",
         "IsDirectoryWritable"

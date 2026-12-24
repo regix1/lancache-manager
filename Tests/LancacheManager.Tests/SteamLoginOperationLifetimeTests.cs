@@ -9,10 +9,8 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using LancacheManager.Middleware;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using SteamKit2;
 
 namespace LancacheManager.Tests;
 
@@ -44,6 +42,66 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
         Assert.Equal(OperationStatus.Failed, ending.Status);
         Assert.Equal("modals.steamAuth.errors.authenticationFailed", ending.StageKey);
         Assert.Equal(ending.StageKey, result.StageKey);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task SignInThatCannotConnect_RecordsHostUnreachableEndingAsync(bool timedOut, bool withTypedCode)
+    {
+        UnifiedOperationTracker tracker = CreateTracker();
+        SteamKit2Service service = CreateService(tracker);
+        var caller = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
+        SteamAuthStorageService storage = GetPrivateField<SteamAuthStorageService>(service, "_steamAuthRepository");
+        SteamConfiguration configuration = SteamConfiguration.Create(config => config.WithDirectoryFetch(false));
+        var client = new SteamClient(configuration);
+        // Leave _initialized false so PollCredentialsWithRetryAsync keeps this never-connecting client.
+        SetPrivateField(service, "_steamClient", client);
+
+        Guid? attemptId = null;
+        string? twoFactorCode = null;
+        if (withTypedCode)
+        {
+            IntegrationLogin login = await storage.BeginIntegrationLoginAsync(caller);
+            attemptId = login.AttemptId;
+            twoFactorCode = "12345";
+            SetPrivateField(service, "_hasPendingLoginOwner", true);
+            SetPrivateField<string?>(service, "_pendingLoginUsername", "account");
+        }
+
+        Task<SteamKit2Service.AuthenticationResult> signIn = service.AuthenticateAsync(
+            "account",
+            "password",
+            twoFactorCode: twoFactorCode,
+            caller: caller,
+            attemptId: attemptId);
+
+        try
+        {
+            int attempts = await FailConnectAttemptsAsync(service, signIn, timedOut);
+
+            SteamKit2Service.AuthenticationResult result = await signIn.WaitAsync(TimeSpan.FromSeconds(10));
+            int expectedAttempts = timedOut || withTypedCode ? 1 : 3;
+            Assert.Equal(expectedAttempts, attempts);
+            Assert.False(result.Success);
+            Assert.Equal("errors.http.hostUnreachable", result.StageKey);
+            Assert.NotNull(result.Context);
+            Assert.Equal("Steam", result.Context!["host"]);
+
+            Guid recordedAttemptId = Assert.IsType<Guid>(result.AttemptId);
+            IntegrationLoginEnding? ending = service.GetIntegrationLoginEnding(caller, recordedAttemptId);
+            Assert.NotNull(ending);
+            Assert.Equal(OperationStatus.Failed, ending!.Status);
+            Assert.Equal("errors.http.hostUnreachable", ending.StageKey);
+            Assert.NotNull(ending.Context);
+            Assert.Equal("Steam", ending.Context!["host"]);
+        }
+        finally
+        {
+            client.Disconnect();
+        }
     }
 
     [Fact]
@@ -367,18 +425,8 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
     {
         Directory.CreateDirectory(_root);
 
-        var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
-        ((PathResolverProxy)(object)pathResolver).Root = _root;
-
-        var configuration = new ConfigurationBuilder().Build();
-        var apiKeyService = new ApiKeyService(
-            NullLogger<ApiKeyService>.Instance, configuration, pathResolver);
-        var dataProtection = DataProtectionProvider.Create(
-            new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-        var encryption = new SecureStateEncryptionService(
-            dataProtection, apiKeyService, NullLogger<SecureStateEncryptionService>.Instance);
-        var steamAuthStorage = new SteamAuthStorageService(
-            NullLogger<SteamAuthStorageService>.Instance, pathResolver, encryption);
+        (IPathResolver pathResolver, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuthStorage) =
+            OperationRepairTests.StateParts(_root);
         var stateService = new StateService(
             NullLogger<StateService>.Instance, pathResolver, encryption, steamAuthStorage);
 
@@ -412,6 +460,30 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
         }
 
         throw new InvalidOperationException($"Field '{name}' was not found.");
+    }
+
+    internal static async Task<int> FailConnectAttemptsAsync(SteamKit2Service service, Task work, bool timedOut)
+    {
+        int attempts = 0;
+        TaskCompletionSource? lastSeen = null;
+        DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+        while (!work.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            TaskCompletionSource? current = GetPrivateField<TaskCompletionSource?>(service, "_connectedTcs");
+            if (current is not null && !ReferenceEquals(current, lastSeen))
+            {
+                lastSeen = current;
+                attempts++;
+                Exception failure = timedOut
+                    ? new TimeoutException("Connecting to Steam timed out")
+                    : new SteamConnectionLostException("Disconnected from Steam");
+                current.TrySetException(failure);
+            }
+
+            await Task.Delay(20);
+        }
+
+        return attempts;
     }
 
     internal static T GetPrivateField<T>(SteamKit2Service service, string name)

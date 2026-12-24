@@ -10,7 +10,7 @@ import {
   liftHookCallback,
   parseSource
 } from './transpile-module.mjs';
-import { ApiError, failedAttempt, shownText } from './failure-attempt.mjs';
+import { ApiError, failedAttempt, shownText, upgradeBindings } from './failure-attempt.mjs';
 
 const CONFIG_CONTEXT = 'src/contexts/ConfigContext.tsx';
 const DATASOURCES = 'src/components/features/management/datasources/DatasourcesInfo.tsx';
@@ -149,6 +149,7 @@ test('only the newest config response updates configuration and errors', async (
     configRequestRef: { current: 0 },
     setError: (value) => state.errors.push(value),
     setIsLoading: () => undefined,
+    ...upgradeBindings(),
     window: { setTimeout: () => 1, clearTimeout: () => undefined },
     CONFIG_TIMEOUT_MS: 8000,
     API_BASE: '/api',
@@ -195,11 +196,12 @@ test('only the newest datasource count response controls rows and loading', asyn
     markLoaded: () => {
       state.loaded += 1;
     },
-    countsRequestRef: { current: 0 },
+    countsRequestRef: { current: null },
     beginLoad: (force) => state.loads.push(force),
     setLoadError: (value) => state.errors.push(value),
     ApiService: { getServiceLogCountsByDatasource: requests.start },
-    setDatasourceCounts: (value) => state.counts.push(value),
+    setDatasourceCounts: (value) =>
+      state.counts.push(typeof value === 'function' ? value(state.counts.at(-1) ?? []) : value),
     getErrorMessage: (error) => error.message,
     markFailed: () => {
       state.failed += 1;

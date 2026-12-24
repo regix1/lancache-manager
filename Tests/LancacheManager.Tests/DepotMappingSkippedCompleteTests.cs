@@ -6,9 +6,6 @@ using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -70,11 +67,8 @@ public sealed class DepotMappingSkippedCompleteTests
     {
         var paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)paths).Root = root;
-        var encryption = new SecureStateEncryptionService(
-            DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "dp-keys"))),
-            new ApiKeyService(NullLogger<ApiKeyService>.Instance, new ConfigurationBuilder().Build(), paths),
-            NullLogger<SecureStateEncryptionService>.Instance);
-        var storage = new SteamAuthStorageService(NullLogger<SteamAuthStorageService>.Instance, paths, encryption);
+        (_, SecureStateEncryptionService encryption, SteamAuthStorageService storage) =
+            OperationRepairTests.StateParts(root);
         var state = new StateService(NullLogger<StateService>.Instance, paths, encryption, storage);
         var scopes = DispatchProxy.Create<IServiceScopeFactory, NullReturningProxy>();
         var clients = DispatchProxy.Create<IHttpClientFactory, NullReturningProxy>();

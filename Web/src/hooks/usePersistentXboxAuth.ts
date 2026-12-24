@@ -1,11 +1,12 @@
 import { useCallback } from 'react';
+import type { LoginKey } from '@components/features/prefill/persistentPrefillTypes';
 import { usePersistentPrefillAuth } from './usePersistentPrefillAuth';
 import {
   getPersistentLoginStartRequest,
   resetPersistentLoginAttempt,
   setPersistentLoginStartRequest
 } from '@components/features/management/schedules/scheduled-prefill/persistentLoginStore';
-import type { CredentialChallenge } from './usePrefillSteamAuth';
+import type { CredentialChallenge } from '@/types';
 import type { XboxAuthActions, XboxAuthState } from './useXboxMappingAuth';
 
 interface PersistentXboxAuthState extends XboxAuthState {
@@ -16,28 +17,31 @@ interface PersistentXboxAuthState extends XboxAuthState {
 }
 
 interface UsePersistentXboxAuthOptions {
+  loginKey?: LoginKey | null;
   onSuccess?: () => void;
   onError?: (message: string) => void;
 }
 
 export function usePersistentXboxAuth(options: UsePersistentXboxAuthOptions = {}) {
+  const key: LoginKey | null = 'loginKey' in options ? (options.loginKey ?? null) : 'Xbox';
   const { state: coreState, actions: coreActions } = usePersistentPrefillAuth({
     ...options,
-    service: 'Xbox'
+    loginKey: key
   });
 
   // The device-code approval arrives as AuthStateChanged and any other ending as DaemonSessionUpdated
   // (usePersistentLoginChallengeSignalR), so nothing here asks the server for the result.
   const startLogin = useCallback(async (): Promise<CredentialChallenge | null> => {
-    const requestedStart = getPersistentLoginStartRequest('Xbox');
+    if (key === null) return null;
+    const requestedStart = getPersistentLoginStartRequest(key);
     // The last attempt's failure stays on screen until this start answers.
-    resetPersistentLoginAttempt('Xbox');
+    resetPersistentLoginAttempt(key);
     if (requestedStart) {
-      setPersistentLoginStartRequest('Xbox', requestedStart);
+      setPersistentLoginStartRequest(key, requestedStart);
     }
 
     return coreActions.start();
-  }, [coreActions]);
+  }, [coreActions, key]);
 
   const handleAuthenticate = useCallback(async (): Promise<boolean> => {
     await startLogin();

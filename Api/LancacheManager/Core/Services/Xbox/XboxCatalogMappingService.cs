@@ -1,6 +1,8 @@
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services.Xbox;
@@ -45,15 +47,10 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
     // catalog poll in flight is canceled cleanly when the host stops (instead of CancellationToken.None,
     // which would keep polling the daemon during teardown).
     private readonly CancellationTokenSource _shutdownCts = new();
+    private Task _startupReconnect = Task.CompletedTask;
 
     private XboxPrefillDaemonService? _daemonService;
     private bool _disposed;
-
-    // Optional (like ServiceScheduleRegistry's _tracker) so unit tests constructing the service directly
-    // keep compiling; at runtime DI supplies the singleton. Mirrors the Xbox integration's authenticated
-    // state into the unified activity registry so the Xbox integration status dot reads the one
-    // ActivityUpdated event.
-    private readonly IActivityRegistry? _activityRegistry;
 
     /// <summary>Schedule key the registry uses to surface this on the unified Schedules page.</summary>
     public string ScheduleServiceKey => "xboxMapping";
@@ -77,8 +74,7 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
         XboxAuthStorageService authStorage,
         ISignalRNotificationService notifications,
         IUnifiedOperationTracker operationTracker,
-        IStateService stateService,
-        IActivityRegistry? activityRegistry = null)
+        IStateService stateService)
         : base(logger, TimeSpan.FromHours(12)) // Default: 12h refresh interval (mirrors EpicMappingService)
     {
         _scopeFactory = scopeFactory;
@@ -87,36 +83,22 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
         _authStorage = authStorage;
         _notifications = notifications;
         _operationTracker = operationTracker;
-        _activityRegistry = activityRegistry;
+        _authStorage.ActiveLoginRemoved += ClearSession;
+        _authStorage.ActiveLoginRemovalEnded += () =>
+            PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.XboxAuthStatusChanged));
 
         // Apply user-saved interval + run-on-startup overrides before the loop starts (mirrors Epic).
         LoadStateOverrides(stateService, ScheduleServiceKey);
     }
 
-    /// <summary>
-    /// Sets the authenticated flag and mirrors the Xbox integration's authenticated state into the unified
-    /// activity registry (best-effort) so the Xbox integration status dot reads the one ActivityUpdated event.
-    /// </summary>
-    private void SetIsAuthenticated(bool value)
-    {
-        _isAuthenticated = value;
-        _ = _activityRegistry?.ReportAsync(ActivityDomains.Integration, "xbox", ActivityAspects.Authenticated, value);
-    }
-
     protected override Task InitializeAsync(CancellationToken cancellationToken)
     {
-        // Opportunistically refresh the moment a daemon session authenticates, so a fresh login
-        // populates names promptly instead of waiting for the next scheduled tick. This REPLACES the
-        // old prefill->mapping coupling: the daemon no longer calls the mapping service; the scheduled
-        // service LISTENS for auth and schedules itself. Mirrors EpicMappingService.SubscribeDaemonEvents.
-        SubscribeDaemonEvents();
-
         // Manager-side daemon-free login: silently refresh saved MSA credentials on startup (mirrors
-        // EpicMappingService.InitializeAsync). No daemon, no browser - just a token refresh that lights up
-        // the auth-status surface and lets the next scheduled tick harvest the catalog.
+        // EpicMappingService.InitializeAsync). Start this before subscribing to daemon events so a
+        // daemon that signs in during startup waits on the started reconnect task.
         if (_authStorage.HasSavedCredentials())
         {
-            _ = Task.Run(async () =>
+            _startupReconnect = Task.Run(async () =>
             {
                 try
                 {
@@ -133,6 +115,12 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
                 }
             }, CancellationToken.None);
         }
+
+        // Opportunistically refresh the moment a daemon session authenticates, so a fresh login
+        // populates names promptly instead of waiting for the next scheduled tick. This REPLACES the
+        // old prefill->mapping coupling: the daemon no longer calls the mapping service; the scheduled
+        // service LISTENS for auth and schedules itself. Mirrors EpicMappingService.SubscribeDaemonEvents.
+        SubscribeDaemonEvents();
 
         return Task.CompletedTask;
     }

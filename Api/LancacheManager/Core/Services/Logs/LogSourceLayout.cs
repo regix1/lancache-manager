@@ -120,13 +120,18 @@ public static class LogSourceLayout
     /// </summary>
     public static HashSet<string> EnumerateStems(string directory)
     {
-        var stems = new HashSet<string>(StringComparer.Ordinal);
+        _ = TryEnumerateStems(directory, out HashSet<string> stems);
+        return stems;
+    }
+
+    /// <summary>
+    /// <see cref="EnumerateStems"/>, answering false when the directory is there and could not be listed.
+    /// </summary>
+    private static bool TryEnumerateStems(string directory, out HashSet<string> stems)
+    {
+        stems = new HashSet<string>(StringComparer.Ordinal);
         try
         {
-            if (!Directory.Exists(directory))
-            {
-                return stems;
-            }
             foreach (var file in Directory.EnumerateFiles(directory))
             {
                 var name = Path.GetFileName(file);
@@ -141,12 +146,17 @@ public static class LogSourceLayout
                     stems.Add(stem);
                 }
             }
+            return true;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return true;
         }
         catch
         {
             // Unreadable directory: treated as no sources; callers surface the warning.
+            return false;
         }
-        return stems;
     }
 
     /// <summary>
@@ -156,24 +166,31 @@ public static class LogSourceLayout
     /// where the bare-metal parent logs/ (holding only nginx-error.log, with HTTP logs in
     /// logs/http/) validated but then produced zero-work "success".
     /// </summary>
-    public static string ResolveAccessLogDirectory(string directory)
+    public static string ResolveAccessLogDirectory(string directory) =>
+        ResolveAccessLogDirectory(directory, out _, out _);
+
+    /// <summary>
+    /// <see cref="ResolveAccessLogDirectory(string)"/> with the stems of the resolved directory. <paramref name="read"/>
+    /// is false when a listing failed, so the stems can be missing some or all of the sources.
+    /// </summary>
+    public static string ResolveAccessLogDirectory(string directory, out HashSet<string> stems, out bool read)
     {
-        var stems = EnumerateStems(directory);
+        read = TryEnumerateStems(directory, out stems);
         if (stems.Count > 0)
         {
             return directory;
         }
 
         var httpDir = Path.Combine(directory, "http");
-        if (Directory.Exists(httpDir))
+        bool httpRead = TryEnumerateStems(httpDir, out HashSet<string> httpStems);
+        if (httpStems.Any(IsPerServiceStem))
         {
-            var httpStems = EnumerateStems(httpDir);
-            if (httpStems.Any(IsPerServiceStem))
-            {
-                return httpDir;
-            }
+            stems = httpStems;
+            read = httpRead;
+            return httpDir;
         }
 
+        read &= httpRead;
         return directory;
     }
 

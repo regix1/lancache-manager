@@ -39,7 +39,11 @@ public sealed class EndpointAuthorizationHostDockerTests
 
     private sealed class BuiltHostStopped : Exception;
 
-    private sealed class BuiltHostObserver(string apiRoot)
+    /// <summary>
+    /// Watches the hosts built under one content root. <paramref name="configure"/> changes such a host's services
+    /// before it is built.
+    /// </summary>
+    internal sealed class BuiltHostObserver(string apiRoot, Action<IServiceCollection>? configure = null)
         : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
     {
         private readonly List<IDisposable> _subscriptions = [];
@@ -57,17 +61,22 @@ public sealed class EndpointAuthorizationHostDockerTests
 
         public void OnNext(KeyValuePair<string, object?> hostingEvent)
         {
+            if (configure is not null && hostingEvent.Key == "HostBuilding" && hostingEvent.Value is IHostBuilder building)
+            {
+                building.ConfigureServices((context, services) =>
+                {
+                    if (IsWatched(context.HostingEnvironment)) configure(services);
+                });
+                return;
+            }
+
             if (hostingEvent.Key != "HostBuilt" || hostingEvent.Value is not IHost host)
             {
                 return;
             }
 
             // Hosts other test classes build in parallel have another content root and no daemons.
-            var contentRoot = host.Services.GetRequiredService<IHostEnvironment>().ContentRootPath;
-            if (!string.Equals(
-                    contentRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    apiRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    StringComparison.OrdinalIgnoreCase)
+            if (!IsWatched(host.Services.GetRequiredService<IHostEnvironment>())
                 || host.Services.GetService<IPrefillContainerGatewayFactory>() is not { } gatewayFactory)
             {
                 return;
@@ -77,6 +86,11 @@ public sealed class EndpointAuthorizationHostDockerTests
             NginxServiceType = host.Services.GetService<NginxLogRotationService>()?.GetType();
             throw new BuiltHostStopped();
         }
+
+        private bool IsWatched(IHostEnvironment environment) => string.Equals(
+            environment.ContentRootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            apiRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
 
         public void OnCompleted()
         {

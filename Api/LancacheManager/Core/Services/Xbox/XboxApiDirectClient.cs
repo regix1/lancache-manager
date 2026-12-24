@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LancacheManager.Infrastructure.Extensions;
 
 namespace LancacheManager.Core.Services.Xbox;
 
@@ -65,7 +66,8 @@ public class XboxApiDirectClient
         }
 
         var url = string.Format(CultureInfo.InvariantCulture, _displayCatalogUrlFormat, Uri.EscapeDataString(productId));
-        HttpResponseMessage response = await _httpClient.GetAsync(url, cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);

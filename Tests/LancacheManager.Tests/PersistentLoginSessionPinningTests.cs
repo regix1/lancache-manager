@@ -6,6 +6,8 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
+using LancacheManager.Core.Services.Xbox;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
@@ -85,8 +87,8 @@ public class PersistentLoginSessionPinningTests
     public async Task GetGames_XboxLoginLossAsksThePersonToLogIn()
     {
         var session = CreatePersistentSession("session-A");
-        var client = DispatchProxy.Create<IDaemonClient, RecordingDaemonClientProxy>();
-        ((RecordingDaemonClientProxy)client).Games =
+        (IDaemonClient client, RecordingDaemonClientProxy recorder) = CreateRecordingClient(challenge: null);
+        recorder.Games =
             () => Task.FromException<List<OwnedGame>>(new DaemonCommandException("auth-lost"));
         session.Client = client;
         var database = new InMemoryDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
@@ -698,10 +700,126 @@ public class PersistentLoginSessionPinningTests
         });
         Assert.False(cancel.IsCompleted);
         client.ReleaseLoginDispatch.SetResult();
-        await Assert.ThrowsAsync<IOException>(() => start);
+        await Assert.ThrowsAsync<DaemonCommandException>(() => start);
         Assert.IsType<OkObjectResult>((await cancel.WaitAsync(TimeSpan.FromSeconds(5))).Result);
         Assert.DoesNotContain(nameof(IDaemonClient.CancelLoginWithOutcomeAsync), client.InvokedMethods);
         Assert.Equal(DaemonAuthState.NotAuthenticated, daemon.GetSession("session-B")!.AuthState);
+    }
+
+    // A status read answers signed out while the daemon still waits at a prompt, so it does not end that prompt.
+    [Fact]
+    public async Task ASignedOutStatusReadKeepsThePromptOfARefusedNameAsync()
+    {
+        CredentialChallenge prompt = NewChallenge("chal-kept", "username");
+        (LancacheManager.Tests.TestableSteamDaemonService daemon, DaemonSession session) =
+            LancacheManager.Tests.TestableSteamDaemonService.CreateSessionWithClient(new ScriptedLoginDaemonClient());
+        using LancacheManager.Tests.TestableSteamDaemonService ownedDaemon = daemon;
+        session.PendingLoginChallenge = prompt;
+
+        await DaemonTestMethods.InvokePrivateHandlerAsync(
+            daemon, "ApplyStatusAsync", session, new DaemonStatus { Status = "awaiting-login" }, session.SignOutCount, session.SignInCount);
+
+        Assert.Same(prompt, session.PendingLoginChallenge);
+    }
+
+    // The daemon's push of a prompt's end is missed while its connection is down, so the next status read has to end it.
+    [Theory]
+    [InlineData(true, 0, false)]
+    [InlineData(false, 6, false)]
+    [InlineData(false, 1, true)]
+    public async Task AStatusReadKeepsARefusedNamesPromptOnlyWhileTheDaemonHoldsItAsync(
+        bool daemonRestarted, int minutesLater, bool promptKept)
+    {
+        var clock = new LancacheManager.Tests.CacheStatusClock(DateTimeOffset.UtcNow);
+        CredentialChallenge prompt = NewChallenge("chal-kept", "username");
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: NewChallenge("chal-new", "username"));
+        (LancacheManager.Tests.TestableSteamDaemonService daemon, DaemonSession session) =
+            LancacheManager.Tests.TestableSteamDaemonService.CreateSessionWithClient(client, cacheStatusClock: clock);
+        using LancacheManager.Tests.TestableSteamDaemonService ownedDaemon = daemon;
+        string instance = Guid.NewGuid().ToString();
+        session.Capabilities = RunClient.Capabilities(instance);
+        session.PendingLoginChallenge = prompt;
+        session.LoginSettled = false;
+        DaemonStatus read = RunClient.Capabilities(daemonRestarted ? Guid.NewGuid().ToString() : instance);
+        read.Status = "not-logged-in";
+        client.StatusOverride = read;
+        clock.Advance(TimeSpan.FromMinutes(minutesLater));
+
+        await daemon.RefreshRunsAsync(session.Id);
+
+        Assert.Equal(promptKept, ReferenceEquals(prompt, session.PendingLoginChallenge));
+        Assert.Equal(!promptKept, session.LoginSettled);
+        CredentialChallenge? next = await daemon.StartPersistentLoginAsync(
+            session.Id, TimeSpan.FromSeconds(30), () => { }, Guid.NewGuid(), Guid.NewGuid());
+        Assert.Equal(promptKept ? "chal-kept" : "chal-new", next?.ChallengeId);
+    }
+
+    // A Log in that cannot read its owner starts no sign-in, so the marks of an earlier cancel and log-off still hold.
+    [Fact]
+    public async Task AFailedOwnerReadKeepsTheMarksOfAnEarlierCancelAsync()
+    {
+        (LancacheManager.Tests.TestableSteamDaemonService daemon, DaemonSession session) =
+            LancacheManager.Tests.TestableSteamDaemonService.CreateSessionWithClient(
+                new ScriptedLoginDaemonClient(), contexts: new ThrowingDbContextFactory());
+        using LancacheManager.Tests.TestableSteamDaemonService ownedDaemon = daemon;
+        session.LoginCanceledByPerson = true;
+        session.SignedOut = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => daemon.StartPersistentLoginAsync(
+            session.Id, TimeSpan.FromSeconds(5), () => { }, Guid.NewGuid(), Guid.NewGuid()));
+
+        Assert.True(session.LoginCanceledByPerson);
+        Assert.True(session.SignedOut);
+    }
+
+    // Only a prompt that a refused name had closed is sent again; one that is still open is on every tab already.
+    [Fact]
+    public async Task ResumingAnOpenPromptSendsItToNoTabAgainAsync()
+    {
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var recorder = (RecordingNotificationProxy)(object)notifications;
+        CredentialChallenge prompt = NewChallenge("chal-open", "username");
+        (LancacheManager.Tests.TestableSteamDaemonService daemon, DaemonSession session) =
+            LancacheManager.Tests.TestableSteamDaemonService.CreateSessionWithClient(new ScriptedLoginDaemonClient(), notifications: notifications);
+        using LancacheManager.Tests.TestableSteamDaemonService ownedDaemon = daemon;
+        session.AuthState = DaemonAuthState.UsernameRequired;
+        session.PendingLoginChallenge = prompt;
+
+        CredentialChallenge? resumed = await daemon.StartPersistentLoginAsync(
+            session.Id, TimeSpan.FromSeconds(30), () => { }, Guid.NewGuid(), Guid.NewGuid());
+
+        Assert.Same(prompt, resumed);
+        Assert.DoesNotContain(recorder.Invocations, call => call.Args.Contains(SignalREvents.CredentialChallenge));
+    }
+
+    // A Log in on its way reads the running try once, so no saved-login try starts behind it.
+    [Fact]
+    public async Task ASavedLoginTryStartsNothingWhileAPersonsLogInIsOnItsWayAsync()
+    {
+        var client = new ScriptedLoginDaemonClient();
+        (LancacheManager.Tests.TestableSteamDaemonService daemon, DaemonSession session) =
+            LancacheManager.Tests.TestableSteamDaemonService.CreateSessionWithClient(client);
+        using LancacheManager.Tests.TestableSteamDaemonService ownedDaemon = daemon;
+        session.LoginRequests.Add(Guid.NewGuid(), new DaemonSession.LoginRequest());
+
+        Assert.Null(await daemon.SignInWithSavedLoginAsync(session));
+        Assert.Equal(0, client.StartLoginCallCount);
+    }
+
+    // The stop token of an earlier take-over stays on the session; a later try gets a new one.
+    [Fact]
+    public async Task ASavedLoginTryAfterAnEarlierTakeOverStillSignsInAsync()
+    {
+        var client = new ScriptedLoginDaemonClient();
+        (LancacheManager.Tests.TestableSteamDaemonService daemon, DaemonSession session) =
+            LancacheManager.Tests.TestableSteamDaemonService.CreateSessionWithClient(client);
+        using LancacheManager.Tests.TestableSteamDaemonService ownedDaemon = daemon;
+        using var usedUp = new CancellationTokenSource();
+        await usedUp.CancelAsync();
+        session.SignInAgainCancel = usedUp;
+
+        Assert.Equal(LoginAttemptOutcome.Authenticated, await daemon.SignInWithSavedLoginAsync(session));
+        Assert.Equal(1, client.StartLoginCallCount);
     }
 
     [Fact]
@@ -1190,8 +1308,7 @@ public class PersistentLoginSessionPinningTests
     {
         var daemon = CreateDaemon(cacheStatusClock);
 
-        var client = DispatchProxy.Create<IDaemonClient, RecordingDaemonClientProxy>();
-        var recorder = (RecordingDaemonClientProxy)client;
+        (IDaemonClient client, RecordingDaemonClientProxy recorder) = CreateRecordingClient(challenge: null);
 
         var session = CreatePersistentSession(activeSessionId);
         session.Client = client;
@@ -1281,7 +1398,7 @@ public class PersistentLoginSessionPinningTests
         Client = (IDaemonClient)DispatchProxy.Create<IDaemonClient, NullReturningProxy>()
     };
 
-    private static XboxPrefillDaemonService CreateXboxDaemon(DaemonSession session)
+    internal static XboxPrefillDaemonService CreateXboxDaemon(DaemonSession session, XboxMappingService? mappingService = null)
     {
         var database = new InMemoryDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"session_pinning_xbox_{Guid.NewGuid():N}")
@@ -1294,7 +1411,7 @@ public class PersistentLoginSessionPinningTests
             (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>(),
             new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance),
             new PrefillCacheService(database, NullLogger<PrefillCacheService>.Instance),
-            null!,
+            mappingService!,
             new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()),
             new TestLancacheServerLocator(),
             new UnavailableContainerGatewayFactory());
@@ -1407,7 +1524,7 @@ public class PersistentLoginSessionPinningTests
     /// single platform type the exercised endpoints request via
     /// <see cref="PrefillDaemonServiceBase.ResolveDaemon"/>.
     /// </summary>
-    private sealed class SingleDaemonServiceProvider : IServiceProvider
+    internal sealed class SingleDaemonServiceProvider : IServiceProvider
     {
         private readonly PrefillDaemonServiceBase _daemon;
 
@@ -1415,6 +1532,22 @@ public class PersistentLoginSessionPinningTests
 
         public object? GetService(Type serviceType)
             => serviceType.IsInstanceOfType(_daemon) ? _daemon : null;
+    }
+
+    internal static CredentialChallenge NewChallenge(string id, string credentialType, string serverPublicKey = "pub-key") => new()
+    {
+        ChallengeId = id,
+        CredentialType = credentialType,
+        ServerPublicKey = serverPublicKey,
+        ExpiresAt = DateTime.UtcNow.AddMinutes(5)
+    };
+
+    internal static (IDaemonClient Client, RecordingDaemonClientProxy Recorder) CreateRecordingClient(CredentialChallenge? challenge)
+    {
+        IDaemonClient client = DispatchProxy.Create<IDaemonClient, RecordingDaemonClientProxy>();
+        RecordingDaemonClientProxy recorder = (RecordingDaemonClientProxy)client;
+        recorder.LoginChallenge = challenge;
+        return (client, recorder);
     }
 
     /// <summary>
@@ -1441,6 +1574,7 @@ public class PersistentLoginSessionPinningTests
         public CredentialChallenge? LoginChallenge { get; set; }
         public Func<Task<List<OwnedGame>>>? Games { get; set; }
         public Func<CancellationToken, Task<List<OwnedGame>>>? GamesWithToken { get; set; }
+        public Func<List<string>, CancellationToken, Task>? SetSelectedApps { get; set; }
         public Func<CancellationToken, Task<LogoutOutcome>>? Logout { get; set; }
         public Func<Task>? CancelPrefill { get; set; }
         public Func<Task<DaemonStatus?>>? StatusRead { get; set; }
@@ -1483,7 +1617,7 @@ public class PersistentLoginSessionPinningTests
 
             if (targetMethod?.Name == nameof(IDaemonClient.StartLoginWithDispatchAsync))
             {
-                return RunLoginAsync((Action)args![1]!);
+                return RunLoginAsync((Action)args![1]!, (CancellationToken)args[2]!);
             }
 
             if (targetMethod?.Name == nameof(IDaemonClient.GetStatusAsync))
@@ -1523,13 +1657,19 @@ public class PersistentLoginSessionPinningTests
                     return Games();
             }
 
+            if (targetMethod?.Name == nameof(IDaemonClient.SetSelectedAppsAsync) && SetSelectedApps is not null)
+            {
+                return SetSelectedApps((List<string>)args![0]!, (CancellationToken)args[1]!);
+            }
+
             return DefaultReturnValue(targetMethod);
         }
 
-        private async Task<CredentialChallenge?> RunLoginAsync(Action onCommandDispatched)
+        private async Task<CredentialChallenge?> RunLoginAsync(Action onCommandDispatched, CancellationToken cancellationToken)
         {
             LoginDispatchEntered.TrySetResult();
-            if (HoldLoginDispatch) await ReleaseLoginDispatch.Task;
+            // TaskCompletionSource.Task takes no token
+            if (HoldLoginDispatch) await ReleaseLoginDispatch.Task.WaitAsync(cancellationToken);
             if (FailLoginDispatch) throw new IOException("Login command failed before dispatch");
             onCommandDispatched();
             LoginResultEntered.TrySetResult();
@@ -1556,26 +1696,6 @@ public class PersistentLoginSessionPinningTests
             if (BeforeCreateAsync is not null)
                 await BeforeCreateAsync(cancellationToken);
             return new AppDbContext(_options);
-        }
-    }
-
-    private sealed class StaticOptionsMonitor<T> : IOptionsMonitor<T>
-    {
-        public StaticOptionsMonitor(T value)
-        {
-            CurrentValue = value;
-        }
-
-        public T CurrentValue { get; }
-
-        public T Get(string? name) => CurrentValue;
-
-        public IDisposable OnChange(Action<T, string?> listener) => NullDisposable.Instance;
-
-        private sealed class NullDisposable : IDisposable
-        {
-            public static readonly NullDisposable Instance = new();
-            public void Dispose() { }
         }
     }
 

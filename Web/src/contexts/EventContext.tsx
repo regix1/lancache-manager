@@ -14,7 +14,13 @@ import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { filterActiveEvents, nextFutureTimestamp } from '@utils/eventUtils';
 import { parseUtcDate } from '@utils/timezone';
-import type { Event, CreateEventRequest, UpdateEventRequest, EventDataStackMode } from '../types';
+import type {
+  Event,
+  CreateEventRequest,
+  UpdateEventRequest,
+  SaveResult,
+  EventDataStackMode
+} from '../types';
 import { EventContext } from './EventContext.types';
 import { pruneMissingEventIds } from './TimeFilterContext.utils';
 import MockDataService from '../test/mockData.service';
@@ -301,17 +307,27 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
   const createEvent = useCallback(
     async (data: CreateEventRequest): Promise<Event> => {
       const created = await ApiService.createEvent(data);
-      await refreshEvents();
+      setEvents((current) => [...current.filter((item) => item.id !== created.id), created]);
+      // The dialog stays locked until this resolves, so it does not wait for the list read.
+      void refreshEvents();
       return created;
     },
     [refreshEvents]
   );
 
   const updateEvent = useCallback(
-    async (id: number, data: UpdateEventRequest): Promise<Event> => {
-      const updated = await ApiService.updateEvent(id, data);
-      await refreshEvents();
-      return updated;
+    async (id: number, data: UpdateEventRequest): Promise<SaveResult<Event, Event>> => {
+      const result = await ApiService.updateEvent(id, data);
+      if (result.status === 'saved') {
+        setEvents((current) =>
+          current.map((item) => (item.id === result.saved.id ? result.saved : item))
+        );
+        setActiveEvents((current) =>
+          current.map((item) => (item.id === result.saved.id ? result.saved : item))
+        );
+        void refreshEvents();
+      }
+      return result;
     },
     [refreshEvents]
   );
@@ -322,7 +338,10 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
       if (selectedEventId === id) {
         setSelectedEventId(null);
       }
-      await refreshEvents();
+      setEvents((current) => current.filter((item) => item.id !== id));
+      setActiveEvents((current) => current.filter((item) => item.id !== id));
+      // The dialog stays locked until this resolves, so it does not wait for the list read.
+      void refreshEvents();
     },
     [selectedEventId, setSelectedEventId, refreshEvents]
   );

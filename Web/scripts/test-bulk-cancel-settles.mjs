@@ -72,12 +72,16 @@ export default { t: (key) => key };`);
   const errorHandlerUrl = moduleUrl(`// ${nonce}
 export const useErrorHandler = () => ({ notifyError: () => undefined });`);
 
+  const errorUtilsUrl = moduleUrl(`// ${nonce}
+export const isTimeoutError = (e) => e?.name === 'TimeoutError';`);
+
   const hookUrl = await compileToUrl('../src/hooks/useBatchQueue.ts', {
     react: reactUrl,
     '@services/api.service': apiUrl,
     '@contexts/notifications': notificationsUrl,
     '@/i18n': i18nUrl,
-    './useErrorHandler': errorHandlerUrl
+    './useErrorHandler': errorHandlerUrl,
+    '@utils/error': errorUtilsUrl
   });
 
   return {
@@ -159,7 +163,15 @@ test('cancel keeps the batch card live until the in-flight item settles', async 
   await runPromise;
 
   assert.deepEqual(finalizeCalls, [
-    { id: 'bulk', succeeded: 0, failed: 0, canceled: true, failedAfterCancel: false, total: 2 }
+    {
+      id: 'bulk',
+      succeeded: 0,
+      failed: 0,
+      unanswered: 0,
+      canceled: true,
+      failedAfterCancel: false,
+      total: 2
+    }
   ]);
   assert.equal(itemContexts.length, 1, 'the second item must never start after a cancel');
 });
@@ -213,7 +225,15 @@ test('an uncanceled run still finalizes with its full tally', async () => {
   });
 
   assert.deepEqual(finalizeCalls, [
-    { id: 'bulk', succeeded: 2, failed: 0, canceled: false, failedAfterCancel: false, total: 2 }
+    {
+      id: 'bulk',
+      succeeded: 2,
+      failed: 0,
+      unanswered: 0,
+      canceled: false,
+      failedAfterCancel: false,
+      total: 2
+    }
   ]);
   assert.deepEqual(api.cancelCalls, []);
 });
@@ -246,11 +266,12 @@ const openBatchCard = (notifications) => () => {
 
 const finalizeWith =
   (updateNotification) =>
-  ({ id, succeeded, failed, canceled, failedAfterCancel, total }) =>
+  ({ id, succeeded, failed, unanswered, canceled, failedAfterCancel, total }) =>
     finalizeBulkRemovalNotification({
       id,
       succeeded,
       failed,
+      unanswered,
       total,
       canceled,
       failedAfterCancel,
@@ -486,6 +507,7 @@ test('a bulk removal whose item completed with a warning ends amber', () => {
     id: 'bulk',
     succeeded: 2,
     failed: 0,
+    unanswered: 0,
     total: 2,
     canceled: false,
     failedAfterCancel: false,
@@ -500,4 +522,56 @@ test('a bulk removal whose item completed with a warning ends amber', () => {
   assert.equal(card.details.notificationType, 'warning');
   assert.equal(card.detailMessage, 'common.notifications.warnings.bulkItemsWarned');
   assert.deepEqual(card.details.itemOperationIds, ['op-a', 'op-b'], 'the folded item ids stay');
+});
+
+test('a timed-out batch item counts as unanswered and does not fail the batch', async () => {
+  const { hook, notificationsModule } = await loadQueueHook('timeout-unanswered');
+  const { notifications, updateNotification } = notificationsModule;
+  const { run } = hook.useBatchQueue();
+
+  await run({
+    items: ['a', 'b'],
+    openNotification: openBatchCard(notifications),
+    processItem: (item, ctx) => {
+      if (item === 'a') return Promise.reject(new DOMException('timed out', 'TimeoutError'));
+      ctx.setOperationId('op-b');
+      return Promise.resolve(true);
+    },
+    finalize: finalizeWith(updateNotification)
+  });
+
+  const card = notifications.find((n) => n.id === 'bulk');
+  assert.equal(card.status, 'completed');
+  assert.equal(card.details.notificationType, 'warning');
+  assert.equal(card.detailMessage, 'common.errors.changeNoAnswer');
+  assert.notEqual(card.details.failedWithoutRun, true);
+});
+
+test('a timed-out item after X ends the batch canceled with warning, not failed', async () => {
+  const { hook, react, notificationsModule } = await loadQueueHook('timeout-after-cancel');
+  const { notifications, updateNotification } = notificationsModule;
+  const { run } = hook.useBatchQueue();
+  let failFirst;
+
+  const runPromise = run({
+    items: ['a', 'b'],
+    openNotification: openBatchCard(notifications),
+    processItem: () =>
+      new Promise((_resolve, reject) => {
+        failFirst = reject;
+      }),
+    finalize: finalizeWith(updateNotification)
+  });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  clickCancel(notifications, react.__effects);
+  failFirst(new DOMException('timed out', 'TimeoutError'));
+  await runPromise;
+
+  const card = notifications.find((n) => n.id === 'bulk');
+  assert.equal(card.status, 'canceled');
+  assert.equal(card.details.canceled, true);
+  assert.equal(card.details.notificationType, 'warning');
+  assert.equal(card.detailMessage, 'common.errors.changeNoAnswer');
+  assert.notEqual(card.details.failedWithoutRun, true);
 });

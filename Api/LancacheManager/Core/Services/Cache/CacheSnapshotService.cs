@@ -105,13 +105,18 @@ public class CacheSnapshotService : ScopedScheduledBackgroundService
     {
         var cacheInfo = await _cacheService.GetCacheInfoAsync();
 
-        // Skip if no valid data (e.g., on Windows development). An automatic run returns before
-        // starting so a run with nothing to record never surfaces a card, and a Run Now reports itself
+        // Skip if no valid data (e.g., on Windows development) or while a cache disk does not answer: a point
+        // without that disk would show as a drop for as long as the history is kept. An automatic run returns
+        // before starting so a run with nothing to record never surfaces a card, and a Run Now reports itself
         // skipped below so the click is answered.
-        var nothingToRecord = cacheInfo.TotalCacheSize == 0 && cacheInfo.UsedCacheSize == 0;
+        bool diskNotAnswering = cacheInfo.DatasourcesNotAnswering.Count > 0;
+        bool nothingToRecord = diskNotAnswering
+            || (cacheInfo.TotalCacheSize == 0 && cacheInfo.UsedCacheSize == 0);
         if (nothingToRecord)
         {
-            _logger.LogDebug("Skipping cache snapshot - no cache info available");
+            _logger.LogDebug(
+                "Skipping cache snapshot - no complete cache info available ({Count} disk(s) did not answer)",
+                cacheInfo.DatasourcesNotAnswering.Count);
             if (CurrentRunNotice.Trigger != RunTrigger.Manual) return;
         }
 
@@ -128,7 +133,11 @@ public class CacheSnapshotService : ScopedScheduledBackgroundService
         await reporter.StartAsync($"{StageBase}.starting");
         if (nothingToRecord)
         {
-            await reporter.CompleteAsync(success: true, stageKey: ScheduledRunReporter.NothingToDoStageKey, skipped: true);
+            // The reason is the run's error too, so its row keeps it after the live event is gone.
+            string reason = diskNotAnswering
+                ? $"{StageBase}.diskNotAnswering"
+                : ScheduledRunReporter.NothingToDoStageKey;
+            await reporter.CompleteAsync(success: true, error: reason, stageKey: reason, skipped: true);
             return;
         }
 

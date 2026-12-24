@@ -156,6 +156,202 @@ public class PrefillLoginRunTests
         Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
     }
 
+    [Theory]
+    [InlineData("logged-in", true)]
+    [InlineData("awaiting-login", false)]
+    public async Task ARefreshAfterADropAppliesLoggedInToATemporarySessionAsync(string reply, bool signedIn)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false, isTemporary: true);
+        await daemon.StartLoginAsync(session.Id);
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        DaemonStatus status = RunClient.Capabilities(Guid.NewGuid().ToString());
+        status.Status = reply;
+        ((ScriptedLoginDaemonClient)session.Client).StatusOverride = status;
+
+        await daemon.RefreshRunsAsync(session.Id);
+
+        Assert.Equal(signedIn ? DaemonAuthState.Authenticated : DaemonAuthState.LoggingIn, session.AuthState);
+        Assert.Equal(signedIn ? OperationStatus.Completed : OperationStatus.Running, tracker.GetOperation(operationId)!.Status);
+        if (signedIn)
+        {
+            PrefillLoginEnding ending = Assert.IsType<PrefillLoginEnding>(session.LastLoginEnding);
+            Assert.Equal(OperationStatus.Completed, ending.Status);
+            Assert.Equal("prefill.persistent.status.loggedIn", ending.StageKey);
+        }
+        else
+        {
+            Assert.Null(session.LastLoginEnding);
+        }
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Epic, "logged-in", true)]
+    [InlineData(PrefillPlatform.Epic, "awaiting-login", false)]
+    [InlineData(PrefillPlatform.Xbox, "logged-in", true)]
+    [InlineData(PrefillPlatform.Xbox, "awaiting-login", false)]
+    public async Task ARefreshAfterADropAppliesLoggedInToAnAlwaysOnPlatformSessionAsync(
+        PrefillPlatform platform, string reply, bool signedIn)
+    {
+        var contexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"prefill_login_refresh_{Guid.NewGuid():N}")
+            .Options);
+        var deps = new DaemonDeps(
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            new ConfigurationBuilder().Build(),
+            (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
+            (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>(),
+            new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance),
+            new PrefillCacheService(contexts, NullLogger<PrefillCacheService>.Instance),
+            new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()),
+            (ILancacheServerLocator)DispatchProxy.Create<ILancacheServerLocator, NullReturningProxy>());
+        DaemonStatus status = RunClient.Capabilities(Guid.NewGuid().ToString());
+        status.Status = reply;
+        var session = new DaemonSession
+        {
+            Id = Guid.NewGuid().ToString("N")[..16],
+            UserId = Guid.NewGuid(),
+            Status = DaemonSessionStatus.Active,
+            IsPersistent = true,
+            Platform = platform.ToString(),
+            AuthState = DaemonAuthState.LoggingIn,
+            LoginOperationId = Guid.NewGuid(),
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddDays(30),
+            Client = new ScriptedLoginDaemonClient { StatusOverride = status }
+        };
+        if (platform == PrefillPlatform.Epic)
+        {
+            using var daemon = new TestEpicDaemon(deps, new RecordingContainerGateway());
+            daemon.InjectSession(session);
+            await daemon.RefreshRunsAsync(session.Id);
+        }
+        else
+        {
+            using var daemon = new TestXboxDaemon(deps, new RecordingContainerGateway());
+            daemon.InjectSession(session);
+            await daemon.RefreshRunsAsync(session.Id);
+        }
+
+        Assert.Equal(signedIn ? DaemonAuthState.Authenticated : DaemonAuthState.LoggingIn, session.AuthState);
+    }
+
+    // Epic refusing the account of a signed-in daemon signs the session out on every page, as a lost Steam sign-in does.
+    [Theory]
+    [InlineData("auth-required")]
+    [InlineData("awaiting-login")]
+    public async Task APushThatTheEpicSignInIsGoneSignsTheSessionOutAsync(string pushed)
+    {
+        var contexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"prefill_login_lost_{Guid.NewGuid():N}")
+            .Options);
+        var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var recorder = (RecordingNotificationProxy)(object)notifications;
+        var deps = new DaemonDeps(
+            notifications,
+            new ConfigurationBuilder().Build(),
+            (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
+            (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>(),
+            sessions,
+            new PrefillCacheService(contexts, NullLogger<PrefillCacheService>.Instance),
+            new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()),
+            (ILancacheServerLocator)DispatchProxy.Create<ILancacheServerLocator, NullReturningProxy>());
+        var client = new ScriptedLoginDaemonClient();
+        var session = new DaemonSession
+        {
+            Id = Guid.NewGuid().ToString("N")[..16],
+            UserId = Guid.NewGuid(),
+            Status = DaemonSessionStatus.Active,
+            IsPersistent = true,
+            Platform = nameof(PrefillPlatform.Epic),
+            AuthState = DaemonAuthState.Authenticated,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddDays(30),
+            Client = client
+        };
+        await sessions.CreateSessionAsync(session.Id, session.UserId, "container-epic", "epic", session.ExpiresAt,
+            DateTime.UtcNow, session.Platform);
+        using var daemon = new TestEpicDaemon(deps, new RecordingContainerGateway());
+        daemon.InjectSession(session);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+
+        await client.RaiseStatusAsync(new DaemonStatus { Status = pushed, Message = "Epic authentication is required" });
+
+        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+        Assert.Equal(1, session.SignOutCount);
+        Assert.True(session.SignedOut);
+        Assert.Contains(recorder.Invocations, call => call.Args.Contains(SignalREvents.EpicAuthStateChanged));
+        Assert.Contains(recorder.Invocations, call => call.Args.Contains(SignalREvents.EpicDaemonSessionUpdated));
+    }
+
+    [Theory]
+    [InlineData(DaemonAuthState.LoggingIn, "Connection lost")]
+    [InlineData(DaemonAuthState.PasswordRequired, "Connection lost")]
+    [InlineData(DaemonAuthState.PasswordRequired, null)]
+    public async Task AnAuthLostPushDuringATypedSignInEndsItFailedWithTheConnectionReasonAsync(
+        DaemonAuthState stateAtPush, string? message)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false);
+        await daemon.StartLoginAsync(session.Id);
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        session.AuthState = stateAtPush;
+
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
+            new DaemonStatus { Status = "awaiting-login", Message = message, ErrorCode = "auth-lost" }, null);
+
+        OperationInfo operation = tracker.GetOperation(operationId)!;
+        Assert.Equal(OperationStatus.Failed, operation.Status);
+        Assert.Equal("errors.steam.connectionFailed", operation.FailureReason?.StageKey);
+        Assert.Equal("errors.steam.connectionFailed", session.LastLoginFailureKey);
+        Assert.Empty(Assert.IsType<RunWarning>(session.LastLoginFailure).Context);
+        Assert.NotNull(session.LastLoginFailureMessage);
+        Assert.Contains(tracker.GetRuns().Runs, row => row.OperationId == operationId && row.Retained);
+        PrefillLoginEnding ending = Assert.IsType<PrefillLoginEnding>(session.LastLoginEnding);
+        Assert.Equal(session.LoginAttempt, ending.LoginAttempt);
+        Assert.Equal(OperationStatus.Failed, ending.Status);
+        Assert.Equal("errors.steam.connectionFailed", ending.StageKey);
+    }
+
+    [Fact]
+    public async Task AnAuthLostPushDuringACancelLeavesTheSignInCanceledAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false);
+        await daemon.StartLoginAsync(session.Id);
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        session.AuthState = DaemonAuthState.UsernameRequired;
+        var client = (ScriptedLoginDaemonClient)session.Client;
+        client.CancelErrorCode = "auth-lost";
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+
+        await daemon.CancelLoginAsync(session.Id);
+
+        Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)!.Status);
+        Assert.Null(session.LastLoginFailureKey);
+        Assert.Null(session.LastLoginFailure);
+        PrefillLoginEnding ending = Assert.IsType<PrefillLoginEnding>(session.LastLoginEnding);
+        Assert.Equal(OperationStatus.Canceled, ending.Status);
+        Assert.Equal("errors.integration.attemptExpired", ending.StageKey);
+    }
+
+    [Fact]
+    public async Task AnAuthLostPushWhilePromptsAreSuppressedDoesNotRecordTheConnectionReasonAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid());
+        session.AuthState = DaemonAuthState.LoggingIn;
+        session.SuppressLoginChallengePublication = true;
+
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
+            new DaemonStatus { Status = "awaiting-login", ErrorCode = "auth-lost" }, null);
+
+        Assert.Null(session.LastLoginFailureKey);
+        Assert.Null(session.LastLoginFailure);
+    }
+
     /// <summary>
     /// The daemon reports a refused sign-in as "awaiting-login" with the "login-failed" error code through its
     /// status push, which can arrive while the login call still waits (a saved login) or after it returned
@@ -189,41 +385,31 @@ public class PrefillLoginRunTests
     }
 
     /// <summary>
-    /// The Prefill page waits on the server for the challenge that follows its answer. A sign-in the daemon ends at a
-    /// prompt sends none, and SignalR runs the page's next hub call only after that wait returns, so the ending must end
-    /// the wait. An ending during a start leaves the waiter alone, because there it can be the login command's own.
+    /// A sign-in the daemon ends at a prompt or while still at <see cref="DaemonAuthState.LoggingIn"/> sends no further
+    /// challenge, so the next read of that attempt answers how it ended.
     /// </summary>
     [Theory]
-    [InlineData(DaemonAuthState.PasswordRequired, "awaiting-login", true)]
-    [InlineData(DaemonAuthState.TwoFactorRequired, "logged-in", true)]
-    [InlineData(DaemonAuthState.LoggingIn, "awaiting-login", false)]
-    public async Task ASignInEndedAtAPromptEndsTheWaitForItsNextChallenge(DaemonAuthState stateAtPush, string reply, bool waitEnds)
+    [InlineData(DaemonAuthState.PasswordRequired, "awaiting-login")]
+    [InlineData(DaemonAuthState.TwoFactorRequired, "logged-in")]
+    [InlineData(DaemonAuthState.LoggingIn, "awaiting-login")]
+    public async Task ASignInEndedAtAPromptIsToldToTheNextReadOfItsAttempt(DaemonAuthState stateAtPush, string reply)
     {
         var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
         (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false);
         await daemon.StartLoginAsync(session.Id);
-        var client = new SocketDaemonClient("/nonexistent.sock", "secret", null) { SignInLostStageKey = "errors.steam.signInLost" };
-        session.Client = client;
-        // Sending the answer drops the cached prompt, so the wait goes to the daemon.
+        session.Client = new ScriptedLoginDaemonClient { StatusOverride = new DaemonStatus { Status = reply } };
+        // Sending the answer drops the cached prompt.
         session.PendingLoginChallenge = null;
         session.AuthState = stateAtPush;
-        Task<CredentialChallenge?> wait = daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromSeconds(60));
+        long attempt = session.LoginAttempt;
 
         await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
             new DaemonStatus { Status = reply }, null);
 
-        if (waitEnds)
-        {
-            Assert.Null(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
-        }
-        else
-        {
-            Assert.False(wait.IsCompleted);
-            client.ClearPendingChallenges();
-            await wait;
-        }
-
-        client.Dispose();
+        (CredentialChallenge? prompt, PersistentLoginStatusResponse? status) =
+            await daemon.ReadLoginChallengeAsync(session, attempt).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(prompt);
+        Assert.Equal(reply == "logged-in" ? "logged-in" : "ended", status?.Status);
     }
 
     /// <summary>
@@ -238,8 +424,7 @@ public class PrefillLoginRunTests
         await daemon.StartLoginAsync(session.Id);
         session.AuthState = DaemonAuthState.PasswordRequired;
 
-        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
-            new DaemonStatus { Status = "awaiting-login", Message = "Login failed: Credentials rejected.", ErrorCode = "login-failed" }, null);
+        await DaemonTestMethods.PushRefusalAsync(daemon, session);
 
         var snapshot = DaemonSessionDto.FromSession(session);
         Assert.NotNull(snapshot.LoginEnding);
@@ -265,8 +450,7 @@ public class PrefillLoginRunTests
             },
             CancellationToken.None);
         session.AuthState = DaemonAuthState.PasswordRequired;
-        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
-            new DaemonStatus { Status = "awaiting-login", Message = "Login failed: Credentials rejected.", ErrorCode = "login-failed" }, null);
+        await DaemonTestMethods.PushRefusalAsync(daemon, session);
 
         var ended = await controller.GetChallengeAsync(
             PrefillPlatform.Steam, sessionId: session.Id, loginAttempt: session.LoginAttempt);
@@ -492,10 +676,7 @@ public class PrefillLoginRunTests
         await daemon.StartLoginAsync(session.Id);
         var firstRunId = Assert.IsType<Guid>(session.LoginOperationId);
         session.AuthState = DaemonAuthState.UsernameRequired;
-        var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
-        client.OnStatusUpdate += status =>
-            DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
 
         await daemon.ProcessSessionExpiryAsync(DateTime.UtcNow.AddDays(1));
 
@@ -735,8 +916,7 @@ public class PrefillLoginRunTests
         var firstAttempt = session.LoginAttempt;
         Assert.NotNull(session.PendingLoginChallenge);
 
-        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
-            new DaemonStatus { Status = "awaiting-login", Message = "Login failed: Credentials rejected.", ErrorCode = "login-failed" }, null);
+        await DaemonTestMethods.PushRefusalAsync(daemon, session);
         Assert.Null(session.PendingLoginChallenge);
 
         var second = await daemon.StartLoginAsync(session.Id);
@@ -776,8 +956,7 @@ public class PrefillLoginRunTests
         {
             await start.WaitAsync(TimeSpan.FromSeconds(10));
         }
-        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
-            new DaemonStatus { Status = "awaiting-login", Message = "Login failed: Credentials rejected.", ErrorCode = "login-failed" }, null);
+        await DaemonTestMethods.PushRefusalAsync(daemon, session);
         if (cancelEntered)
         {
             client.ReleaseCancelLogin.TrySetResult();
@@ -843,8 +1022,7 @@ public class PrefillLoginRunTests
 
         proxy.ClearSends();
         session.AuthState = DaemonAuthState.PasswordRequired;
-        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
-            new DaemonStatus { Status = "awaiting-login", Message = "Login failed: Credentials rejected.", ErrorCode = "login-failed" }, null);
+        await DaemonTestMethods.PushRefusalAsync(daemon, session);
         Assert.DoesNotContain(proxy.Sends(), send => send.ConnectionId == "conn-1");
 
         daemon.AddSubscriber(session.Id, "conn-1");
@@ -874,9 +1052,7 @@ public class PrefillLoginRunTests
             tracker, Guid.NewGuid(), isPersistent: false, notifications: notifications);
         var client = (ScriptedLoginDaemonClient)session.Client;
         client.CancelAcknowledged = acknowledged;
-        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
-        client.OnStatusUpdate += status =>
-            DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
         client.OnCredentialChallenge += _ =>
         {
             session.AuthState = DaemonAuthState.UsernameRequired;
@@ -996,9 +1172,7 @@ public class PrefillLoginRunTests
         var holder = Guid.NewGuid();
         var (daemon, session) = CreateSessionWithClient(tracker, holder, isPersistent);
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
-        client.OnStatusUpdate += status =>
-            DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
         client.OnCredentialChallenge += _ =>
         {
             session.AuthState = DaemonAuthState.UsernameRequired;
@@ -1037,10 +1211,7 @@ public class PrefillLoginRunTests
         var proxy = (SlowFirstSendNotificationsProxy)(object)notifications;
         var (daemon, session) = CreateSessionWithClient(
             tracker, Guid.NewGuid(), isPersistent: false, notifications: notifications);
-        var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
-        client.OnStatusUpdate += status =>
-            DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
         daemon.AddSubscriber(session.Id, "conn-1");
 
         var start = daemon.StartLoginAsync(session.Id);
@@ -1069,10 +1240,7 @@ public class PrefillLoginRunTests
         var proxy = (SlowFirstSendNotificationsProxy)(object)notifications;
         var (daemon, session) = CreateSessionWithClient(
             tracker, Guid.NewGuid(), isPersistent: false, notifications: notifications);
-        var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
-        client.OnStatusUpdate += status =>
-            DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
         daemon.AddSubscriber(session.Id, "conn-1");
 
         var start = daemon.StartLoginAsync(session.Id);
@@ -1126,9 +1294,7 @@ public class PrefillLoginRunTests
         var (daemon, session) = CreateSessionWithClient(
             tracker, Guid.NewGuid(), isPersistent: false, logger: logger);
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
-        client.OnStatusUpdate += status =>
-            DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
         await daemon.StartLoginAsync(session.Id);
         session.PendingLoginChallenge = null;
         session.AuthState = DaemonAuthState.UsernameRequired;
@@ -1214,9 +1380,7 @@ public class PrefillLoginRunTests
         var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
         var (daemon, session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false);
         var client = (ScriptedLoginDaemonClient)session.Client;
-        // A live session is wired this way in PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync.
-        client.OnStatusUpdate += status =>
-            DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
         client.OnCredentialChallenge += _ =>
         {
             session.AuthState = DaemonAuthState.UsernameRequired;

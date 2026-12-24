@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
@@ -193,7 +194,6 @@ public class CorruptionDetectionService
                     Key = operationStateKey,
                     Type = OperationType.CorruptionDetection.ToWireString(),
                     Status = OperationStatus.Running.ToWireString(),
-                    Message = "Starting corruption detection...",
                     Fields = JsonSerializer.SerializeToElement(new Dictionary<string, object?>
                     {
                         ["operationId"] = operationId,
@@ -2081,13 +2081,14 @@ public class CorruptionDetectionService
                         cancellationToken);
                 }
 
+                // A scan that ended after the run describes the files the run left, so it keeps its removal.
                 var scans = repair.Type == OperationType.CorruptionRemoval
                         && repair.Corruption is { } captured
                     ? await dbContext.CachedCorruptionScans
                         .Where(scan => scan.ScanId == captured.ScanId)
                         .ToListAsync(cancellationToken)
                     : await dbContext.CachedCorruptionScans
-                        .Where(scan => scan.IsCurrent)
+                        .Where(scan => scan.IsCurrent && scan.CompletedAtUtc < repair.RunEndedAt)
                         .ToListAsync(cancellationToken);
                 var scanIds = scans.Select(scan => scan.ScanId).ToList();
                 if (scanIds.Count > 0)
@@ -2171,6 +2172,8 @@ public class CorruptionDetectionService
         // A log step that started is finished (the dispatch already reset its positions); a crash
         // or failure after `remove` rolls its log step forward, a cancel leaves the history.
         var operationsDirectory = _pathResolver.GetOperationsDirectory();
+        Exception? firstFailure = null;
+        var failedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (captured.DetectionMethod == CorruptionDetectionMethod.RepeatedMiss)
         {
             // The dispatch clears a source's scheme on its own copy when the folder no longer proves it;
@@ -2178,25 +2181,37 @@ public class CorruptionDetectionService
             var stored = _operationStateService.GetPendingRepairs().Single(pending => pending.Id == repair.Id);
             foreach (var source in repair.Sources.Where(source => OperationStateService.NeedsLogStepRedo(repair, source)))
             {
-                await RunCorruptionLogStepAsync(
-                    repair.Id,
-                    _datasourceService.GetDatasource(source.Datasource)!,
-                    captured.Service,
-                    EvidenceFilePath(operationsDirectory, repair.Id, source.Datasource),
-                    stored.Sources
-                        .Single(candidate => string.Equals(
-                            candidate.Datasource,
-                            source.Datasource,
-                            StringComparison.OrdinalIgnoreCase))
-                        .KeyScheme
-                        ?? throw new InvalidDataException(
-                            $"Corruption removal repair {repair.Id} has no key scheme for datasource '{source.Datasource}'"),
-                    onProgress: null,
-                    cancellationToken);
+                try
+                {
+                    await RunCorruptionLogStepAsync(
+                        repair.Id,
+                        _datasourceService.GetDatasource(source.Datasource)!,
+                        captured.Service,
+                        EvidenceFilePath(operationsDirectory, repair.Id, source.Datasource),
+                        stored.Sources
+                            .Single(candidate => string.Equals(
+                                candidate.Datasource,
+                                source.Datasource,
+                                StringComparison.OrdinalIgnoreCase))
+                            .KeyScheme
+                            ?? throw new InvalidDataException(
+                                $"Corruption removal repair {repair.Id} has no key scheme for datasource '{source.Datasource}'"),
+                        onProgress: null,
+                        cancellationToken);
+                }
+                catch (Exception failure) when (failure is not OperationCanceledException)
+                {
+                    _logger.LogError(
+                        failure,
+                        "[CorruptionDetection] The repair's log step failed for datasource '{Datasource}'",
+                        source.Datasource);
+                    firstFailure ??= failure;
+                    failedSources.Add(source.Datasource);
+                }
             }
         }
-        // No source needs its evidence any more.
-        foreach (var source in repair.Sources)
+        // A finished source needs its evidence no more; a failed one is redone with it.
+        foreach (var source in repair.Sources.Where(source => !failedSources.Contains(source.Datasource)))
         {
             await _rustProcessHelper.DeleteTempFileAsync(
                 EvidenceFilePath(operationsDirectory, repair.Id, source.Datasource));
@@ -2236,6 +2251,12 @@ public class CorruptionDetectionService
                 };
             },
             cancellationToken);
+
+        // The other datasources are done; the repair still counts as failed, so Retry stays.
+        if (firstFailure is not null)
+        {
+            ExceptionDispatchInfo.Throw(firstFailure);
+        }
     }
 
     public Task RestoreRepairAsync(

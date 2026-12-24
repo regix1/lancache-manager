@@ -32,8 +32,8 @@ import {
 } from './transpile-module.mjs';
 
 const DETECTOR = 'src/components/features/management/game-detection/GameCacheDetector.tsx';
-// The page clock freezes at the real time, so the count must still be kept whenever the test runs.
-const KEPT_UNTIL = '2099-12-08T18:30:00Z';
+// The page clock freezes at the real time, so the count is kept until 18:30 of the day after next.
+const KEPT_UNTIL = `${new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10)}T18:30:00Z`;
 
 const compileRemoveServiceFromCache = () => {
   const api = parseSource('src/services/api.service.ts');
@@ -59,6 +59,7 @@ const compileRemoveServiceFromCache = () => {
     'fetch',
     'API_BASE',
     'CACHE_FILE_REMOVAL_SCOPE',
+    'SAVE_TIMEOUT_MS',
     `${source}\nreturn ServiceApi;`
   )(
     async (url) => {
@@ -66,7 +67,8 @@ const compileRemoveServiceFromCache = () => {
       return { ok: true, status: 202, body: { operationId: 'rm-1', status: 'running' } };
     },
     '/api',
-    'scope=all'
+    'scope=all',
+    30000
   );
   return { ServiceApi, urls };
 };
@@ -108,6 +110,7 @@ test('confirmServiceRemoval sends maxFiles/maxBytes only for finished noLog coun
       },
       failedAttempt,
       getErrorMessage: (err) => err?.body?.stageKey ?? err?.message ?? String(err),
+      getChangeErrorMessage: (err) => err?.body?.stageKey ?? err?.message ?? String(err),
       t: (key) => key,
       scheduleRemovalRefresh: () => undefined,
       onDataRefresh: () => undefined,
@@ -786,7 +789,7 @@ test(
           targetKind: 'service',
           targetKey: 'wsus',
           holdGamesMs: 200,
-          expectedDialogText: 'wsus',
+          expectedDialogText: 'Wsus',
           expectedCountPath: '/api/cache/count/service/wsus'
         }
       ];

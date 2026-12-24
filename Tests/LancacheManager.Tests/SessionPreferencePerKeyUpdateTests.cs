@@ -41,7 +41,7 @@ public sealed class SessionPreferencePerKeyUpdateTests
 
         using var setTheme = await adminClient.PatchAsJsonAsync(
             $"/api/user-preferences/session/{guestSessionId}/selectedTheme",
-            "midnight");
+            "graphite");
         Assert.Equal(HttpStatusCode.OK, setTheme.StatusCode);
 
         using var clearThemeContent = new StringContent("null", Encoding.UTF8, "application/json");
@@ -65,5 +65,41 @@ public sealed class SessionPreferencePerKeyUpdateTests
             $"/api/user-preferences/session/{Guid.NewGuid()}/sharpCorners",
             true);
         Assert.Equal(HttpStatusCode.NotFound, missingSession.StatusCode);
+    }
+
+    [Fact]
+    public async Task AThemeThatIsGoneIsNotStoredForASessionAsync()
+    {
+        using var host = new EndpointAuthorizationHost();
+        using var isolationClient = host.Application.CreateClient();
+        await host.AssertIsolationAsync(isolationClient);
+        using var adminClient = await host.CreateAdminClientAsync();
+        using var guestClient = await host.CreateGuestClientAsync();
+        JsonElement guestStatus = await guestClient.GetFromJsonAsync<JsonElement>("/api/auth/status");
+        string session = $"/api/user-preferences/session/{guestStatus.GetProperty("sessionId").GetGuid()}";
+        using var upload = new MultipartFormDataContent
+        {
+            { new StringContent("name = \"Gone\""), "file", "gone.toml" }
+        };
+        using HttpResponseMessage uploaded = await adminClient.PostAsync("/api/themes/upload", upload);
+        Assert.Equal(HttpStatusCode.OK, uploaded.StatusCode);
+        using HttpResponseMessage stored = await adminClient.PatchAsJsonAsync($"{session}/selectedTheme", "gone");
+        Assert.Equal(HttpStatusCode.OK, stored.StatusCode);
+        using HttpResponseMessage builtIn = await adminClient.PatchAsJsonAsync($"{session}/selectedTheme", "graphite");
+        Assert.Equal(HttpStatusCode.OK, builtIn.StatusCode);
+        using HttpResponseMessage deleted = await adminClient.DeleteAsync("/api/themes/gone");
+        Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
+
+        using HttpResponseMessage oneKey = await adminClient.PatchAsJsonAsync($"{session}/selectedTheme", "gone");
+        using HttpResponseMessage wholeRow = await adminClient.PutAsJsonAsync(session, new { selectedTheme = "gone" });
+        using HttpResponseMessage ownKey = await adminClient.PatchAsJsonAsync("/api/user-preferences/selectedTheme", "gone");
+        using HttpResponseMessage ownRow = await adminClient.PutAsJsonAsync("/api/user-preferences", new { selectedTheme = "gone" });
+
+        Assert.All(new[] { oneKey, wholeRow, ownKey, ownRow },
+            answer => Assert.Equal(HttpStatusCode.NotFound, answer.StatusCode));
+        JsonElement refusal = await oneKey.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("errors.themes.notFound", refusal.GetProperty("stageKey").GetString());
+        JsonElement kept = await adminClient.GetFromJsonAsync<JsonElement>(session);
+        Assert.Equal("graphite", kept.GetProperty("selectedTheme").GetString());
     }
 }

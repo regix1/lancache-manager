@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { compileToUrl, moduleUrl } from './transpile-module.mjs';
+import { loadAuthService } from './sign-out-auth-service.mjs';
 
 /**
  * A sign-out the server did not end leaves this tab signed in, so the notice shown then is all the
@@ -11,40 +10,6 @@ import { compileToUrl, moduleUrl } from './transpile-module.mjs';
  * in. The notice for an unreached server has to say so and tell the user to sign out again; the
  * notice for a refusal must not claim the server could not be reached.
  */
-
-const locale = (language) =>
-  JSON.parse(
-    readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8')
-  );
-
-/** The service with a translator that reads the shipped `language` file, as the user would. */
-const loadAuthService = (language) =>
-  compileToUrl('../src/services/auth.service.ts', {
-    '@/i18n': moduleUrl(
-      `const texts = ${JSON.stringify(locale(language))};
-      export default {
-        t: (key) => {
-          const text = key.split('.').reduce((node, part) => node?.[part], texts);
-          return typeof text === 'string' ? text : 'no ${language} text for ' + key;
-        }
-      };`
-    ),
-    '@utils/constants': moduleUrl(
-      `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
-    ),
-    '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(
-      `export const isAbortError = (e) => e?.name === 'AbortError';
-      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
-    ),
-    '@utils/userInteractionTracker': moduleUrl(
-      `export const hasRecentUserInteraction = () => false;`
-    ),
-    './apiError': moduleUrl(
-      `export class ApiError extends Error {}
-      export const assertOk = async (response) => response;`
-    )
-  }).then(async (url) => (await import(url)).default);
 
 const answers = {
   unreached: async () => {

@@ -1,10 +1,14 @@
 # LANCache Manager
 
-A web UI for [LANCache](https://lancache.net/). See what your cache is doing, and act on it, without touching a terminal.
+LANCache Manager is a web UI for [LANCache](https://lancache.net/). It is for admins who want to monitor and manage a cache server from a browser instead of a terminal. This page lists what the app does and which guide to read first.
 
-The Dashboard is the live view: Bandwidth Saved, Cache Hit Ratio, Top Clients, and Service Analytics. Behind it sits Downloads, with every cached game, its cover art, size, and per-client history. Prometheus metrics are exposed out of the box, including per-game bandwidth and hit rates.
+The **Dashboard** is the live view: **Bandwidth Saved**, **Cache Hit Ratio**, **Top Clients**, and **Service Analytics**. The **Downloads** page lists every cached game with its cover art, size, and per-client history. Prometheus metrics are exposed by default, including per-game bandwidth and hit rates.
 
-It also acts on the cache. Prefill Steam, Epic, Battle.net, Riot, and Xbox games before guests arrive, by hand or on a schedule, and run the server from the browser: Log Processing, Clear Cache, Corruption Detection and Removal, and Status Check when something looks off.
+The app also acts on the cache:
+
+- Prefill Steam, Epic, Battle.net, Riot, and Xbox games before an event, by hand or on a schedule.
+- Maintain the cache with **Log Processing**, **Clear Cache**, and **Corruption Detection and Removal**.
+- Find the cause of a problem with **Status Check**.
 
 !!! important "Always pull the `latest` tag"
 

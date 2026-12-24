@@ -147,6 +147,7 @@ test(
           .getByRole('button', { name: translate('common.moreActions'), exact: true })
           .first()
           .click();
+        await page.evaluate(settle);
         await page
           .getByText(translate('management.sections.clients.deleteNickname'), { exact: true })
           .last()

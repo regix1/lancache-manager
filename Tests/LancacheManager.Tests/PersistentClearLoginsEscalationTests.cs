@@ -30,8 +30,8 @@ namespace LancacheManager.Tests;
 /// terminate the container nor delete the volume, and would report a false success. The escalation
 /// assertions (session removed + volume delete invoked + HardRemoved) therefore only hold post-fix.
 ///
-/// Mirrors the fake-<see cref="IDaemonClient"/> + <c>TestableSteamDaemonService</c> harness in the
-/// sibling PersistentEraseOnStopTests.cs / PersistentLogoutTests.cs (xUnit, hand-rolled fakes, no
+/// Uses the shared <see cref="TestDaemonClientBase"/> fake and mirrors the <c>TestableSteamDaemonService</c>
+/// harness in TestableSteamDaemonService.cs / PersistentEraseOnStopTests.cs (xUnit, hand-rolled fakes, no
 /// mocking framework). <see cref="PrefillDaemonServiceBase.TerminateSessionAsync"/> runs for real
 /// (Docker-unavailable in the harness, so it only removes the in-memory session), while
 /// <see cref="PrefillDaemonServiceBase.ClearPersistentAuthVolumeAsync"/> is overridden to exercise the
@@ -221,107 +221,6 @@ public class PersistentClearLoginsEscalationTests
             ActiveSessionPresentWhenVolumeCleared = GetActivePersistentSession() is not null;
             return Task.FromResult(_volumeClearResult);
         }
-    }
-
-    private sealed class StaticOptionsMonitor<T> : IOptionsMonitor<T>
-    {
-        public StaticOptionsMonitor(T value)
-        {
-            CurrentValue = value;
-        }
-
-        public T CurrentValue { get; }
-
-        public T Get(string? name) => CurrentValue;
-
-        public IDisposable OnChange(Action<T, string?> listener) => NullDisposable.Instance;
-
-        private sealed class NullDisposable : IDisposable
-        {
-            public static readonly NullDisposable Instance = new();
-            public void Dispose() { }
-        }
-    }
-
-    /// <summary>
-    /// Fake <see cref="IDaemonClient"/> exposing only the surface a clear-logins escalation touches
-    /// (logout + live status); every other member throws <see cref="NotSupportedException"/> so an
-    /// unexpected call fails loudly (mirrors TestDaemonClientBase in PersistentEraseOnStopTests.cs).
-    /// <see cref="GetStatusAsync"/> is virtual here so a scenario can script the live status the
-    /// verification step reads (or make it throw).
-    /// </summary>
-    private abstract class TestDaemonClientBase : IDaemonClient
-    {
-        public event Func<CredentialChallenge, Task>? OnCredentialChallenge { add { } remove { } }
-        public event Func<DaemonStatus, Task>? OnStatusUpdate { add { } remove { } }
-        public event Func<SocketPrefillProgress, Task>? OnProgressUpdate { add { } remove { } }
-        public event Func<string, Task>? OnError { add { } remove { } }
-        public event Func<Task>? OnDisconnected { add { } remove { } }
-
-        public Task ConnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public virtual Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("Unexpected GetStatusAsync in this scenario.");
-
-        public Task<CommandResponse> SendCommandAsync(
-            string type, Dictionary<string, string>? parameters = null, TimeSpan? timeout = null,
-            CancellationToken cancellationToken = default)
-            => throw new NotSupportedException($"Unexpected SendCommandAsync({type}) in this test.");
-
-        public Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("Unexpected StartLoginAsync in a clear-logins scenario.");
-
-        public Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideAutoLoginAsync(string sessionId, string username, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideEpicAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideXboxAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<CredentialChallenge?> WaitForChallengeAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task CancelLoginAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public abstract Task<bool> LogoutAsync(CancellationToken cancellationToken = default);
-
-        // Explicit (virtual, not DIM-inherited) so a subclass can override it to simulate the daemon's
-        // RequiresLogin signal - mirrors TestDaemonClientBase in the sibling files. Fakes that don't
-        // override this just adapt whatever LogoutAsync returns, matching IDaemonClient's own default.
-        public virtual async Task<LogoutOutcome> LogoutWithReasonAsync(CancellationToken cancellationToken = default)
-        {
-            var success = await LogoutAsync(cancellationToken);
-            return new LogoutOutcome(success, RequiresLogin: false);
-        }
-
-        public Task<List<OwnedGame>> GetOwnedGamesAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task SetSelectedAppsAsync(List<string> appIds, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        // TerminateSessionAsync only calls ShutdownAsync in its graceful (non-force) branch, and only
-        // when _dockerClient and session.ContainerId are both set - neither is true in this harness -
-        // so this is never actually invoked. Completed rather than throwing as a defensive default.
-        public Task ShutdownAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public virtual void ClearPendingChallenges() { }
-
-        public void Dispose() { }
     }
 
     /// <summary>

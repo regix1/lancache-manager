@@ -15,13 +15,19 @@ import ApiService from '@services/api.service';
 import { formatCount } from '@utils/formatters';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { getErrorMessage } from '@utils/error';
-import type { ImportResult, ValidationResult, PostgresConnectionConfig } from '@/types/migration';
+import {
+  IMPORT_CANCELED_STAGE_KEY,
+  type ImportResult,
+  type ValidationResult,
+  type PostgresConnectionConfig
+} from '@/types/migration';
 import './DatabaseImportForm.css';
 
 interface DatabaseImportFormProps {
   onImportComplete: (result: ImportResult) => void;
   onSkip?: () => void;
   showSkipButton?: boolean;
+  disabled?: boolean;
   className?: string;
 }
 
@@ -29,6 +35,7 @@ export function DatabaseImportForm({
   onImportComplete,
   onSkip,
   showSkipButton = false,
+  disabled = false,
   className = ''
 }: DatabaseImportFormProps) {
   const { t } = useTranslation();
@@ -94,7 +101,11 @@ export function DatabaseImportForm({
   const getEffectiveConnectionString = (): string => {
     if (showRawConnectionString) return rawConnectionString;
     const { host, port, database, username, password } = pgConfig;
-    return `Host=${host};Port=${port};Database=${database};Username=${username};Password=${password}`;
+    // Quotes keep a `;`, a quote or an outer space inside its value. An empty value stays bare,
+    // which the parser reads as not given.
+    const quoted = (value: string): string =>
+      value === '' ? '' : `"${value.replace(/"/g, '""')}"`;
+    return `Host=${quoted(host.trim())};Port=${port};Database=${quoted(database)};Username=${quoted(username)};Password=${quoted(password)}`;
   };
 
   const handleValidate = async () => {
@@ -152,7 +163,10 @@ export function DatabaseImportForm({
     }
   };
 
-  const isDisabled = importing || !!importResult;
+  const importCanceled = importResult?.stageKey === IMPORT_CANCELED_STAGE_KEY;
+  // The setup step moves on by itself after an import, so its form stays locked until then.
+  const setupFinished = showSkipButton && importResult !== null && !importCanceled;
+  const isDisabled = disabled || importing || setupFinished;
   const hasValidInput = getEffectiveConnectionString().trim().length > 0;
 
   return (
@@ -302,7 +316,7 @@ export function DatabaseImportForm({
       {/* Import Result */}
       {importResult && (
         <Alert
-          color={importResult.errors > 0 ? 'warning' : 'success'}
+          color={importCanceled || importResult.errors > 0 ? 'warning' : 'success'}
           title={t(importResult.stageKey, {
             imported: formatCount(importResult.imported),
             skipped: formatCount(importResult.skipped),
@@ -347,7 +361,7 @@ export function DatabaseImportForm({
       )}
 
       {/* Action Buttons */}
-      {!importResult && (
+      {!setupFinished && (
         <div
           className={`database-import-form__action-buttons ${showSkipButton ? 'database-import-form__action-buttons--with-skip' : ''}`}
         >
@@ -355,7 +369,7 @@ export function DatabaseImportForm({
             variant="default"
             onClick={handleValidate}
             loading={validating}
-            disabled={!hasValidInput || importing}
+            disabled={disabled || !hasValidInput || importing}
           >
             {t('initialization.importHistorical.validate')}
           </Button>
@@ -365,7 +379,7 @@ export function DatabaseImportForm({
             color="run"
             onClick={handleImport}
             loading={importing}
-            disabled={!validationResult?.valid || validating}
+            disabled={disabled || !validationResult?.valid || validating}
           >
             {t('management.dataImporter.buttons.importRecords', {
               count: validationResult?.recordCount ?? 0,
@@ -381,7 +395,7 @@ export function DatabaseImportForm({
         </div>
       )}
 
-      {showSkipButton && !importResult && (
+      {showSkipButton && !setupFinished && (
         <p className="text-xs text-themed-muted text-center">
           {t('initialization.importHistorical.skipNotice')}
         </p>

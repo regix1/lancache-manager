@@ -54,9 +54,10 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     private long _edgeRevision;
     private long _queuedRevision;
     private DateTime _agingUtc;
-    // Set while a log step holds the logs and the child is stopped; guarded by _snapshotLock. The
-    // stopped child cannot report a download that is still running, so aging waits for the next
-    // child rather than letting the rows expire and the scan gate read the cache as quiet.
+    // Set while the child is stopped on purpose (for a log step or a datasource rejoin); guarded by
+    // _snapshotLock. The stopped child cannot report a download that is still running, so aging waits
+    // until BeginRunAsync or the no-source branch clears this flag rather than letting the rows
+    // expire and the scan gate read the cache as quiet.
     private bool _childStoppedForStep;
     // Counts the children that stopped reporting, for a step or because they ended; guarded by
     // _snapshotLock. A child started after a step reads the logs from their end, so the lines
@@ -70,6 +71,9 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     // The child publishes every 500 ms; the rest leaves room for a database lookup it waits on
     // while a removal's own claim queries load the database.
     private static readonly TimeSpan _reportGap = TimeSpan.FromSeconds(5);
+    // When each prefill address was last known to belong to a run; guarded by _snapshotLock. A run's
+    // rows outlive it by some seconds, and its session can leave the daemon's list before they do.
+    private Dictionary<(PrefillPlatform Platform, string Address), DateTime>? _prefillLastLiveUtc;
     private string _visibilityMark = string.Empty;
     private bool _previousHadActivity = false;
     // Tracks the same edge as _previousHadActivity but over the unfiltered set, so the end of the
@@ -115,9 +119,9 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     // An empty snapshot means two different things: the tracker looked and saw nothing, or it has
     // no answer to give. This holds the moment the second state began, and is null while the
     // tracker is publishing. Every transition into having no answer sets it: construction, each
-    // spawn of the child, and each death of the child. A child stopped for a log step and its
-    // replacement leave it alone, because the rows it held stay true. Only a parsed snapshot
-    // clears it.
+    // spawn of the child, and each death of the child. A child stopped on purpose (for a log step
+    // or a datasource rejoin) and its replacement leave it alone, because the rows it held stay
+    // true. Only a parsed snapshot clears it.
     private DateTime? _unreportedSinceUtc = DateTime.UtcNow;
 
     // Ceiling for the restart backoff. A dependency the tracker can never satisfy (an unreachable
@@ -133,6 +137,11 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     // and a row last seen further ahead of the aging time than this predates a larger step.
     // Mirrors MAX_WINDOW_SECONDS in rust-processor/src/speed_tracker.rs; change both together.
     private static readonly TimeSpan _clockStepTolerance = TimeSpan.FromSeconds(15);
+
+    // The longest a row stays active after its last request, so a row with a request later than this
+    // after a prefill run ended is kept alive by another download.
+    // Mirrors 2 * MAX_WINDOW_SECONDS (horizon_secs) in rust-processor/src/speed_tracker.rs; change both together.
+    private static readonly TimeSpan _endedRunRowLifetime = TimeSpan.FromSeconds(30);
 
     protected override string ServiceName => "RustSpeedTrackerService";
     // Differs from the base default deliberately: this tracker produces the download signal that
@@ -234,7 +243,8 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     /// with no run going sends no prefill traffic, so an idle container's shared gateway or host alias
     /// hides nothing. A run's address is the one the cache logged for its tagged request when the
     /// daemon sends one, else the session's list copied at start. A session still tearing down is
-    /// included, so a run's traffic stays hidden until that run ends.
+    /// included, so a run's traffic stays hidden until that run ends. An ended run's addresses follow with
+    /// the time it ended, because its rows stay active for some seconds after it.
     /// </summary>
     private List<PrefillClientAddress> LivePrefillAddresses()
     {
@@ -244,19 +254,40 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
             return [];
         }
 
+        DateTime nowUtc = UtcNow();
         // Every daemon sets Platform from its own ServiceName ("Steam", "Epic", "battlenet",
         // "riot", "Xbox"), and ToPrefillPlatform maps each of them, so .Value never meets null.
-        return PrefillDaemonServiceBase.ResolveAllDaemons(_services)
+        // A run's end time is stored before the run stops being active.
+        List<(PrefillPlatform Platform, string Address, DateTime? EndedAtUtc)> runs = PrefillDaemonServiceBase.ResolveAllDaemons(_services)
             .SelectMany(daemon => daemon.GetAllSessions(includeTerminating: true))
             .SelectMany(session => session.Runs.Values
-                .Where(run => run.IsActive)
-                .SelectMany(run => run.PrefillAddresses)
-                .Select(address => (Platform: session.Platform.ToPrefillPlatform()!.Value, Address: address)))
-            .Where(live => hiddenPrefillRules.Any(rule =>
-                (rule.Ip == "" || rule.Ip == live.Address)
-                && (rule.Services.Count == 0 || rule.Services.Contains(live.Platform))))
-            .Select(live => new PrefillClientAddress(live.Platform.ToService(), live.Address))
+                .Where(run => run.IsActive || run.CompletedAtUtc.HasValue)
+                .SelectMany(run => run.PrefillAddresses.Select(address => (
+                    Platform: session.Platform.ToPrefillPlatform()!.Value,
+                    Address: address,
+                    EndedAtUtc: run.IsActive ? null : run.CompletedAtUtc))))
             .ToList();
+
+        lock (_snapshotLock)
+        {
+            _prefillLastLiveUtc ??= [];
+            foreach ((PrefillPlatform platform, string address, DateTime? endedAtUtc) in runs)
+            {
+                DateTime liveUtc = endedAtUtc ?? nowUtc;
+                if (!_prefillLastLiveUtc.TryGetValue((platform, address), out DateTime storedUtc) || storedUtc < liveUtc)
+                {
+                    _prefillLastLiveUtc[(platform, address)] = liveUtc;
+                }
+            }
+
+            return runs.Where(run => run.EndedAtUtc is null)
+                .Concat(_prefillLastLiveUtc.Select(ended => (ended.Key.Platform, ended.Key.Address, EndedAtUtc: (DateTime?)ended.Value)))
+                .Where(known => hiddenPrefillRules.Any(rule =>
+                    (rule.Ip == "" || rule.Ip == known.Address)
+                    && (rule.Services.Count == 0 || rule.Services.Contains(known.Platform))))
+                .Select(known => new PrefillClientAddress(known.Platform.ToService(), known.Address, known.EndedAtUtc))
+                .ToList();
+        }
     }
 
     /// <summary>
@@ -384,8 +415,15 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     {
         var filteredGames = snapshot.GameSpeeds
             .Where(g => string.IsNullOrWhiteSpace(g.ClientIp) || IsVisibleClient(g.ClientIp, hiddenClientIps))
-            .Where(g => !prefillAddresses.Contains(
-                new PrefillClientAddress(ServiceBreakdownMerger.NormalizeXboxService(g.Service), g.ClientIp)))
+            // The cache logs a request once it is done, also after the run that sent it was canceled, so an
+            // entry that began before the end stays hidden through its first late requests. One that keeps
+            // getting requests after that is another device's download behind the same address.
+            .Where(g => !prefillAddresses.Any(address =>
+                address.Service == ServiceBreakdownMerger.NormalizeXboxService(g.Service)
+                && address.ClientIp == g.ClientIp
+                && (address.EndedAtUtc is null
+                    || (g.FirstSeenUtc <= address.EndedAtUtc
+                        && g.LastSeenUtc <= address.EndedAtUtc + _endedRunRowLifetime))))
             .Select(CloneGameSpeed)
             .ToList();
 
@@ -1458,7 +1496,8 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
             lock (_snapshotLock)
             {
                 // A stopped child cannot extend a row, and frozen aging cannot expire one, so there is
-                // no boundary to wait for until the next child starts and BeginRunAsync wakes this loop.
+                // no boundary to wait for until BeginRunAsync or the no-source branch clears the flag
+                // and wakes this loop.
                 boundary = _childStoppedForStep
                     ? null
                     : _currentSnapshot.GameSpeeds
@@ -1630,49 +1669,73 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
         return (answered, stalled);
     }
 
-    private async Task WaitForStalledRejoinAsync(
-        List<ResolvedDatasource> stalled,
+    private bool UpdateDatasourceStates(
+        List<(ResolvedDatasource Datasource, DatasourceCapabilities Capabilities)> answered,
+        List<(ResolvedDatasource Datasource, ServiceUnavailableException Error)> stalled,
         HashSet<string> loggedStalledDatasources,
+        HashSet<string> loggedUntrackableDatasources)
+    {
+        bool anyTrackable = false;
+        foreach ((ResolvedDatasource datasource, DatasourceCapabilities capabilities) in answered)
+        {
+            loggedStalledDatasources.Remove(datasource.Name);
+            if (capabilities.CanTrackLiveSpeed)
+            {
+                loggedUntrackableDatasources.Remove(datasource.Name);
+                anyTrackable = true;
+            }
+            else if (loggedUntrackableDatasources.Add(datasource.Name))
+            {
+                _logger.LogInformation(
+                    "Skipping datasource '{Name}' for live speed tracking because its log directory is not trackable",
+                    datasource.Name);
+            }
+        }
+
+        foreach ((ResolvedDatasource datasource, ServiceUnavailableException error) in stalled)
+        {
+            loggedUntrackableDatasources.Remove(datasource.Name);
+            if (loggedStalledDatasources.Add(datasource.Name))
+            {
+                _logger.LogWarning(
+                    "Skipping datasource '{Name}' for live speed tracking because its log directory did not answer: {Error}",
+                    datasource.Name,
+                    error.Message);
+            }
+        }
+
+        return anyTrackable;
+    }
+
+    private async Task WaitForStalledRejoinAsync(
+        List<ResolvedDatasource> missing,
+        HashSet<string> loggedStalledDatasources,
+        HashSet<string> loggedUntrackableDatasources,
         CancellationToken cancellationToken)
     {
-        List<ResolvedDatasource> remaining = [.. stalled];
-        while (remaining.Count > 0)
+        while (!cancellationToken.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(60), _clock, cancellationToken);
             (List<(ResolvedDatasource Datasource, DatasourceCapabilities Capabilities)> answered,
-             List<(ResolvedDatasource Datasource, ServiceUnavailableException Error)> stillStalled) =
-                await ReadCapabilitiesAsync(remaining, cancellationToken);
-            bool rejoined = false;
-            foreach ((ResolvedDatasource datasource, DatasourceCapabilities capabilities) in answered)
-            {
-                loggedStalledDatasources.Remove(datasource.Name);
-                if (capabilities.CanTrackLiveSpeed)
-                {
-                    rejoined = true;
-                }
-            }
-
-            if (rejoined)
+             List<(ResolvedDatasource Datasource, ServiceUnavailableException Error)> stalled) =
+                await ReadCapabilitiesAsync(missing, cancellationToken);
+            if (UpdateDatasourceStates(answered, stalled, loggedStalledDatasources, loggedUntrackableDatasources))
             {
                 return;
             }
-
-            remaining = stillStalled.Select(entry => entry.Datasource).ToList();
         }
-
-        // Every stalled datasource answered untrackable; wait until the running child ends.
-        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
     }
 
     protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         var rustExecutablePath = _rustExecutablePath ?? _pathResolver.GetRustSpeedTrackerPath();
         var consecutiveFailures = 0;
-        // Set when a log step or a stalled datasource rejoin stopped the last child. The tracker
+        // Set when a log step or a datasource rejoin stopped the last child. The tracker
         // did not lose its answer, so the next child starts without marking the snapshot
         // unavailable, which would raise the "unavailable" alert and refuse cache scans.
         var restartedAfterStep = false;
         HashSet<string> loggedStalledDatasources = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> loggedUntrackableDatasources = new(StringComparer.OrdinalIgnoreCase);
         Task agingTask = AgeSnapshotsAsync(cancellationToken);
         Task publicationTask = PublishSnapshotsAsync(cancellationToken);
 
@@ -1689,29 +1752,36 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                      List<(ResolvedDatasource Datasource, ServiceUnavailableException Error)> stalled) =
                         await ReadCapabilitiesAsync(enabled, cancellationToken);
 
-                    List<(string Name, string Root)> sources = [];
-                    foreach ((ResolvedDatasource datasource, DatasourceCapabilities capabilities) in answered)
-                    {
-                        loggedStalledDatasources.Remove(datasource.Name);
-                        if (capabilities.CanTrackLiveSpeed)
-                        {
-                            sources.Add((datasource.Name, datasource.LogPath));
-                        }
-                    }
-
-                    foreach ((ResolvedDatasource datasource, ServiceUnavailableException error) in stalled)
-                    {
-                        if (loggedStalledDatasources.Add(datasource.Name))
-                        {
-                            _logger.LogWarning(
-                                "Skipping datasource '{Name}' for live speed tracking because its log directory did not answer: {Error}",
-                                datasource.Name,
-                                error.Message);
-                        }
-                    }
+                    UpdateDatasourceStates(answered, stalled, loggedStalledDatasources, loggedUntrackableDatasources);
+                    List<(string Name, string Root)> sources = answered
+                        .Where(entry => entry.Capabilities.CanTrackLiveSpeed)
+                        .Select(entry => (entry.Datasource.Name, entry.Datasource.LogPath))
+                        .ToList();
+                    List<ResolvedDatasource> missing = answered
+                        .Where(entry => !entry.Capabilities.CanTrackLiveSpeed)
+                        .Select(entry => entry.Datasource)
+                        .Concat(stalled.Select(entry => entry.Datasource))
+                        .ToList();
 
                     if (sources.Count == 0)
                     {
+                        if (restartedAfterStep)
+                        {
+                            Guid stoppedRunId;
+                            lock (_snapshotLock)
+                            {
+                                _childStoppedForStep = false;
+                                stoppedRunId = _currentRunId;
+                                if (_ageWake.CurrentCount == 0)
+                                {
+                                    _ageWake.Release();
+                                }
+                            }
+
+                            await EndRunAsync(stoppedRunId, cancellationToken);
+                            restartedAfterStep = false;
+                        }
+
                         if (stalled.Count == 0 && !_loggedNoTrackableDatasources)
                         {
                             _loggedNoTrackableDatasources = true;
@@ -1772,17 +1842,18 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
 
                         restartedAfterStep = false;
 
-                        // Canceled once the child ends, so its step wait and stalled-rejoin poller
-                        // never outlive it. When a step takes the logs or a stalled datasource
-                        // answers trackable, the cancel ends the child: RunTrackerAsync stops
+                        // Canceled once the child ends, so its step wait and rejoin poller never
+                        // outlive it. When a step takes the logs or a datasource missing from the
+                        // child answers trackable, the cancel ends the child: RunTrackerAsync stops
                         // reading, kills it and waits for it to exit.
                         using CancellationTokenSource childStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         var stepStarted = _operationStateService.WaitForLogStepAsync(active: true, childStop.Token);
                         var run = RunTrackerAsync(rustExecutablePath, sources, runId, childStop.Token);
-                        Task? rejoinReady = stalled.Count > 0
+                        Task? rejoinReady = missing.Count > 0
                             ? WaitForStalledRejoinAsync(
-                                stalled.Select(entry => entry.Datasource).ToList(),
+                                missing,
                                 loggedStalledDatasources,
+                                loggedUntrackableDatasources,
                                 childStop.Token)
                             : null;
                         Task winner = rejoinReady is null
@@ -1790,18 +1861,11 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                             : await Task.WhenAny(run, stepStarted, rejoinReady);
                         stoppedForStep = winner == stepStarted && stepStarted.IsCompletedSuccessfully;
                         stoppedForRejoin = !stoppedForStep && winner == rejoinReady && rejoinReady.IsCompletedSuccessfully;
-                        if (stoppedForStep)
+                        if (stoppedForStep || stoppedForRejoin)
                         {
                             lock (_snapshotLock)
                             {
                                 _childStoppedForStep = true;
-                                _childStops++;
-                            }
-                        }
-                        else if (stoppedForRejoin)
-                        {
-                            lock (_snapshotLock)
-                            {
                                 _childStops++;
                             }
                         }

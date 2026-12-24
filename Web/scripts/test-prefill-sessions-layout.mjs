@@ -858,7 +858,7 @@ test('ended and active session rows render shared status words in English and Ch
     );
     assert.equal(
       walk(stoppedPersistent, dot)[0].props.label,
-      t('status.words.canceled'),
+      t('prefill.persistent.stopped'),
       `${lang}: stopped persistent container label`
     );
   }

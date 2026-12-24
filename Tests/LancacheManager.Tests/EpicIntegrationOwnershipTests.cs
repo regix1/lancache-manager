@@ -113,6 +113,31 @@ public sealed class EpicIntegrationOwnershipTests
             + "showing the sign-in as in progress until its window runs out");
     }
 
+    // The save ends the pending login while the mapping still runs, so a cancel that names no attempt must not reach it.
+    [Fact]
+    public async Task ACancelWithoutAnAttemptIdLeavesASavedSignInsMappingRunningAsync()
+    {
+        using var rig = new EpicSignInMappingTests.Rig();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Handler.Before = (request, cancellationToken) =>
+        {
+            if (request.Method == HttpMethod.Post) return Task.CompletedTask;
+            reached.TrySetResult();
+            // TaskCompletionSource.Task takes no token
+            return release.Task.WaitAsync(cancellationToken);
+        };
+        await rig.SignInAsync();
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var refused = await Assert.ThrowsAsync<ConflictException>(() => rig.Service.CancelRefreshAsync(rig.Fixture.Other));
+        release.TrySetResult();
+        await rig.MappingEndsAsync();
+
+        Assert.Equal("errors.integration.attemptRequired", refused.StageKey);
+        Assert.Equal("completed", Assert.Single(rig.Tracker.GetRuns().Runs).Status);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.BadRequest)]
     [InlineData(HttpStatusCode.ServiceUnavailable)]
@@ -204,6 +229,7 @@ public sealed class EpicIntegrationOwnershipTests
         await fixture.Reconnect();
         Assert.Equal(cleared, fixture.Storage.GetAuthData().OwnerAccountId is null);
         Assert.Equal(cleared, fixture.Storage.GetAuthData().RefreshToken is null);
+        Assert.Equal("EpicAuthStatusChanged", Assert.Single(fixture.Recorder.Invocations).Args[0]);
     }
 
     [Fact]
@@ -221,10 +247,14 @@ public sealed class EpicIntegrationOwnershipTests
         Assert.Null(fixture.Storage.GetAuthData().OwnerAccountId);
         Assert.Null(fixture.Storage.GetAuthData().RefreshToken);
         Assert.False(fixture.Service.IsAuthenticated);
+        Assert.Empty(fixture.Recorder.Invocations);
     }
 
     private sealed class Fixture : IDisposable
     {
+        private readonly ISignalRNotificationService _notifications =
+            DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        public RecordingNotificationProxy Recorder => (RecordingNotificationProxy)(object)_notifications;
         private readonly string _root = Path.Combine(Path.GetTempPath(), "epic-integration-tests", Guid.NewGuid().ToString("N"));
         private readonly AuthCredentialFormatTests.TempDirPathResolver _paths;
         private readonly SecureStateEncryptionService _encryption;
@@ -254,7 +284,7 @@ public sealed class EpicIntegrationOwnershipTests
         public EpicAuthStorageService FreshStorage() => new(NullLogger<EpicAuthStorageService>.Instance, _paths, _encryption);
         public EpicMappingService CreateService(EpicAuthStorageService storage) => new(
             NullLogger<EpicMappingService>.Instance, new EpicApiDirectClient(_http, NullLogger<EpicApiDirectClient>.Instance),
-            storage, DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(), null!,
+            storage, _notifications, null!,
             DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
             _services.GetRequiredService<IServiceScopeFactory>(), DispatchProxy.Create<IStateService, NullReturningProxy>());
         public void Seed() => Storage.SaveAuthData(new EpicAuthData
@@ -293,8 +323,8 @@ public sealed class EpicIntegrationOwnershipTests
             var json = Body ?? (request.Method == HttpMethod.Get
                 ? """{"code":"minted"}"""
                 : body.Contains("grant_type=exchange_code", StringComparison.Ordinal)
-                    ? """{"access_token":"daemon-access","refresh_token":"daemon-refresh","expires_at":"2099-01-01T00:00:00Z","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic"}"""
-                    : """{"access_token":"access","refresh_token":"rotated-refresh","expires_at":"2099-01-01T00:00:00Z","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic"}""");
+                    ? $$"""{"access_token":"daemon-access","refresh_token":"daemon-refresh","expires_at":"{{DateTime.UtcNow.AddHours(1):O}}","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic"}"""
+                    : $$"""{"access_token":"access","refresh_token":"rotated-refresh","expires_at":"{{DateTime.UtcNow.AddHours(1):O}}","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic"}""");
             return new HttpResponseMessage(Status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
         }
     }

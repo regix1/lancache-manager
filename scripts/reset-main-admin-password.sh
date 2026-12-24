@@ -146,11 +146,22 @@ fi
 
 echo "Waiting for LANCache Manager to become ready..."
 ready=0
-for _ in $(seq 1 60); do
-    if curl --fail --silent "$app_url/health" >/dev/null; then
+attempts=0
+while [ "$attempts" -lt 60 ]; do
+    if health_body="$(curl --fail --silent "$app_url/health")"; then
+        health_status="$(printf '%s' "$health_body" | jq -r '.status // empty' 2>/dev/null || true)"
+        if [ "$health_status" = "running" ]; then
+            sleep 2
+            continue
+        fi
+        if [ "$health_status" = "failed" ]; then
+            echo "The database upgrade failed. Open LANCache Manager in your browser to see the reason." >&2
+            exit 1
+        fi
         ready=1
         break
     fi
+    attempts=$((attempts + 1))
     sleep 2
 done
 

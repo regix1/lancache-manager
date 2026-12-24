@@ -32,15 +32,15 @@ const standInHub = () => {
     stop: async () => undefined,
     invoke: (method) => {
       if (method === 'GetMySessions') return Promise.resolve([runningSession()]);
-      if (method === 'GetPrefillRuns')
-        return new Promise((resolve, reject) => runReads.push({ resolve, reject }));
       return Promise.resolve(undefined);
-    }
+    },
+    read: () => new Promise((resolve, reject) => runReads.push({ resolve, reject }))
   };
 };
 
-test('a progress event after a failed run-list read shows the run downloading again', async () => {
+test('a progress event after a failed run-list read shows the run downloading again', async (t) => {
   const hub = standInHub();
+  t.mock.method(globalThis, 'fetch', hub.read);
   // The page adopts the running session and reads its run list; that read fails once (a slow reply or a
   // server error).
   const page = await mountPage({ build: () => hub });

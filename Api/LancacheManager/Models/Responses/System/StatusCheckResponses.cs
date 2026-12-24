@@ -240,11 +240,20 @@ public class DomainsSource
     /// CACHE_DOMAINS_REPO/BRANCH/NOFETCH (contract amendment v1.2).</summary>
     public string EnvSource { get; set; } = "defaults";
 
-    /// <summary>Additive diagnostic field (not part of the frozen wire contract's minimum shape) -
-    /// non-null when the most recent load hit a fetch failure or an unresolvable NOFETCH-with-no-disk-copy
-    /// state. Frontend consumers may ignore it.</summary>
+    /// <summary>Non-null when the last load hit a fetch failure or NOFETCH with no disk copy.
+    /// The English text stays for logs and older clients; the browser reads <see cref="StageKey"/>
+    /// and <see cref="Context"/>.</summary>
     public string? Error { get; set; }
+
+    /// <summary>i18n key naming the reason in <see cref="Error"/> so the browser shows it in the reader's language.</summary>
+    public string? StageKey { get; set; }
+
+    /// <summary>Substitution values for <see cref="StageKey"/>.</summary>
+    public DomainsSourceContext? Context { get; set; }
 }
+
+/// <summary>Substitution values for <see cref="DomainsSource.StageKey"/>.</summary>
+public sealed record DomainsSourceContext(string Host);
 
 /// <summary>A single cache-domains service entry with its resolved domain strings.</summary>
 public class CacheDomainService

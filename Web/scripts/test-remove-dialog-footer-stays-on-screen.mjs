@@ -13,7 +13,7 @@ import { withBrowser } from './transpile-module.mjs';
 // finished count), the footer stays inside the viewport without scrolling (only the shortest size
 // scrolls the dialog body to its end first), and nothing spills sideways at every size checked.
 
-const KEPT_UNTIL = '2099-12-08T18:30:00Z';
+const KEPT_UNTIL = new Date(Date.now() + 86_400_000).toISOString();
 
 test(
   'the Remove dialog keeps its footer on screen while the background hint or the kept-until line shows',

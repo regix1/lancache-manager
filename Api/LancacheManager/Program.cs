@@ -436,16 +436,34 @@ var pgDatabase = Environment.GetEnvironmentVariable("POSTGRES_DB");
 // File schema: { username, password, host?, port?, database? }. host/port/database are
 // only populated when the user submitted external-mode credentials via the setup UI.
 const string PostgresCredentialsFileName = "postgres-credentials.json";
-if (string.IsNullOrEmpty(pgPassword) || (postgresMode == "external" && string.IsNullOrEmpty(pgHost)))
+if (string.IsNullOrEmpty(pgPassword)
+    || (postgresMode == "external"
+        && (string.IsNullOrEmpty(pgHost)
+            || string.IsNullOrEmpty(pgUser)
+            || string.IsNullOrEmpty(pgPortStr)
+            || string.IsNullOrEmpty(pgDatabase))))
 {
     var configPath = Path.Combine(dataRoot, "config", PostgresCredentialsFileName);
-    if (File.Exists(configPath))
+    try
     {
-        try
+        string? json = AtomicFile.ReadIfPresent(configPath);
+        if (json is not null)
         {
-            var json = File.ReadAllText(configPath);
             using var doc = System.Text.Json.JsonDocument.Parse(json);
             var root = doc.RootElement;
+            // The rule of postgres-setup.sh, for a start where that script could not read this file: the form stored
+            // these values together, so a value that only repeats the container template's gives way to the typed one.
+            if (postgresMode == "external" && string.IsNullOrEmpty(pgPassword)
+                && root.TryGetProperty("host", out System.Text.Json.JsonElement formHost)
+                && !string.IsNullOrEmpty(formHost.GetString()))
+            {
+                if (pgUser == "lancache")
+                    pgUser = null;
+                if (pgPortStr == "5432")
+                    pgPortStr = null;
+                if (pgDatabase == "lancache")
+                    pgDatabase = null;
+            }
             if (string.IsNullOrEmpty(pgPassword) && root.TryGetProperty("password", out var passElement))
                 pgPassword = passElement.GetString();
             if (string.IsNullOrEmpty(pgUser) && root.TryGetProperty("username", out var userElement))
@@ -462,23 +480,23 @@ if (string.IsNullOrEmpty(pgPassword) || (postgresMode == "external" && string.Is
                     pgDatabase = dbElement.GetString();
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // The file is there but the file system refused the read. Going on would boot without the stored
-            // credentials and the setup page would write new ones over the file, so startup stops and the
-            // next start reads it again.
-            Console.Error.WriteLine(
-                $"ERROR: Postgres credentials file '{configPath}' exists but could not be read ({ex.Message}). Stopping so the next start reads it again.");
-            throw;
-        }
-        catch (Exception ex)
-        {
-            // No logger exists this early in startup (the host is not built yet), so this uses the
-            // same console warning as the proxy-network parse above. Staying silent here is what
-            // made an unreadable credentials file look identical to a first run.
-            Console.Error.WriteLine(
-                $"WARNING: Postgres credentials file '{configPath}' could not be read ({ex.Message}). Continuing without the stored credentials, so the setup page will ask for them again.");
-        }
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        // The file system refused the read of the file or its folder. Going on would boot without the stored
+        // credentials and the setup page would write new ones over the file, so startup stops and the
+        // next start reads it again.
+        Console.Error.WriteLine(
+            $"ERROR: Postgres credentials file '{configPath}' could not be read ({ex.Message}). Stopping so the next start reads it again.");
+        throw;
+    }
+    catch (Exception ex)
+    {
+        // No logger exists this early in startup (the host is not built yet), so this uses the
+        // same console warning as the proxy-network parse above. Staying silent here is what
+        // made an unreadable credentials file look identical to a first run.
+        Console.Error.WriteLine(
+            $"WARNING: Postgres credentials file '{configPath}' could not be read ({ex.Message}). Continuing without the stored credentials, so the setup page will ask for them again.");
     }
 }
 
@@ -906,6 +924,9 @@ builder.Services.AddSingleton<IActivityRegistry, ActivityRegistry>();
 // from the registry (see UserSessionActivityReconciler doc comment).
 builder.Services.AddDatabaseBackedHostedService<UserSessionActivityReconciler>(databaseAvailable);
 
+// Checks GitHub releases or workflow runs in the background so /api/version answers from memory.
+builder.Services.AddDatabaseBackedHostedService<UpdateCheckService>(databaseAvailable);
+
 // Register Status Check (DNS/cache reachability and empirical content-path diagnostics) services -
 // ILancacheEnvFileReader is also consumed by
 // CacheManagementService.ReadCacheSizeFromEnvFile (root-cause reuse of the .env discovery chain).
@@ -1034,6 +1055,10 @@ builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
     options.Level = CompressionLevel.Fastest;
 });
 
+// Keep this registered after every other hosted service: it gives up the listening port when its
+// StartAsync runs, right before the main web server starts.
+builder.Services.AddSingletonHostedService<DatabaseUpgradePage>();
+
 var app = builder.Build();
 
 // Docker kills the app 10 s after it asks it to stop. One stop budget starts when the stop begins and
@@ -1082,6 +1107,8 @@ else
         "limit sees each client instead of counting everyone against the proxy's address.");
 }
 
+DatabaseUpgradePage upgradePage = app.Services.GetRequiredService<DatabaseUpgradePage>();
+
 // IMPORTANT: Apply database migrations FIRST before any service tries to access the database
 using (var scope = app.Services.CreateScope())
 {
@@ -1119,63 +1146,58 @@ using (var scope = app.Services.CreateScope())
     {
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        try
-        {
-            logger.LogInformation("Checking database migrations...");
+        logger.LogInformation("Checking database migrations...");
 
-            // Allow long-running migrations (e.g., column type changes that rewrite large tables)
-            dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(30));
+        // Allow long-running migrations (e.g., column type changes that rewrite large tables)
+        dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(30));
 
-            // This will create the database if it doesn't exist and apply all pending migrations.
-            // A database container started alongside this one refuses connections until it is ready,
-            // so startup waits for it instead of exiting with a connection error.
-            var databaseWaitEnds = DateTime.UtcNow.AddMinutes(2);
-            var waitingLogged = false;
-            while (true)
+        // This will create the database if it doesn't exist and apply all pending migrations.
+        // A database container started alongside this one refuses connections until it is ready,
+        // so startup waits for it instead of exiting with a connection error.
+        bool continueStartup = await upgradePage.RunStartupDatabaseAsync(
+            args,
+            TimeSpan.FromMinutes(2),
+            hasPendingMigrationsAsync: async cancellationToken =>
             {
-                try
-                {
-                    await dbContext.Database.MigrateAsync();
-                    break;
-                }
-                catch (Npgsql.NpgsqlException ex) when (ex.IsTransient && DateTime.UtcNow < databaseWaitEnds)
-                {
-                    if (!waitingLogged)
-                    {
-                        logger.LogInformation("Waiting for the database at {Host}:{Port} to accept connections...",
-                            connBuilder.Host, connBuilder.Port);
-                        waitingLogged = true;
-                    }
-                    await Task.Delay(TimeSpan.FromSeconds(2));
-                }
-            }
-            await DatabaseSchemaFixer.ApplyPostMigrationAsync(dbContext, logger);
-
-            logger.LogInformation("Database migrations applied successfully");
-
-            // Verify connection
-            var canConnect = await dbContext.Database.CanConnectAsync();
-            if (!canConnect)
+                IEnumerable<string> pending = await dbContext.Database.GetPendingMigrationsAsync(cancellationToken);
+                return pending.Any();
+            },
+            migrateAsync: cancellationToken => dbContext.Database.MigrateAsync(cancellationToken),
+            afterMigrateAsync: async () =>
             {
-                throw new Exception("Cannot connect to database after migration");
-            }
+                await DatabaseSchemaFixer.ApplyPostMigrationAsync(dbContext, logger);
+                upgradePage.StopToken.ThrowIfCancellationRequested();
 
-            // Note: LancacheMetricsService will start automatically as IHostedService
+                logger.LogInformation("Database migrations applied successfully");
 
-            await scope.ServiceProvider.GetRequiredService<AccountResetService>()
-                .RunAsync(app.Lifetime.ApplicationStopping);
+                // Verify connection
+                bool canConnect = await dbContext.Database.CanConnectAsync(upgradePage.StopToken);
+                if (!canConnect)
+                {
+                    throw new Npgsql.NpgsqlException("Cannot connect to database after migration");
+                }
 
-            logger.LogInformation("Database initialization complete");
+                // Note: LancacheMetricsService will start automatically as IHostedService
 
-            // CachedDetectionSummary is derived data rather than schema state. Rebuild it only
-            // when older persisted detection rows exist without their singleton summary.
-            var detectionDataService = scope.ServiceProvider.GetRequiredService<GameCacheDetectionDataService>();
-            await detectionDataService.ReconcileMissingDiskSummaryAsync();
-        }
-        catch (Exception ex)
+                await scope.ServiceProvider.GetRequiredService<AccountResetService>()
+                    .RunAsync(upgradePage.StopToken);
+
+                logger.LogInformation("Database initialization complete");
+
+                // CachedDetectionSummary is derived data rather than schema state. Rebuild it only
+                // when older persisted detection rows exist without their singleton summary.
+                var detectionDataService = scope.ServiceProvider.GetRequiredService<GameCacheDetectionDataService>();
+                await detectionDataService.ReconcileMissingDiskSummaryAsync(upgradePage.StopToken);
+            },
+            onWaiting: () => logger.LogInformation(
+                "Waiting for the database at {Host}:{Port} to accept connections...",
+                connBuilder.Host,
+                connBuilder.Port),
+            cancellationToken: app.Lifetime.ApplicationStopping);
+
+        if (!continueStartup)
         {
-            logger.LogError(ex, "Database initialization failed");
-            throw; // Fail fast if database init fails
+            return;
         }
     }
 
@@ -1311,24 +1333,7 @@ app.UseGlobalExceptionHandler();
 
 // Serve static files (UseDefaultFiles rewrites / to /index.html for faster static serving)
 app.UseDefaultFiles();
-app.UseStaticFiles(new StaticFileOptions
-{
-    OnPrepareResponse = ctx =>
-    {
-        var path = ctx.Context.Request.Path.Value ?? string.Empty;
-        var headers = ctx.Context.Response.Headers;
-        if (path.EndsWith("/index.html", StringComparison.OrdinalIgnoreCase) || path == "/" || path.EndsWith("/"))
-        {
-            headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
-            headers["Pragma"] = "no-cache";
-            headers["Expires"] = "0";
-        }
-        else if (path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase))
-        {
-            headers["Cache-Control"] = "public, max-age=31536000, immutable";
-        }
-    }
-});
+app.UseStaticFiles(DatabaseUpgradePage.CreateStaticFileOptions());
 
 // A browser opening /scalar without a session gets a bare 401 and renders a blank page,
 // because the session handler answers every unauthenticated request that way for the SPA's
@@ -1439,11 +1444,8 @@ app.MapGet("/health", () => Results.Ok(new HealthResponse
 })).AllowAnonymous();
 
 // Version endpoint
-app.MapGet("/api/version", () =>
-{
-    var version = Environment.GetEnvironmentVariable("LANCACHE_MANAGER_VERSION") ?? "dev";
-    return Results.Ok(new LancacheManager.Models.VersionResponse { Version = version });
-}).AllowAnonymous();
+app.MapGet("/api/version", (UpdateCheckService updateCheck) =>
+    Results.Ok(updateCheck.Current)).AllowAnonymous();
 
 // Fallback to index.html for client-side routing
 app.MapFallback(async context =>
@@ -1494,6 +1496,11 @@ _ = Task.Run(async () =>
         backgroundLogger.LogWarning(ex, "Failed to check depot count");
     }
 });
+
+if (await upgradePage.TryStopBeforeAppRunAsync(app.Lifetime.StopApplication))
+{
+    return;
+}
 
 app.Run();
 

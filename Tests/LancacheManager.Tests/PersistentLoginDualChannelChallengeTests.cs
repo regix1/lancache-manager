@@ -1,15 +1,8 @@
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
-using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
-using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Models;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -23,7 +16,7 @@ namespace LancacheManager.Tests;
 /// <c>ProvideCredentialAsync</c> clears <see cref="DaemonSession.PendingLoginChallenge"/> and records the
 /// answered id in <see cref="DaemonSession.LastConsumedLoginChallengeId"/>. Before the fix, a late
 /// duplicate of that SAME challenge arriving over the event channel re-cached the now-consumed challenge,
-/// so the next <c>WaitForChallengeAsync</c> replayed it - the doubled <c>challenge:password</c> that stalls
+/// so the next read of the prompt replayed it - the doubled <c>challenge:password</c> that stalls
 /// the login before device-confirmation.
 ///
 /// PRE-FIX BEHAVIOR (verified by temporarily removing the LastConsumedLoginChallengeId guard in
@@ -41,13 +34,15 @@ public class PersistentLoginDualChannelChallengeTests
     /// The race repro: after the password credential is provided (cache cleared,
     /// LastConsumedLoginChallengeId = password's id), the daemon's OTHER delivery channel fires
     /// OnCredentialChallenge for the SAME password challenge. It must be dropped as a stale re-delivery -
-    /// NOT re-cached (so WaitForChallengeAsync cannot re-serve it) and NOT broadcast, and it must not
+    /// NOT re-cached (so a read of the prompt cannot re-serve it) and NOT broadcast, and it must not
     /// regress AuthState back to the consumed step.
     /// </summary>
     [Fact]
     public async Task OnCredentialChallengeAsync_StaleReDeliveryOfConsumedChallenge_NotReCachedOrBroadcast()
     {
-        var (daemon, session) = CreateSession();
+        var (daemon, session) = TestableSteamDaemonService.CreateSessionWithClient(
+            DispatchProxy.Create<IDaemonClient, NullReturningProxy>(),
+            notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
 
         var passwordChallenge = new CredentialChallenge
@@ -78,7 +73,7 @@ public class PersistentLoginDualChannelChallengeTests
             CredentialType = "password"
         });
 
-        // Dropped: cache stays empty (WaitForChallengeAsync would NOT re-serve the stale password),
+        // Dropped: cache stays empty (a read of the prompt would NOT re-serve the stale password),
         // nothing was broadcast, and AuthState was not regressed to PasswordRequired.
         Assert.Null(session.PendingLoginChallenge);
         Assert.Empty(recorder.AdminCalls);
@@ -94,7 +89,9 @@ public class PersistentLoginDualChannelChallengeTests
     [Fact]
     public async Task OnCredentialChallengeAsync_NewFollowOnChallengeAfterConsumedPassword_CachedAndBroadcast()
     {
-        var (daemon, session) = CreateSession();
+        var (daemon, session) = TestableSteamDaemonService.CreateSessionWithClient(
+            DispatchProxy.Create<IDaemonClient, NullReturningProxy>(),
+            notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
         session.SubscribedConnections.Add("conn-1");
 
@@ -139,7 +136,9 @@ public class PersistentLoginDualChannelChallengeTests
     public async Task ProvideCredentialAsync_ThenFreshStartLogin_ClearsLastConsumedMarker()
     {
         var client = new SingleChallengeDaemonClient();
-        var (daemon, session) = CreateSession(client);
+        var (daemon, session) = TestableSteamDaemonService.CreateSessionWithClient(
+            client,
+            notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
 
         var passwordChallenge = new CredentialChallenge
         {
@@ -165,7 +164,9 @@ public class PersistentLoginDualChannelChallengeTests
     [Fact]
     public async Task SessionEventsReachOnlyTheirOwnConnectionsAndAccountHolders()
     {
-        var (daemon, sessionA) = CreateSession();
+        var (daemon, sessionA) = TestableSteamDaemonService.CreateSessionWithClient(
+            DispatchProxy.Create<IDaemonClient, NullReturningProxy>(),
+            notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
         sessionA.SubscribedConnections.Add("conn-A");
         var sessionB = new DaemonSession
@@ -201,45 +202,11 @@ public class PersistentLoginDualChannelChallengeTests
         Assert.Contains(recorder.AdminCalls, call => call.EventName == SignalREvents.AuthStateChanged);
     }
 
-    private static (TestableSteamDaemonService Daemon, DaemonSession Session) CreateSession(IDaemonClient? client = null)
-    {
-        var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"login_dual_channel_{Guid.NewGuid():N}")
-            .Options;
-        var dbFactory = new TestDbContextFactory(dbOptions);
-        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-        var cacheService = new PrefillCacheService(dbFactory, NullLogger<PrefillCacheService>.Instance);
-        var notifications = (ISignalRNotificationService)DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>();
-        var configuration = new ConfigurationBuilder().Build();
-        var pathResolver = (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>();
-        var stateService = (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>();
-        var networkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions());
-
-        var daemon = new TestableSteamDaemonService(
-            NullLogger<SteamDaemonService>.Instance, notifications, configuration, pathResolver,
-            stateService, sessionService, cacheService, networkOptions);
-
-        var session = new DaemonSession
-        {
-            Id = Guid.NewGuid().ToString("N")[..16],
-            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
-            Status = DaemonSessionStatus.Active,
-            IsPersistent = true,
-            AuthState = DaemonAuthState.NotAuthenticated,
-            CreatedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddDays(30),
-            Client = client ?? (IDaemonClient)DispatchProxy.Create<IDaemonClient, NullReturningProxy>()
-        };
-        daemon.InjectSession(session);
-
-        return (daemon, session);
-    }
-
     /// <summary>
     /// Returns a real challenge exactly once from StartLoginAsync - lets the reset test issue a fresh
     /// daemon login after the earlier challenge was consumed.
     /// </summary>
-    private sealed class SingleChallengeDaemonClient : TestDaemonClientBase
+    private sealed class SingleChallengeDaemonClient : LoginDaemonClientBase
     {
         public override Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
             => Task.FromResult<CredentialChallenge?>(new CredentialChallenge
@@ -250,93 +217,6 @@ public class PersistentLoginDualChannelChallengeTests
 
         public override Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
             => Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// Base fake <see cref="IDaemonClient"/> whose members throw unless a scenario overrides them (mirrors
-    /// TestDaemonClientBase in PersistentLoginChallengeResumeTests.cs).
-    /// </summary>
-    private abstract class TestDaemonClientBase : IDaemonClient
-    {
-        public event Func<CredentialChallenge, Task>? OnCredentialChallenge { add { } remove { } }
-        public event Func<DaemonStatus, Task>? OnStatusUpdate { add { } remove { } }
-        public event Func<SocketPrefillProgress, Task>? OnProgressUpdate { add { } remove { } }
-        public event Func<string, Task>? OnError { add { } remove { } }
-        public event Func<Task>? OnDisconnected { add { } remove { } }
-
-        public Task ConnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        // A status the daemon did not answer, as the real client returns it: a Log in reads it before it signs in.
-        public virtual Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult<DaemonStatus?>(null);
-
-        public Task<CommandResponse> SendCommandAsync(
-            string type, Dictionary<string, string>? parameters = null, TimeSpan? timeout = null,
-            CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public abstract Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default);
-
-        public virtual Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideAutoLoginAsync(string sessionId, string username, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideEpicAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideXboxAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public virtual Task<CredentialChallenge?> WaitForChallengeAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public virtual Task CancelLoginAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public virtual Task<bool> LogoutAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<List<OwnedGame>> GetOwnedGamesAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task SetSelectedAppsAsync(List<string> appIds, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task ShutdownAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public void ClearPendingChallenges() { }
-
-        public void Dispose() { }
-    }
-
-    private sealed class StaticOptionsMonitor<T> : IOptionsMonitor<T>
-    {
-        public StaticOptionsMonitor(T value)
-        {
-            CurrentValue = value;
-        }
-
-        public T CurrentValue { get; }
-
-        public T Get(string? name) => CurrentValue;
-
-        public IDisposable OnChange(Action<T, string?> listener) => NullDisposable.Instance;
-
-        private sealed class NullDisposable : IDisposable
-        {
-            public static readonly NullDisposable Instance = new();
-            public void Dispose() { }
-        }
     }
 
     private sealed record HubCall(string EventName, string SessionId, string ChallengeId);

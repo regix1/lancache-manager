@@ -28,7 +28,7 @@ export const useSteamWebApiStatusState = () => {
     sessionId,
     isLoading: authLoading
   } = useAuth();
-  const { isConnected } = useSignalR();
+  const { isConnected, on, off } = useSignalR();
   const hasAccess =
     authenticationEnabled === false ||
     (authMode === 'authenticated' && Boolean(accountId && sessionId));
@@ -65,7 +65,7 @@ export const useSteamWebApiStatusState = () => {
 
         const response = await fetch(
           `/api/steam-api-keys/status?forceRefresh=${forceRefresh}`,
-          ApiService.getFetchOptions()
+          ApiService.getFetchOptions({ startsWork: forceRefresh })
         );
         if (!current()) return;
 
@@ -127,8 +127,19 @@ export const useSteamWebApiStatusState = () => {
 
   const refresh = useCallback(() => fetchStatus(true, true), [fetchStatus]);
 
-  // Nothing broadcasts a key change, so a key added or revoked while this tab was disconnected only
-  // shows up by asking again. Admin-only, like the effect above: the endpoint 401s for anyone else.
+  // A key saved or removed in another window. The panel keeps the last answer until the new one lands.
+  useEffect(() => {
+    const handleKeyChanged = () => {
+      void fetchStatus(false, true);
+    };
+    on('SteamWebApiKeyChanged', handleKeyChanged);
+    return () => {
+      off('SteamWebApiKeyChanged', handleKeyChanged);
+    };
+  }, [on, off, fetchStatus]);
+
+  // A key change announced while this tab was disconnected only shows up by asking again.
+  // Admin-only, like the first effect above: the endpoint 401s for anyone else.
   // Skipping the loading flag keeps the panel showing the last answer until the new one lands.
   useReconnectRefetch(isConnected, () => {
     if (hasAccess) {

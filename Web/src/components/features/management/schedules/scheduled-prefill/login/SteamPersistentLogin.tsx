@@ -40,7 +40,6 @@ export function SteamPersistentLogin({
       onRetry={retrying ? onRetry : undefined}
       state={{ ...state, error }}
       actions={actions}
-      isPrefillMode={true}
       dismissBehavior="keep-pending"
       disableAutoLogoutClose
       awaitingChallenge={state.loading && !state.hasChallenge}

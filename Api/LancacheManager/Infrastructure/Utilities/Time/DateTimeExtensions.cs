@@ -19,6 +19,13 @@ public static class DateTimeExtensions
     public static DateTime AsUtc(this DateTime dt)
         => DateTime.SpecifyKind(dt, DateTimeKind.Utc);
 
+    /// <summary>
+    /// The UTC instant a date from a request names. One sent with a zone offset arrives as local time and is
+    /// converted; one sent with no zone is read as UTC.
+    /// </summary>
+    public static DateTime ToUtc(this DateTime dt)
+        => dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt.AsUtc();
+
     // ===== Unix Timestamp Conversion Methods =====
 
     /// <summary>
@@ -54,6 +61,29 @@ public static class DateTimeExtensions
             entity.MarkDateTimesAsUtc();
         }
         return entities;
+    }
+
+    /// <summary>
+    /// The current instant at the resolution the timestamp column keeps. PostgreSQL stores a
+    /// timestamp to the microsecond, while <see cref="DateTime.UtcNow"/> carries ticks ten
+    /// times finer, so a stamp taken straight from the clock is handed back to the caller in a form
+    /// the database will never return. The version precondition compares exact instants, so a
+    /// caller sending that stamp back would be turned down against the very write that produced it.
+    /// </summary>
+    public static DateTime StoredNow()
+    {
+        long ticks = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMicrosecond * TimeSpan.TicksPerMicrosecond;
+        return new DateTime(ticks, DateTimeKind.Utc);
+    }
+
+    /// <summary>
+    /// Whether the stored row still carries the stamp the caller read it at.
+    /// </summary>
+    public static bool IsUnchangedSince(this DateTime storedAtUtc, DateTime expectedUpdatedAt)
+    {
+        // A stamp sent back with a zone offset rather than the Z it was handed out with still names
+        // the same instant, so it is compared as one.
+        return storedAtUtc.Ticks == expectedUpdatedAt.ToUtc().Ticks;
     }
 
     /// <summary>

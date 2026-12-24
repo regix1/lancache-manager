@@ -2,14 +2,16 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Data.Common;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
+using SteamKit2;
+using SteamKit2.Internal;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
-using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -413,9 +415,7 @@ public sealed class DepotImportTests
         await (Task)Invoke(fixture.Service, "LoadDepotMappingsAsync", false, CancellationToken.None)!;
         Set(fixture.Service, "_lastChangeNumberSeen", 210u);
         using var source = new CancellationTokenSource();
-        await using var reporter = (MappingOperationReporter)Invoke(fixture.Service, "CreateTrackedRebuildReporter", source,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
-        await reporter.StartAsync();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
         await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", true, reporter.Token)!;
 
         await using var db = fixture.Database.Factory.CreateDbContext();
@@ -532,9 +532,7 @@ public sealed class DepotImportTests
         }
         Set(fixture.Service, "_lastChangeNumberSeen", changeNumber);
         using var source = new CancellationTokenSource();
-        await using var reporter = (MappingOperationReporter)Invoke(fixture.Service, "CreateTrackedRebuildReporter", source,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
-        await reporter.StartAsync();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
         await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
     }
 
@@ -1074,7 +1072,7 @@ public sealed class DepotImportTests
         Assert.Empty(Process(200, """ "appinfo" { "common" { "name" "Game B" } "depots" { "201" { "depotfromapp" "500" } } } """));
     }
 
-    private static SteamKit2.SteamApps.PICSProductInfoCallback.PICSProductInfo PicsApp(uint id, string keyValues)
+    internal static SteamKit2.SteamApps.PICSProductInfoCallback.PICSProductInfo PicsApp(uint id, string keyValues)
     {
         var app = (SteamKit2.SteamApps.PICSProductInfoCallback.PICSProductInfo)System.Runtime.CompilerServices.RuntimeHelpers
             .GetUninitializedObject(typeof(SteamKit2.SteamApps.PICSProductInfoCallback.PICSProductInfo));
@@ -1253,11 +1251,68 @@ public sealed class DepotImportTests
 
         var run = Assert.Single(fixture.Tracker.GetRuns().Runs);
         Assert.Equal("failed", run.Status);
-        Assert.Equal("signalr.depotMapping.skippedSteamUnreachable", run.Error);
+        Assert.Equal("errors.steam.connectionFailed", run.Error);
         Assert.Contains(fixture.Events.Snapshots, snapshot =>
             snapshot.Content.ValueKind == JsonValueKind.Object
             && snapshot.Content.TryGetProperty("StageKey", out var stageKey)
+            && stageKey.GetString() == "errors.steam.connectionFailed");
+    }
+
+    [Fact]
+    public async Task ADepotRunWithConnectFailureEndsSkippedSteamUnreachableAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.State.UpdateState(state => state.LastViabilityCheck = null);
+        fixture.CheckChanges = (_, _) => throw new ServiceUnavailableException("LANCache Manager could not reach Steam.")
+        {
+            StageKey = "errors.http.hostUnreachable",
+            Context = new Dictionary<string, object?> { ["host"] = "Steam" }
+        };
+        Set(fixture.Service, "_initialized", true);
+        Set(fixture.Service, "_isRunning", true);
+        Set(fixture.Service, "_crawlIncrementalMode", true);
+
+        await (Task)Invoke(fixture.Service, "ExecuteWorkAsync", CancellationToken.None)!;
+
+        OperationRun run = Assert.Single(fixture.Tracker.GetRuns().Runs);
+        Assert.Equal("failed", run.Status);
+        Assert.Equal("signalr.depotMapping.skippedSteamUnreachable", run.Error);
+        Assert.Contains(fixture.Events.Snapshots, snapshot =>
+            snapshot.Content.ValueKind == JsonValueKind.Object
+            && snapshot.Content.TryGetProperty("StageKey", out JsonElement stageKey)
             && stageKey.GetString() == "signalr.depotMapping.skippedSteamUnreachable");
+    }
+
+    [Fact]
+    public async Task ADepotRunWithRefusedLoginEndsOnLogonStageKeyWithResultAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.State.UpdateState(state => state.LastViabilityCheck = null);
+        fixture.CheckChanges = (_, _) => throw new SteamLogonException(
+            "Unable to log into Steam: InvalidPassword.",
+            "InvalidCredentials",
+            "signalr.steamSession.loginFailed",
+            "InvalidPassword",
+            "InvalidPassword",
+            false);
+        Set(fixture.Service, "_initialized", true);
+        Set(fixture.Service, "_isRunning", true);
+        Set(fixture.Service, "_crawlIncrementalMode", true);
+
+        await (Task)Invoke(fixture.Service, "ExecuteWorkAsync", CancellationToken.None)!;
+
+        OperationRun run = Assert.Single(fixture.Tracker.GetRuns().Runs);
+        Assert.Equal("failed", run.Status);
+        Assert.Equal("signalr.steamSession.loginFailed", run.Error);
+        Assert.NotNull(run.FailureReason);
+        Assert.Equal("signalr.steamSession.loginFailed", run.FailureReason!.StageKey);
+        Assert.Equal("InvalidPassword", run.FailureReason.Context["result"]);
+        Assert.Contains(fixture.Events.Snapshots, snapshot =>
+            snapshot.Content.ValueKind == JsonValueKind.Object
+            && snapshot.Content.TryGetProperty("StageKey", out JsonElement stageKey)
+            && stageKey.GetString() == "signalr.steamSession.loginFailed");
     }
 
     // The setup wizard runs the first depot mapping itself, so an automatic tick before setup is
@@ -1290,6 +1345,56 @@ public sealed class DepotImportTests
         Assert.False(result.IsLargeGap);
         Assert.Equal("errors.steam.connectionFailed", result.StageKey);
         Assert.False(string.IsNullOrEmpty(result.Error));
+        Assert.DoesNotContain("5 minutes", result.Error);
+        Assert.True(result.Context is null || !result.Context.ContainsKey("detail"));
+    }
+
+    [Fact]
+    public async Task AViabilityCheckConnectFailureReturnsHostUnreachableWithoutDetailAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.State.UpdateState(state => state.LastViabilityCheck = null);
+        fixture.CheckChanges = (_, _) => throw new ServiceUnavailableException("LANCache Manager could not reach Steam.")
+        {
+            StageKey = "errors.http.hostUnreachable",
+            Context = new Dictionary<string, object?> { ["host"] = "Steam" }
+        };
+
+        IncrementalViabilityCheck result = await fixture.Service.CheckViabilityAsync(CancellationToken.None);
+
+        Assert.False(result.WillTriggerFullScan);
+        Assert.False(result.IsLargeGap);
+        Assert.Equal("errors.http.hostUnreachable", result.StageKey);
+        Assert.Equal("errors.http.hostUnreachable", result.Error);
+        Assert.NotNull(result.Context);
+        Assert.Equal("Steam", result.Context!["host"]);
+        Assert.False(result.Context.ContainsKey("detail"));
+    }
+
+    [Fact]
+    public async Task AViabilityCheckRefusedLoginReturnsLogonReasonWithResultWithoutDetailAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.State.UpdateState(state => state.LastViabilityCheck = null);
+        fixture.CheckChanges = (_, _) => throw new SteamLogonException(
+            "Unable to log into Steam: InvalidPassword.",
+            "InvalidCredentials",
+            "signalr.steamSession.loginFailed",
+            "InvalidPassword",
+            "InvalidPassword",
+            false);
+
+        IncrementalViabilityCheck result = await fixture.Service.CheckViabilityAsync(CancellationToken.None);
+
+        Assert.False(result.WillTriggerFullScan);
+        Assert.False(result.IsLargeGap);
+        Assert.Equal("signalr.steamSession.loginFailed", result.StageKey);
+        Assert.Equal("signalr.steamSession.loginFailed", result.Error);
+        Assert.NotNull(result.Context);
+        Assert.Equal("InvalidPassword", result.Context!["result"]);
+        Assert.False(result.Context.ContainsKey("detail"));
     }
 
     [Fact]
@@ -1485,9 +1590,7 @@ public sealed class DepotImportTests
                 Set(fixture.Service, "_lastChangeNumberSeen", 210u);
                 using (var source = new CancellationTokenSource())
                 {
-                    await using var reporter = (MappingOperationReporter)Invoke(fixture.Service, "CreateTrackedRebuildReporter", source,
-                        new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
-                    await reporter.StartAsync();
+                    await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
                     await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", true, reporter.Token)!;
                 }
                 break;
@@ -1536,9 +1639,7 @@ public sealed class DepotImportTests
     {
         await using var fixture = await Fixture.CreateAsync();
         using var source = new CancellationTokenSource();
-        await using var reporter = (MappingOperationReporter)Invoke(fixture.Service, "CreateTrackedRebuildReporter", source,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
-        await reporter.StartAsync();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
         var send = typeof(SteamKit2Service).GetMethod("SendDepotMappingProgressAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var arguments = send.GetParameters()
             .Select(parameter => parameter.Name switch
@@ -1636,6 +1737,24 @@ public sealed class DepotImportTests
     }
 
     [Fact]
+    public async Task ADownloadNetworkFailureEndsWithoutExceptionTextAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.Download = _ => throw new HttpRequestException("secret-network-failure-detail");
+
+        Assert.False(await fixture.Service.ImportFromGitHubAsync());
+
+        var terminal = Assert.Single(fixture.Events.Snapshots, item => item.Event == "DepotMappingComplete");
+        Assert.Equal("signalr.depotMapping.github.networkError", terminal.Content.GetProperty("StageKey").GetString());
+        Assert.Equal(JsonValueKind.Null, terminal.Content.GetProperty("Context").GetProperty("errorDetail").ValueKind);
+        Assert.DoesNotContain("secret-network-failure-detail", terminal.Content.GetRawText());
+        OperationRun run = Assert.Single(fixture.Tracker.GetRuns().Runs, item => item.OperationType == "depotMapping");
+        Assert.Equal("signalr.depotMapping.github.networkError", run.FailureReason!.StageKey);
+        Assert.False(run.FailureReason.Context.TryGetValue("errorDetail", out object? errorDetail) && errorDetail is not null);
+    }
+
+    [Fact]
     public async Task DatabaseCancellationRollsBackInsertedBatch()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -1687,7 +1806,7 @@ public sealed class DepotImportTests
         Assert.Equal(100u, persisted.LastPicsChangeNumber);
         var baseline = await InvokeAsync<SteamKit2Service.DepotBaseline>(fixture.Service, "GetDepotBaselineAsync");
         Assert.Equal(100u, baseline.LastChangeNumber);
-        Assert.False(baseline.HasUsableBaseline);
+        Assert.True(baseline.HasUsableBaseline);
 
         Directory.Delete(temporaryState);
         var restartedState = StateTestMethods.CreateStateService(fixture.Root);
@@ -1696,7 +1815,7 @@ public sealed class DepotImportTests
         {
             var restartedBaseline = await InvokeAsync<SteamKit2Service.DepotBaseline>(restarted, "GetDepotBaselineAsync");
             Assert.Equal(100u, restartedBaseline.LastChangeNumber);
-            Assert.False(restartedBaseline.HasUsableBaseline);
+            Assert.True(restartedBaseline.HasUsableBaseline);
             await (Task)Invoke(restarted, "LoadPicsMetadataAsync")!;
             Assert.Equal(fixture.PreviousCrawl, Get<DateTime>(restarted, "_lastCrawlTime"));
         }
@@ -2008,9 +2127,7 @@ public sealed class DepotImportTests
         Assert.False(fixture.State.GetState().HasDataLoaded);
         Set(fixture.Service, "_lastChangeNumberSeen", 200u);
         using var source = new CancellationTokenSource();
-        await using var reporter = (MappingOperationReporter)Invoke(fixture.Service, "CreateTrackedRebuildReporter", source,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
-        await reporter.StartAsync();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
         await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", incremental, reporter.Token)!;
         Assert.Equal(200u, fixture.State.GetState().LastPicsChangeNumber);
         Assert.True(fixture.State.GetState().HasDataLoaded);
@@ -2029,9 +2146,7 @@ public sealed class DepotImportTests
         Set(fixture.Service, "_failedPicsBatches", 2);
         Set(fixture.Service, "_totalBatches", 5);
         using var source = new CancellationTokenSource();
-        await using var reporter = (MappingOperationReporter)Invoke(fixture.Service, "CreateTrackedRebuildReporter", source,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
-        await reporter.StartAsync();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
 
         await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
 
@@ -2052,9 +2167,7 @@ public sealed class DepotImportTests
         // The crawl counts an orphan batch whose app lookup threw and carried on.
         Set(fixture.Service, "_failedOrphanBatches", 1);
         using var source = new CancellationTokenSource();
-        await using var reporter = (MappingOperationReporter)Invoke(fixture.Service, "CreateTrackedRebuildReporter", source,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
-        await reporter.StartAsync();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
 
         await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
 
@@ -2247,9 +2360,7 @@ public sealed class DepotImportTests
         fixture.State.UpdateState(state => state.HasDataLoaded = loaded);
         Set(fixture.Service, "_lastChangeNumberSeen", 200u);
         using var source = new CancellationTokenSource();
-        await using var reporter = (MappingOperationReporter)Invoke(fixture.Service, "CreateTrackedRebuildReporter", source,
-            new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
-        await reporter.StartAsync();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
         fixture.Events.BeforeSend = (_, content) =>
         {
             if (!content.ToString().Contains("applyingToDownloads", StringComparison.Ordinal)) return;
@@ -2298,7 +2409,7 @@ public sealed class DepotImportTests
          "futureField":"retained","depotMappings":{"10":{"ownerId":2,"appIds":[2,3],"appNames":["New owner","Shared app"],"discoveredAt":"2026-01-01T00:00:00Z"}}}
         """;
 
-    private static object? Invoke(object instance, string method, params object?[] args)
+    internal static object? Invoke(object instance, string method, params object?[] args)
     {
         for (var type = instance.GetType(); type != null; type = type.BaseType)
         {
@@ -2311,7 +2422,7 @@ public sealed class DepotImportTests
     private static async Task<T> InvokeAsync<T>(object instance, string method) =>
         await (Task<T>)Invoke(instance, method)!;
 
-    private static void Set(object instance, string field, object value)
+    internal static void Set(object instance, string field, object value)
     {
         for (var type = instance.GetType(); type != null; type = type.BaseType)
         {
@@ -2323,7 +2434,7 @@ public sealed class DepotImportTests
         throw new MissingFieldException(instance.GetType().FullName, field);
     }
 
-    private static T Get<T>(object instance, string field)
+    internal static T Get<T>(object instance, string field)
     {
         for (var type = instance.GetType(); type != null; type = type.BaseType)
         {
@@ -2335,13 +2446,13 @@ public sealed class DepotImportTests
         throw new MissingFieldException(instance.GetType().FullName, field);
     }
 
-    private sealed class Fixture : IAsyncDisposable
+    internal sealed class Fixture : IAsyncDisposable
     {
         private readonly ServiceProvider _services;
         private readonly SteamService _steam;
         private readonly ProcessManager _processes;
         private readonly GameImageFetchService _images = null!;
-        private readonly ServiceScheduleRegistry _schedules;
+        internal readonly ServiceScheduleRegistry _schedules;
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "depot-import-" + Guid.NewGuid().ToString("N"));
         public DateTime PreviousCrawl { get; } = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         public TestDatabase Database { get; }
@@ -2358,6 +2469,7 @@ public sealed class DepotImportTests
         public string StoreAnswer { get; set; } = """{"2":{"success":true,"data":{"name":"New owner","header_image":"https://example.com/new.jpg"}}}""";
         public HttpStatusCode StatusCode { get; set; } = HttpStatusCode.OK;
         public Func<CancellationToken, Task<string>>? Download { get; set; }
+        public Func<HttpContent>? DownloadContent { get; set; }
         public Func<uint, CancellationToken, Task<(uint CurrentChangeNumber, bool RequiresFullScan)>> CheckChanges { get; set; }
             = (cursor, _) => Task.FromResult((cursor + 10, false));
         public bool FailPublication { get; set; }
@@ -2483,11 +2595,7 @@ public sealed class DepotImportTests
 
         public async ValueTask DisposeAsync()
         {
-            var handler = typeof(ServiceScheduleRegistry)
-                .GetMethod("OnServiceExecutionStateChangedAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .CreateDelegate<Action<string>>(_schedules);
-            ConfigurableScheduledService.ServiceExecutionStateChanged -= handler;
-            ScheduledBackgroundService.ServiceExecutionStateChanged -= handler;
+            ScheduleExecutionTestService.DetachRunEvents(_schedules);
             Service.Dispose();
             _steam.Dispose();
             _processes.Dispose();
@@ -2564,9 +2672,1207 @@ public sealed class DepotImportTests
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
                 => new(fixture.StatusCode)
                 {
-                    Content = new StringContent(fixture.Download == null ? fixture.Source : await fixture.Download(cancellationToken))
+                    Content = fixture.DownloadContent != null
+                        ? fixture.DownloadContent()
+                        : new StringContent(fixture.Download == null ? fixture.Source : await fixture.Download(cancellationToken))
                 };
         }
+    }
+
+    private sealed class DelegateReadStream(Func<Memory<byte>, CancellationToken, ValueTask<int>> read) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+            => throw new NotSupportedException();
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => read(buffer, cancellationToken);
+
+        public override long Seek(long offset, SeekOrigin origin)
+            => throw new NotSupportedException();
+
+        public override void SetLength(long value)
+            => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+            => throw new NotSupportedException();
+    }
+
+    internal sealed class ScriptedPicsListener(SteamApps apps) : PicsListener(apps)
+    {
+        public Dictionary<uint, string> Apps { get; } = new();
+        public uint CurrentChangeNumber { get; set; } = 101;
+        public uint[] ChangedApps { get; set; } = [];
+        public Action<uint[]>? OnAppRequest { get; set; }
+        public Func<SteamApps.PICSProductInfoCallback, Exception?>? FailCallback { get; set; }
+        public ConcurrentQueue<uint> RequestedChangeNumbers { get; } = new();
+
+        protected override void AnswerChanges(ClientMsgProtobuf<CMsgClientPICSChangesSinceRequest> request)
+        {
+            uint since = request.Body.since_change_number;
+            RequestedChangeNumbers.Enqueue(since);
+            var answer = new CMsgClientPICSChangesSinceResponse
+            {
+                current_change_number = CurrentChangeNumber,
+                since_change_number = since,
+                force_full_update = false,
+                force_full_app_update = false
+            };
+            if (since < CurrentChangeNumber)
+            {
+                foreach (uint appId in ChangedApps)
+                {
+                    answer.app_changes.Add(new CMsgClientPICSChangesSinceResponse.AppChange
+                    {
+                        appid = appId,
+                        change_number = CurrentChangeNumber,
+                        needs_token = false
+                    });
+                }
+            }
+
+            Answer(EMsg.ClientPICSChangesSinceResponse, request.SourceJobID, answer);
+        }
+
+        protected override void AnswerApps(ClientMsgProtobuf<CMsgClientPICSProductInfoRequest> request)
+        {
+            uint[] requested = request.Body.apps.Select(app => app.appid).ToArray();
+            OnAppRequest?.Invoke(requested);
+
+            var answer = new CMsgClientPICSProductInfoResponse
+            {
+                meta_data_only = request.Body.meta_data_only,
+                response_pending = false
+            };
+            foreach (uint appId in requested)
+            {
+                if (Apps.TryGetValue(appId, out string? text))
+                {
+                    answer.apps.Add(new CMsgClientPICSProductInfoResponse.AppInfo
+                    {
+                        appid = appId,
+                        change_number = CurrentChangeNumber,
+                        buffer = Encoding.UTF8.GetBytes(text + "\0")
+                    });
+                }
+                else
+                {
+                    answer.unknown_appids.Add(appId);
+                }
+            }
+
+            Answer(EMsg.ClientPICSProductInfoResponse, request.SourceJobID, answer);
+        }
+    }
+
+    internal static (SteamClient Client, ScriptedPicsListener Listener) AttachScriptedSteam(Fixture fixture) =>
+        AttachScriptedSteam(fixture.Service);
+
+    private static (SteamClient Client, ScriptedPicsListener Listener) AttachScriptedSteam(SteamKit2Service service)
+    {
+        Invoke(service, "InitializeSteamClient");
+        CacheScanGateHarness.LogOnAnonymously(service);
+        SteamClient client = Get<SteamClient>(service, "_steamClient");
+        SteamApps apps = Get<SteamApps>(service, "_steamApps");
+        var listener = new ScriptedPicsListener(apps);
+        client.DebugNetworkListener = listener;
+        CallbackManager manager = Get<CallbackManager>(service, "_manager");
+        manager.Subscribe<SteamApps.PICSProductInfoCallback>(callback =>
+        {
+            Exception? failure = listener.FailCallback?.Invoke(callback);
+            if (failure != null)
+            {
+                throw failure;
+            }
+        });
+        return (client, listener);
+    }
+
+    internal static Task<MappingOperationReporter> StartReporterAsync(Fixture fixture, CancellationTokenSource source) =>
+        StartReporterAsync(fixture.Service, source);
+
+    private static async Task<MappingOperationReporter> StartReporterAsync(SteamKit2Service service, CancellationTokenSource source)
+    {
+        var reporter = (MappingOperationReporter)Invoke(service, "CreateTrackedRebuildReporter", source,
+            new RunNotice(NotificationMode.Manual, RunTrigger.Manual))!;
+        await reporter.StartAsync();
+        return reporter;
+    }
+
+    internal static async Task SeedDownloadAsync(Fixture fixture, params uint[] depotIds)
+    {
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        foreach (uint depotId in depotIds)
+        {
+            db.Downloads.Add(new Download { DepotId = depotId });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private static void AssertOnlyMapFileExists(Fixture fixture)
+    {
+        string directory = Path.GetDirectoryName(fixture.MappingFile)!;
+        Assert.Equal([fixture.MappingFile], Directory.GetFiles(directory));
+    }
+
+    internal static string AppText(uint appId, string name, string? type, string depots)
+    {
+        string typeEntry = type is null ? string.Empty : $"\"type\" \"{type}\" ";
+        return $$""" "appinfo" { "appid" "{{appId}}" "common" { "name" "{{name}}" {{typeEntry}}} "depots" { {{depots}} } } """;
+    }
+
+    private static string AppTextWithDlc(uint appId, string name, string type, uint dlcAppId) =>
+        $$""" "appinfo" { "appid" "{{appId}}" "common" { "name" "{{name}}" "type" "{{type}}" "listofdlc" { "0" "{{dlcAppId}}" } } } """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AToolDepotWithOneGameIsOwnedByThatGameWhicheverArrivesFirstAsync(bool gameFirst)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await SeedDownloadAsync(fixture, 101);
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").Clear();
+        Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_depotNames").Clear();
+
+        void ProcessGame() => Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(100, AppText(100, "Game A", "game", """ "101" { "depotfromapp" "500" } """)));
+        void ProcessTool() => Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(500, AppText(500, "Tool T", "tool", string.Empty)));
+
+        if (gameFirst)
+        {
+            ProcessGame();
+            ProcessTool();
+        }
+        else
+        {
+            ProcessTool();
+            ProcessGame();
+        }
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        List<SteamDepotMapping> rows = await db.SteamDepotMappings
+            .Where(row => row.DepotId == 101)
+            .OrderBy(row => row.AppId)
+            .ToListAsync();
+        Assert.Equal([100L, 500L], rows.Select(row => row.AppId));
+        Assert.True(rows.Single(row => row.AppId == 100).IsOwner);
+        Assert.False(rows.Single(row => row.AppId == 500).IsOwner);
+        Download download = await db.Downloads.SingleAsync(d => d.DepotId == 101);
+        Assert.Equal(100, download.SteamAppId);
+        Assert.Equal("Game A", download.GameName);
+
+        using JsonDocument json = JsonDocument.Parse(await File.ReadAllTextAsync(fixture.MappingFile));
+        JsonElement depot = json.RootElement.GetProperty("depotMappings").GetProperty("101");
+        Assert.Equal(100u, depot.GetProperty("ownerId").GetUInt32());
+        Assert.Equal([100u, 500u], depot.GetProperty("appIds").EnumerateArray().Select(item => item.GetUInt32()).ToArray());
+    }
+
+    [Fact]
+    public async Task AToolDepotWithOneGameReadTwiceIsOwnedByThatGameAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").Clear();
+        Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_depotNames").Clear();
+
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(100, AppText(100, "Game A", "game", """ "101" { "depotfromapp" "500" } """)));
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(100, AppText(100, "Game A", "game", """ "101" { "depotfromapp" "500" } """)));
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(500, AppText(500, "Tool T", "tool", string.Empty)));
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
+        Assert.Contains(await db.SteamDepotMappings.Where(row => row.DepotId == 101).ToListAsync(), row => row.AppId == 500L && !row.IsOwner);
+    }
+
+    [Fact]
+    public async Task AToolDepotWithTwoGamesKeepsTheToolAsOwnerAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").Clear();
+        Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_depotNames").Clear();
+
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(100, AppText(100, "Game A", "game", """ "101" { "depotfromapp" "500" } """)));
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(200, AppText(200, "Game B", "game", """ "101" { "depotfromapp" "500" } """)));
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(500, AppText(500, "Tool T", "tool", string.Empty)));
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+    }
+
+    [Theory]
+    [InlineData("game")]
+    [InlineData("dlc")]
+    [InlineData("music")]
+    [InlineData("GAME")]
+    [InlineData("DLC")]
+    [InlineData("MUSIC")]
+    public async Task AnOwnerOfTypeGameDlcOrMusicKeepsItsDepotAsync(string ownerType)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        await using (AppDbContext seedDb = fixture.Database.Factory.CreateDbContext())
+        {
+            seedDb.SteamDepotMappings.Add(new SteamDepotMapping
+            {
+                DepotId = 501,
+                AppId = 500,
+                AppName = "Owner App",
+                IsOwner = true,
+                DiscoveredAt = fixture.PreviousCrawl
+            });
+            await seedDb.SaveChangesAsync();
+        }
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").Clear();
+        Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_depotNames").Clear();
+
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(100, AppText(100, "Game A", "game", """ "101" { "depotfromapp" "500" } """)));
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(500, AppText(500, "Owner App", ownerType, string.Empty)));
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+    }
+
+    [Theory]
+    [InlineData("demo")]
+    [InlineData("DEMO")]
+    [InlineData("tool")]
+    [InlineData("TOOL")]
+    [InlineData(null)]
+    public async Task AnOwnerOfUnknownTypeOrDemoYieldsToTheLoneGameAsync(string? ownerType)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").Clear();
+        Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_depotNames").Clear();
+
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(100, AppText(100, "Game A", "game", """ "101" { "depotfromapp" "500" } """)));
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(500, AppText(500, "Other App", ownerType, string.Empty)));
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
+    }
+
+    [Theory]
+    [InlineData("typed", "untyped", "game")]
+    [InlineData("typed", "game", "untyped")]
+    [InlineData("game", "typed", "untyped")]
+    [InlineData("untyped", "typed", "game")]
+    [InlineData("untyped", "game", "typed")]
+    [InlineData("game", "untyped", "typed")]
+    public async Task AnOwnerKeepsItsDepotWhenOneOfItsAnswersHasNoTypeAsync(string first, string second, string third)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await SeedDownloadAsync(fixture, 101);
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").Clear();
+        Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_depotNames").Clear();
+
+        foreach (string answer in new[] { first, second, third })
+        {
+            Invoke(fixture.Service, "ProcessAppDepots", answer switch
+            {
+                "typed" => PicsApp(500, AppText(500, "Owner App", "game", string.Empty)),
+                "untyped" => PicsApp(500, AppText(500, "Owner App", null, string.Empty)),
+                _ => PicsApp(100, AppText(100, "Game A", "game", """ "101" { "depotfromapp" "500" } """))
+            });
+        }
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+        Download download = await db.Downloads.SingleAsync(row => row.DepotId == 101);
+        Assert.Equal(500, download.SteamAppId);
+        Assert.Equal("Owner App", download.GameName);
+
+        using JsonDocument json = JsonDocument.Parse(await File.ReadAllTextAsync(fixture.MappingFile));
+        JsonElement depot = json.RootElement.GetProperty("depotMappings").GetProperty("101");
+        Assert.Equal(500u, depot.GetProperty("ownerId").GetUInt32());
+    }
+
+    [Fact]
+    public async Task ADepotListedWithoutDepotFromAppKeepsItsFirstOwnerAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").Clear();
+        Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_depotNames").Clear();
+
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(500, AppText(500, "Tool T", "tool", """ "101" { } """)));
+        Invoke(fixture.Service, "ProcessAppDepots",
+            PicsApp(100, AppText(100, "Game A", "game", """ "101" { } """)));
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+    }
+
+    [Fact]
+    public async Task ADepotIdZeroAndDlcAppIdZeroAreIgnoredAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        ConcurrentDictionary<uint, HashSet<uint>> depotToApps = Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings");
+        ConcurrentDictionary<uint, uint> depotOwners = Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners");
+        depotToApps.Clear();
+        depotOwners.Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames").Clear();
+        Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_depotNames").Clear();
+
+        const string appText = """ "appinfo" { "appid" "100" "common" { "name" "Game A" "type" "game" "listofdlc" { "0" "0" "1" "200" } } "depots" { "0" { } "101" { } } } """;
+        List<uint> dlcIds = (List<uint>)Invoke(fixture.Service, "ProcessAppDepots", PicsApp(100, appText))!;
+
+        Assert.DoesNotContain(0u, dlcIds);
+        Assert.Contains(200u, dlcIds);
+        Assert.False(depotToApps.ContainsKey(0u));
+        Assert.False(depotOwners.ContainsKey(0u));
+
+        using CancellationTokenSource source = new();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        List<SteamDepotMapping> rows = await db.SteamDepotMappings.ToListAsync();
+        Assert.DoesNotContain(rows, row => row.DepotId == 0);
+        SteamDepotMapping owner = Assert.Single(rows, row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
+
+        using JsonDocument json = JsonDocument.Parse(await File.ReadAllTextAsync(fixture.MappingFile));
+        JsonElement depotMappings = json.RootElement.GetProperty("depotMappings");
+        Assert.False(depotMappings.TryGetProperty("0", out _));
+        Assert.True(depotMappings.TryGetProperty("101", out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrphanPassNamesBothTheAskedDepotAndASiblingDepotAfterTheLoneGameAsync(bool incrementalOnly)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await SeedDownloadAsync(fixture, 101);
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.Apps[100] = AppText(100, "Game A", "game", """ "101" { "depotfromapp" "500" } "102" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", incrementalOnly, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner101 = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        SteamDepotMapping owner102 = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 102 && row.IsOwner);
+        Assert.Equal(100L, owner101.AppId);
+        Assert.Equal(100L, owner102.AppId);
+        Assert.Equal("orphan-resolved", owner101.Source);
+        Download download = await db.Downloads.SingleAsync(d => d.DepotId == 101);
+        Assert.Equal(100, download.SteamAppId);
+        Assert.Equal("Game A", download.GameName);
+    }
+
+    [Fact]
+    public async Task Order1_IncrementalScanKeepsKnownGameOwnerWhenNameIsInTableAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await using (AppDbContext seedDb = fixture.Database.Factory.CreateDbContext())
+        {
+            seedDb.SteamDepotMappings.Add(new SteamDepotMapping
+            {
+                DepotId = 501,
+                AppId = 500,
+                AppName = "Game Y",
+                IsOwner = true,
+                DiscoveredAt = fixture.PreviousCrawl
+            });
+            await seedDb.SaveChangesAsync();
+        }
+        await SeedDownloadAsync(fixture, 101);
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [100];
+        listener.Apps[100] = AppText(100, "Game X", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Game Y", "game", string.Empty);
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+        Download download = await db.Downloads.SingleAsync(d => d.DepotId == 101);
+        Assert.Equal(500, download.SteamAppId);
+        Assert.Equal("Game Y", download.GameName);
+    }
+
+    [Fact]
+    public async Task Order2_IncrementalScanKeepsKnownGameOwnerAndWarnsWhenOwnerReadFailsAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await using (AppDbContext seedDb = fixture.Database.Factory.CreateDbContext())
+        {
+            seedDb.SteamDepotMappings.Add(new SteamDepotMapping
+            {
+                DepotId = 501,
+                AppId = 500,
+                AppName = "Game Y",
+                IsOwner = true,
+                DiscoveredAt = fixture.PreviousCrawl
+            });
+            await seedDb.SaveChangesAsync();
+        }
+        await SeedDownloadAsync(fixture, 101);
+        (SteamClient client, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [100];
+        listener.Apps[100] = AppText(100, "Game X", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.FailCallback = callback =>
+            callback.Apps.ContainsKey(500u) || callback.UnknownApps.Contains(500u)
+                ? new TimeoutException("owner-y-read-failed")
+                : null;
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+        OperationRun run = Assert.Single(fixture.Tracker.GetRuns().Runs, item => item.OperationId == reporter.OperationId);
+        RunWarning warning = Assert.Single(run.Warnings);
+        Assert.Equal("common.notifications.warnings.orphanDepotsNotResolved", warning.StageKey);
+        Assert.Null(Get<object?>(client, "connection"));
+        Assert.Null(Get<object?>(client, "connectionSetupTask"));
+    }
+
+    [Fact]
+    public async Task Order3_FullScanSubBatchOwnerGameKeepsDepotAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        fixture.StoreAnswer = "{}";
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.Apps[10] = AppTextWithDlc(10, "Holder", "game", 100);
+        listener.Apps[100] = AppText(100, "Game X", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Game Y", "game", string.Empty);
+        Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "ProcessAppBatchesAsync", new List<uint> { 10 }, reporter.Token)!;
+        await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+    }
+
+    [Fact]
+    public async Task Order4_IncrementalScanNamesNewDepotAfterLoneGameInsteadOfToolAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await SeedDownloadAsync(fixture, 101);
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [100];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        List<SteamDepotMapping> rows = await db.SteamDepotMappings.Where(row => row.DepotId == 101).OrderBy(row => row.AppId).ToListAsync();
+        Assert.Equal([100L, 500L], rows.Select(row => row.AppId));
+        Assert.True(rows.Single(row => row.AppId == 100).IsOwner);
+        Assert.False(rows.Single(row => row.AppId == 500).IsOwner);
+        Download download = await db.Downloads.SingleAsync(d => d.DepotId == 101);
+        Assert.Equal(100, download.SteamAppId);
+        Assert.Equal("Game H", download.GameName);
+    }
+
+    [Fact]
+    public async Task Order5_CanceledOrphanPassStillNamesToolDepotAfterGameOnNextIncrementalScanAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        uint[] orphans = [101, .. Enumerable.Range(0, 20).Select(index => (uint)(1001 + index * 10))];
+        await SeedDownloadAsync(fixture, orphans);
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+
+        using var firstSource = new CancellationTokenSource();
+        listener.OnAppRequest = requested =>
+        {
+            if (!requested.Contains(100u) && !requested.Contains(500u))
+            {
+                firstSource.Cancel();
+            }
+        };
+        await using (MappingOperationReporter firstReporter = await StartReporterAsync(fixture, firstSource))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, firstReporter.Token)!);
+        }
+
+        Assert.False(Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners").ContainsKey(101u));
+        listener.OnAppRequest = null;
+        listener.RequestedChangeNumbers.Clear();
+        Get<HashSet<uint>>(fixture.Service, "_scannedApps").Clear();
+        using var secondSource = new CancellationTokenSource();
+        await using MappingOperationReporter secondReporter = await StartReporterAsync(fixture, secondSource);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, secondReporter.Token)!;
+
+        Assert.Equal([100u], listener.RequestedChangeNumbers.Where(since => since > 0));
+        Assert.Equal(101u, fixture.State.GetState().LastPicsChangeNumber);
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
+        Assert.Equal("orphan-resolved", owner.Source);
+    }
+
+    [Fact]
+    public async Task Order6a_OrphanPassThrowingInSecondBatchStillNamesDepotAfterGameWhenToolReadWorksAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        uint[] orphans = [101, .. Enumerable.Range(0, 20).Select(index => (uint)(1001 + index * 10))];
+        await SeedDownloadAsync(fixture, orphans);
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+        listener.FailCallback = callback =>
+            !callback.Apps.ContainsKey(100u) && !callback.Apps.ContainsKey(500u) && !callback.UnknownApps.Contains(500u)
+                ? new TimeoutException("orphan-batch-2-failed")
+                : null;
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
+        Assert.Equal("orphan-resolved", owner.Source);
+    }
+
+    [Fact]
+    public async Task Order6b_OrphanPassThrowingInSecondBatchKeepsToolAndWarnsWhenToolReadFailsAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        uint[] orphans = [101, .. Enumerable.Range(0, 20).Select(index => (uint)(1001 + index * 10))];
+        await SeedDownloadAsync(fixture, orphans);
+        (SteamClient client, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+        listener.FailCallback = callback =>
+            !callback.Apps.ContainsKey(100u)
+                ? new TimeoutException("steam-read-failed")
+                : null;
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+        OperationRun run = Assert.Single(fixture.Tracker.GetRuns().Runs, item => item.OperationId == reporter.OperationId);
+        RunWarning warning = Assert.Single(run.Warnings);
+        Assert.Equal("common.notifications.warnings.orphanDepotsNotResolved", warning.StageKey);
+        Assert.True(Convert.ToInt32(warning.Context["count"]) >= 2);
+        Assert.Null(Get<object?>(client, "connection"));
+        Assert.Null(Get<object?>(client, "connectionSetupTask"));
+    }
+
+    [Fact]
+    public async Task Order7_IncrementalScanChainedDefiningOwnersKeepBothGamesAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [100];
+        listener.Apps[100] = AppText(100, "Game X", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Game Y", "game", """ "201" { "depotfromapp" "600" } """);
+        listener.Apps[600] = AppText(600, "Game Z", "game", string.Empty);
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner101 = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        SteamDepotMapping owner201 = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 201 && row.IsOwner);
+        Assert.Equal(500L, owner101.AppId);
+        Assert.Equal(600L, owner201.AppId);
+    }
+
+    [Fact]
+    public async Task Order8_IncrementalScanKeepsExistingToolOwnerFromTableAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        await using (AppDbContext seedDb = fixture.Database.Factory.CreateDbContext())
+        {
+            seedDb.SteamDepotMappings.Add(new SteamDepotMapping
+            {
+                DepotId = 101,
+                AppId = 500,
+                AppName = "Tool T",
+                IsOwner = true,
+                DiscoveredAt = fixture.PreviousCrawl
+            });
+            await seedDb.SaveChangesAsync();
+        }
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [100];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
+    }
+
+    [Fact]
+    public async Task ADownloadBodyReadIOExceptionEndsAsNetworkErrorAndLeavesMapAndTableUnchangedAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        byte[] previousMap = await File.ReadAllBytesAsync(fixture.MappingFile);
+        fixture.DownloadContent = () => new StreamContent(new DelegateReadStream((_, _) =>
+            ValueTask.FromException<int>(new IOException("tls-record-cut-secret"))));
+
+        Assert.False(await fixture.Service.ImportFromGitHubAsync());
+
+        (string Event, JsonElement Content) terminal = Assert.Single(fixture.Events.Snapshots, item => item.Event == "DepotMappingComplete");
+        Assert.Equal("signalr.depotMapping.github.networkError", terminal.Content.GetProperty("StageKey").GetString());
+        Assert.DoesNotContain("tls-record-cut-secret", terminal.Content.GetRawText());
+        Assert.Equal(previousMap, await File.ReadAllBytesAsync(fixture.MappingFile));
+        AssertOnlyMapFileExists(fixture);
+        await fixture.AssertPreviousAsync();
+    }
+
+    [Fact]
+    public async Task ADownloadFileWriteFailureEndsAsFailedWithoutExceptionTextAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        string originalMapFile = fixture.MappingFile;
+        string missingDir = Path.Combine(fixture.Root, "missing-dir-secret-name");
+        Set(fixture.Pics, "_picsJsonFile", Path.Combine(missingDir, "pics_depot_mappings.json"));
+        fixture.Source = Snapshot(200);
+
+        Assert.False(await fixture.Service.ImportFromGitHubAsync());
+
+        (string Event, JsonElement Content) terminal = Assert.Single(fixture.Events.Snapshots, item => item.Event == "DepotMappingComplete");
+        Assert.Equal("signalr.depotMapping.github.failed", terminal.Content.GetProperty("StageKey").GetString());
+        Assert.Equal(JsonValueKind.Null, terminal.Content.GetProperty("Context").GetProperty("errorDetail").ValueKind);
+        Assert.DoesNotContain("missing-dir-secret-name", terminal.Content.GetRawText());
+        OperationRun run = Assert.Single(fixture.Tracker.GetRuns().Runs, item => item.OperationType == "depotMapping");
+        Assert.Equal("signalr.depotMapping.github.failed", run.FailureReason!.StageKey);
+        Assert.False(run.FailureReason.Context.TryGetValue("errorDetail", out object? errorDetail) && errorDetail is not null);
+        Assert.False(Directory.Exists(missingDir));
+        await fixture.AssertPreviousAsync();
+
+        Set(fixture.Pics, "_picsJsonFile", originalMapFile);
+        Assert.True(await fixture.Service.ImportFromGitHubAsync());
+    }
+
+    [Fact]
+    public async Task ADownloadBodyThatNeverEndsTimesOutAtTheConfiguredLimitAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        byte[] previousMap = await File.ReadAllBytesAsync(fixture.MappingFile);
+        CacheScanGateHarness.SetField(fixture.Service, "_downloadTimeout", TimeSpan.FromMilliseconds(200));
+        bool sentPrefix = false;
+        fixture.DownloadContent = () => new StreamContent(new DelegateReadStream(async (buffer, cancellationToken) =>
+        {
+            if (!sentPrefix)
+            {
+                sentPrefix = true;
+                byte[] prefix = Encoding.UTF8.GetBytes("{\"metadata\":");
+                prefix.CopyTo(buffer);
+                return prefix.Length;
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }));
+
+        Assert.False(await fixture.Service.ImportFromGitHubAsync());
+
+        (string Event, JsonElement Content) terminal = Assert.Single(fixture.Events.Snapshots, item => item.Event == "DepotMappingComplete");
+        Assert.Equal("signalr.depotMapping.github.timedOut", terminal.Content.GetProperty("StageKey").GetString());
+        Assert.Equal(previousMap, await File.ReadAllBytesAsync(fixture.MappingFile));
+        AssertOnlyMapFileExists(fixture);
+        await fixture.AssertPreviousAsync();
+    }
+
+    [Fact]
+    public async Task ACancelDuringDownloadBodyEndsAsCanceledNotTimedOutAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        byte[] previousMap = await File.ReadAllBytesAsync(fixture.MappingFile);
+        CacheScanGateHarness.SetField(fixture.Service, "_downloadTimeout", TimeSpan.FromSeconds(30));
+        var bodyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.DownloadContent = () => new StreamContent(new DelegateReadStream(async (_, cancellationToken) =>
+        {
+            bodyStarted.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }));
+
+        Task<bool> importTask = fixture.Service.ImportFromGitHubAsync();
+        await bodyStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Guid operationId = Get<Guid?>(fixture.Service, "_currentPicsOperationId")!.Value;
+        Assert.Equal(OperationCancelResult.Requested, fixture.Tracker.CancelOperation(operationId));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => importTask);
+
+        (string Event, JsonElement Content) terminal = Assert.Single(fixture.Events.Snapshots, item => item.Event == "DepotMappingComplete");
+        Assert.True(terminal.Content.GetProperty("Canceled").GetBoolean());
+        Assert.Equal("signalr.depotMapping.canceled", terminal.Content.GetProperty("StageKey").GetString());
+        Assert.Equal(previousMap, await File.ReadAllBytesAsync(fixture.MappingFile));
+        AssertOnlyMapFileExists(fixture);
+        await fixture.AssertPreviousAsync();
+    }
+
+    [Fact]
+    public async Task AnEmptyDownloadBodyEndsAsEmptyFileAndLeavesMapAndTableUnchangedAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        byte[] previousMap = await File.ReadAllBytesAsync(fixture.MappingFile);
+        fixture.DownloadContent = () => new StreamContent(new DelegateReadStream((_, _) => ValueTask.FromResult(0)));
+
+        Assert.False(await fixture.Service.ImportFromGitHubAsync());
+
+        (string Event, JsonElement Content) terminal = Assert.Single(fixture.Events.Snapshots, item => item.Event == "DepotMappingComplete");
+        Assert.Equal("signalr.depotMapping.github.emptyFile", terminal.Content.GetProperty("StageKey").GetString());
+        Assert.Equal(previousMap, await File.ReadAllBytesAsync(fixture.MappingFile));
+        AssertOnlyMapFileExists(fixture);
+        await fixture.AssertPreviousAsync();
+    }
+
+    [Fact]
+    public async Task AWhitespaceDownloadBodyEndsAsInvalidJsonAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        byte[] previousMap = await File.ReadAllBytesAsync(fixture.MappingFile);
+        byte[] whitespace = Encoding.UTF8.GetBytes("   \n\t  ");
+        bool sent = false;
+        fixture.DownloadContent = () => new StreamContent(new DelegateReadStream((buffer, _) =>
+        {
+            if (sent) return ValueTask.FromResult(0);
+            sent = true;
+            whitespace.CopyTo(buffer);
+            return ValueTask.FromResult(whitespace.Length);
+        }));
+
+        Assert.False(await fixture.Service.ImportFromGitHubAsync());
+
+        (string Event, JsonElement Content) terminal = Assert.Single(fixture.Events.Snapshots, item => item.Event == "DepotMappingComplete");
+        Assert.Equal("signalr.depotMapping.github.invalidJson", terminal.Content.GetProperty("StageKey").GetString());
+        Assert.Equal(previousMap, await File.ReadAllBytesAsync(fixture.MappingFile));
+        AssertOnlyMapFileExists(fixture);
+        await fixture.AssertPreviousAsync();
+    }
+
+    [Fact]
+    public async Task AValidDownloadPublishesExactBytesAndLeavesNoExtraFilesAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.Source = """
+            {"metadata":{"lastChangeNumber":200,  "version":"2.8","lastUpdated":"2026-01-01T00:00:00Z"},
+             "futureField":"retained",   "depotMappings":{"10":{"ownerId":2,"appIds":[2,3],"appNames":["New owner","Shared app"],"discoveredAt":"2026-01-01T00:00:00Z"}}}
+            """;
+
+        Assert.True(await fixture.Service.ImportFromGitHubAsync());
+
+        Assert.Equal(Encoding.UTF8.GetBytes(fixture.Source), await File.ReadAllBytesAsync(fixture.MappingFile));
+        AssertOnlyMapFileExists(fixture);
+    }
+
+    [Fact]
+    public async Task ALocalImportExceptionEndsWithoutExceptionTextAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.FailReload = true;
+        var started = new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Assert.ThrowsAsync<IOException>(() => fixture.Service.ImportFromLocalFileAsync(
+            new RunNotice(NotificationMode.Manual, RunTrigger.Manual),
+            started,
+            CancellationToken.None));
+
+        (string Event, JsonElement Content) terminal = Assert.Single(fixture.Events.Snapshots, item => item.Event == "DepotMappingComplete");
+        Assert.Equal("signalr.depotMapping.github.failed", terminal.Content.GetProperty("StageKey").GetString());
+        Assert.Equal(JsonValueKind.Null, terminal.Content.GetProperty("Context").GetProperty("errorDetail").ValueKind);
+        Assert.DoesNotContain("Depot mappings cannot be loaded", terminal.Content.GetRawText());
+        OperationRun run = Assert.Single(fixture.Tracker.GetRuns().Runs, item => item.OperationType == "depotMapping");
+        Assert.Equal("signalr.depotMapping.github.failed", run.FailureReason!.StageKey);
+        Assert.False(run.FailureReason.Context.TryGetValue("errorDetail", out object? errorDetail) && errorDetail is not null);
+    }
+
+    [Fact]
+    public async Task AMapWithoutSourceAndDiscoveredAtImportsWithASourceAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.Source = """
+            {"metadata":{"lastChangeNumber":200,"version":"2.8","lastUpdated":"2026-01-01T00:00:00Z"},
+             "depotMappings":{"10":{"ownerId":2,"appIds":[2,3],"appNames":["New owner","Shared app"]}}}
+            """;
+
+        Assert.True(await fixture.Service.ImportFromGitHubAsync());
+
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        List<SteamDepotMapping> rows = await db.SteamDepotMappings.Where(row => row.DepotId == 10 && row.AppId != 1).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.False(string.IsNullOrWhiteSpace(row.Source)));
+    }
+
+    [Fact]
+    public async Task FailedImportAfterJsonSaveAllowsNextIncrementalScanFromCommittedCursorAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await SeedDownloadAsync(fixture, 101);
+        await using (AppDbContext db = fixture.Database.Factory.CreateDbContext())
+        {
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"SteamDepotMappings\" ADD CONSTRAINT reject_app CHECK (\"AppId\" <> 100)");
+        }
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [100];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+
+        using CancellationTokenSource firstSource = new();
+        await using (MappingOperationReporter firstReporter = await StartReporterAsync(fixture, firstSource))
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() =>
+                (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, firstReporter.Token)!);
+        }
+
+        Assert.Equal(101u, (await fixture.Pics.LoadFromJsonAsync())!.Metadata!.LastChangeNumber);
+        Assert.Equal(100u, fixture.State.GetState().LastPicsChangeNumber);
+
+        await using (AppDbContext db = fixture.Database.Factory.CreateDbContext())
+        {
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"SteamDepotMappings\" DROP CONSTRAINT reject_app");
+        }
+        listener.RequestedChangeNumbers.Clear();
+        Get<HashSet<uint>>(fixture.Service, "_scannedApps").Clear();
+        ((System.Collections.IDictionary)Get<object>(fixture.Service, "_scanDepotListings")).Clear();
+        using CancellationTokenSource secondSource = new();
+        await using MappingOperationReporter secondReporter = await StartReporterAsync(fixture, secondSource);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, secondReporter.Token)!;
+
+        Assert.Equal([100u], listener.RequestedChangeNumbers.Where(since => since > 0));
+        Assert.Equal(101u, fixture.State.GetState().LastPicsChangeNumber);
+        await using AppDbContext verificationDb = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await verificationDb.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
+    }
+
+    [Fact]
+    public async Task CanceledFullScanAfterJsonSaveAllowsNextIncrementalScanFromCommittedCursorAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await SeedDownloadAsync(fixture, 101);
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+        Set(fixture.Service, "_lastChangeNumberSeen", 101u);
+
+        using CancellationTokenSource firstSource = new();
+        fixture.Events.BeforeSend = (name, content) =>
+        {
+            if (name == "DepotMappingProgress"
+                && content.TryGetProperty("StageKey", out JsonElement stage)
+                && stage.GetString() == "signalr.depotMapping.applyingToDownloads")
+            {
+                firstSource.Cancel();
+            }
+        };
+        await using (MappingOperationReporter firstReporter = await StartReporterAsync(fixture, firstSource))
+        {
+            await (Task)Invoke(fixture.Service, "ProcessAppBatchesAsync", new List<uint> { 100 }, firstReporter.Token)!;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", false, firstReporter.Token)!);
+            fixture.Events.BeforeSend = null;
+            await firstReporter.CompleteAsync(false, canceled: true);
+        }
+        await (Task)Invoke(fixture.Service, "ReadMappingsBackAsync", "canceled full scan")!;
+
+        Assert.Equal(101u, (await fixture.Pics.LoadFromJsonAsync())!.Metadata!.LastChangeNumber);
+        Assert.Equal(100u, fixture.State.GetState().LastPicsChangeNumber);
+
+        listener.RequestedChangeNumbers.Clear();
+        Get<HashSet<uint>>(fixture.Service, "_scannedApps").Clear();
+        ((System.Collections.IDictionary)Get<object>(fixture.Service, "_scanDepotListings")).Clear();
+        using CancellationTokenSource secondSource = new();
+        await using MappingOperationReporter secondReporter = await StartReporterAsync(fixture, secondSource);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, secondReporter.Token)!;
+
+        Assert.Equal([100u], listener.RequestedChangeNumbers.Where(since => since > 0));
+        Assert.Equal(101u, fixture.State.GetState().LastPicsChangeNumber);
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
+    }
+
+    [Fact]
+    public async Task RestartAfterCanceledOrphanPassAllowsNextIncrementalScanFromCommittedCursorAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        uint[] orphans = [101, .. Enumerable.Range(0, 20).Select(index => (uint)(1001 + index * 10))];
+        await SeedDownloadAsync(fixture, orphans);
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+
+        using CancellationTokenSource firstSource = new();
+        listener.OnAppRequest = requested =>
+        {
+            if (!requested.Contains(100u) && !requested.Contains(500u))
+            {
+                firstSource.Cancel();
+            }
+        };
+        await using (MappingOperationReporter firstReporter = await StartReporterAsync(fixture, firstSource))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, firstReporter.Token)!);
+        }
+
+        Assert.Equal(101u, (await fixture.Pics.LoadFromJsonAsync())!.Metadata!.LastChangeNumber);
+        Assert.Equal(100u, StateTestMethods.CreateStateService(fixture.Root).GetState().LastPicsChangeNumber);
+
+        using SteamKit2Service restarted = fixture.Restart();
+        (_, ScriptedPicsListener restartedListener) = AttachScriptedSteam(restarted);
+        restartedListener.ChangedApps = [];
+        restartedListener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        restartedListener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+        using CancellationTokenSource secondSource = new();
+        await using MappingOperationReporter secondReporter = await StartReporterAsync(restarted, secondSource);
+        await (Task)Invoke(restarted, "BuildDepotIndexAsync", true, secondReporter.Token)!;
+
+        Assert.Equal([100u], restartedListener.RequestedChangeNumbers.Where(since => since > 0));
+        Assert.Equal(101u, StateTestMethods.CreateStateService(fixture.Root).GetState().LastPicsChangeNumber);
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
+        Assert.Equal("orphan-resolved", owner.Source);
+    }
+
+    [Fact]
+    public async Task SnapshotBehindCommittedCursorStillRequiresFullScanAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.Pics.WritePicsJsonFile(Snapshot(99));
+        fixture.State.UpdateState(state => state.LastViabilityCheck = null);
+        int queries = 0;
+        fixture.CheckChanges = (cursor, _) =>
+        {
+            queries++;
+            return Task.FromResult((cursor + 10, false));
+        };
+
+        SteamKit2Service.DepotBaseline baseline = await InvokeAsync<SteamKit2Service.DepotBaseline>(fixture.Service, "GetDepotBaselineAsync");
+        Assert.Equal(100u, baseline.LastChangeNumber);
+        Assert.False(baseline.HasUsableBaseline);
+
+        IncrementalViabilityCheck viability = await fixture.Service.CheckViabilityAsync(CancellationToken.None);
+        Assert.Equal(0, queries);
+        Assert.False(viability.IsViable);
+        Assert.True(viability.WillTriggerFullScan);
+    }
+
+    [Fact]
+    public async Task CheckViabilityAsksSteamWhenSnapshotIsAheadOfCommittedCursorAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.Pics.WritePicsJsonFile(Snapshot(101));
+        fixture.State.UpdateState(state => state.LastViabilityCheck = null);
+        List<uint> checkedCursors = [];
+        fixture.CheckChanges = (cursor, _) =>
+        {
+            checkedCursors.Add(cursor);
+            return Task.FromResult((101u, false));
+        };
+
+        IncrementalViabilityCheck result = await fixture.Service.CheckViabilityAsync(CancellationToken.None);
+
+        Assert.Equal([100u], checkedCursors);
+        Assert.True(result.IsViable);
+        Assert.False(result.WillTriggerFullScan);
+        Assert.Equal(100u, result.LastChangeNumber);
+    }
+
+    [Fact]
+    public async Task CanceledIncrementalScanKeepsGameAsDepotOwnerWhenLaterBatchFailsAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.StoreAnswer = "{}";
+        await SeedDownloadAsync(fixture, 2001);
+        (_, ScriptedPicsListener listener) = AttachScriptedSteam(fixture);
+        listener.ChangedApps = [100];
+        listener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        listener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+
+        using CancellationTokenSource firstSource = new();
+        listener.OnAppRequest = requested =>
+        {
+            if (requested.Contains(2001u))
+            {
+                firstSource.Cancel();
+            }
+        };
+        await using (MappingOperationReporter firstReporter = await StartReporterAsync(fixture, firstSource))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, firstReporter.Token)!);
+        }
+
+        Assert.Equal(101u, (await fixture.Pics.LoadFromJsonAsync())!.Metadata!.LastChangeNumber);
+        Assert.Equal(100u, StateTestMethods.CreateStateService(fixture.Root).GetState().LastPicsChangeNumber);
+
+        using SteamKit2Service restarted = fixture.Restart();
+        (_, ScriptedPicsListener restartedListener) = AttachScriptedSteam(restarted);
+        restartedListener.ChangedApps = [100];
+        restartedListener.Apps[100] = AppText(100, "Game H", "game", """ "101" { "depotfromapp" "500" } """);
+        restartedListener.Apps[500] = AppText(500, "Tool T", "tool", string.Empty);
+        restartedListener.FailCallback = callback =>
+            callback.Apps.ContainsKey(100u) ? new InvalidOperationException("batch-100-failed") : null;
+        using CancellationTokenSource secondSource = new();
+        await using MappingOperationReporter secondReporter = await StartReporterAsync(restarted, secondSource);
+        await (Task)Invoke(restarted, "BuildDepotIndexAsync", true, secondReporter.Token)!;
+
+        Assert.Equal([100u], restartedListener.RequestedChangeNumbers.Where(since => since > 0));
+        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
+        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
     }
 
     public class RecordingNotifications : DispatchProxy

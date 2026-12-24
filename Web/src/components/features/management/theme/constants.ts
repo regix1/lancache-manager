@@ -545,34 +545,6 @@ export const colorGroups: ColorGroup[] = [
         key: 'floatingIconColor',
         supportsAlpha: true,
         pages: ['dashboard', 'downloads', 'clients', 'users', 'events', 'prefill', 'management']
-      },
-      {
-        key: 'rocketFlameColor',
-        supportsAlpha: true,
-        pages: [
-          'dashboard',
-          'downloads',
-          'clients',
-          'authenticate',
-          'users',
-          'events',
-          'prefill',
-          'management'
-        ]
-      },
-      {
-        key: 'rocketFlameCoreColor',
-        supportsAlpha: true,
-        pages: [
-          'dashboard',
-          'downloads',
-          'clients',
-          'authenticate',
-          'users',
-          'events',
-          'prefill',
-          'management'
-        ]
       }
     ]
   },

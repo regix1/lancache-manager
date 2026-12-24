@@ -449,7 +449,7 @@ if (invoked && process.argv.includes('--reject-control')) {
     );
     const cacheStatusMethod = apiSource.slice(
       apiSource.indexOf('static async getPrefillCacheStatus'),
-      apiSource.indexOf('static async clearAllPrefillCache')
+      apiSource.indexOf('static async cancelPrefillRun')
     );
     const persistentGamesMethod = apiSource.slice(
       apiSource.indexOf('static async getPersistentPrefillGames'),

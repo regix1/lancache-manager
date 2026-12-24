@@ -69,7 +69,8 @@ const mountRow = async () => {
         new Promise((resolve) => saves.push({ enabled, answer: resolve }))
     },
     getErrorMessage: (error) => error.message,
-    isAbortError: () => false
+    isAbortError: () => false,
+    isTimeoutError: () => false
   });
   const tree = () => draw(() => drawFeatures(Row({})));
   const settle = async () => {

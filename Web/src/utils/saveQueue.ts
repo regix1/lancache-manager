@@ -1,0 +1,33 @@
+import authService from '@services/auth.service';
+import type { SaveAnswer } from '@services/preferences.service';
+
+/**
+ * How long a setting save has to answer before the request is aborted. Matches Npgsql's default
+ * command timeout; later saves of the same setting wait behind it.
+ */
+export const SAVE_TIMEOUT_MS = 30000;
+
+/**
+ * The limit for a change the server works on before it answers: it stops containers one after
+ * another, or waits for a log job to end.
+ */
+export const LONG_CHANGE_TIMEOUT_MS = 120000;
+
+const newest = new Map<string, Promise<SaveAnswer>>();
+
+/**
+ * Run saves sharing `key` one after another for the life of the page. A save still waiting when
+ * `authService.sessionId` changes is never sent and resolves `'failed'`. Callers must convert
+ * errors into a `SaveAnswer` so `send` never rejects.
+ */
+export const saveInTurn = (key: string, send: () => Promise<SaveAnswer>): Promise<SaveAnswer> => {
+  const askedIn = authService.sessionId;
+  const before = newest.get(key);
+  const save = before
+    ? before.then((): SaveAnswer | Promise<SaveAnswer> =>
+        authService.sessionId === askedIn ? send() : 'failed'
+      )
+    : send();
+  newest.set(key, save);
+  return save;
+};

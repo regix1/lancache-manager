@@ -36,8 +36,9 @@ import { useTimeoutCallback } from '@/hooks/useTimeoutCallback';
 import { useConfig } from '@contexts/useConfig';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { useNotifications } from '@contexts/notifications';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -274,9 +275,9 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     }
   }, [mockMode, notifyError, t]);
 
-  // Sync from API when refresh key changes - but NOT during active removal
+  // Sync from API when refresh key changes - but NOT during active removal, once the list was read
   useEffect(() => {
-    if (isAnyEvictedRemovalRunning) return;
+    if (isAnyEvictedRemovalRunning && hasLoadedEvictedItemsRef.current) return;
     void fetchEvictedItems();
   }, [fetchEvictedItems, gameCacheRefreshKey, isAnyEvictedRemovalRunning]);
 
@@ -334,13 +335,13 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // A read out when a removal ends holds the removed entry; the prune drops it and ends the
   // loading, Retry and failure that read would have ended. Re-schedule a reload when no removal
   // is running so a read started right before the terminal event is not dropped with nothing
-  // behind it.
+  // behind it, and also while another removal runs when the dropped read was the first one.
   const dropOlderEvictedReads = useCallback(() => {
     evictedItemsRequestRef.current += 1;
     setEvictedItemsLoading(false);
     setEvictedItemsRetrying(false);
     setEvictedItemsError(null);
-    if (!isAnyEvictedRemovalRunningRef.current) {
+    if (!isAnyEvictedRemovalRunningRef.current || !hasLoadedEvictedItemsRef.current) {
       scheduleEvictedItemsRefresh(() => void fetchEvictedItems());
     }
   }, [fetchEvictedItems, scheduleEvictedItemsRefresh]);
@@ -424,7 +425,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       await ApiService.removeAllEvicted();
       setShowRemoveAllConfirm(false);
     } catch (err: unknown) {
-      setRemoveAllEvictedError(failedAttempt(getErrorMessage(err)));
+      setRemoveAllEvictedError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       // The eviction_removal run owns busy-tracking from here
       // (isAnyEvictedRemovalRunning); the local flag only covers the kick-off.
@@ -481,7 +482,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     } catch (err: unknown) {
       // No removal started, so no completion will prune this target.
       removalTargetRef.current = null;
-      setEvictedError(failedAttempt(getErrorMessage(err)));
+      setEvictedError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       setEvictedConfirming(false);
     }
@@ -732,7 +733,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       onDataRefresh();
     } catch (err: unknown) {
       // The dialog stays open, so the failure shows beside the removal the person confirmed.
-      setRemoveOrphanedError(failedAttempt(getErrorMessage(err)));
+      setRemoveOrphanedError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       setRemovingOrphaned(false);
     }
@@ -794,7 +795,9 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     } catch (err: unknown) {
       console.error('Failed to save eviction settings:', err);
       if (fromConfirmModal && showRemoveConfirmRef.current) {
-        setRemoveConfirmError(failedAttempt(getErrorMessage(err)));
+        setRemoveConfirmError(failedAttempt(getChangeErrorMessage(err)));
+      } else if (isTimeoutError(err)) {
+        onError(t('common.errors.changeNoAnswer'));
       } else {
         onError(t('management.sections.data.evictionSaveError'), err);
       }
@@ -837,7 +840,9 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       // The server's run row opens the scan's card and keeps the button busy until it ends.
       await ApiService.startEvictionScan();
     } catch (err: unknown) {
-      if (!isAbortError(err)) onError(t('management.sections.data.evictionScanStartFailed'), err);
+      if (isTimeoutError(err)) onError(t('common.errors.changeNoAnswer'));
+      else if (!isAbortError(err))
+        onError(t('management.sections.data.evictionScanStartFailed'), err);
     } finally {
       evictionScanInFlightRef.current = false;
       setIsStartingEvictionScan(false);
@@ -855,7 +860,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       );
       onDataRefresh();
     } catch (err: unknown) {
-      onError(t('management.sections.data.resetEvictionsFailed'), err);
+      if (isTimeoutError(err)) onError(t('common.errors.changeNoAnswer'));
+      else onError(t('management.sections.data.resetEvictionsFailed'), err);
     } finally {
       setResettingEvictions(false);
     }
@@ -1029,44 +1035,63 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
 
                         {/* A scan started during a download waits on a card and starts by itself,
                             so the item stays clickable and the hover only says so. */}
-                        <DiskObjectActionGate
-                          available={!scanGate.blocked}
-                          tooltip={t('management.sections.data.runEvictionScanWaitsForDownload')}
+                        <DisabledActionGate
+                          disabled={mockMode}
+                          reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                          label={t('management.sections.data.runEvictionScan')}
                           position="left"
                           className="block w-full"
                         >
-                          <ActionMenuItem
-                            icon={
-                              isStartingEvictionScan ? (
-                                <LoadingSpinner inline size="xs" />
-                              ) : (
-                                <Search className="w-3.5 h-3.5" />
-                              )
-                            }
-                            disabled={isEvictionScanRunning || resettingEvictions}
-                            onClick={() => {
-                              handleStartEvictionScan();
-                              close();
-                            }}
+                          <DiskObjectActionGate
+                            available={!scanGate.blocked}
+                            tooltip={t('management.sections.data.runEvictionScanWaitsForDownload')}
+                            position="left"
+                            className="block w-full"
                           >
-                            {t('management.sections.data.runEvictionScan')}
-                          </ActionMenuItem>
-                        </DiskObjectActionGate>
+                            <ActionMenuItem
+                              icon={
+                                isStartingEvictionScan ? (
+                                  <LoadingSpinner inline size="xs" />
+                                ) : (
+                                  <Search className="w-3.5 h-3.5" />
+                                )
+                              }
+                              disabled={isEvictionScanRunning || resettingEvictions || mockMode}
+                              onClick={() => {
+                                handleStartEvictionScan();
+                                close();
+                              }}
+                            >
+                              {t('management.sections.data.runEvictionScan')}
+                            </ActionMenuItem>
+                          </DiskObjectActionGate>
+                        </DisabledActionGate>
 
                         <ActionMenuDivider />
 
-                        <ActionMenuDangerItem
-                          icon={<RotateCcw className="w-3.5 h-3.5" />}
-                          disabled={
-                            resettingEvictions || isEvictionScanRunning || isEvictionRemovalRunning
-                          }
-                          onClick={() => {
-                            handleResetEvictions();
-                            close();
-                          }}
+                        <DisabledActionGate
+                          disabled={mockMode}
+                          reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                          label={t('management.sections.data.resetEvictions')}
+                          position="left"
+                          className="block w-full"
                         >
-                          {t('management.sections.data.resetEvictions')}
-                        </ActionMenuDangerItem>
+                          <ActionMenuDangerItem
+                            icon={<RotateCcw className="w-3.5 h-3.5" />}
+                            disabled={
+                              resettingEvictions ||
+                              isEvictionScanRunning ||
+                              isEvictionRemovalRunning ||
+                              mockMode
+                            }
+                            onClick={() => {
+                              handleResetEvictions();
+                              close();
+                            }}
+                          >
+                            {t('management.sections.data.resetEvictions')}
+                          </ActionMenuDangerItem>
+                        </DisabledActionGate>
 
                         {isAdmin && (
                           <>
@@ -1202,16 +1227,23 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                       </div>
 
                       <div className="flex justify-end pt-1">
-                        <Button
-                          onClick={handleSaveEviction}
-                          variant="filled"
-                          color="primary"
-                          disabled={!isEvictionDirty}
-                          loading={evictionSaving}
-                          className="w-full sm:w-40"
+                        <DisabledActionGate
+                          disabled={mockMode}
+                          reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                          label={t('management.sections.clients.saveChanges')}
+                          className="block w-full sm:w-40"
                         >
-                          {t('management.sections.clients.saveChanges')}
-                        </Button>
+                          <Button
+                            onClick={handleSaveEviction}
+                            variant="filled"
+                            color="primary"
+                            disabled={!isEvictionDirty || mockMode}
+                            loading={evictionSaving}
+                            className="w-full"
+                          >
+                            {t('management.sections.clients.saveChanges')}
+                          </Button>
+                        </DisabledActionGate>
                       </div>
                     </div>
                   )}
@@ -1463,7 +1495,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
             ? undefined
             : 'service_name' in shownEvicted
               ? t('modals.cacheRemoval.confirmEvicted', {
-                  name: shownEvicted.service_name,
+                  name: formatServiceLabel(shownEvicted.service_name),
                   count: shownEvictedCount
                 })
               : detectionGameKey(shownEvicted)

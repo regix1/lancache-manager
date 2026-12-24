@@ -41,6 +41,7 @@ const resetItem = findSoleNode(
   'Reset evictions menu item',
   (node) =>
     typescript.isJsxElement(node) &&
+    node.openingElement.tagName.getText(source) === 'ActionMenuDangerItem' &&
     node.openingElement.attributes.properties.some(
       (attribute) =>
         typescript.isJsxAttribute(attribute) && attribute.name.getText(source) === 'disabled'
@@ -71,9 +72,10 @@ const namesIn = (expression) =>
 /**
  * The value `name` holds in the page while nothing is being clicked: a `useState` flag holds its
  * initial value, a `useOperationBusy` flag is what the real hook says for the run list, and any
- * other `const` is its initializer worked out the same way.
+ * other `const` is its initializer worked out the same way. Demo mode is off.
  */
 const valueOf = (name) => {
+  if (name === 'mockMode') return false;
   const stateFlag = collectNodes(
     source,
     (node) =>

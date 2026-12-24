@@ -270,8 +270,8 @@ export function isSameSchedule(left: CustomSchedule | null, right: CustomSchedul
   return (
     left.expression === right.expression &&
     left.timeZoneId === right.timeZoneId &&
-    left.windowStart === right.windowStart &&
-    left.windowEnd === right.windowEnd
+    (left.windowStart ?? null) === (right.windowStart ?? null) &&
+    (left.windowEnd ?? null) === (right.windowEnd ?? null)
   );
 }
 

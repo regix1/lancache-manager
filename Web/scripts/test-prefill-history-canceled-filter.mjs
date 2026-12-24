@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { answers, openTab } from './tab-page.mjs';
-import { server, translator, withBrowser } from './transpile-module.mjs';
+import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 /**
  * Management > Prefill Sessions > Session History: the status filter offers the shared Canceled word
@@ -45,6 +45,7 @@ test(
         );
 
         await page.locator('.prefill-filter-status .ed-trigger').click();
+        await page.evaluate(settle);
         const canceled = page.locator('.ed-dropdown [role="option"]', {
           hasText: t('status.words.canceled')
         });

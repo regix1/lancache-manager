@@ -15,7 +15,7 @@ import {
   moduleUrl,
   parseSource
 } from './transpile-module.mjs';
-import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { failedAttempt, isTimeoutError, shownText } from './failure-attempt.mjs';
 
 /**
  * The API names the reason it refused a request as an i18n key sent beside the English sentence.
@@ -49,7 +49,7 @@ const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
 
 const { buildApiError, ApiError } = await import(apiErrorUrl);
 
-const { getErrorMessage, isAbortError } = await import(
+const { getErrorMessage, getChangeErrorMessage, isAbortError } = await import(
   await compileToUrl('../src/utils/error.ts', {
     '@/i18n': i18nStub,
     '../services/apiError': apiErrorUrl
@@ -306,17 +306,20 @@ test('the values sent beside the key reach the template', async () => {
 test('a recovery stage keeps its values when a value contains braces', async () => {
   const stageKey = 'signalr.logProcessing.failedForDatasourceWithError';
   const fallbackKey = 'initialization.logProcessing.failedToProcess';
-  const braceError = 'malformed array literal: "{{1,2}}"';
 
   for (const language of ['en', 'zh']) {
     await translator.changeLanguage(language);
     assert.equal(
-      translateRecoveryStage(stageKey, datasourceFailureValues('steam', braceError), fallbackKey),
-      translator.t(stageKey, { datasource: 'steam', databaseError: braceError })
+      translateRecoveryStage(stageKey, datasourceFailureValues('alpha-{{1,2}}'), fallbackKey),
+      translator.t(stageKey, { datasource: 'alpha-{{1,2}}' })
     );
     // A template token that has no value still falls back instead of printing the token.
     assert.equal(
-      translateRecoveryStage(stageKey, { datasource: 'steam' }, fallbackKey),
+      translateRecoveryStage(
+        'common.notifications.warnings.logFilesSkipped',
+        { fileNames: 'access.log' },
+        fallbackKey
+      ),
       translator.t(fallbackKey)
     );
     assert.equal(
@@ -510,7 +513,8 @@ test('the password recovery form reads a refusal in the reader language', async 
       setPassword: () => undefined,
       t: (key, options) => translator.t(key, options),
       onSaved: () => assert.fail('a refusal is not a save'),
-      getErrorMessage
+      getErrorMessage,
+      getChangeErrorMessage
     }
   );
   await handleSubmit();
@@ -545,7 +549,8 @@ test('the setup wizard database step reads a refusal in the reader language', as
       setSetupSuccess: () => assert.fail('a refusal is not a save'),
       onSetupComplete: () => undefined,
       t: (key, options) => translator.t(key, options),
-      getErrorMessage
+      getErrorMessage,
+      getChangeErrorMessage
     }
   );
   await handleSubmit();
@@ -588,7 +593,8 @@ test('the external database step reads a refusal and its values in the reader la
       setSetupSuccess: () => assert.fail('a refusal is not a save'),
       onSetupComplete: () => undefined,
       t: (key, options) => translator.t(key, options),
-      getErrorMessage
+      getErrorMessage,
+      getChangeErrorMessage
     }
   );
   await handleSubmit();
@@ -782,10 +788,7 @@ test('a failed or canceled Status Check reads with one prefix in the reader lang
     context: { errorDetail: 'boom' },
     canceled: false
   });
-  assert.equal(
-    shown.at(-1).text,
-    sentence('signalr.statusCheck.failed').replace('{{errorDetail}}', 'boom')
-  );
+  assert.equal(shown.at(-1).text, sentence('signalr.statusCheck.failed'));
   assert.equal(shown.at(-1).text.split('检查失败').length - 1, 1);
   assert.equal(shown.at(-1).color, 'error');
 
@@ -807,7 +810,7 @@ test('a failed or canceled Status Check reads with one prefix in the reader lang
     !read('components/features/management/status-check/VerdictCard.tsx').includes('sweepFailed')
   );
   const section = read('components/features/management/status-check/StatusCheckSection.tsx');
-  assert.equal(section.split('sweepFailed').length - 1, 2);
+  assert.equal(section.split('sweepFailed').length - 1, 1);
   assert.equal(section.split('resolverMode.saveFailed').length - 1, 1);
   assert.ok(!section.includes('sweepDidNotFinish'));
   assert.ok(!section.includes('setRunError(getErrorMessage('));
@@ -821,6 +824,7 @@ test('a failed resolver choice save says the choice was not saved, not that the 
     {
       resolverMode: 'auto',
       isRunning: false,
+      savingModeRef: { current: false },
       statusVersionRef: { current: 0 },
       handleRun: () => assert.fail('a failed save starts no check'),
       setRunError: (value) => shown.push(drawnRunError(value).text),
@@ -832,6 +836,7 @@ test('a failed resolver choice save says the choice was not saved, not that the 
         getStatusCheck: async () => ({ resolverMode: 'auto' })
       },
       getErrorMessage,
+      isTimeoutError,
       t: (key, options) => translator.t(key, options),
       keys: 'management.sections.statusCheck'
     }
@@ -900,6 +905,7 @@ test('a Status Check failure box follows a language switch, reason included', as
         getStatusCheck
       },
       getErrorMessage,
+      isTimeoutError,
       t,
       keys
     });
@@ -911,6 +917,7 @@ test('a Status Check failure box follows a language switch, reason included', as
   await bindLifted(liftHookCallback(statusCheckPath, 'useCallback', 'setStatusCheckResolverMode'), {
     resolverMode: 'auto',
     isRunning: false,
+    savingModeRef: { current: false },
     statusVersionRef: { current: 0 },
     handleRun: () => assert.fail('a failed save starts no check'),
     setRunError,
@@ -922,6 +929,7 @@ test('a Status Check failure box follows a language switch, reason included', as
       getStatusCheck: async () => ({ resolverMode: 'auto' })
     },
     getErrorMessage,
+    isTimeoutError,
     t,
     keys
   })('host');
@@ -933,7 +941,7 @@ test('a Status Check failure box follows a language switch, reason included', as
   assert.deepEqual(
     stored.map((value) => drawnRunError(value).text),
     [
-      sentence('signalr.statusCheck.failed').replace('{{errorDetail}}', 'boom'),
+      sentence('signalr.statusCheck.failed'),
       checkFailed,
       checkFailed,
       sentence(`${keys}.resolverMode.saveFailed`).replace('{{error}}', reason)
@@ -961,7 +969,9 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
       currentOperationRef: { current: null },
       lastFinishedOperationRef: { current: null },
       finishedOperationIdsRef: { current: new Set() },
-      statusVersionRef: { current: 0 }
+      statusVersionRef: { current: 0 },
+      domainsRequestRef: { current: 0 },
+      domainsShownRef: { current: 0 }
     };
     const setters = {
       setRunError: (value) => calls.runError.push(value),
@@ -984,6 +994,7 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
       ApiError,
       ApiService,
       getErrorMessage,
+      isTimeoutError,
       keys
     });
     return {
@@ -1048,6 +1059,8 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
         lastFinishedOperationRef: { current: 'x' },
         finishedOperationIdsRef: { current: new Set(['x']) },
         statusVersionRef: { current: 0 },
+        domainsRequestRef: { current: 0 },
+        domainsShownRef: { current: 0 },
         isAbortError,
         getErrorMessage
       })();
@@ -1250,5 +1263,38 @@ test('no sign-in, reset or prefill site shows a server sentence in front of its 
   );
   for (const path of ['services/auth.service.ts', 'contexts/AuthContext.types.ts']) {
     assert.ok(!read(path).includes('success: boolean; message?: string'), path);
+  }
+});
+
+test('no locale text draws errorDetail except GitHub HTTP status, and none draws databaseError', () => {
+  const visit = (node, prefix, found) => {
+    for (const [key, value] of Object.entries(node)) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (typeof value === 'string') {
+        found.push([path, value]);
+      } else if (value && typeof value === 'object') {
+        visit(value, path, found);
+      }
+    }
+    return found;
+  };
+
+  for (const [name, locale] of [
+    ['en', en],
+    ['zh', zh]
+  ]) {
+    const entries = visit(locale, '', []);
+    const withErrorDetail = entries
+      .filter(([, text]) => text.includes('{{errorDetail}}'))
+      .map(([path]) => path);
+    assert.deepEqual(
+      withErrorDetail,
+      ['signalr.depotMapping.github.httpFailed'],
+      `${name}.json errorDetail keys`
+    );
+    const withDatabaseError = entries
+      .filter(([, text]) => text.includes('{{databaseError}}'))
+      .map(([path]) => path);
+    assert.deepEqual(withDatabaseError, [], `${name}.json databaseError keys`);
   }
 });

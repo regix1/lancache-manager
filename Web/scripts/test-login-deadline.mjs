@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { MemoryStorage } from './transpile-module.mjs';
-import { createComponent } from './component-hooks.mjs';
+import { compileToUrl, MemoryStorage } from './transpile-module.mjs';
+import { createComponent, turn } from './component-hooks.mjs';
 import {
   ApiError,
   challenge,
-  compileGuest,
   deferred,
   getAuthStage,
-  guest,
-  guestPath,
   messages,
   persistent,
-  useGuest
+  sendCode
 } from './login-hook-drivers.mjs';
 
 function clock() {
@@ -67,870 +63,14 @@ function clock() {
   };
 }
 
-for (const [service, duration] of [
-  ['steam', 120000],
-  ['xbox', 600000]
-]) {
-  test(`${service} duplicate, translation and socket changes retain the accepted wait`, async () => {
-    const time = clock();
-    const flow = guest(useGuest, service);
-    try {
-      const start = time.now;
-      const first = await flow.start();
-      assert.equal(first.loginDeadline, start + duration);
-      await time.advance(90000);
-      globalThis.loginTest.translate = (key) => key;
-      flow.render();
-      flow.reconnect();
-      void flow.socket.handlers.get('CredentialChallenge')({
-        sessionId: 'session',
-        challenge: challenge('first', service === 'xbox' ? 'device-code' : 'device-confirmation')
-      });
-      flow.render();
-      assert.equal(flow.render().loginDeadline, start + duration);
-      await time.advance(duration - 90000);
-      assert.equal(flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync').length, 1);
-      assert.equal(flow.render().loginDeadline, null);
-    } finally {
-      flow.unmount();
-      time.restore();
-    }
-  });
-}
-
-test('same-instant guest challenge replacement keeps its terminal armed', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    await flow.start();
-    void flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: challenge('second')
-    });
-    flow.render();
-    await time.advance(120000);
-    assert.equal(flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync').length, 1);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('new guest challenge owns a new wait and an earlier raw expiry narrows it', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    await flow.start();
-    await time.advance(90000);
-    void flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: challenge('second', 'device-confirmation', time.now + 10000)
-    });
-    flow.render();
-    assert.equal(flow.render().loginDeadline, time.now + 10000);
-    await time.advance(10000);
-    assert.equal(flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync').length, 1);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('late guest cancellation and confirmation cannot clear or acknowledge a retry', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    await flow.start();
-    let release;
-    flow.cancel = () =>
-      new Promise((resolve) => {
-        release = resolve;
-      });
-    await time.advance(120000);
-    flow.render().actions.resetAuthForm();
-    flow.reply = challenge('retry');
-    const retry = await flow.start();
-    release();
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.equal(flow.render().loginDeadline, retry.loginDeadline);
-    void flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: challenge('retry')
-    });
-    flow.render().actions.cancelPendingRequest();
-    await time.advance(300);
-    assert.equal(flow.calls.filter(([name]) => name === 'ProvideCredentialAsync').length, 0);
-    assert.equal(flow.render().loginDeadline, null);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('invalid guest expiry is refused at admission', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('invalid'), expiresAt: 'invalid' };
-    const result = await flow.start();
-    assert.equal(result.loginDeadline, null);
-    assert.equal(result.state.error, 'prefill.auth.errors.noChallenge');
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('expired guest challenge terminates once and stale deliveries cannot reopen it', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    flow.reply = challenge('past', 'device-confirmation', time.now - 1);
-    await flow.start();
-    await time.advance(0);
-    assert.equal(flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync').length, 1);
-    const handler = flow.socket.handlers.get('CredentialChallenge');
-    void handler({ sessionId: 'session', challenge: challenge('past') });
-    flow.render();
-    assert.equal(flow.render().loginDeadline, null);
-    assert.equal(flow.render().state.waitingForMobileConfirmation, false);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('guest unmount cancels its timer and an unowned delivery cannot start a wait', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    await flow.start();
-    flow.unmount();
-    await time.advance(120000);
-    assert.equal(flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync').length, 0);
-    const remount = guest();
-    remount.render();
-    void remount.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: challenge('first')
-    });
-    assert.equal(remount.render().loginDeadline, null);
-    remount.unmount();
-  } finally {
-    time.restore();
-  }
-});
-
-test('duration-based effect rearming extends a Steam wait on translation change', async () => {
-  const source = readFileSync(new URL(guestPath, import.meta.url), 'utf8')
-    .replace(
-      'if (waitingForMobileConfirmation && sessionId && loginDeadline !== null) {',
-      'if (waitingForMobileConfirmation && sessionId) { setLoginDeadline(Date.now() + STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS);'
-    )
-    .replace('Math.max(0, loginDeadline - Date.now())', 'STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS')
-    .replace(
-      '[waitingForMobileConfirmation, sessionId, loginDeadline, notifyError, endLoginCard, t]',
-      '[waitingForMobileConfirmation, sessionId, notifyError, endLoginCard, t]'
-    );
-  const oldHook = await compileGuest(source);
-  const time = clock();
-  const flow = guest(oldHook);
-  try {
-    const start = time.now;
-    await flow.start();
-    await time.advance(90000);
-    globalThis.loginTest.translate = (key) => key;
-    flow.render();
-    assert.equal(flow.render().loginDeadline, start + 210000);
-    await time.advance(30000);
-    assert.equal(flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync').length, 0);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('guest Steam credentials stay pending through same-stage and empty challenge reads', async () => {
-  const flow = guest();
-  try {
-    const username = challenge('username', 'username');
-    const password = challenge('password', 'password');
-    flow.reply = username;
-    flow.wait(password, { ...password, challengeId: 'password-repeat' });
-
-    let auth = flow.render();
-    auth.actions.setUsername('steam-user');
-    auth.actions.setPassword('steam-password');
-    auth = flow.render();
-    await auth.actions.handleAuthenticate();
-    auth = flow.render();
-
-    assert.equal(auth.state.loading, true);
-    assert.equal(auth.outcomes?.success ?? flow.outcomes.success, 0);
-    assert.equal(flow.calls.filter(([name]) => name === 'ProvideCredentialAsync').length, 2);
-    await auth.actions.handleAuthenticate();
-    assert.equal(flow.calls.filter(([name]) => name === 'ProvideCredentialAsync').length, 2);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('a failed sign-in shows its reason in the open dialog and raises no popup behind it', async () => {
-  const flow = guest(useGuest, 'steam');
-  globalThis.loginTest.notified = [];
-  try {
-    flow.reply = challenge('username', 'username');
-    flow.provide = async () => {
-      throw new Error('Hub down');
-    };
-    const auth = await flow.start();
-
-    assert.deepEqual(globalThis.loginTest.notified, []);
-    assert.equal(auth.state.error, 'prefill.auth.errors.signInStepFailed');
-    assert.deepEqual(flow.outcomes.errors, ['prefill.auth.errors.signInStepFailed']);
-  } finally {
-    flow.unmount();
-  }
-});
-
-for (const service of ['steam', 'xbox', 'epic']) {
-  test(`a guest ${service} Log in the server refuses shows the refusal key in the open dialog`, async () => {
-    const flow = guest(useGuest, service);
-    globalThis.loginTest.notified = [];
-    try {
-      flow.refusal = {
-        challenge: null,
-        stageKey: 'errors.prefill.loginInProgress',
-        context: { sessionId: 'session' }
-      };
-      const auth = await flow.start();
-
-      assert.equal(auth.state.error, 'errors.prefill.loginInProgress');
-      assert.deepEqual(flow.outcomes.errors, ['errors.prefill.loginInProgress']);
-      assert.equal(auth.state.loading, false);
-      assert.deepEqual(globalThis.loginTest.notified, []);
-    } finally {
-      flow.unmount();
-    }
-  });
-}
-
-test('guest stage changes release one accepted step and authenticated terminal settles once', async () => {
-  for (const [currentType, nextType, field, nextFlag] of [
-    ['2fa', 'steamguard', 'setTwoFactorCode', 'needsEmailCode'],
-    ['steamguard', '2fa', 'setEmailCode', 'needsTwoFactor']
-  ]) {
-    const flow = guest();
-    try {
-      const current = challenge(`${currentType}-first`, currentType);
-      flow.reply = current;
-      let auth = await flow.start();
-      auth.actions[field]('12345');
-      auth = flow.render();
-      await auth.actions.handleAuthenticate();
-      await flow.socket.handlers.get('CredentialChallenge')({
-        sessionId: 'session',
-        challenge: current
-      });
-      await flow.socket.handlers.get('CredentialChallenge')({
-        sessionId: 'session',
-        challenge: { ...current, challengeId: `${currentType}-replacement` }
-      });
-      assert.equal(flow.render().state.loading, true);
-
-      await flow.socket.handlers.get('CredentialChallenge')({
-        sessionId: 'session',
-        challenge: challenge(`${nextType}-next`, nextType)
-      });
-      auth = flow.render();
-      assert.equal(auth.state.loading, false);
-      assert.equal(auth.state[nextFlag], true);
-
-      flow.socket.handlers.get('AuthStateChanged')({
-        sessionId: 'session',
-        authState: 'Authenticated',
-        loginAttempt: 7
-      });
-      flow.socket.handlers.get('AuthStateChanged')({
-        sessionId: 'session',
-        authState: 'Authenticated',
-        loginAttempt: 7
-      });
-      assert.equal(flow.outcomes.success, 1);
-    } finally {
-      flow.unmount();
-    }
-  }
-});
-
-for (const [type, field] of [
-  ['2fa', 'setTwoFactorCode'],
-  ['steamguard', 'setEmailCode']
-]) {
-  test(`guest ${type} submission stays pending when the challenge wait is empty`, async () => {
-    const flow = guest();
-    try {
-      flow.reply = challenge(type, type);
-      let auth = await flow.start();
-      auth.actions[field]('12345');
-      auth = flow.render();
-      await auth.actions.handleAuthenticate();
-      auth = flow.render();
-
-      assert.equal(auth.state.loading, true);
-      assert.equal(type === '2fa' ? auth.state.needsTwoFactor : auth.state.needsEmailCode, true);
-      assert.equal(flow.outcomes.success, 0);
-    } finally {
-      flow.unmount();
-    }
-  });
-}
-
-test('guest Epic code stays pending when its authorization challenge is redelivered', async () => {
-  const flow = guest(useGuest, 'epic');
-  try {
-    const authorization = {
-      ...challenge('epic-code', 'authorization-url'),
-      authUrl: 'https://example.test/epic'
-    };
-    flow.reply = authorization;
-    let auth = await flow.start();
-    auth.actions.setAuthorizationCode('accepted-code');
-    auth = flow.render();
-    let release;
-    flow.provide = () =>
-      new Promise((resolve) => {
-        release = resolve;
-      });
-    const submitted = auth.actions.handleAuthenticate();
-    await Promise.resolve();
-    const duplicate = auth.actions.handleAuthenticate();
-    await duplicate;
-    assert.equal(flow.calls.filter(([name]) => name === 'ProvideCredentialAsync').length, 1);
-    await flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: authorization
-    });
-    assert.equal(flow.render().state.loading, true);
-    release();
-    await submitted;
-    await flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: { ...authorization, challengeId: 'epic-code-repeat' }
-    });
-    auth = flow.render();
-    assert.equal(auth.state.loading, true);
-    assert.equal(auth.state.error, null);
-    assert.equal(flow.outcomes.success, 0);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('guest next-stage delivery fences a late credential failure', async () => {
-  const flow = guest();
-  try {
-    const old = deferred();
-    flow.reply = challenge('two-factor-first', '2fa');
-    let auth = await flow.start();
-    auth.actions.setTwoFactorCode('12345');
-    flow.provide = () => old.promise;
-    auth = flow.render();
-    const submitted = auth.actions.handleAuthenticate();
-    await Promise.resolve();
-
-    await flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: challenge('email-next', 'steamguard')
-    });
-    old.reject(new Error('old failure'));
-    await submitted;
-
-    auth = flow.render();
-    assert.equal(auth.state.needsEmailCode, true);
-    assert.equal(auth.state.loading, false);
-    assert.equal(auth.state.error, null);
-    assert.deepEqual(flow.outcomes.errors, []);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('guest quick stage keeps the shortest accepted expiry and ends once', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    const initial = challenge('two-factor-first', '2fa', time.now + 10000);
-    flow.reply = initial;
-    let auth = await flow.start();
-    auth.actions.setTwoFactorCode('12345');
-    auth = flow.render();
-    await auth.actions.handleAuthenticate();
-    flow.render();
-
-    await flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: challenge('two-factor-shorter', '2fa', time.now + 5000)
-    });
-    flow.render();
-    await flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: challenge('two-factor-later', '2fa', time.now + 20000)
-    });
-    flow.render();
-    await time.advance(5000);
-
-    auth = flow.render();
-    assert.equal(auth.state.loading, false);
-    assert.equal(auth.state.error, 'prefill.auth.errors.noChallenge');
-    assert.equal(flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync').length, 1);
-    await time.advance(20000);
-    assert.equal(flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync').length, 1);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('guest Xbox initial action stays pending after an empty challenge read', async () => {
-  const flow = guest(useGuest, 'xbox');
-  try {
-    flow.reply = null;
-    const auth = await flow.start();
-    assert.equal(auth.state.loading, true);
-    assert.equal(auth.state.needsDeviceCode, false);
-    assert.equal(flow.outcomes.success, 0);
-  } finally {
-    flow.unmount();
-  }
-});
-
-// What PrefillDaemonHubBase.SubscribeToSessionAsync sends on every subscribe: the session snapshot, which carries
-// loginEnding only once a sign-in on the session has ended (the REST and hub serializers drop null fields).
-const subscribedSession = (loginEnding) => ({
-  id: 'session',
-  authState: loginEnding?.status === 'completed' ? 'Authenticated' : 'NotAuthenticated',
-  ...(loginEnding ? { loginEnding } : {})
-});
-const signedInEnding = (loginAttempt) => ({
-  loginAttempt,
-  status: 'completed',
-  stageKey: 'prefill.persistent.status.loggedIn'
-});
+// What PrefillDaemonServiceBase pushes as DaemonSessionUpdated once a sign-in ended: the session snapshot, which carries
+// loginEnding only after a sign-in ended (the hub serializer drops null fields).
+const endedSession = (loginEnding) => ({ id: 'session', loginEnding });
 const refusedEnding = (loginAttempt) => ({
   loginAttempt,
   status: 'failed',
   stageKey: 'prefill.auth.signInRefused'
 });
-
-test('a guest Steam sign-in whose success event was lost ends on the resubscribe', async () => {
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 4 };
-    await flow.start();
-    flow.reconnect();
-    const handler = flow.socket.handlers.get('SessionSubscribed');
-    assert.equal(typeof handler, 'function');
-    handler(subscribedSession(signedInEnding(4)));
-    const auth = flow.render();
-    assert.equal(flow.outcomes.success, 1);
-    assert.equal(auth.state.waitingForMobileConfirmation, false);
-    assert.equal(auth.loginDeadline, null);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('a guest Xbox sign-in whose success event was lost ends on the resubscribe', async () => {
-  const flow = guest(useGuest, 'xbox');
-  try {
-    await flow.start();
-    assert.equal(flow.render().state.needsDeviceCode, true);
-    flow.reconnect();
-    const handler = flow.socket.handlers.get('SessionSubscribed');
-    assert.equal(typeof handler, 'function');
-    handler(subscribedSession(signedInEnding(7)));
-    assert.equal(flow.outcomes.success, 1);
-    assert.equal(flow.render().state.needsDeviceCode, false);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('a guest Epic sign-in whose success event was lost ends on the resubscribe', async () => {
-  const flow = guest(useGuest, 'epic');
-  try {
-    flow.reply = {
-      ...challenge('epic-code', 'authorization-url'),
-      authUrl: 'https://example.test/epic'
-    };
-    let auth = await flow.start();
-    auth.actions.setAuthorizationCode('accepted-code');
-    auth = flow.render();
-    await auth.actions.handleAuthenticate();
-    assert.equal(flow.render().state.loading, true);
-    flow.reconnect();
-    const handler = flow.socket.handlers.get('SessionSubscribed');
-    assert.equal(typeof handler, 'function');
-    handler(subscribedSession(signedInEnding(7)));
-    assert.equal(flow.outcomes.success, 1);
-    assert.equal(flow.render().state.loading, false);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('a guest sign-in refused while the event was lost shows the refusal', async () => {
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 4 };
-    await flow.start();
-    flow.reconnect();
-    const handler = flow.socket.handlers.get('SessionSubscribed');
-    assert.equal(typeof handler, 'function');
-    handler(subscribedSession(refusedEnding(4)));
-    const auth = flow.render();
-    assert.equal(auth.state.error, 'prefill.auth.signInRefused');
-    assert.deepEqual(flow.outcomes.errors, ['Authentication failed']);
-    assert.equal(flow.outcomes.success, 0);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('an ending of another attempt or before any sign-in leaves the dialog as it is', async () => {
-  const flow = guest();
-  const idle = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 4 };
-    const waiting = await flow.start();
-    flow.reconnect();
-    flow.socket.handlers.get('SessionSubscribed')?.(subscribedSession(signedInEnding(3)));
-    const after = flow.render();
-    assert.equal(flow.outcomes.success, 0);
-    assert.equal(after.state.waitingForMobileConfirmation, true);
-    assert.equal(after.loginDeadline, waiting.loginDeadline);
-
-    idle.render();
-    idle.socket.handlers.get('SessionSubscribed')?.(subscribedSession(signedInEnding(4)));
-    assert.equal(idle.outcomes.success, 0);
-    assert.deepEqual(idle.outcomes.errors, []);
-  } finally {
-    flow.unmount();
-    idle.unmount();
-  }
-});
-
-test('a retry forgets the refused attempt, so its refusal on the resubscribe cannot end the new one', async () => {
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 4 };
-    await flow.start();
-    flow.socket.handlers.get('AuthStateChanged')({
-      sessionId: 'session',
-      authState: 'NotAuthenticated',
-      loginAttempt: 4
-    });
-    assert.equal(flow.render().state.error, 'prefill.auth.signInRefused');
-    assert.equal(flow.outcomes.errors.length, 1);
-
-    const second = deferred();
-    flow.reply = second.promise;
-    let auth = flow.render();
-    auth.actions.setPassword('password');
-    auth = flow.render();
-    const retry = auth.actions.handleAuthenticate();
-    await Promise.resolve();
-    flow.reconnect();
-    flow.socket.handlers.get('SessionSubscribed')(subscribedSession(refusedEnding(4)));
-    assert.equal(flow.outcomes.errors.length, 1);
-
-    second.resolve({ ...challenge('second'), loginAttempt: 5 });
-    await retry;
-    assert.equal(flow.render().state.waitingForMobileConfirmation, true);
-    assert.equal(flow.outcomes.errors.length, 1);
-  } finally {
-    flow.unmount();
-  }
-});
-
-// The server names the attempt on every auth-state and challenge push (PrefillDaemonServiceBase.Notifications.cs), and the
-// session it hands the dialog carries its current attempt. This fake sends the same fields.
-test('a new start ignores the ending of the sign-in it replaced', async () => {
-  const flow = guest(useGuest, 'steam', 4);
-  try {
-    const second = deferred();
-    flow.reply = second.promise;
-    let auth = flow.render();
-    auth.actions.setUsername('user');
-    auth.actions.setPassword('password');
-    auth = flow.render();
-    const start = auth.actions.handleAuthenticate();
-    await Promise.resolve();
-
-    flow.socket.handlers.get('AuthStateChanged')({
-      sessionId: 'session',
-      authState: 'NotAuthenticated',
-      loginAttempt: 4
-    });
-    second.resolve({ ...challenge('second'), loginAttempt: 5 });
-    await start;
-
-    auth = flow.render();
-    assert.equal(auth.state.error, null);
-    assert.deepEqual(flow.outcomes.errors, []);
-    assert.equal(auth.state.waitingForMobileConfirmation, true);
-    assert.notEqual(auth.loginDeadline, null);
-
-    flow.socket.handlers.get('AuthStateChanged')({
-      sessionId: 'session',
-      authState: 'NotAuthenticated',
-      loginAttempt: 5
-    });
-    assert.equal(flow.render().state.error, 'prefill.auth.signInRefused');
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('a stale tab ignores the newer sign-in and its timer cancels only its own attempt', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 4 };
-    await flow.start();
-    void flow.socket.handlers.get('CredentialChallenge')({
-      sessionId: 'session',
-      challenge: { ...challenge('second'), loginAttempt: 5 }
-    });
-    await time.advance(1000);
-    assert.equal(
-      flow.calls.filter(
-        ([name, , sent]) => name === 'ProvideCredentialAsync' && sent.challengeId === 'second'
-      ).length,
-      0
-    );
-
-    await time.advance(120000);
-    assert.deepEqual(
-      flow.calls.filter(([name]) => name === 'CancelLoginAttemptAsync'),
-      [['CancelLoginAttemptAsync', 'session', 4]]
-    );
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('an ending of another attempt leaves a waiting dialog waiting', async () => {
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 4 };
-    await flow.start();
-    flow.socket.handlers.get('AuthStateChanged')({
-      sessionId: 'session',
-      authState: 'NotAuthenticated',
-      loginAttempt: 5
-    });
-    const auth = flow.render();
-    assert.equal(auth.state.waitingForMobileConfirmation, true);
-    assert.equal(auth.state.error, null);
-    assert.deepEqual(flow.outcomes.errors, []);
-  } finally {
-    flow.unmount();
-  }
-});
-
-// WaitForChallengeAsync serves the session's cached prompt whatever sign-in it belongs to (PrefillDaemonServiceBase.Login.cs).
-// Case one is the stamped prompt of a newer sign-in; case two is a newer start's first prompt before the server stamps it.
-test('a wait answered with another sign-in prompt leaves the dialog on its own attempt', async () => {
-  for (const newerAttempt of [8, undefined]) {
-    const flow = guest();
-    try {
-      flow.reply = { ...challenge('first', 'username'), loginAttempt: 7 };
-      flow.wait({ ...challenge('newer', 'username'), loginAttempt: newerAttempt });
-      const auth = await flow.start();
-
-      assert.equal(auth.state.error, 'prefill.auth.errors.noPasswordChallenge');
-      assert.equal(
-        flow.calls.filter(
-          ([name, , sent]) => name === 'ProvideCredentialAsync' && sent.challengeId === 'newer'
-        ).length,
-        0
-      );
-    } finally {
-      flow.unmount();
-    }
-  }
-});
-
-test('an Epic dialog whose own sign-in ended no longer asks for the code', async () => {
-  const flow = guest(useGuest, 'epic');
-  try {
-    flow.reply = {
-      ...challenge('epic-code', 'authorization-url'),
-      authUrl: 'https://example.test/epic'
-    };
-    await flow.start();
-    assert.equal(flow.render().state.needsAuthorizationCode, true);
-    flow.socket.handlers.get('AuthStateChanged')({
-      sessionId: 'session',
-      authState: 'NotAuthenticated',
-      loginAttempt: 7
-    });
-    const auth = flow.render();
-    assert.equal(auth.state.needsAuthorizationCode, false);
-    assert.equal(auth.state.error, 'prefill.auth.signInRefused');
-  } finally {
-    flow.unmount();
-  }
-});
-
-// Each answer copies what WaitForChallengeAsync serves: the session's cached prompt, whatever sign-in it belongs to.
-test('every wait answered with another sign-in prompt leaves the dialog on its own attempt', async () => {
-  const other = (id, type) => ({ ...challenge(id, type), loginAttempt: 8 });
-  const own = (id, type) => challenge(id, type);
-
-  let flow = guest();
-  try {
-    flow.reply = challenge('first', 'username');
-    flow.wait(own('password', 'password'), other('newer', '2fa'));
-    assert.equal((await flow.start()).state.needsTwoFactor, false);
-  } finally {
-    flow.unmount();
-  }
-
-  flow = guest();
-  try {
-    flow.reply = challenge('first', 'username');
-    flow.wait(own('password', 'password'), own('two-factor', '2fa'), other('newer', 'steamguard'));
-    let auth = await flow.start();
-    assert.equal(auth.state.needsTwoFactor, true);
-    auth.actions.setTwoFactorCode('123456');
-    auth = flow.render();
-    await auth.actions.handleAuthenticate();
-    assert.equal(flow.render().state.needsEmailCode, false);
-  } finally {
-    flow.unmount();
-  }
-
-  flow = guest();
-  try {
-    flow.reply = challenge('first', 'username');
-    flow.wait(own('password', 'password'), own('email', 'steamguard'), other('newer', '2fa'));
-    let auth = await flow.start();
-    assert.equal(auth.state.needsEmailCode, true);
-    auth.actions.setEmailCode('ABCDE');
-    auth = flow.render();
-    await auth.actions.handleAuthenticate();
-    assert.equal(flow.render().state.needsTwoFactor, false);
-  } finally {
-    flow.unmount();
-  }
-
-  flow = guest(useGuest, 'epic');
-  try {
-    flow.reply = null;
-    flow.wait({
-      ...challenge('epic-code', 'authorization-url'),
-      authUrl: 'https://example.test/epic',
-      loginAttempt: 6
-    });
-    assert.equal((await flow.start()).state.needsAuthorizationCode, false);
-  } finally {
-    flow.unmount();
-  }
-
-  flow = guest(useGuest, 'xbox');
-  try {
-    flow.reply = null;
-    flow.wait({ ...challenge('device', 'device-code'), loginAttempt: 6 });
-    assert.equal((await flow.start()).state.needsDeviceCode, false);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test("another tab's ended sign-in leaves an idle dialog's typed password", async () => {
-  const flow = guest();
-  try {
-    flow.render().actions.setPassword('typing-a-password');
-    flow.socket.handlers.get('AuthStateChanged')({
-      sessionId: 'session',
-      authState: 'NotAuthenticated',
-      loginAttempt: 7
-    });
-    const auth = flow.render();
-    assert.equal(auth.state.password, 'typing-a-password');
-    assert.equal(auth.state.error, null);
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('an approval that lands after the dialog timed out replaces the timeout text with success', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 7 };
-    flow.cancel = async () => {
-      throw new Error('connection lost');
-    };
-    await flow.start();
-    await time.advance(120000);
-    assert.equal(flow.render().state.error, 'prefill.auth.approvalTimedOut');
-    flow.reconnect();
-    flow.socket.handlers.get('SessionSubscribed')(subscribedSession(signedInEnding(7)));
-    assert.equal(flow.outcomes.success, 1);
-    assert.equal(flow.render().state.error, null);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('a guest sign-in the app stopped shows the ending text, not the refusal', async () => {
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 4 };
-    await flow.start();
-    flow.reconnect();
-    flow.socket.handlers.get('SessionSubscribed')(
-      subscribedSession({
-        loginAttempt: 4,
-        status: 'canceled',
-        stageKey: 'errors.integration.attemptExpired'
-      })
-    );
-    assert.equal(flow.render().state.error, 'errors.integration.attemptExpired');
-  } finally {
-    flow.unmount();
-  }
-});
-
-test('a refusal after the dialog timed out keeps the timeout text', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    flow.reply = { ...challenge('first'), loginAttempt: 7 };
-    await flow.start();
-    await time.advance(120000);
-    assert.equal(flow.render().state.error, 'prefill.auth.approvalTimedOut');
-    const errorsAfterTimeout = flow.outcomes.errors.length;
-    flow.reconnect();
-    flow.socket.handlers.get('SessionSubscribed')(subscribedSession(refusedEnding(7)));
-    assert.equal(flow.render().state.error, 'prefill.auth.approvalTimedOut');
-    assert.equal(flow.outcomes.errors.length, errorsAfterTimeout);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-// What PrefillDaemonServiceBase pushes as DaemonSessionUpdated once a sign-in ended: the session snapshot, which carries
-// loginEnding only after a sign-in ended (the hub serializer drops null fields).
-const endedSession = (loginEnding) => ({ id: 'session', loginEnding });
 
 test('a refused persistent sign-in ends a waiting submit with its refusal, not the deadline', async () => {
   const time = clock();
@@ -981,7 +121,11 @@ test('a pushed refusal ends a persistent sign-in restored after a page reload', 
         deadline: time.now + 120000,
         sessionId: 'session',
         operationId: 'operation',
-        challengeId: 'first'
+        challengeId: 'first',
+        loginId: null,
+        loginAttempt: null,
+        codeBoxOpen: false,
+        codeSentDuringPhoneWait: false
       })
     );
     flow = await persistent(storage);
@@ -1177,6 +321,58 @@ test('a persistent sign-in reads its challenge once when the socket comes back',
   }
 });
 
+test('a pushed ending carries its context into the container card message', async () => {
+  const time = clock();
+  let flow;
+  try {
+    const opening = persistent(new MemoryStorage());
+    globalThis.loginTest.translate = (key, values) => `${key}:${values?.host}`;
+    flow = await opening;
+    await flow.start();
+    flow.handlers.get('session:Steam')(
+      endedSession({
+        ...refusedEnding(7),
+        stageKey: 'errors.http.hostUnreachable',
+        context: { host: 'api.epicgames.dev' }
+      })
+    );
+    const error = flow.store.getPersistentLoginState('Steam').error;
+    assert.equal(error, 'errors.http.hostUnreachable:api.epicgames.dev');
+    assert.equal(error.includes('{{'), false);
+  } finally {
+    flow?.close();
+    time.restore();
+  }
+});
+
+test('a reread ending after a reconnect carries its context into the container card message', async () => {
+  const time = clock();
+  let flow;
+  try {
+    const opening = persistent(new MemoryStorage());
+    globalThis.loginTest.translate = (key, values) => `${key}:${values?.host}`;
+    flow = await opening;
+    await flow.start();
+    flow.poll = async () => ({
+      status: 'ended',
+      sessionId: 'session',
+      loginEnding: {
+        ...refusedEnding(7),
+        stageKey: 'errors.http.hostUnreachable',
+        context: { host: 'api.epicgames.dev' }
+      }
+    });
+    flow.reconnect();
+    await new Promise((resolve) => setImmediate(resolve));
+    const error = flow.store.getPersistentLoginState('Steam').error;
+    assert.equal(error, 'errors.http.hostUnreachable:api.epicgames.dev');
+    assert.equal(error.includes('{{'), false);
+  } finally {
+    flow?.close();
+    time.restore();
+  }
+});
+
 test('a submitted credential waits for the pushed challenge and asks the server nothing', async () => {
   const time = clock();
   let flow;
@@ -1265,10 +461,7 @@ test('persistent next-stage action fences an older credential failure and retire
 
     const next = challenge('two-factor-next', '2fa', time.now + 120000);
     flow.handlers.get('challenge:Steam')({ sessionId: 'session', challenge: next });
-    let auth = flow.render();
-    auth.actions.setTwoFactorCode('12345');
-    auth = flow.render();
-    const second = auth.actions.handleAuthenticate();
+    const second = sendCode(flow, '2fa');
     await Promise.resolve();
     assert.equal(flow.store.getPersistentLoginState('Steam').loading, true);
 
@@ -1404,7 +597,11 @@ for (const record of [
                 : record === 'different-challenge'
                   ? null
                   : 'operation',
-            challengeId: record === 'different-challenge' ? 'other' : 'first'
+            challengeId: record === 'different-challenge' ? 'other' : 'first',
+            loginId: null,
+            loginAttempt: null,
+            codeBoxOpen: false,
+            codeSentDuringPhoneWait: false
           })
         );
       flow = await persistent(storage);
@@ -1452,7 +649,11 @@ test('null-operation restoration requires the exact challenge and retains the st
         deadline: time.now + 120000,
         sessionId: 'session',
         operationId: null,
-        challengeId: 'first'
+        challengeId: 'first',
+        loginId: null,
+        loginAttempt: null,
+        codeBoxOpen: false,
+        codeSentDuringPhoneWait: false
       })
     );
     flow = await persistent(storage);
@@ -1787,14 +988,13 @@ for (const resend of ['push', 'reconnect']) {
         challengeId: `approval-${resend}`,
         credentialType: 'device-confirmation'
       };
-      await flow.start();
       flow.provide = async () => {
         throw new Error('boom');
       };
-      flow.handlers.get('challenge:Steam')({ sessionId: 'session', challenge: flow.reply });
+      await flow.start();
       for (let tick = 0; tick < 10; tick++) await Promise.resolve();
       const state = flow.store.getPersistentLoginState('Steam');
-      assert.equal(state.error, 'boom');
+      assert.equal(state.error, 'prefill.auth.errors.confirmationSendFailed');
       assert.equal(state.pendingChallenge.challengeId, `approval-${resend}`);
 
       flow.provide = async () => undefined;
@@ -1837,7 +1037,6 @@ for (const earlier of ['sent once', 'resent after a failure']) {
         challengeId: `approval-${earlier}`,
         credentialType: 'device-confirmation'
       };
-      await flow.start();
       const push = () =>
         flow.handlers.get('challenge:Steam')({ sessionId: 'session', challenge: flow.reply });
       const acknowledgment = deferred();
@@ -1845,9 +1044,12 @@ for (const earlier of ['sent once', 'resent after a failure']) {
         flow.provide = async () => {
           throw new Error('boom');
         };
-        push();
+        await flow.start();
         for (let tick = 0; tick < 10; tick++) await Promise.resolve();
-        assert.equal(flow.store.getPersistentLoginState('Steam').error, 'boom');
+        assert.equal(
+          flow.store.getPersistentLoginState('Steam').error,
+          'prefill.auth.errors.confirmationSendFailed'
+        );
         flow.provide = async () => {
           throw new Error('refused');
         };
@@ -1861,7 +1063,7 @@ for (const earlier of ['sent once', 'resent after a failure']) {
           if (sends === 1) return acknowledgment.promise;
           throw new Error('refused');
         };
-        push();
+        await flow.start();
         assert.equal(await flow.render().actions.submit('confirm'), false);
       }
       assert.equal(flow.store.getPersistentLoginState('Steam').error, 'refused');
@@ -1880,75 +1082,6 @@ for (const earlier of ['sent once', 'resent after a failure']) {
     }
   });
 }
-
-test('a failed guest approval acknowledgment shows its error and is sent again on the next push', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    await flow.start();
-    const push = (sent = challenge('first')) =>
-      flow.socket.handlers.get('CredentialChallenge')({ sessionId: 'session', challenge: sent });
-    flow.provide = async () => {
-      throw new Error('boom');
-    };
-    const failed = push();
-    await time.advance(300);
-    await failed;
-    assert.equal(flow.render().state.error, 'prefill.auth.errors.confirmationSendFailed');
-
-    flow.provide = async () => undefined;
-    const resent = push();
-    await time.advance(300);
-    await resent;
-    assert.equal(
-      flow.calls.filter(
-        ([name, , sent, credential]) =>
-          name === 'ProvideCredentialAsync' &&
-          sent.challengeId === 'first' &&
-          credential === 'confirm'
-      ).length,
-      2
-    );
-    // The resent approval reached the daemon and the wait goes on, so the dialog stops showing the failure.
-    const waiting = flow.render();
-    assert.equal(waiting.state.error, null);
-    assert.equal(waiting.state.waitingForMobileConfirmation, true);
-    assert.notEqual(waiting.loginDeadline, null);
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
-
-test('a guest approval acknowledgment resent after a failure keeps a later unreadable prompt error', async () => {
-  const time = clock();
-  const flow = guest();
-  try {
-    await flow.start();
-    const push = (sent = challenge('first')) =>
-      flow.socket.handlers.get('CredentialChallenge')({ sessionId: 'session', challenge: sent });
-    flow.provide = async () => {
-      throw new Error('boom');
-    };
-    const failed = push();
-    await time.advance(300);
-    await failed;
-    assert.equal(flow.render().state.error, 'prefill.auth.errors.confirmationSendFailed');
-
-    const acknowledgment = deferred();
-    flow.provide = () => acknowledgment.promise;
-    const resent = push();
-    await time.advance(300);
-    void push({ ...challenge('other'), expiresAt: 'invalid' });
-    assert.equal(flow.render().state.error, 'prefill.auth.errors.noChallenge');
-    acknowledgment.resolve();
-    await resent;
-    assert.equal(flow.render().state.error, 'prefill.auth.errors.noChallenge');
-  } finally {
-    flow.unmount();
-    time.restore();
-  }
-});
 
 test('duration-based restored arming extends the whole attempt after reload', async () => {
   const time = clock();
@@ -1985,7 +1118,11 @@ test('matching past persistent record times out exactly once and never becomes u
         deadline: time.now - 1,
         sessionId: 'session',
         operationId: 'operation',
-        challengeId: 'first'
+        challengeId: 'first',
+        loginId: null,
+        loginAttempt: null,
+        codeBoxOpen: false,
+        codeSentDuringPhoneWait: false
       })
     );
     flow = await persistent(storage);
@@ -2663,7 +1800,11 @@ test('failed removal refuses restore and fresh start until the original snapshot
     deadline: time.now + 400000,
     sessionId: 'session',
     operationId: 'operation',
-    challengeId: 'first'
+    challengeId: 'first',
+    loginId: null,
+    loginAttempt: null,
+    codeBoxOpen: false,
+    codeSentDuringPhoneWait: false
   });
   backing.setItem(key, saved);
   let blocked = true;
@@ -2935,5 +2076,311 @@ test('storage receipts report backing mutations while preserving fallback conten
     assert.ok(warnings.mock.callCount() > 0);
   } finally {
     flow?.close();
+  }
+});
+
+const cancelAuthModalLogin = (
+  await import(await compileToUrl('../src/components/modals/auth/authModalCancel.ts'))
+).cancelAuthModalLogin;
+
+const dismissOf = (flow, service) => () => {
+  if (!flow.store.hasActivePersistentLogin(service)) return;
+  flow.store.updatePersistentLoginState(service, (current) => ({ ...current, dismissed: true }));
+};
+
+for (const service of ['Steam', 'Epic', 'Xbox']) {
+  for (const [label, refusal, expected] of [
+    ['502', new ApiError(502, {}), 'prefill.persistent.loginNotCanceled'],
+    [
+      'stageKey',
+      new ApiError(409, {
+        error: 'The sign-in could not be canceled.',
+        stageKey: 'errors.prefill.loginCancelUnconfirmed'
+      }),
+      'The sign-in could not be canceled.'
+    ]
+  ]) {
+    test(`D1 ${service} cancelAuthModalLogin reports ${label} failure, keeps typed name, and sets no dismissed mark`, async () => {
+      const time = clock();
+      let flow;
+      try {
+        flow = await persistent(new MemoryStorage(), service);
+        flow.reply = {
+          ...challenge(
+            'ask-1',
+            service === 'Epic'
+              ? 'authorization-url'
+              : service === 'Xbox'
+                ? 'device-code'
+                : 'username'
+          ),
+          sessionId: 'session'
+        };
+        await flow.start();
+        const held = deferred();
+        flow.cancel = () => held.promise;
+        const view = flow.render();
+        cancelAuthModalLogin({
+          cancelPendingRequest: view.actions.cancelPendingRequest,
+          resetAuthForm: view.actions.resetAuthForm,
+          onClose: dismissOf(flow, service)
+        });
+        flow.render().actions.setUsername('typed-after-cancel');
+        held.reject(refusal);
+        await turn();
+        const state = flow.store.getPersistentLoginState(service);
+        assert.equal(state.error, expected);
+        assert.equal(state.endReason, 'cancelFailed');
+        assert.equal(state.dismissed, false);
+        assert.equal(flow.render().state.username, 'typed-after-cancel');
+
+        flow.reply = {
+          ...challenge(
+            'ask-2',
+            service === 'Epic'
+              ? 'authorization-url'
+              : service === 'Xbox'
+                ? 'device-code'
+                : 'username'
+          ),
+          sessionId: 'session'
+        };
+        await flow.start();
+        flow.cancel = async () => {
+          throw refusal;
+        };
+        assert.equal(await flow.render().actions.cancel(), false);
+      } finally {
+        flow?.close();
+        time.restore();
+      }
+    });
+  }
+}
+
+for (const intervention of ['start', 'stop', 'logout']) {
+  test(`D2 ${intervention} before a held cancel fails drops the late cancel failure`, async () => {
+    const time = clock();
+    let flow;
+    try {
+      flow = await persistent(new MemoryStorage(), 'Steam');
+      flow.reply = { ...challenge('ask-1', 'username'), sessionId: 'session' };
+      await flow.start();
+      const held = deferred();
+      flow.cancel = () => held.promise;
+      const view = flow.render();
+      cancelAuthModalLogin({
+        cancelPendingRequest: view.actions.cancelPendingRequest,
+        resetAuthForm: view.actions.resetAuthForm,
+        onClose: dismissOf(flow, 'Steam')
+      });
+      if (intervention === 'start') {
+        flow.reply = { ...challenge('ask-2', 'username'), sessionId: 'session' };
+        await flow.start();
+      } else {
+        flow.store.resetPersistentLoginState('Steam');
+      }
+      const before = flow.store.getPersistentLoginState('Steam');
+      held.reject(new ApiError(502, {}));
+      await turn();
+      const after = flow.store.getPersistentLoginState('Steam');
+      assert.equal(after.error, before.error);
+      assert.equal(after.endReason, before.endReason);
+    } finally {
+      flow?.close();
+      time.restore();
+    }
+  });
+}
+
+const CODE_REFUSED = 'modals.steamAuth.errors.codeRejected';
+const EMAIL_CODE_REFUSED = 'modals.steamAuth.errors.emailCodeRejected';
+const EPIC_REFUSED = 'modals.epicAuth.errors.codeRejected';
+for (const [label, service, firstType, field, value, duringPhone, reason] of [
+  ['password', 'Steam', 'password', 'password', 'secret', false, null],
+  ['app code', 'Steam', '2fa', 'twoFactorCode', '12345', false, CODE_REFUSED],
+  ['email code', 'Steam', 'steamguard', 'emailCode', 'ABCDE', false, EMAIL_CODE_REFUSED],
+  ['Epic code', 'Epic', 'authorization-url', 'authorizationCode', 'epic-123', false, EPIC_REFUSED],
+  ['code beside phone wait', 'Steam', '2fa', 'twoFactorCode', '54321', true, CODE_REFUSED]
+]) {
+  test(`D3 refused ${label} empties its box and keeps the name`, async () => {
+    const time = clock();
+    let flow;
+    try {
+      flow = await persistent(new MemoryStorage(), service);
+      const first = {
+        ...challenge('first-ask', firstType),
+        sessionId: 'session',
+        ...(duringPhone ? { duringPhoneApproval: true } : {})
+      };
+      flow.reply = duringPhone
+        ? { ...challenge('phone-wait', 'device-confirmation'), sessionId: 'session' }
+        : first;
+      await flow.start();
+      if (duringPhone) {
+        flow.handlers.get('challenge:Steam')({ sessionId: 'session', challenge: first });
+        flow.render().actions.switchToManualCode();
+      }
+      const view = flow.render();
+      view.actions.setUsername('alice');
+      if (field === 'password') view.actions.setPassword(value);
+      if (field === 'twoFactorCode') view.actions.setTwoFactorCode(value);
+      if (field === 'emailCode') view.actions.setEmailCode(value);
+      if (field === 'authorizationCode') view.actions.setAuthorizationCode(value);
+      const sending = flow.render().actions.handleAuthenticate();
+      await turn();
+      flow.handlers.get(`challenge:${service}`)({
+        sessionId: 'session',
+        challenge: {
+          ...challenge('retry-ask', firstType),
+          sessionId: 'session',
+          ...(duringPhone ? { duringPhoneApproval: true } : {})
+        }
+      });
+      await sending;
+      const state = flow.render().state;
+      assert.equal(state[field], '');
+      assert.equal(state.username, 'alice');
+      assert.equal(state.error, reason);
+      if (reason !== null) assert.equal(state.loading, false);
+      // The card behind the dialog must not call a sign-in that still waits a failed one.
+      const entry = flow.store.getPersistentLoginState(service);
+      assert.equal(flow.store.getPersistentLoginFailure(entry), null);
+    } finally {
+      flow?.close();
+      time.restore();
+    }
+  });
+}
+
+for (const ending of ['authenticated', 'refused', 'timedOut', 'sessionGone']) {
+  test(`D4 ${ending} ending empties every box and clears useManualCode while keeping failure text`, async () => {
+    const time = clock();
+    let flow;
+    try {
+      flow = await persistent(new MemoryStorage(), 'Steam');
+      flow.reply = { ...challenge('ask-1', '2fa'), sessionId: 'session' };
+      await flow.start();
+      const view = flow.render();
+      view.actions.setUsername('alice');
+      view.actions.setPassword('secret');
+      view.actions.setTwoFactorCode('12345');
+      view.actions.setEmailCode('ABCDE');
+      view.actions.setAuthorizationCode('epic-123');
+      view.actions.setUseManualCode(true);
+      flow.render();
+
+      if (ending === 'authenticated') {
+        flow.store.markPersistentLoginAuthenticated('Steam');
+      } else if (ending === 'refused') {
+        flow.store.resetPersistentLoginSessionReplaced('Steam', 'refused reason');
+      } else if (ending === 'timedOut') {
+        flow.store.armPersistentLoginTimeout('Steam', time.now - 1, messages);
+      } else {
+        flow.store.resetPersistentLoginState('Steam');
+      }
+      flow.render();
+      const state = flow.render().state;
+      assert.equal(state.password, '');
+      assert.equal(state.twoFactorCode, '');
+      assert.equal(state.emailCode, '');
+      assert.equal(state.authorizationCode, '');
+      assert.equal(state.useManualCode, false);
+      assert.equal(state.username, '');
+      if (ending === 'refused') assert.equal(state.error, 'refused reason');
+      if (ending === 'timedOut') assert.equal(state.error, messages.timedOut);
+    } finally {
+      flow?.close();
+      time.restore();
+    }
+  });
+}
+
+test('D4 start failing before the first prompt keeps the password', async () => {
+  const time = clock();
+  let flow;
+  try {
+    flow = await persistent(new MemoryStorage(), 'Steam');
+    flow.startReply = async () => {
+      throw new Error('offline');
+    };
+    const view = flow.render();
+    view.actions.setUsername('alice');
+    view.actions.setPassword('keep-me');
+    await flow.start();
+    const state = flow.render().state;
+    assert.equal(state.password, 'keep-me');
+    assert.equal(state.error, 'offline');
+  } finally {
+    flow?.close();
+    time.restore();
+  }
+});
+
+test('D5 Epic empty code shows authCodeRequired and sends no request', async () => {
+  const time = clock();
+  let flow;
+  try {
+    flow = await persistent(new MemoryStorage(), 'Epic');
+    flow.reply = { ...challenge('epic-ask', 'authorization-url'), sessionId: 'session' };
+    await flow.start();
+    const epicModule = await flow.platformHook('../src/hooks/usePersistentEpicAuth.ts');
+    const epicInstance = createComponent();
+    const epicView = () => epicInstance.render(() => epicModule.usePersistentEpicAuth());
+    try {
+      flow.calls.length = 0;
+      assert.equal(await epicView().actions.handleAuthenticate(), false);
+      assert.equal(
+        flow.store.getPersistentLoginState('Epic').error,
+        'prefill.auth.errors.authCodeRequired'
+      );
+      assert.equal(flow.calls.filter(([name]) => name === 'submit').length, 0);
+    } finally {
+      epicInstance.unmount();
+    }
+  } finally {
+    flow?.close();
+    time.restore();
+  }
+});
+
+test('D6 failed phone confirm shows confirmationSendFailed and resends on next push and read', async () => {
+  const time = clock();
+  let flow;
+  try {
+    flow = await persistent(new MemoryStorage(), 'Steam');
+    flow.reply = { ...challenge('phone-d6', 'device-confirmation'), sessionId: 'session' };
+    flow.provide = async () => {
+      throw new Error('network');
+    };
+    await flow.start();
+    await turn();
+    assert.equal(
+      flow.store.getPersistentLoginState('Steam').error,
+      'prefill.auth.errors.confirmationSendFailed'
+    );
+    flow.handlers.get('challenge:Steam')({ sessionId: 'session', challenge: flow.reply });
+    await turn();
+    assert.equal(
+      flow.calls.filter(
+        ([name, , c, cred]) =>
+          name === 'submit' && c.challengeId === 'phone-d6' && cred === 'confirm'
+      ).length,
+      2
+    );
+    flow.provide = async () => undefined;
+    flow.reconnect();
+    await turn();
+    assert.equal(
+      flow.calls.filter(
+        ([name, , c, cred]) =>
+          name === 'submit' && c.challengeId === 'phone-d6' && cred === 'confirm'
+      ).length,
+      3
+    );
+    assert.equal(flow.store.getPersistentLoginState('Steam').error, null);
+  } finally {
+    flow?.close();
+    time.restore();
   }
 });

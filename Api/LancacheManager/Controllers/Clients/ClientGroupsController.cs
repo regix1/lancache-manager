@@ -269,7 +269,8 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
             // changed erases their change with nothing to show for it. Handing the group back as it now
             // stands lets the caller start again from the current addresses without asking twice. A
             // caller that sends no stamp is not tracking the version and saves as before.
-            if (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt && !IsUnchangedSince(group, expectedUpdatedAt))
+            // A group that has never been edited may carry no stamp, so it is compared by its creation time.
+            if (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt && !(group.UpdatedAtUtc ?? group.CreatedAtUtc).IsUnchangedSince(expectedUpdatedAt))
             {
                 return Conflict(new ClientGroupChangedResponse
                 {
@@ -382,7 +383,7 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
             // against the copy the editor started from. Handing the group back as it now stands lets the
             // caller start again from it without asking twice, and a caller that sends no stamp is not
             // tracking the version and writes as before.
-            if (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt && !IsUnchangedSince(group, expectedUpdatedAt))
+            if (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt && !(group.UpdatedAtUtc ?? group.CreatedAtUtc).IsUnchangedSince(expectedUpdatedAt))
             {
                 return Conflict(new ClientGroupChangedResponse
                 {
@@ -425,27 +426,6 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     }
 
     // ===== Address list handling =====
-
-    /// <summary>
-    /// Whether the group still carries the stamp the caller read it at. A group that has never been
-    /// stamped has nothing to compare against, so an expectation against one never matches - the
-    /// caller is working from something this server did not hand out.
-    /// </summary>
-    private static bool IsUnchangedSince(ClientGroup group, DateTime expectedUpdatedAt)
-    {
-        if (group.UpdatedAtUtc is not { } currentUpdatedAt)
-        {
-            return false;
-        }
-
-        // A stamp sent back with a zone offset rather than the Z it was handed out with still names
-        // the same instant, so it is compared as one.
-        var expectedUtc = expectedUpdatedAt.Kind == DateTimeKind.Local
-            ? expectedUpdatedAt.ToUniversalTime()
-            : expectedUpdatedAt;
-
-        return currentUpdatedAt.Ticks == expectedUtc.Ticks;
-    }
 
     /// <summary>
     /// The addresses a create request asked for that the new group does not hold, whatever the reason.

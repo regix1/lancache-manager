@@ -22,10 +22,7 @@ public sealed class RustProcessArgumentTests
         try
         {
             var script = Path.Combine(root, "child.sh");
-            File.WriteAllText(script, "#!/bin/sh\nprintf '[%s]' \"$@\"\n");
-            File.SetUnixFileMode(
-                script,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(script, "#!/bin/sh\nprintf '[%s]' \"$@\"\n");
 
             using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
             var helper = new RustProcessHelper(

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 
 namespace LancacheManager.Infrastructure.Services;
@@ -37,6 +39,16 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     private long _releaseVersion;
 
     public long IntegrationReleaseVersion { get { lock (_lock) return _releaseVersion; } }
+
+    /// <summary>The version <see cref="GetIntegrationSnapshot"/> answers, without a read of the login file.</summary>
+    public long IntegrationVersion { get { lock (_lock) return _version; } }
+
+    /// <summary>Raised under this store's lock when an account delete removed the active login, so the service that holds
+    /// it in memory drops it before another sign-in can be saved.</summary>
+    internal event Action? ActiveLoginRemoved;
+
+    /// <summary>Raised after that delete left the lock and the admission gate, for telling open pages.</summary>
+    internal event Action? ActiveLoginRemovalEnded;
 
     protected AuthFileStorageServiceBase(
         ILogger logger,
@@ -124,7 +136,9 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         if (!caller.AuthenticationEnabled) caller = new(null, null, false);
         lock (_lock)
         {
-            var auth = ReadAuth(repair: false);
+            // Nobody can tell whose login a damaged file held, so it counts as one without a known owner.
+            bool damaged = _cachedData is null && IsDamaged(_authFilePath);
+            TAuthData auth = damaged ? new TAuthData() : ReadAuth(repair: false);
             var owner = GetOwnerAccountId(auth);
             if (caller.AuthenticationEnabled && (caller.AccountId is null || caller.SessionId is null))
                 return new(false, false, false, false, false, "account-required");
@@ -148,9 +162,9 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 return new(mine, false, mine && owner is not null, mine, false, "login-in-progress",
                     mine ? pending.AttemptId : null, mine ? pending.ExpiresAtUtc : null);
             }
-            if (owner is null && HasCredentials(auth) && caller.AuthenticationEnabled)
+            if (owner is null && (damaged || HasCredentials(auth)) && caller.AuthenticationEnabled)
                 return new(false, false, false, false, caller.OwnsInstallation, "reauthentication-required");
-            return new(true, true, owner is not null || HasCredentials(auth), false, false, null);
+            return new(true, true, owner is not null || damaged || HasCredentials(auth), false, false, null);
         }
     }
 
@@ -445,6 +459,8 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     var access = GetIntegrationAccess(caller);
                     if (!access.CanLogout) IntegrationLease.Refuse(access.OwnershipReason);
                 }
+                // The sign-out reads the login before it removes it, and a damaged file would stop it there.
+                if (_cachedData is null && IsDamaged(_authFilePath)) DeleteCredentialsFile();
                 _releasing = true;
                 _releaseVersion++;
                 _pendingLogin = null;
@@ -541,9 +557,9 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
 
             try
             {
-                if (File.Exists(_authFilePath))
+                string? json = AtomicFile.ReadIfPresent(_authFilePath);
+                if (json is not null)
                 {
-                    var json = File.ReadAllText(_authFilePath);
                     var persisted = JsonSerializer.Deserialize<TPersistedAuthData>(json) ?? new TPersistedAuthData();
 
                     // A secret written to disk in the clear has to be treated as exposed, so the
@@ -588,6 +604,15 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 _cachedData = new TAuthData();
                 return Snapshot(_cachedData);
             }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or JsonException)
+            {
+                _logger.LogError(ex, "Failed to load {AuthDataLabel} auth data", AuthDataLabel);
+                throw new ServiceUnavailableException(
+                    "The saved login could not be read. Check the server logs and the permissions on the data directory.", ex)
+                {
+                    StageKey = "errors.integration.loginFileUnreadable"
+                };
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to load {AuthDataLabel} auth data", AuthDataLabel);
@@ -612,6 +637,38 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         {
             _logger.LogWarning(deleteEx, "Failed to delete invalid {AuthDataLabel} auth file", AuthDataLabel);
         }
+    }
+
+    /// <summary>
+    /// True when the file is there and its text cannot be read as a login. A file the app may not open is not
+    /// damaged: its login is back once the rights are corrected, and the read that follows names the reason.
+    /// </summary>
+    private static bool IsDamaged(string path)
+    {
+        try
+        {
+            string? json = AtomicFile.ReadIfPresent(path);
+            if (json is not null) JsonSerializer.Deserialize<TPersistedAuthData>(json);
+            return false;
+        }
+        catch (JsonException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the damaged text beside the credentials file before a save replaces that file.
+    /// </summary>
+    private void KeepDamagedCopy()
+    {
+        string copy = _authFilePath + ".damaged";
+        File.Copy(_authFilePath, copy, overwrite: true);
+        _logger.LogWarning("Kept a copy of the damaged {AuthDataLabel} login file at {Copy}", AuthDataLabel, copy);
     }
 
     /// <summary>
@@ -643,7 +700,13 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             EnsureDirectoryExists();
 
             data = Snapshot(data);
-            if (saveSavedLogin && _cachedData is null && File.Exists(_authFilePath)) GetAuthData();
+            if (saveSavedLogin && _cachedData is null)
+            {
+                // The save below replaces a damaged file in one step, so a save that fails leaves it, and only the
+                // main administrator may sign in.
+                if (IsDamaged(_authFilePath)) KeepDamagedCopy();
+                else if (AtomicFile.ReadIfPresent(_authFilePath) is not null) GetAuthData();
+            }
             if (saveSavedLogin && _cachedData is not null) MergeCredentials(data, _cachedData);
             SaveFile(_authFilePath, data);
             _cachedData = data;
@@ -767,6 +830,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     public async Task ClearAccountLoginsAsync(IReadOnlySet<Guid> accountIds, CancellationToken cancellationToken)
     {
         if (accountIds.Count == 0) return;
+        bool activeLoginRemoved = false;
         await _admissionGate.WaitAsync(cancellationToken);
         try
         {
@@ -786,8 +850,19 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
-                var persisted = ReadFile(_authFilePath);
-                var scratch = ReadFile(_authFilePath + ".tmp");
+                TPersistedAuthData? persisted = null;
+                try { persisted = ReadFile(_authFilePath); }
+                catch (JsonException) when (IsDamaged(_authFilePath))
+                {
+                    // No sign-in can come from a damaged file, so it stays for the main administrator to replace.
+                }
+                TPersistedAuthData? scratch = null;
+                try { scratch = ReadFile(_authFilePath + ".tmp"); }
+                catch (JsonException) when (IsDamaged(_authFilePath + ".tmp"))
+                {
+                    // Left by a save that was cut off, as on a full disk; the credentials file itself was not touched.
+                    DeleteFile(_authFilePath + ".tmp");
+                }
                 if (scratch is not null && GetOwnerAccountId(scratch) is { } scratchOwner && accountIds.Contains(scratchOwner))
                     DeleteFile(_authFilePath + ".tmp");
 
@@ -806,11 +881,13 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     _cachedData = null;
                     _version++;
                     _releaseVersion++;
+                    activeLoginRemoved = true;
                 }
                 else if (_cachedData is not null && GetOwnerAccountId(_cachedData) is { } cachedOwner && accountIds.Contains(cachedOwner))
                 {
                     _cachedData = null;
                     _version++;
+                    activeLoginRemoved = true;
                 }
 
                 if (_pendingLogin?.AccountId is { } pendingAccount && accountIds.Contains(pendingAccount))
@@ -818,23 +895,21 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     _pendingLogin = null;
                     _generation++;
                 }
+
+                if (activeLoginRemoved) ActiveLoginRemoved?.Invoke();
             }
         }
         finally { _admissionGate.Release(); }
+        if (activeLoginRemoved) ActiveLoginRemovalEnded?.Invoke();
     }
 
     protected virtual TPersistedAuthData? ClearStoredLogin(TPersistedAuthData persisted) => null;
 
     protected virtual TPersistedAuthData? ReadFile(string path)
     {
-        string json;
-        try { json = File.ReadAllText(path); }
-        catch (FileNotFoundException) { return null; }
-        catch (DirectoryNotFoundException) { return null; }
-        var persisted = JsonSerializer.Deserialize<TPersistedAuthData>(json, new JsonSerializerOptions
-        {
-            UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
-        })
+        string? json = AtomicFile.ReadIfPresent(path);
+        if (json is null) return null;
+        TPersistedAuthData persisted = JsonSerializer.Deserialize<TPersistedAuthData>(json)
             ?? throw new JsonException("Authentication file contains a null record.");
         if (GetOwnerAccountId(persisted) == Guid.Empty)
             throw new JsonException("Authentication file contains an empty owner identifier.");
@@ -857,13 +932,28 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
 
         var json = JsonSerializer.Serialize(persisted, new JsonSerializerOptions { WriteIndented = true });
         var tempFile = path + ".tmp";
-        File.WriteAllText(tempFile, json);
-        using (var fs = File.OpenWrite(tempFile))
+        try
         {
-            fs.Flush(true);
-        }
+            File.WriteAllText(tempFile, json);
+            using (FileStream fs = File.OpenWrite(tempFile))
+            {
+                fs.Flush(true);
+            }
 
-        File.Move(tempFile, path, true);
+            File.Move(tempFile, path, true);
+        }
+        catch
+        {
+            try
+            {
+                File.Delete(tempFile);
+            }
+            catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+            {
+                // The caller gets the write's own error, not this one.
+            }
+            throw;
+        }
         if (OperatingSystem.IsLinux())
         {
             try
@@ -902,6 +992,19 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         }
     }
 
+    /// <summary>
+    /// Replaces a damaged credentials file with an empty one that belongs to <paramref name="ownerAccountId"/>, so a value
+    /// saved beside the login does not let another account sign in.
+    /// </summary>
+    protected void ReplaceDamagedFile(Guid? ownerAccountId)
+    {
+        if (_cachedData is not null || !IsDamaged(_authFilePath)) return;
+        KeepDamagedCopy();
+        TAuthData started = new();
+        if (ownerAccountId is { } owner) SetOwnerAccountId(started, owner);
+        SaveAuthData(started, saveSavedLogin: false);
+    }
+
     public void ClearAuthData()
     {
         lock (_lock)
@@ -911,11 +1014,10 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             _releaseVersion++;
             try
             {
-                if (File.Exists(_authFilePath))
-                {
-                    DeleteFile(_authFilePath);
-                    _logger.LogInformation("Deleted {AuthDataLabel} credentials file: {Path}", AuthDataLabel, _authFilePath);
-                }
+                // Not asked with File.Exists first: it answers false for a folder the app may not enter, and the
+                // sign-out would be reported as done while the login stays on the disk.
+                try { DeleteFile(_authFilePath); }
+                catch (DirectoryNotFoundException) { }
 
                 _cachedData = new TAuthData();
                 _version++;

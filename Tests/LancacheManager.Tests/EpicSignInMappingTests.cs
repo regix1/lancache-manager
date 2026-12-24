@@ -213,6 +213,62 @@ public sealed class EpicSignInMappingTests
             && entry.Message.StartsWith("Epic sign-in mapping failed after the sign-in was saved", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACodeExchangeHostFailureNamesTheHostInTheEndingAsync(bool timeout)
+    {
+        using var rig = new Rig();
+        rig.Handler.Before = (request, _) =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                throw StubHttpMessageHandler.UnreachableException(timeout, "account-public-service-prod.ol.epicgames.com");
+            }
+            return Task.CompletedTask;
+        };
+        EpicLoginUrlResponse start = await rig.BeginAsync();
+
+        ServiceUnavailableException ex = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => rig.SubmitAsync(start.AttemptId));
+
+        Assert.Equal("errors.http.hostUnreachable", ex.StageKey);
+        Assert.Equal("account-public-service-prod.ol.epicgames.com", ex.Context?["host"]);
+        IntegrationLoginEnding? ending = rig.Service.GetAuthStatus(rig.Fixture.Owner, start.AttemptId).LoginEnding;
+        Assert.NotNull(ending);
+        Assert.Equal(OperationStatus.Failed, ending.Status);
+        Assert.Equal("errors.http.hostUnreachable", ending.StageKey);
+        Assert.Equal("account-public-service-prod.ol.epicgames.com", ending.Context?["host"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALibraryHostFailureAfterTheSaveNamesTheHostAndKeepsTheSignInAsync(bool timeout)
+    {
+        using var rig = new Rig();
+        rig.Handler.Before = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
+            {
+                throw StubHttpMessageHandler.UnreachableException(timeout, "launcher-public-service-prod06.ol.epicgames.com");
+            }
+            return Task.CompletedTask;
+        };
+
+        await rig.SignInAsync();
+        await rig.MappingEndsAsync();
+
+        OperationRun run = Assert.Single(rig.Tracker.GetRuns().Runs);
+        Assert.Equal("failed", run.Status);
+        Assert.Equal("errors.http.hostUnreachable", run.Error);
+        Assert.Equal("errors.http.hostUnreachable", run.FailureReason?.StageKey);
+        Assert.Equal("launcher-public-service-prod06.ol.epicgames.com", run.FailureReason?.Context["host"]);
+        Assert.Null(run.FailureReason?.Context["errorDetail"]);
+        Assert.Null(rig.Tracker.GetOperation(run.OperationId)?.ErrorDetail);
+        Assert.True(rig.Service.IsAuthenticated);
+    }
+
     [Fact]
     public async Task AnAccountResetRightAfterTheSaveLeavesNoStoredLoginAsync()
     {
@@ -573,6 +629,49 @@ public sealed class EpicSignInMappingTests
     }
 
     [Fact]
+    public async Task ACodeSubmitWhoseWindowEndsBeforeItIsMarkedProcessingEndsFailedAsync()
+    {
+        using var rig = new Rig();
+        rig.Fixture.Epic.IntegrationLoginWindow = TimeSpan.FromSeconds(2);
+        EpicLoginUrlResponse start = await rig.BeginAsync();
+        // As in the test above: the disposed source throws between the continue check and the processing mark, and the
+        // window runs out at that throw.
+        FieldInfo root = typeof(EpicMappingService).GetField("_cancellationTokenSource", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        object? live = root.GetValue(rig.Service);
+        using var disposed = new CancellationTokenSource();
+        disposed.Dispose();
+        root.SetValue(rig.Service, disposed);
+        var submitting = new AsyncLocal<bool>();
+        int waitedOut = 0;
+        void WaitOutTheWindowAtTheThrow(object? sender, FirstChanceExceptionEventArgs args)
+        {
+            if (submitting.Value && args.Exception is ObjectDisposedException && Interlocked.Exchange(ref waitedOut, 1) == 0)
+                SpinWait.SpinUntil(() => DateTime.UtcNow > start.ExpiresAtUtc, TimeSpan.FromSeconds(10));
+        }
+        AppDomain.CurrentDomain.FirstChanceException += WaitOutTheWindowAtTheThrow;
+        Exception? refused;
+        try
+        {
+            submitting.Value = true;
+            refused = await Record.ExceptionAsync(() => rig.SubmitAsync(start.AttemptId));
+        }
+        finally
+        {
+            submitting.Value = false;
+            AppDomain.CurrentDomain.FirstChanceException -= WaitOutTheWindowAtTheThrow;
+            root.SetValue(rig.Service, live);
+        }
+
+        Assert.Equal(1, waitedOut);
+        IntegrationLoginEnding? ending = rig.Service.GetAuthStatus(rig.Fixture.Owner, start.AttemptId).LoginEnding;
+        Assert.Equal(OperationStatus.Failed, ending?.Status);
+        Assert.Equal("errors.integration.attemptExpired", ending?.StageKey);
+        Assert.Equal("errors.integration.attemptExpired", Assert.IsType<ConflictException>(refused).StageKey);
+        Assert.Equal(0, rig.ProcessingFlag);
+        Assert.Equal(1, rig.SessionLock.CurrentCount);
+    }
+
+    [Fact]
     public async Task ACancelWithAnAttemptIdAfterTheSaveStopsTheMappingAndIsNotRefusedAsExpiredAsync()
     {
         using var rig = new Rig();
@@ -703,6 +802,84 @@ public sealed class EpicSignInMappingTests
         Assert.Equal("completed", Assert.Single(rig.Tracker.GetRuns().Runs).Status);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASignInWhoseCollectionTimeCannotBeClearedHoldsNowAndAfterARestartAsync(bool overAnotherAccount)
+    {
+        using var rig = new Rig(r => r.Fixture.State);
+        if (overAnotherAccount)
+        {
+            rig.Handler.AccountId = "account-a";
+            await rig.SignInAsync();
+            await rig.MappingEndsAsync();
+        }
+        rig.Handler.AccountId = "account-b";
+        rig.Fixture.State.FailWrites = true;
+
+        EpicLoginUrlResponse start = await rig.SignInAsync();
+        await rig.MappingEndsAsync();
+
+        IntegrationLoginEnding? ending = rig.Service.GetAuthStatus(rig.Fixture.Owner, start.AttemptId).LoginEnding;
+        Assert.NotNull(ending);
+        Assert.Equal(OperationStatus.Completed, ending.Status);
+        Assert.Null(rig.Service.LastCollectionUtc);
+        Assert.Contains(rig.Log.Entries, entry => entry.Level == LogLevel.Warning && entry.Exception is ServiceUnavailableException);
+        EpicMappingService restarted = await rig.RestartAsync();
+        foreach (EpicMappingService service in new[] { rig.Service, restarted })
+        {
+            Assert.True(service.IsAuthenticated);
+            var tokens = (EpicOAuthTokens)typeof(EpicMappingService)
+                .GetField("_currentTokens", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
+            Assert.Equal("account-b", tokens.AccountId);
+        }
+    }
+
+    [Fact]
+    public async Task AMappingWhoseEndCannotBeStoredEndsFailedWithNoCollectionTimeAsync()
+    {
+        using var rig = new Rig(r => r.Fixture.State);
+        // The library is read after the sign-in was saved, so the write at the mapping's end is the first one that fails.
+        rig.Handler.Before = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal))
+            {
+                rig.Fixture.State.FailWrites = true;
+            }
+            return Task.CompletedTask;
+        };
+
+        await rig.SignInAsync();
+        await rig.MappingEndsAsync();
+
+        OperationRun run = Assert.Single(rig.Tracker.GetRuns().Runs);
+        Assert.Equal("failed", run.Status);
+        Assert.Equal("errors.state.saveFailed", run.Error);
+        Assert.True(rig.Service.IsAuthenticated);
+        Assert.Null(rig.Fixture.State.GetEpicMappingCollectedAt());
+        Assert.Null(rig.Service.LastCollectionUtc);
+    }
+
+    [Fact]
+    public async Task ALogoutWhoseCollectionTimeCannotBeClearedAnswersAndDropsTheCountAsync()
+    {
+        using var rig = new Rig(r => r.Fixture.State);
+        await rig.SignInAsync();
+        await rig.MappingEndsAsync();
+        Assert.Equal(1, rig.Service.GamesDiscovered);
+        rig.Fixture.State.FailWrites = true;
+
+        await rig.Service.LogoutAsync(rig.Fixture.Owner);
+
+        EpicMappingService restarted = await rig.RestartAsync();
+        foreach (EpicMappingService service in new[] { rig.Service, restarted })
+        {
+            Assert.False(service.IsAuthenticated);
+            Assert.Null(service.LastCollectionUtc);
+            Assert.Equal(0, service.GamesDiscovered);
+        }
+    }
+
     internal sealed class Rig : IDisposable
     {
         private readonly HttpClient _http;
@@ -798,14 +975,18 @@ public sealed class EpicSignInMappingTests
         public HttpStatusCode AssetsStatus { get; set; } = HttpStatusCode.OK;
         public Func<HttpRequestMessage, CancellationToken, Task>? Before { get; set; }
 
+        // Answers a request in place of the answers below; a null answer leaves the request to them.
+        public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? Answer { get; set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (Before is not null) await Before(request, cancellationToken);
+            if (Answer is not null && await Answer(request, cancellationToken) is { } answer) return answer;
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Post)
             {
                 return Json(HttpStatusCode.OK,
-                    $$"""{"access_token":"access","refresh_token":"refresh","expires_at":"2099-01-01T00:00:00Z","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"{{AccountId}}"}""");
+                    $$"""{"access_token":"access","refresh_token":"refresh","expires_at":"{{DateTime.UtcNow.AddHours(1):O}}","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"{{AccountId}}"}""");
             }
             if (path.EndsWith("/launcher/api/public/assets/Windows", StringComparison.Ordinal))
             {

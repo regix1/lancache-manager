@@ -35,7 +35,7 @@ public sealed class AppleSignInHandoffTests
     public async Task AppleSignIn_PostedBackAfterMoreThanFiveMinutes_CompletesAndEndsTheSessionTheBrowserHolds(
         bool otherTabSignsInMeanwhile)
     {
-        var clock = new MovableClock();
+        var clock = new TestClock(DateTimeOffset.UtcNow);
         using var appleKey = RSA.Create(2048);
         var apple = new AppleTokenAnswer(new RsaSecurityKey(appleKey) { KeyId = "apple-test-key" });
 
@@ -102,7 +102,7 @@ public sealed class AppleSignInHandoffTests
             browser.Set(SessionCookieName, newerToken, SameSiteMode.Lax);
             held = newer;
         }
-        clock.Ahead = TimeSpan.FromMinutes(6);
+        clock.UtcNow += TimeSpan.FromMinutes(6);
 
         var (landing, failure) = await AppleSendsThePersonBackAsync(
             client,
@@ -172,13 +172,5 @@ public sealed class AppleSignInHandoffTests
             landing == "/?accessSetup=1&loginTest=success&loginId=apple",
             $"the Apple owner sign-in during external-database setup from a browser with an old session cookie did not finish setup: {failure}");
         Assert.Null(access.GetLoginSettings("apple", setup: true));
-    }
-
-    /// <summary>The system clock moved forward by <see cref="Ahead"/>, for the app and the browser alike.</summary>
-    private sealed class MovableClock : TimeProvider
-    {
-        public TimeSpan Ahead { get; set; }
-
-        public override DateTimeOffset GetUtcNow() => TimeProvider.System.GetUtcNow() + Ahead;
     }
 }

@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Key, Lock, Unlock, Eye } from 'lucide-react';
-import authService from '@services/auth.service';
+import authService, { isAccountHolder } from '@services/auth.service';
 import { requiresApiKey, usesOidc } from '@utils/accountMode';
 import { signInServices, type LoginService } from '@utils/loginService';
 import ApiService from '@services/api.service';
@@ -16,8 +16,11 @@ import { ApiKeyRotatedModal } from '@components/modals/auth/ApiKeyRotatedModal';
 import { LoadingState } from '@components/ui/ManagerCard';
 import { useGuestConfig } from '@contexts/useGuestConfig';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { formatSessionTimeRemaining } from '@utils/timeFormatters';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
+import { LONG_CHANGE_TIMEOUT_MS } from '@utils/saveQueue';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useHeldValue } from '@hooks/useHeldValue';
 
@@ -28,6 +31,7 @@ interface AuthenticationManagerProps {
 
 const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, onSuccess }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   const { guestDurationHours } = useGuestConfig();
   const {
     authMode,
@@ -90,6 +94,12 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A refusal can be stored after the dialog was closed, so the next opening starts without it.
+  const openAuthModal = useCallback(() => {
+    setAuthError(null);
+    setShowAuthModal(true);
+  }, []);
+
   // Auto-show auth modal when unexpectedly logged out
   useEffect(() => {
     // Skip during initial auth check
@@ -109,7 +119,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     if (rotationDismissed.current) {
       rotationDismissed.current = false;
       prevAuthMode.current = authMode;
-      if (authMode === 'unauthenticated') setShowAuthModal(true);
+      if (authMode === 'unauthenticated') openAuthModal();
       return;
     }
 
@@ -131,14 +141,14 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
       prevAuthMode.current === 'authenticated' || prevAuthMode.current === 'guest';
 
     if (wasLoggedOut) {
-      setShowAuthModal(true);
+      openAuthModal();
       hasShownRevocationModal.current = true; // Mark as shown
       onError?.(t('management.auth.notifications.sessionRevoked'));
     }
 
     // Update ref for next check
     prevAuthMode.current = authMode;
-  }, [authMode, authChecking, onError, rotatedKey, t]);
+  }, [authMode, authChecking, onError, openAuthModal, rotatedKey, t]);
 
   const checkAuth = async () => {
     setAuthChecking(true);
@@ -189,20 +199,23 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
       }
       const result = await authService.login(apiKey, accountUsername.trim(), password);
 
-      if (result.success) {
-        // Refresh auth context
-        await refreshAuth();
-
-        // Close modal and clear
-        setShowAuthModal(false);
-        clearCredentials();
-        setAuthError(null);
-        onSuccess?.(t('management.auth.notifications.authenticated'));
-      } else {
-        setAuthError(failedAttempt(result.message));
-        // No answer: the server may have started the session anyway.
-        if (!result.refused) await refreshAuth();
+      if (!result.success) {
+        // No answer: the server may have started the session anyway, so the status read decides.
+        const status = result.refused ? null : await refreshAuth();
+        if (!status || !isAccountHolder(status.sessionType)) {
+          setAuthError(failedAttempt(result.message));
+          return;
+        }
       }
+
+      // Refresh auth context
+      if (result.success) await refreshAuth();
+
+      // Close modal and clear
+      setShowAuthModal(false);
+      clearCredentials();
+      setAuthError(null);
+      onSuccess?.(t('management.auth.notifications.authenticated'));
     } catch (error: unknown) {
       console.error('Authentication error:', error);
       setAuthError(failedAttempt(getErrorMessage(error)));
@@ -248,7 +261,8 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   const handleStartGuestMode = async () => {
     const result = await startGuestSession();
     if (!result.success) {
-      setAuthError(failedAttempt(result.message));
+      // The card's own button has no dialog to show this in; the notification below tells it.
+      if (showAuthModal) setAuthError(failedAttempt(result.message));
       onError?.(t('management.auth.errors.startGuestFailed'), result.message);
       return;
     }
@@ -265,7 +279,10 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     try {
       const response = await fetch(
         '/api/api-keys/regenerate',
-        ApiService.getFetchOptions({ method: 'POST' })
+        ApiService.getFetchOptions({
+          method: 'POST',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
+        })
       );
       const rotated = await ApiService.handleResponse<{ apiKey: string; stageKey?: string }>(
         response
@@ -277,7 +294,9 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     } catch (error: unknown) {
       // Shown in the confirmation rather than as a toast: the refusal is about the button that was
       // just pressed, and the dialog stays open to carry it.
-      setRegenerateError(failedAttempt(getErrorMessage(error)));
+      setRegenerateError(failedAttempt(getChangeErrorMessage(error)));
+      // A key that did change ended this session, so the state is read again.
+      if (isTimeoutError(error)) void refreshAuth();
     } finally {
       setRegenerating(false);
     }
@@ -392,19 +411,25 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
                     account that owns the installation gets the control. The server refuses anyone
                     else as well - a hidden button is a courtesy, not a permission. */}
                 {isMainAdmin && (
-                  <Button
-                    variant="filled"
-                    color="destructive"
-                    size="sm"
-                    onClick={() => {
-                      setRegenerateError(null);
-                      setShowRegenerateConfirm(true);
-                    }}
-                    disabled={authLoading}
-                    className="pointer-target-44"
+                  <DisabledActionGate
+                    disabled={mockMode}
+                    reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                    label={t('management.auth.regenerate')}
                   >
-                    {t('management.auth.regenerate')}
-                  </Button>
+                    <Button
+                      variant="filled"
+                      color="destructive"
+                      size="sm"
+                      onClick={() => {
+                        setRegenerateError(null);
+                        setShowRegenerateConfirm(true);
+                      }}
+                      disabled={authLoading || mockMode}
+                      className="pointer-target-44"
+                    >
+                      {t('management.auth.regenerate')}
+                    </Button>
+                  </DisabledActionGate>
                 )}
                 <Button
                   variant="filled"
@@ -438,7 +463,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
                 <Button
                   variant="filled"
                   color="primary"
-                  onClick={() => setShowAuthModal(true)}
+                  onClick={openAuthModal}
                   size="sm"
                   className="pointer-target-44"
                 >
@@ -453,7 +478,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
                 variant="filled"
                 color="primary"
                 size="sm"
-                onClick={() => setShowAuthModal(true)}
+                onClick={openAuthModal}
                 className="pointer-target-44"
               >
                 <span className="hidden sm:inline">{t('management.auth.fullAccess')}</span>

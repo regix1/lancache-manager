@@ -54,6 +54,7 @@ const apiServiceRecording = (requests) => {
     {
       API_BASE: '/api',
       CACHE_FILE_REMOVAL_SCOPE: declaredValue(API_SERVICE, 'CACHE_FILE_REMOVAL_SCOPE'),
+      SAVE_TIMEOUT_MS: declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS'),
       fetch: async (url) => {
         requests.push(new URL(url, 'http://lancache.test'));
         return { ok: true };

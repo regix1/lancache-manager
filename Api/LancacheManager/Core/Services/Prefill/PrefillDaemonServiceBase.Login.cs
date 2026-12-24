@@ -5,6 +5,8 @@ using LancacheManager.Models;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Middleware;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.Base;
+using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 
 namespace LancacheManager.Core.Services;
 
@@ -382,9 +384,74 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
+    /// <summary>
+    /// Runs one sign-in with the saved login, for a container start or for a scheduled run. It is published as
+    /// <see cref="DaemonSession.StartupSignIn"/> and runs under the retry's stop token, so a drop during it reuses that
+    /// token, and a person's Log in stops it and waits for its end. A person's Cancel of a Log in waiting behind it does
+    /// not stop it; that Cancel's mark keeps the container signed out if it signs in. Returns the outcome, or null when
+    /// it did not try or a person's sign-in took over.
+    /// </summary>
+    internal async Task<LoginAttemptOutcome?> SignInWithSavedLoginAsync(DaemonSession session)
+    {
+        var signIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenSource? installed = null;
+        CancellationToken takeOver;
+        lock (session.PrefillLock)
+        {
+            CancellationTokenSource? stop = session.SignInAgainCancel;
+            // A person's Log in reads the token and this try once, before it waits for the lock, so none starts behind
+            // one that is on its way. A retry that is being stopped still needs its own token to empty its place.
+            if (session.StartupSignIn is { IsCompleted: false }
+                || session.LoginRequests.Values.Any((DaemonSession.LoginRequest request) => request is { Canceled: false, Attempt: null })
+                || (stop is { IsCancellationRequested: true } && session.SignInAgainAfterDrop is { IsCompleted: false }))
+            {
+                return null;
+            }
+            // A token an earlier Log in or Cancel used up would end this try at once.
+            if (stop is null || stop.IsCancellationRequested)
+            {
+                installed = new CancellationTokenSource();
+                session.SignInAgainCancel = installed;
+                stop = installed;
+            }
+            takeOver = stop.Token;
+            session.StartupSignIn = signIn.Task;
+        }
+        try
+        {
+            // A person's sign-in that took over leaves no retry behind it; a refused log-on or no response
+            // starts the Steam retry.
+            LoginAttemptOutcome? outcome = await AttemptHeadlessPersistentSelfAuthAsync(session, takeOver);
+            if (outcome is LoginAttemptOutcome.NoResponse or LoginAttemptOutcome.Failed
+                && Platform == PrefillPlatform.Steam
+                && !takeOver.IsCancellationRequested)
+            {
+                StartSignInAgain(session);
+            }
+            return outcome;
+        }
+        finally
+        {
+            // Ended before the token is cleared, so a sign-in that reads this try as running also
+            // reads its token.
+            signIn.TrySetResult();
+            if (installed is not null)
+            {
+                lock (session.PrefillLock)
+                {
+                    // A drop during this try reuses this source for its retry. Clearing it
+                    // here would leave that retry with a token a person's Cancel cannot see.
+                    if (ReferenceEquals(session.SignInAgainCancel, installed)
+                        && session.SignInAgainAfterDrop is null)
+                        session.SignInAgainCancel = null;
+                }
+            }
+        }
+    }
+
     // The first try waits 30 s so a short network blip, or a prefill run the drop cut off and that is
-    // still stopping, clears first. The waits grow because the daemon reports a refused saved login the
-    // same way as an unreachable Steam, and each try is a full sign-in.
+    // still stopping, clears first. The waits grow because each try is a full sign-in and a refused saved
+    // login is retried with the same schedule as an unreachable Steam.
     private static readonly TimeSpan[] _signInAgainDelays =
     [
         TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5),
@@ -427,10 +494,12 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     // Called under the session lock. The mark is the keep, and any logged-in seen before this cancel does
-    // not turn the cancel's own auth-lost into a later drop.
+    // not turn the cancel's own auth-lost into a later drop. Only an always-on container keeps the mark: a page
+    // session has no saved login that could sign it in later, and nothing logs its account out, so a sign-in its
+    // daemon finishes beside the cancel counts.
     private void RememberPersonCancel(DaemonSession session)
     {
-        session.LoginCanceledByPerson = true;
+        session.LoginCanceledByPerson = session.IsPersistent;
         session.LoggedInWhilePersonCanceled = false;
     }
 
@@ -833,14 +902,15 @@ public abstract partial class PrefillDaemonServiceBase
         lock (session.PrefillLock)
         {
             previous = session.AuthState;
-            if (session.AuthState != DaemonAuthState.NotAuthenticated)
+            // A page session has no mark, so a sign-in its daemon finished has signed it in already and stays.
+            if (session.AuthState != DaemonAuthState.Authenticated)
             {
                 session.AuthState = DaemonAuthState.NotAuthenticated;
             }
 
             session.LoginSettled = true;
-            // A logged-in daemon, or a cancel the daemon acknowledged, stays up and signed out. The session keeps its
-            // status: one a dropped socket or a teardown errored meanwhile is replaced at its next start.
+            // A container whose daemon is logged in, or a cancel the daemon acknowledged, stays up and signed out. The
+            // session keeps its status: one a dropped socket or a teardown errored meanwhile is replaced at its next start.
             // Three signed-out reads never reach here, and neither do three thrown or empty reads.
             // Those paths replace the daemon.
         }
@@ -888,27 +958,10 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     /// <summary>
-    /// Starts the login process for a daemon session.
-    /// Returns a credential challenge if credentials are needed.
-    /// </summary>
-    public Task<CredentialChallenge?> StartLoginAsync(
-        string sessionId,
-        TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
-        => StartLoginEntryAsync(
-            sessionId,
-            timeout,
-            accountId: null,
-            onCommandDispatched: null,
-            reuseIntegration: false,
-            ownerSessionId: null,
-            cancellationToken);
-
-    /// <summary>
-    /// Login entry point of the persistent session's Log in route. Calls <paramref name="onCommandDispatched"/>
-    /// once a fresh daemon login command has been sent, which picks the route's "Logged in" or "Already
-    /// logged in" answer. Cached challenge resumes do not invoke the callback because they start no new
-    /// daemon work.
+    /// Login entry point shared by the persistent session's and a daemon session's Log in routes. Calls
+    /// <paramref name="onCommandDispatched"/> once a fresh daemon login command has been sent, which picks the
+    /// route's "Logged in" or "Already logged in" answer. Cached challenge resumes do not invoke the callback
+    /// because they start no new daemon work.
     /// </summary>
     /// <param name="ownerSessionId">The auth session that started this sign-in; only its browser
     /// draws the sign-in's card. A persistent session belongs to the system owner, so its own
@@ -1045,8 +1098,10 @@ public abstract partial class PrefillDaemonServiceBase
             notice: new RunNotice(NotificationMode.All, RunTrigger.Manual) { MainAdminOnly = mainAdminOnly },
             ownerSessionId: ownerSessionId);
         session.LoginExpiresAtUtc = DateTime.UtcNow.AddSeconds(GetAbandonedLoginTimeoutSeconds());
-        // A new sign-in starts with no stop reason, so one a sweep left on an ended sign-in never colors this one.
+        // A new sign-in starts with no stop reason and no failure, so one an ended sign-in left never colors this one.
         session.LoginStopReason = null;
+        session.LastLoginFailureMessage = null;
+        session.LastLoginFailure = null;
 
         // Canceling the operation only cancels a token; ending the login is real work, and it has one
         // tested implementation whose clear-before-round-trip ordering must not be bypassed by a second
@@ -1059,8 +1114,9 @@ public abstract partial class PrefillDaemonServiceBase
     /// <summary>
     /// Ends the tracked operation raised for this session's login, if there is one, and clears the
     /// session's handle on it. The terminal mirrors the auth state the attempt landed on: authenticated
-    /// is a success, a fail-fast carries the daemon's own failure text, a sign-in the app ended (the sweep
-    /// giving up on it, an expired or shutting-down session) is a failure that names why, and every other
+    /// is a success, a fail-fast carries the daemon's own failure text, a sign-in the daemon never answered
+    /// or whose connection was lost, and one the app ended (the sweep
+    /// giving up on it, an expired or shutting-down session), are failures that name why, and every other
     /// ending (the user canceling, a logout) ends as a canceled run, which shows a gray card that leaves
     /// on its own unless Keep Notifications Visible holds it; the login modal shows the refusal itself.
     /// Idempotent: the handle is cleared before the tracker is called, so two terminal paths racing on
@@ -1088,19 +1144,27 @@ public abstract partial class PrefillDaemonServiceBase
         // A run refused before it took an attempt number of its own never replaces the ending of the attempt before it.
         if (session.LastLoginEnding?.LoginAttempt != session.LoginAttempt)
         {
-            session.LastLoginEnding = new PrefillLoginEnding(session.LoginAttempt, endingStatus, endingKey);
+            session.LastLoginEnding = new PrefillLoginEnding(
+                session.LoginAttempt,
+                endingStatus,
+                endingKey,
+                authenticated || stoppedByApp ? null : session.LastLoginFailure?.Context);
         }
         if (stoppedByApp)
         {
             _operationTracker.SetWarning(operationId, new RunWarning(session.LoginStopReason!, new Dictionary<string, object?>()));
         }
         session.LoginStopReason = null;
+        bool failedByFailure = !authenticated && !stoppedByApp && session.LastLoginFailureMessage is not null;
         // A refused sign-in ends on the same key its kept ending names, never on the failure text the daemon sent.
         _operationTracker.CompleteOperation(
             operationId,
             success: authenticated,
-            error: authenticated || session.LastLoginFailureMessage is null ? null : endingKey,
-            canceled: !authenticated && !stoppedByApp && session.LastLoginFailureMessage is null);
+            error: failedByFailure ? endingKey : null,
+            canceled: !authenticated && !stoppedByApp && session.LastLoginFailureMessage is null,
+            onCompleting: failedByFailure
+                ? operation => operation.FailureReason = session.LastLoginFailure ?? RunWarning.FromKey(endingKey)
+                : null);
 
         // A guest's browser has no notification bar and cannot reach the close route, so a kept ending
         // would stay until restart with nobody able to see or close it. A persistent container's failed
@@ -1113,9 +1177,9 @@ public abstract partial class PrefillDaemonServiceBase
         string sessionId,
         TimeSpan? timeout,
         Guid? accountId,
-        Action? onCommandDispatched,
+        Action onCommandDispatched,
         bool reuseIntegration,
-        Guid? ownerSessionId,
+        Guid ownerSessionId,
         CancellationToken cancellationToken,
         IntegrationLease? lease = null,
         Guid? loginId = null)
@@ -1180,7 +1244,7 @@ public abstract partial class PrefillDaemonServiceBase
         }
         try
         {
-            // The startup try holds the retry's token while it runs (the two are published under one lock).
+            // A startup or scheduled try holds the retry's token while it runs (the two are published under one lock).
             if (startupSignIn is { IsCompleted: false })
             {
                 takeOver!.Cancel();
@@ -1213,6 +1277,18 @@ public abstract partial class PrefillDaemonServiceBase
                         }
                     }
                 }
+            }
+
+            Task? runningCancel;
+            lock (session.PrefillLock)
+            {
+                runningCancel = session.LoginCancelTask;
+            }
+            if (runningCancel is { IsCompleted: false })
+            {
+                // session.LoginCancelTask (TaskCompletionSource.Task) takes no cancellation token.
+                // A cancel that failed still ended its attempt at cancellation; the next start goes on.
+                await Task.WhenAny(runningCancel).WaitAsync(cancellationToken);
             }
 
             // Serializes login attempts on this session: overlapping calls would race the
@@ -1330,7 +1406,7 @@ public abstract partial class PrefillDaemonServiceBase
                 // Another person's sign-in on a shared container is theirs to finish or cancel. A run the tracker no longer
                 // holds was ended on its card, so no holder is left whose sign-in this start would take.
                 if (_operationTracker?.GetOperation(unfinishedRun!.Value) is { } existingRun
-                    && existingRun.OwnerSessionId != (ownerSessionId ?? session.UserId))
+                    && existingRun.OwnerSessionId != ownerSessionId)
                 {
                     throw new ConflictException($"A login attempt is already in progress for session {sessionId}.")
                     {
@@ -1415,6 +1491,8 @@ public abstract partial class PrefillDaemonServiceBase
                 session.LoginCancelUnconfirmed = false;
                 session.LoginLeftRunning = false;
             }
+            // Read before the marks below are cleared and stored: a failed read ends this Log in and leaves them.
+            bool mainAdminLogin = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(ownerSessionId);
             // This sign-in is the person's new attempt: an earlier cancel no longer speaks for it.
             bool marksCleared;
             lock (session.PrefillLock)
@@ -1431,14 +1509,19 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 await SaveLoginStateAsync(session, CancellationToken.None);
             }
+            // A signed-in daemon answers a login command without a prompt, so this Log in would hold the login lock for
+            // the command's whole wait. The status is read again, because a cancel sent above can be newer than the read
+            // at the top. A saved login has its own refusal for a signed-in daemon.
+            if (!reuseIntegration
+                && session.AuthState == DaemonAuthState.Authenticated
+                && (await session.Client.GetStatusAsync(cancellationToken))?.Status == "logged-in")
+            {
+                return null;
+            }
             session.PreserveLoginExpiry = false;
             var settledBeforeLogin = session.LoginSettled;
             session.LoginSettled = false;
-            // A hub session is created for the caller's own auth session, so its UserId names the
-            // caller; the persistent entry points pass the caller explicitly.
-            var loginOwnerSessionId = ownerSessionId ?? session.UserId;
-            var mainAdminLogin = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(loginOwnerSessionId);
-            RegisterLoginOperation(session, loginOwnerSessionId, mainAdminOnly: mainAdminLogin);
+            RegisterLoginOperation(session, ownerSessionId, mainAdminOnly: mainAdminLogin);
             loginRegistered = true;
 
             CredentialChallenge? challenge;
@@ -1450,8 +1533,7 @@ public abstract partial class PrefillDaemonServiceBase
                     challenge = await ReuseIntegrationLoginCoreAsync(
                         session,
                         accountId,
-                        onCommandDispatched
-                            ?? throw new ArgumentNullException(nameof(onCommandDispatched)),
+                        onCommandDispatched,
                         lease!,
                         loginId,
                         cancellationToken);
@@ -1472,14 +1554,19 @@ public abstract partial class PrefillDaemonServiceBase
                             loginId,
                             cancellationToken);
                     }
+                    catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
+                    {
+                        await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin, LoginTimedOut());
+                        throw;
+                    }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin);
+                        await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin, new DaemonCommandException());
                         throw;
                     }
                     if (result.Outcome == LoginAttemptOutcome.NoResponse)
                     {
-                        await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin);
+                        await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin, LoginTimedOut());
                     }
                     challenge = result.Challenge;
                 }
@@ -1489,6 +1576,41 @@ public abstract partial class PrefillDaemonServiceBase
                 // The caller's request went away and no cancel of this sign-in is running to end it, so it ends like one
                 // the daemon never answered.
                 await EndUnansweredLoginAsync(session, authStateBeforeLogin, settledBeforeLogin);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Refused or canceled with no sign-in left open, so the session is as settled as it was. A session
+                // marked for replacement, or one the daemon moved to a prompt meanwhile, stays unsettled.
+                lock (session.PrefillLock)
+                {
+                    if (settledBeforeLogin && session is
+                        {
+                            Status: DaemonSessionStatus.Active,
+                            AuthState: DaemonAuthState.NotAuthenticated or DaemonAuthState.Authenticated
+                        })
+                    {
+                        session.LoginSettled = true;
+                    }
+                    // A saved login refused before its attempt began has named no reason yet, and a run with no reason
+                    // ends as canceled. A cancel owns its own ending; one that carries a TimeoutException is the
+                    // daemon's missing answer.
+                    if (session is
+                        {
+                            LoginOperationId: not null,
+                            AuthState: DaemonAuthState.NotAuthenticated,
+                            LastLoginFailureMessage: null,
+                            LoginCanceling: false
+                        }
+                        && ex is not OperationCanceledException { InnerException: not TimeoutException })
+                    {
+                        ApiException failure = ex is OperationCanceledException
+                            ? LoginTimedOut()
+                            : ex as ApiException ?? new DaemonCommandException();
+                        session.LastLoginFailure = ScheduledServiceBase.RefusalReason(failure);
+                        session.LastLoginFailureMessage = failure.Message;
+                    }
+                }
                 throw;
             }
 
@@ -1501,6 +1623,11 @@ public abstract partial class PrefillDaemonServiceBase
             }
 
             return challenge;
+        }
+        // Outside the sign-in's own endings above, which read the lost connection first.
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
+        {
+            throw DaemonConnectionLost(ex, sessionId);
         }
         finally
         {
@@ -1539,7 +1666,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             ThrowIfLoginRevoked(session, loginId);
             session.LastLoginFailureMessage = null;
-            session.LastLoginFailureKey = null;
+            session.LastLoginFailure = null;
             session.LastConsumedLoginChallengeId = null;
             session.LastConsumedPhoneApproval = false;
             ClearPendingLoginChallenge(session);
@@ -1598,7 +1725,7 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogError(
                         "Daemon for {ServiceName} session {SessionId} again left a cancel unanswered before a saved login; marking the session for replacement",
                         ServiceName, session.Id);
-                    session.LastLoginFailureKey = "errors.prefill.loginCancelUnconfirmed";
+                    session.LastLoginFailure = RunWarning.FromKey("errors.prefill.loginCancelUnconfirmed");
                     session.LastLoginFailureMessage = "errors.prefill.earlierSignInNotCanceled";
                     await MarkLoginCancelUnconfirmedAsync(session, session.LastLoginFailureMessage);
                     throw CancelUnconfirmedRefusal(session);
@@ -1808,19 +1935,23 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 // The drop ended it, as a saved sign-in whose daemon drops reports.
                 if (session.LastLoginFailureKey is null)
-                    session.LastLoginFailureKey = "prefill.persistent.loginDisconnected";
+                {
+                    session.LastLoginFailure = RunWarning.FromKey("prefill.persistent.loginDisconnected");
+                }
                 await FailLoginFastAsync(session, session.Id, "The daemon disconnected during the saved sign-in.");
                 return null;
             }
             if (session.LastLoginFailureKey is null)
-                session.LastLoginFailureKey = "prefill.persistent.loginTimedOut";
+            {
+                session.LastLoginFailure = RunWarning.FromKey("prefill.persistent.loginTimedOut");
+            }
             await FailLoginFastAsync(session, session.Id, "Saved login timed out before the daemon authenticated.");
             return null;
         }
         catch (OperationCanceledException)
         {
             session.LastLoginFailureMessage = null;
-            session.LastLoginFailureKey = null;
+            session.LastLoginFailure = null;
             session.AuthState = DaemonAuthState.NotAuthenticated;
             ClearPendingLoginChallenge(session);
             await NotifyAuthStateChangeAsync(session);
@@ -1828,9 +1959,14 @@ public abstract partial class PrefillDaemonServiceBase
         }
         catch (Exception ex)
         {
-            // A refusal for a known reason ends on that reason's key rather than the refused sign-in.
-            if (ex is DaemonCommandException { ErrorCode: not null } refusal)
-                session.LastLoginFailureKey = refusal.StageKey;
+            // A keyed refusal (a daemon command code or another keyed ApiException such as an unreachable host) ends
+            // on that reason's key and context rather than the generic refused sign-in. An uncoded
+            // DaemonCommandException stays unkeyed so it keeps the refused sign-in ending.
+            if (ex is not DaemonCommandException { ErrorCode: null }
+                && ScheduledServiceBase.RefusalReason(ex) is { } reason)
+            {
+                session.LastLoginFailure = reason;
+            }
             await FailLoginFastAsync(session, session.Id, "Integration login failed.");
             throw;
         }
@@ -1873,10 +2009,10 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     /// <summary>
-    /// Mutable single-slot holder used to pass an abandoned-login-task cleanup <see cref="Task"/> out of
-    /// <see cref="AwaitChallengeOrLoginFailureAsync"/> to <see cref="StartLoginAsync"/>'s <c>finally</c>
+    /// Single-slot holder used to pass an abandoned-login-task cleanup <see cref="Task"/> out of
+    /// <see cref="AwaitChallengeOrLoginFailureAsync"/> to <see cref="StartLoginEntryAsync"/>'s <c>finally</c>
     /// without adding permanent state to <see cref="DaemonSession"/> - it only exists for the lifetime
-    /// of one <see cref="StartLoginAsync"/> call.
+    /// of one <see cref="StartLoginEntryAsync"/> call.
     /// </summary>
     private sealed class AbandonedLoginCleanupHolder
     {
@@ -1892,6 +2028,8 @@ public abstract partial class PrefillDaemonServiceBase
         Guid? loginId,
         CancellationToken cancellationToken)
     {
+        // A Steam daemon with a saved login asks no question, and its sign-in can take 105 seconds.
+        if (Platform == PrefillPlatform.Steam) timeout = TimeSpan.FromMinutes(2);
         long loginAttempt;
         lock (session.PrefillLock)
         {
@@ -1904,7 +2042,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             ThrowIfLoginRevoked(session, loginId);
         }
-        // Resume path: a challenge from an earlier StartLoginAsync call on this session is still
+        // Resume path: a challenge from an earlier Log in on this session is still
         // pending (e.g. the frontend closed/reopened the login modal, or a second request raced in
         // before the first one's challenge was consumed). Answer with the SAME challenge and issue NO
         // daemon command at all - the daemon would only reply "already in progress" without
@@ -1912,16 +2050,34 @@ public abstract partial class PrefillDaemonServiceBase
         // it's invoked again, so this check must run before anything touches session.Client.
         if (session.PendingLoginChallenge is { } pendingLoginChallenge && session.AuthState != DaemonAuthState.Authenticated)
         {
+            bool reopened;
             lock (session.PrefillLock)
             {
                 ThrowIfLoginRevoked(session, loginId);
                 if (!ReferenceEquals(session.PendingLoginChallenge, pendingLoginChallenge))
                     throw new OperationCanceledException("Login challenge was canceled.");
                 BindLoginRequest(session, loginId, session.LoginAttempt);
+                if (session.LastLoginEnding?.LoginAttempt == session.LoginAttempt)
+                {
+                    session.LastLoginEnding = null;
+                }
+                session.LastLoginFailureMessage = null;
+                session.LastLoginFailure = null;
+                reopened = session.AuthState == DaemonAuthState.NotAuthenticated;
+                if (reopened)
+                {
+                    session.AuthState = AuthStateForChallenge(pendingLoginChallenge, session.AuthState);
+                    pendingLoginChallenge.OperationId = session.LoginOperationId?.ToString();
+                }
             }
             _logger.LogInformation(
                 "Session {SessionId} has a pending login challenge - resuming it instead of starting a new daemon login",
                 sessionId);
+            // The refused name ended this sign-in in every tab, so the other tabs learn from this push that it runs again.
+            if (reopened)
+            {
+                await NotifyCredentialChallengeAsync(session, pendingLoginChallenge);
+            }
             return LoginAttemptResult.ForChallenge(pendingLoginChallenge);
         }
 
@@ -1940,7 +2096,7 @@ public abstract partial class PrefillDaemonServiceBase
             ThrowIfLoginRevoked(session, loginId);
             BindLoginRequest(session, loginId, session.LoginAttempt + 1);
             session.LastLoginFailureMessage = null;
-            session.LastLoginFailureKey = null;
+            session.LastLoginFailure = null;
             session.LastConsumedLoginChallengeId = null;
             session.LastConsumedPhoneApproval = false;
             session.LoginAttempt++;
@@ -1955,12 +2111,25 @@ public abstract partial class PrefillDaemonServiceBase
         // milliseconds when it can't proceed (e.g. an undecryptable stored token). Racing that
         // broadcast against the blind challenge waits below lets a doomed login fail in seconds
         // with the daemon's real error text instead of burning the full 30s/10s wait chain.
+        // A push ends the waits in three ways: with the "login-failed" error code, with a failure the session's own
+        // handler recorded for the same push just before, or with any other state that says the sign-in is over. The
+        // last way sends no cancel-login, which would sign out an Xbox daemon that is signed in.
+        bool signInOver = false;
         var loginFailureTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<DaemonStatus, Task> onDaemonStatusUpdate = status =>
         {
             if (status != null && TryGetLoginFailureMessage(status, out var failureMessage))
             {
                 loginFailureTcs.TrySetResult(failureMessage);
+            }
+            else if (session.LastLoginFailureMessage is { } recordedFailure)
+            {
+                loginFailureTcs.TrySetResult(recordedFailure);
+            }
+            else if (status?.Status is "logged-in" or "awaiting-login")
+            {
+                signInOver = true;
+                session.Client.ClearPendingChallenges();
             }
             return Task.CompletedTask;
         };
@@ -2066,9 +2235,11 @@ public abstract partial class PrefillDaemonServiceBase
                 return LoginAttemptResult.ForChallenge(challenge);
             }
 
-            // If login is already in progress, a challenge might already be waiting.
-            var pendingChallenge = await AwaitChallengeOrLoginFailureAsync(
-                session, session.Client.WaitForChallengeAsync(TimeSpan.FromSeconds(10), cancellationToken), loginFailureTcs, abandonedLoginCleanup);
+            // If login is already in progress, a challenge might already be waiting. A sign-in that is over sends none.
+            CredentialChallenge? pendingChallenge = signInOver
+                ? null
+                : await AwaitChallengeOrLoginFailureAsync(
+                    session, session.Client.WaitForChallengeAsync(TimeSpan.FromSeconds(10), cancellationToken), loginFailureTcs, abandonedLoginCleanup);
             lock (session.PrefillLock)
             {
                 ThrowIfLoginRevoked(session, loginId);
@@ -2144,7 +2315,7 @@ public abstract partial class PrefillDaemonServiceBase
         catch (DaemonCommandException ex) when (ex.ErrorCode is not null)
         {
             // The daemon refused the login for a known reason, so the sign-in ends now on that reason's key.
-            session.LastLoginFailureKey = ex.StageKey;
+            session.LastLoginFailure = ScheduledServiceBase.RefusalReason(ex);
             await FailLoginFastAsync(session, sessionId, ex.Message);
             return LoginAttemptResult.LoginFailed;
         }
@@ -2177,14 +2348,30 @@ public abstract partial class PrefillDaemonServiceBase
                 },
                 cancellationToken);
         }
-        catch
+        catch (Exception ex)
         {
             if (!commandDispatched)
             {
                 // The state was moved to LoggingIn immediately before the transport call. If no
                 // command reached the daemon, restore the pre-attempt state; the dispatch callback
-                // never ran.
-                session.AuthState = restoreAuthState;
+                // never ran. A sign-in whose caller went away ends canceled, and a session that goes back to signed in
+                // did not lose its sign-in, so neither records a failure. A connect the daemon never answered arrives
+                // as a cancel carrying a TimeoutException; other cancels (shutdown, session cancel) record no failure.
+                lock (session.PrefillLock)
+                {
+                    if (restoreAuthState == DaemonAuthState.NotAuthenticated && !cancellationToken.IsCancellationRequested)
+                    {
+                        if (ex is OperationCanceledException { InnerException: TimeoutException })
+                        {
+                            RecordUnansweredLogin(session, LoginTimedOut());
+                        }
+                        else if (ex is not OperationCanceledException)
+                        {
+                            RecordUnansweredLogin(session, new DaemonCommandException());
+                        }
+                    }
+                    session.AuthState = restoreAuthState;
+                }
                 await NotifyAuthStateChangeAsync(session);
             }
 
@@ -2197,8 +2384,9 @@ public abstract partial class PrefillDaemonServiceBase
     // while the session reads LoggingIn or unsettled. A login that may have reached the daemon can still run there,
     // so the next Log in cancels it first. A state the daemon moved the session to during the wait is its answer
     // and stays.
+    // A sign-in nobody canceled passes the failure it ends with; one whose caller went away, or an automatic one, none.
     private async Task EndUnansweredLoginAsync(
-        DaemonSession session, DaemonAuthState authStateBeforeLogin, bool settledBeforeLogin)
+        DaemonSession session, DaemonAuthState authStateBeforeLogin, bool settledBeforeLogin, ApiException? failure = null)
     {
         bool mayBeRunning;
         lock (session.PrefillLock)
@@ -2213,6 +2401,10 @@ public abstract partial class PrefillDaemonServiceBase
             }
             if (mayBeRunning)
             {
+                if (failure is not null)
+                {
+                    RecordUnansweredLogin(session, failure);
+                }
                 // The same state a login that never reached the daemon goes back to.
                 session.AuthState = DaemonAuthState.NotAuthenticated;
                 session.LoginLeftRunning = true;
@@ -2224,6 +2416,26 @@ public abstract partial class PrefillDaemonServiceBase
             await NotifyAuthStateChangeAsync(session);
         }
     }
+
+    /// <summary>
+    /// Names why a sign-in the daemon never answered ended, before its signed-out state is announced: that announcement
+    /// ends the run, and a run with no reason ends as canceled. A cancel owns its own Canceled ending. The caller holds
+    /// <see cref="DaemonSession.PrefillLock"/>.
+    /// </summary>
+    private static void RecordUnansweredLogin(DaemonSession session, ApiException failure)
+    {
+        if (session.LoginCancelTask is not null)
+        {
+            return;
+        }
+        session.LastLoginFailure = ScheduledServiceBase.RefusalReason(failure);
+        session.LastLoginFailureMessage = failure.Message;
+    }
+
+    private static ServiceUnavailableException LoginTimedOut() => new("Login timeout - daemon may not be ready")
+    {
+        StageKey = "prefill.persistent.loginTimedOut"
+    };
 
     /// <summary>
     /// Races a daemon challenge-producing call against <paramref name="loginFailureTcs"/>. Returns the
@@ -2239,7 +2451,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// then also awaits its own "cancel-login" command round-trip to the daemon, which can itself take
     /// up to that command's own timeout - awaiting it here would reintroduce the exact blind-wait
     /// latency this fix eliminates. Instead the cancel+observe work is stashed on
-    /// <paramref name="abandonedLoginCleanup"/> for <see cref="StartLoginAsync"/> to await before
+    /// <paramref name="abandonedLoginCleanup"/> for <see cref="StartLoginEntryAsync"/> to await before
     /// releasing <see cref="DaemonSession.LoginLock"/>: a later login attempt
     /// on this session is rejected by the lock until the abandoned task is fully resolved, so it can
     /// never overlap with it.
@@ -2286,8 +2498,10 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     /// <summary>
-    /// Reads a refused sign-in from the daemon's typed <c>login-failed</c> error code (the Xbox and Epic daemons set it
-    /// on every push that ends a login with an error); the push's message is the text the session shows.
+    /// Reads a refused sign-in from the daemon's typed <c>login-failed</c> error code; the push's message is the text the
+    /// session shows. The Xbox and Epic daemons set the code on every push that ends a login with an error. The Steam
+    /// daemon sets it when Steam refuses the sign-in, not when an approval or a prompt ran out of time, and an older
+    /// Steam daemon never sets it.
     /// </summary>
     private static bool TryGetLoginFailureMessage(DaemonStatus status, out string failureMessage)
     {
@@ -2302,7 +2516,7 @@ public abstract partial class PrefillDaemonServiceBase
 
     /// <summary>
     /// Terminal handler for a fail-fast login: records the daemon's real error text on the session
-    /// (read directly by <c>PersistentPrefillController.StartLoginAsync</c>), resets auth state since the
+    /// (read by <see cref="ResolveStartWithoutChallengeAsync"/>), resets auth state since the
     /// login definitively failed, and broadcasts the state change so the "authenticating" UI clears.
     /// </summary>
     protected async Task<CredentialChallenge?> FailLoginFastAsync(DaemonSession session, string sessionId, string failureMessage)
@@ -2367,6 +2581,106 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     /// <summary>
+    /// Builds the start-login response when no credential challenge was returned: either the session is
+    /// already logged in, or a refusal naming the failure key or timeout.
+    /// </summary>
+    internal async Task<(PersistentLoginStatusResponse? LoggedIn, ErrorResponse? Refusal)> ResolveStartWithoutChallengeAsync(
+        DaemonSession session,
+        bool loginCommandDispatched,
+        CancellationToken cancellationToken = default)
+    {
+        // No challenge means either already logged in, a fail-fast daemon failure, or a genuine timeout.
+        var status = await GetSessionStatusAsync(session.Id, cancellationToken);
+        if (status?.Status == "logged-in")
+        {
+            // Every successful login response (logged in or a challenge) carries the resolved sessionId so the frontend can pin the session this flow belongs to.
+            return (new PersistentLoginStatusResponse
+            {
+                SessionId = session.Id,
+                Status = "logged-in",
+                Message = loginCommandDispatched ? "Logged in" : "Already logged in"
+            }, null);
+        }
+
+        // The answer names its reason by the key the run's ending picks for the same state (the failure's own key,
+        // else the refused sign-in), so the card words it in the reader's language; the text stays as its error.
+        if (!string.IsNullOrEmpty(session.LastLoginFailureMessage))
+        {
+            return (null, new ErrorResponse
+            {
+                Error = session.LastLoginFailureMessage,
+                StageKey = session.LastLoginFailureKey is { } failureKey ? failureKey : "prefill.auth.signInRefused",
+                Context = session.LastLoginFailure is { } failure ? new Dictionary<string, object?>(failure.Context) : null
+            });
+        }
+
+        ServiceUnavailableException timedOut = LoginTimedOut();
+        return (null, new ErrorResponse { Error = timedOut.Message, StageKey = timedOut.StageKey });
+    }
+
+    /// <summary>
+    /// Reads the current credential challenge or login state for a session without waiting.
+    /// Returns both values null when no challenge is open and the session is not logged in.
+    /// </summary>
+    internal async Task<(CredentialChallenge? Challenge, PersistentLoginStatusResponse? Status)> ReadLoginChallengeAsync(
+        DaemonSession session,
+        long? loginAttempt,
+        CancellationToken cancellationToken = default)
+    {
+        // A refused or stopped sign-in sends no further challenge, so the reader of that attempt is told how it ended. A
+        // sign-in that succeeded answers "logged-in" below.
+        if (loginAttempt is { } attempt
+            && GetLoginEnding(session, attempt) is { Status: not OperationStatus.Completed } ending)
+        {
+            return (null, new PersistentLoginStatusResponse { SessionId = session.Id, Status = "ended", LoginEnding = ending });
+        }
+
+        CredentialChallenge? challenge;
+        lock (session.PrefillLock)
+        {
+            challenge = session.AuthState != DaemonAuthState.Authenticated ? session.PendingLoginChallenge : null;
+
+            // The browser's confirm consumes the phone-approval challenge while Steam goes on waiting for the phone, so
+            // until the sign-in ends a reread is answered with that wait and its deadline. Only a challenge of the wait
+            // rebuilds it: another credential answered while it runs is not a phone approval.
+            if (challenge == null && session.AuthState == DaemonAuthState.DeviceConfirmationRequired
+                && !session.LoginCanceling && session.LoginCancelTask is null && !session.SuppressLoginChallengePublication
+                && session.LoginExpiresAtUtc is { } deadline && session.LastConsumedLoginChallengeId is { } waitId
+                && session.LastConsumedPhoneApproval)
+            {
+                challenge = new CredentialChallenge
+                {
+                    ChallengeId = waitId,
+                    CredentialType = "device-confirmation",
+                    // A confirm whose send failed is sent again with the wait's own key.
+                    ServerPublicKey = session.UndeliveredPhoneWait is { } kept && kept.ChallengeId == waitId
+                        ? kept.ServerPublicKey
+                        : string.Empty,
+                    ExpiresAt = deadline,
+                    OperationId = session.LoginOperationId?.ToString(),
+                    LoginAttempt = session.LoginAttempt
+                };
+            }
+        }
+
+        if (challenge == null)
+        {
+            // Answers from the same state the session list shows, so a person's cancel that holds the
+            // container signed out is not read back as signed in
+            var status = await GetSessionStatusAsync(session.Id, cancellationToken);
+            if (status?.Status == "logged-in" && !ScheduledPrefillRunGates.PersonCanceledSignIn(session))
+            {
+                return (null, new PersistentLoginStatusResponse { SessionId = session.Id, Status = "logged-in" });
+            }
+            return (null, null);
+        }
+
+        // Stamp the resolved sessionId onto the challenge so the frontend can (re-)pin the flow.
+        challenge.SessionId = session.Id;
+        return (challenge, null);
+    }
+
+    /// <summary>
     /// Provides an encrypted credential in response to a challenge.
     /// Override in derived class to add service-specific credential handling (e.g., ban checking).
     /// </summary>
@@ -2399,8 +2713,7 @@ public abstract partial class PrefillDaemonServiceBase
             // no concurrent resume/poll (GET /challenge, the reopen reconcile, a SignalR-down poll
             // fallback) can serve this now-consumed challenge as if it were still live. If the daemon
             // needs another step, OnCredentialChallengeAsync re-populates the cache with that follow-on
-            // challenge; if not, WaitForChallengeAsync correctly falls through to a live daemon wait
-            // instead of replaying stale data.
+            // challenge.
             var consumed = ClearPendingLoginChallenge(session);
             resend = string.Equals(session.UndeliveredPhoneWait?.ChallengeId, challenge.ChallengeId, StringComparison.Ordinal);
             if (challenge.CredentialType == "device-confirmation"
@@ -2412,7 +2725,7 @@ public abstract partial class PrefillDaemonServiceBase
             // Record the id of the challenge we are answering so a concurrent stale re-delivery of this
             // SAME challenge over the daemon's OTHER delivery channel (the OnCredentialChallenge event,
             // handled by OnCredentialChallengeAsync) cannot re-cache the now-consumed challenge after this
-            // clear - that late duplicate would otherwise be replayed to the next WaitForChallengeAsync/GET
+            // clear - that late duplicate would otherwise be replayed to the next GET
             // poll (the "challenge:password twice" race). Only a genuinely NEW follow-on challenge (a
             // different ChallengeId) is allowed to repopulate the cache; a matching id is dropped as the
             // stale second copy of the challenge just answered. Reset on the next fresh login attempt.
@@ -2466,6 +2779,10 @@ public abstract partial class PrefillDaemonServiceBase
                 "Daemon already took the {CredentialType} confirm for session {SessionId}; its earlier reply was lost",
                 challenge.CredentialType, sessionId);
         }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
+        {
+            throw DaemonConnectionLost(ex, sessionId);
+        }
 
         lock (session.PrefillLock)
         {
@@ -2474,55 +2791,6 @@ public abstract partial class PrefillDaemonServiceBase
                 session.UndeliveredPhoneWait = null;
             }
         }
-    }
-
-    /// <summary>
-    /// Waits for the next credential challenge
-    /// </summary>
-    public async Task<CredentialChallenge?> WaitForChallengeAsync(
-        string sessionId,
-        TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
-    {
-        if (!_sessions.TryGetValue(sessionId, out var session))
-        {
-            throw new KeyNotFoundException($"Session not found: {sessionId}");
-        }
-
-        EnsureCurrentSession(session);
-
-        // Serve a cached resume challenge immediately - no need to make the poller wait on the
-        // daemon when we already know the answer.
-        if (session.PendingLoginChallenge is { } pendingLoginChallenge && session.AuthState != DaemonAuthState.Authenticated)
-        {
-            return pendingLoginChallenge;
-        }
-
-        // A headless self-auth attempt currently owns this session's login flow: whatever challenge
-        // the daemon emits belongs to that attempt (which consumes and silently cancels it), never to
-        // a UI/reconcile poll - and reaching the transport below would let this poll take over the
-        // shared challenge waiter the attempt's login command installed, stealing the challenge the
-        // attempt is about to revoke. There is no user-facing challenge while the flag is set, by
-        // definition; report "none" without touching the client. (A poll that was ALREADY waiting
-        // inside the transport when the attempt began is superseded by the login command's own waiter
-        // install and starves harmlessly to its timeout; a poll that slips past this check before the
-        // flag is set is refused by the transports' login-owned-waiter guard.)
-        if (session.SuppressLoginChallengePublication)
-        {
-            return null;
-        }
-
-        // A cached challenge served above was already stamped where it was returned or broadcast, but one
-        // that comes straight off the transport here has not been, and the persistent login poll hands
-        // exactly this one back to the browser (PersistentPrefillController.cs:709).
-        var challenge = await session.Client.WaitForChallengeAsync(timeout, cancellationToken);
-        if (challenge is not null)
-        {
-            challenge.OperationId = session.LoginOperationId?.ToString();
-            challenge.LoginAttempt = session.LoginAttempt;
-        }
-
-        return challenge;
     }
 
     /// <summary>
@@ -2687,7 +2955,7 @@ public abstract partial class PrefillDaemonServiceBase
             session.Client.ClearPendingChallenges();
 
             // The daemon did not confirm the cancel, so it may still believe this login is in progress.
-            // Restore the cached challenge so a later StartLoginAsync resumes it instead of racing a
+            // Restore the cached challenge so a later Log in resumes it instead of racing a
             // brand-new daemon login against the one that was never actually canceled - the exact
             // duplicate-login race the resume cache exists to prevent.
             void RestorePendingChallenge()
@@ -2793,7 +3061,7 @@ public abstract partial class PrefillDaemonServiceBase
                     // reason already ends it failed and names why.
                     if (session.LoginStopReason is null)
                     {
-                        session.LastLoginFailureKey = "errors.prefill.loginCancelUnconfirmed";
+                        session.LastLoginFailure = RunWarning.FromKey("errors.prefill.loginCancelUnconfirmed");
                         session.LastLoginFailureMessage = "errors.prefill.loginCancelUnconfirmed";
                     }
                     CompleteLoginOperation(session);
@@ -3119,7 +3387,14 @@ public abstract partial class PrefillDaemonServiceBase
             session.AuthState = DaemonAuthState.NotAuthenticated;
         }
         session.NeedsRelogin = false;
-        lock (session.PrefillLock) session.SignedOut = true;
+        CancellationTokenSource? retryStop;
+        lock (session.PrefillLock)
+        {
+            session.SignedOut = true;
+            retryStop = session.SignInAgainCancel;
+        }
+        // A sign-in retry still waiting after a lost connection has nothing left to sign in with.
+        retryStop?.Cancel();
         await SaveLoginStateAsync(session, CancellationToken.None);
         session.LoginSettled = true;
         await NotifyAuthStateChangeAsync(session);

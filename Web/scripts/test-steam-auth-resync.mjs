@@ -266,11 +266,6 @@ test('invalidating events publish completed refreshes and ignore unrelated sessi
   let value = provider.render(true);
   assert.equal(server.requests, 2);
   assert.equal(value.revision, 2);
-  assert.equal(
-    value.autoLogoutMessage,
-    null,
-    'global events only invalidate caller-aware REST state'
-  );
 
   const invalidatingTypes = [
     'InvalidCredentials',

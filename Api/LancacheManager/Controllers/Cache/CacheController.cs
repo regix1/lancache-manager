@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -289,9 +290,6 @@ public class CacheController : ControllerBase
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ClearAllCacheAsync()
     {
-        // Re-reading every datasource's folders waits no longer than each mount answers; a mount that does
-        // not answer ends the request with a 503 before anything is queued.
-        await _datasourceService.RefreshPermissionsAsync();
         var datasources = _datasourceService.GetDatasources().Where(source => source.Enabled).ToList();
         if (datasources.Count == 0)
         {
@@ -302,6 +300,10 @@ public class CacheController : ControllerBase
                 StageKey = "signalr.cacheClear.noDatasources"
             });
         }
+
+        // Re-reading every enabled datasource's cache folder waits no longer than each mount answers; a cache mount
+        // that does not answer ends the request with a 503 before anything is queued.
+        await _datasourceService.CheckCacheWriteAccessAsync(datasources);
 
         // A missing folder needs its mount or path fixed, which no ownership change does, so it is told apart from a
         // read-only one.
@@ -393,8 +395,9 @@ public class CacheController : ControllerBase
             return NotFound(ApiResponse.NotFound($"Datasource '{name}'"));
         }
 
-        // Refresh only the target datasource so another datasource's stalled mount does not refuse this clear.
-        await _datasourceService.RefreshPermissionsAsync([datasource]);
+        // Check only the target datasource's cache folder so a stalled log folder or another datasource's mount
+        // does not refuse this clear.
+        await _datasourceService.CheckCacheWriteAccessAsync([datasource]);
 
         name = datasource.Name;
 
@@ -674,6 +677,8 @@ public class CacheController : ControllerBase
             _waitingRemoveAllGate.Release();
         }
 
+        // Sent after the gates are released, so a window that is slow to read it holds up no removal.
+        await _notifications.NotifyAdminAsync(SignalREvents.CorruptionScanDeleted, new { scanId });
         return NoContent();
     }
 
@@ -2286,6 +2291,7 @@ public class CacheController : ControllerBase
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "[CorruptionRemoval] Failed to prepare repair for operation {OperationId} (service {Service})", operationId, service);
             _operationTracker.CompleteOperation(operationId, success: false, error: "signalr.generic.failed",
                 onCompleting: operation => operation.ErrorDetail = ex.Message);
             await terminalCompletion.Task;
@@ -2358,6 +2364,7 @@ public class CacheController : ControllerBase
                 startContext,
                 detectionMethod.ToWireString()));
 
+        var failedDatasources = new List<string>();
         try
         {
             // Revalidate the scan-bound candidate IDs at operation start. This closes
@@ -2376,7 +2383,7 @@ public class CacheController : ControllerBase
                 datasources.Count, service);
             bool allSucceeded = true;
             string? lastError = null;
-            var failedDatasources = new List<string>();
+            Exception? firstFailure = null;
             var finishedDatasources = 0;
             var rewritesLogs = selection.DetectionMethod == CorruptionDetectionMethod.RepeatedMiss;
             long progressRevision = 0;
@@ -2657,6 +2664,7 @@ public class CacheController : ControllerBase
                 }
                 catch (Exception error)
                 {
+                    Exception failure = error;
                     if (reopenCheck is not null && childStarted && !reopenCompleted)
                     {
                         var reopenResult = await _nginxLogRotationService.CompleteReopenCheckAsync(
@@ -2675,12 +2683,24 @@ public class CacheController : ControllerBase
                                     reopenResult.ErrorMessage);
                                 throw;
                             }
-                            throw new AggregateException(
+                            failure = new AggregateException(
                                 error,
                                 new IOException(reopenResult.ErrorMessage!));
                         }
                     }
-                    throw;
+
+                    // A cancel or the app's stop ends the run; any other failure leaves the other datasources to run.
+                    if (error is OperationCanceledException)
+                    {
+                        ExceptionDispatchInfo.Throw(failure);
+                    }
+
+                    _logger.LogError(failure, "[CorruptionRemoval] Failed for service {Service} on datasource '{Datasource}'",
+                        service, datasource.Name);
+                    allSucceeded = false;
+                    lastError = failure.Message;
+                    firstFailure ??= failure;
+                    failedDatasources.Add(datasource.Name);
                 }
                 finally
                 {
@@ -2692,6 +2712,12 @@ public class CacheController : ControllerBase
                 }
             }
 
+            // Nothing finished anywhere: the first failure ends the run, so a refusal keeps its own text.
+            if (firstFailure is not null && finishedDatasources == 0)
+            {
+                ExceptionDispatchInfo.Throw(firstFailure);
+            }
+
             if (allSucceeded)
             {
                 _logger.LogInformation("Corruption removal completed for service: {Service} across all datasources", service);
@@ -2699,8 +2725,9 @@ public class CacheController : ControllerBase
             }
             else if (finishedDatasources > 0)
             {
-                // Some datasources removed their chunks: the removal worked, with errors. A failed
-                // datasource was never accepted, so the repair's full scan still checks it.
+                // Some datasources removed their chunks: the removal worked, with errors. The repair's full scan
+                // checks a failed datasource that was never accepted, and the repair finishes the log step of one
+                // whose cache files went.
                 _logger.LogWarning("Corruption removal for service {Service} failed on {Datasources}: {Error}",
                     service, string.Join(", ", failedDatasources), lastError);
                 await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
@@ -2724,6 +2751,13 @@ public class CacheController : ControllerBase
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("Corruption removal canceled for service: {Service}", service);
+            if (failedDatasources.Count > 0)
+            {
+                // A datasource that already failed may keep its corrupted files; the canceled card names it.
+                await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
+                    "common.notifications.warnings.datasourcesFailed",
+                    new Dictionary<string, object?> { ["datasources"] = string.Join(", ", failedDatasources) }));
+            }
             await FinishAndCompleteAsync(success: false, canceled: true, failureReason: null);
         }
         catch (Exception ex)
@@ -2973,8 +3007,8 @@ public class CacheController : ControllerBase
                         Context: CacheManagementService.WithFailureValues(
                             new Dictionary<string, object?> { ["name"] = name, ["errorDetail"] = ex.Message },
                             refusal?.Context),
-                        // The browser shows an error ahead of the stage key, so none is sent: the error key
-                        // names the text as its errorDetail value.
+                        // The browser shows an error ahead of the stage key, so none is sent: the error key's sentence
+                        // names the server log, and the text goes along as errorDetail.
                         Error: null);
                 },
                 ExecuteAsync: (opId, cancellationToken, onProgress) => _cacheService.RemoveServiceFromCacheAsync(
@@ -3695,8 +3729,8 @@ public class CacheController : ControllerBase
     /// Returns all active removal operations.
     /// </summary>
     /// <remarks>
-    /// Covers games, services, eviction and corruption removals. Used for universal recovery on
-    /// page refresh. Whether a recovered removal draws a card comes from its run's own row.
+    /// Covers games, services, eviction, corruption and unmapped file removals. Used for universal
+    /// recovery on page refresh. Whether a recovered removal draws a card comes from its run's own row.
     /// </remarks>
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("removals/active")]
@@ -3707,11 +3741,12 @@ public class CacheController : ControllerBase
         var serviceOps = _operationTracker.GetActiveOperations(OperationType.ServiceRemoval);
         var corruptionOps = _operationTracker.GetActiveOperations(OperationType.CorruptionRemoval);
         var evictionOps = _operationTracker.GetActiveOperations(OperationType.EvictionRemoval);
+        IEnumerable<OperationInfo> unmappedOps = _operationTracker.GetActiveOperations(OperationType.UnmappedFileRemoval);
 
         return Ok(new AllActiveRemovalsResponse
         {
             IsProcessing = gameOps.Any() || serviceOps.Any() || corruptionOps.Any()
-                || evictionOps.Any(),
+                || evictionOps.Any() || unmappedOps.Any(),
             GameRemovals = gameOps.Select(op =>
             {
                 var metrics = op.Metadata as RemovalMetrics;
@@ -3800,6 +3835,14 @@ public class CacheController : ControllerBase
                     Message = op.Message,
                     StartedAt = op.StartedAt
                 };
+            }),
+            UnmappedFileRemovals = unmappedOps.Select(op => new UnmappedFileRemoval
+            {
+                Service = op.Target,
+                OperationId = op.Id,
+                Status = op.Status,
+                Message = op.Message,
+                StartedAt = op.StartedAt
             })
         });
     }

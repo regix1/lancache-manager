@@ -659,13 +659,8 @@ public class PicsDataService
     private void WritePicsJsonFile(PicsJsonData picsData, JsonSerializerOptions jsonOptions)
         => WritePicsJsonFile(stream => JsonSerializer.Serialize(stream, picsData, jsonOptions));
 
-    public void WritePicsJsonFile(string jsonContent)
-        => WritePicsJsonFile(stream =>
-        {
-            using var writer = new StreamWriter(stream, leaveOpen: true);
-            writer.Write(jsonContent);
-            writer.Flush();
-        });
+    public void WritePicsJsonFile(Stream jsonContent)
+        => WritePicsJsonFile(fileStream => jsonContent.CopyTo(fileStream));
 
     private void WritePicsJsonFile(Action<FileStream> write)
     {

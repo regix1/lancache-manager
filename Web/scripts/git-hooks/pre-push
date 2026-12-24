@@ -3,12 +3,53 @@ set -e
 
 ROOT="$(git rev-parse --show-toplevel)"
 
+NEED_DOTNET_CHECK=0
+SAW_REF=0
+while read -r local_ref local_sha remote_ref remote_sha || [ -n "$local_ref" ]; do
+  [ -n "$local_ref" ] || continue
+  SAW_REF=1
+  case "$local_sha" in
+    *[!0]* ) ;;
+    * ) NEED_DOTNET_CHECK=1; break ;;
+  esac
+  case "$remote_sha" in
+    *[!0]* ) ;;
+    * ) NEED_DOTNET_CHECK=1; break ;;
+  esac
+  if ! changed_files="$(git -c core.quotePath=off diff --name-only --no-renames "$remote_sha" "$local_sha" </dev/null 2>/dev/null)"; then
+    NEED_DOTNET_CHECK=1
+    break
+  fi
+  set -f
+  old_ifs="$IFS"
+  IFS='
+'
+  for changed_file in $changed_files; do
+    case "$changed_file" in
+      *.cs | *.csproj | *.sln | *.props | *.targets | .editorconfig | global.json | scripts/cancellation-allowlist.txt | scripts/check-cancellation-tokens/*)
+        NEED_DOTNET_CHECK=1
+        break
+        ;;
+    esac
+  done
+  IFS="$old_ifs"
+  set +f
+  if [ "$NEED_DOTNET_CHECK" -eq 1 ]; then
+    break
+  fi
+done
+if [ "$SAW_REF" -eq 0 ]; then
+  NEED_DOTNET_CHECK=1
+fi
+
 cd "$ROOT/Web"
 
-# Runs the fast frontend/spelling checks, C# model placement, dotnet restore, and the
-# cancellation-token check. The full frontend tests and backend build and tests run in CI
-# (lint.yml, called by docker-build-dev.yml on every push to main). The spelling check covers
-# every tracked file, not just the push, so text that predates the rule is caught too.
+# Runs the fast frontend/spelling checks and C# model placement on every push, and runs
+# dotnet restore and the cancellation-token check when the push contains C# or checker files
+# (or when the pushed commit range cannot be determined). The full frontend tests and backend
+# build and tests run in CI (lint.yml, called by docker-build-dev.yml on every push to main).
+# The spelling check covers every tracked file, not just the push, so text that predates the
+# rule is caught too.
 echo "pre-push: checking the LANCache spelling..."
 node scripts/validate-lancache-spelling.mjs
 
@@ -36,6 +77,11 @@ elif command -v pwsh.exe >/dev/null 2>&1; then
 else
   echo "pre-push: PowerShell 7 not found - cannot check C# model placement." >&2
   exit 1
+fi
+
+if [ "$NEED_DOTNET_CHECK" -eq 0 ]; then
+  echo "pre-push: skipping dotnet restore and cancellation-token check (no C# or checker files in push range)."
+  exit 0
 fi
 
 SLN_PATH="$ROOT/lancache-manager.sln"

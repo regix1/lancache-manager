@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { makeBaseStub } from './live-refetch-harness.mjs';
+import { eventRow, makeBaseStub } from './live-refetch-harness.mjs';
 import { openTab } from './tab-page.mjs';
 import { server, settle, withBrowser } from './transpile-module.mjs';
 
@@ -20,13 +20,13 @@ test(
     withBrowser(async (browser) => {
       const now = Date.now();
       const lanParty = {
-        id: 7,
-        name: 'LAN party',
-        description: '',
-        startTimeUtc: new Date(now - HOUR_MS).toISOString(),
-        endTimeUtc: new Date(now + HOUR_MS).toISOString(),
-        colorIndex: 2,
-        createdAtUtc: new Date(now - 2 * HOUR_MS).toISOString()
+        ...eventRow(
+          7,
+          'LAN party',
+          new Date(now - HOUR_MS).toISOString(),
+          new Date(now + HOUR_MS).toISOString()
+        ),
+        colorIndex: 2
       };
       const answers = { ...makeBaseStub([]), '/api/events': [], '/api/events/active': [] };
       const { context, page, hub } = await openTab(browser, {

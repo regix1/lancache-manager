@@ -373,31 +373,31 @@ public partial class GameCacheDetectionService : IDisposable
     }
 
     /// <summary>
-    /// Smart pre-check: If 3+ unknown games detected in cache, check if depot mappings are now available
-    /// If mappings exist, invalidate cache to trigger fresh scan with new mappings.
+    /// Smart pre-check: when a depot mapping arrived for an unknown game in the cache, names that game
+    /// before the scan reads the stored rows, so the scan skips it instead of storing its size twice.
     /// On failure (logged as a warning), returns false and the scan proceeds normally - this is a
     /// best-effort optimization, not a required step.
     /// </summary>
-    private async Task<bool> PreCheckMappingsAsync(Func<string, Dictionary<string, object?>, Task> reportProgress)
+    private async Task<bool> PreCheckMappingsAsync(
+        Func<string, int, Task> reportProgress,
+        CancellationToken cancellationToken)
     {
         try
         {
             var (totalUnknowns, nowMapped) = await CountMappedDepotsAsync();
 
-            if (totalUnknowns >= 3 && nowMapped > 0)
+            if (nowMapped > 0)
             {
                 _logger.LogInformation("[GameDetection] Found {UnknownCount} unknown games in cache, {MappedCount} now have depot mappings available",
                     totalUnknowns, nowMapped);
-                await reportProgress("signalr.gameDetect.mappingsFound", new Dictionary<string, object?> { ["count"] = nowMapped });
+                await reportProgress("signalr.gameDetect.mappingsFound", nowMapped);
 
-                // Invalidate cache so the scan will pick up the new mappings
-                await InvalidateCacheAsync();
+                await ResolveUnknownGamesForScanAsync(cancellationToken);
 
-                _logger.LogInformation("[GameDetection] Cache invalidated - fresh scan will use new depot mappings");
-                await reportProgress("signalr.gameDetect.rescanningWithMappings", new Dictionary<string, object?> { ["count"] = nowMapped });
+                await reportProgress("signalr.gameDetect.rescanningWithMappings", nowMapped);
                 return true;
             }
-            else if (totalUnknowns >= 3)
+            else if (totalUnknowns > 0)
             {
                 _logger.LogInformation("[GameDetection] Found {UnknownCount} unknown games but no new depot mappings available - proceeding with scan",
                     totalUnknowns);
@@ -405,7 +405,7 @@ public partial class GameCacheDetectionService : IDisposable
 
             return false;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "[GameDetection] Pre-check mapping failed, continuing with scan anyway");
             return false;
@@ -486,7 +486,7 @@ public partial class GameCacheDetectionService : IDisposable
                 throw new ValidationException(executionDenial) { StageKey = "errors.corruption.keySchemeUnavailable" };
             }
 
-            // Started before the first write: the mapping pre-check deletes the cached detections
+            // Started before the first write: the mapping pre-check names cached detections
             // and the walk un-evicts downloads. A repair that blocks this run finishes first; a repair
             // that starts later waits for this run.
             await _operationStateService.StartWorkAsync(
@@ -494,10 +494,12 @@ public partial class GameCacheDetectionService : IDisposable
                 datasource: null,
                 cancellationToken);
 
-            // Smart pre-check: If incremental scan and we have 3+ unknown games, try applying mappings first
+            // Smart pre-check: on an incremental scan, name the unknown games whose mapping has arrived first
             if (incremental)
             {
-                await PreCheckMappingsAsync((stageKey, context) => SendProgressAsync("checking_mappings", stageKey, context: context));
+                await PreCheckMappingsAsync(
+                    (stageKey, count) => SendProgressAsync("checking_mappings", stageKey, context: new() { ["count"] = count }),
+                    cancellationToken);
             }
 
             var operationsDir = _pathResolver.GetOperationsDirectory();
@@ -516,7 +518,10 @@ public partial class GameCacheDetectionService : IDisposable
                 // Load existing games and services from database
                 await using (var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken))
                 {
+                    // Evicted rows stay out: saving one again would clear its mark on its old file count,
+                    // and the scan has to look for its files to know whether it is cached again.
                     var cachedGames = await dbContext.CachedGameDetections
+                        .Where(g => !g.IsEvicted)
                         .AsNoTracking()
                         .ToListAsync(cancellationToken);
                     if (cachedGames.Count > 0)
@@ -974,29 +979,21 @@ public partial class GameCacheDetectionService : IDisposable
             // fresh the scan is. The resolver reads the depot's game straight off the Downloads
             // table, which is the same already-resolved name the downloads list renders, so running
             // it here keeps the two lists showing one name for one depot.
+            // A timeout here bubbles up to our outer catch block which calls FinalizeDetectionAsync with
+            // success:false, ensuring the frontend notification clears.
+            int resolvedCount = await ResolveUnknownGamesForScanAsync(cancellationToken);
+            if (resolvedCount > 0)
             {
-                // Apply a timeout so a DB deadlock cannot stall the operation indefinitely.
-                // If the timeout fires, the OperationCanceledException is NOT caught by
-                // ResolveUnknownGamesInCacheAsync's own catch (it only catches non-cancellation
-                // exceptions), so it bubbles up to our outer catch block which calls
-                // FinalizeDetectionAsync with success:false, ensuring the frontend notification clears.
-                using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                resolveCts.CancelAfter(TimeSpan.FromSeconds(60));
-
-                var resolvedCount = await ResolveUnknownGamesInCacheAsync(resolveCts.Token);
-                if (resolvedCount > 0)
-                {
-                    _logger.LogInformation("[GameDetection] Resolved {Count} unknown games after scan", resolvedCount);
-                    completionContext["resolvedCount"] = resolvedCount;
-                    _operationTracker.UpdateProgress(operationId, 95, completionStageKey);
-                }
+                _logger.LogInformation("[GameDetection] Resolved {Count} unknown games after scan", resolvedCount);
+                completionContext["resolvedCount"] = resolvedCount;
+                _operationTracker.UpdateProgress(operationId, 95, completionStageKey);
             }
 
-            // Save services to database (only for full scan, incremental preserves existing)
+            // Save the services this run measured. A quick scan skips them when stored ones exist, and those stay.
             // Always run on full scan even with zero services - zero incoming means everything should be evicted
-            if (!incremental)
+            if (!skipServiceScan)
             {
-                await SaveServicesToDatabaseAsync(aggregatedServices, incremental: false, cancellationToken);
+                await SaveServicesToDatabaseAsync(aggregatedServices, incremental, cancellationToken);
                 _logger.LogInformation("[GameDetection] Services saved to database - {Count} services total", aggregatedServices.Count);
             }
 
@@ -1260,11 +1257,11 @@ public partial class GameCacheDetectionService : IDisposable
                 ? OperationStatus.Completed
                 : OperationStatus.Failed;
 
-        // Fall back to a sensible stageKey when a force-kill bypassed FinalizeDetectionAsync.
-        var stageKey = !string.IsNullOrEmpty(metrics.CompletionStageKey)
-            ? metrics.CompletionStageKey
-            : info.Canceled
-                ? "signalr.gameDetect.canceled"
+        // A canceled run can hold the success key it saved before the stop, so its key comes from the outcome.
+        string stageKey = info.Canceled
+            ? "signalr.gameDetect.canceled"
+            : !string.IsNullOrEmpty(metrics.CompletionStageKey)
+                ? metrics.CompletionStageKey
                 : "signalr.generic.failed";
 
         var record = new SignalRNotifications.GameDetectionComplete(
@@ -1543,12 +1540,6 @@ public partial class GameCacheDetectionService : IDisposable
         }
     }
 
-    public async Task InvalidateCacheAsync()
-    {
-        await _detectionDataService.InvalidateCacheAsync();
-        InvalidateDetectionCache();
-    }
-
     /// <summary>
     /// Resolve unknown games in the cache by looking up their depot IDs in SteamDepotMappings.
     /// This updates cached "Unknown Game (Depot X)" entries when mappings become available.
@@ -1556,6 +1547,15 @@ public partial class GameCacheDetectionService : IDisposable
     /// </summary>
     public Task<int> ResolveUnknownGamesInCacheAsync(CancellationToken cancellationToken = default) =>
         _unknownGameResolutionService.ResolveUnknownGamesAsync(cancellationToken);
+
+    // Apply a timeout so a DB deadlock cannot stall the scan indefinitely. ResolveUnknownGamesAsync only
+    // catches non-cancellation exceptions, so when the timeout fires the caller gets the cancellation.
+    private async Task<int> ResolveUnknownGamesForScanAsync(CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource resolveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        resolveCts.CancelAfter(TimeSpan.FromSeconds(60));
+        return await ResolveUnknownGamesInCacheAsync(resolveCts.Token);
+    }
 
     /// <summary>
     /// Builds a DetectionOperationResponse from an OperationInfo, preserving the JSON shape expected by the frontend.

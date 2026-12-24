@@ -224,20 +224,6 @@ eventColor6 = "#0ea5e9"         # Sky blue
 eventColor7 = "#06b6d4"         # Cyan
 eventColor8 = "#f59e0b"         # Amber
 
-# Firework/celebration colors - Deuteranopia accessible warm palette
-fireworkColor1 = "#ea580c"      # Vivid orange
-fireworkColor2 = "#1d4ed8"      # Cobalt blue
-fireworkColor3 = "#fbbf24"      # Golden yellow
-fireworkColor4 = "#e11d48"      # Rose
-fireworkColor5 = "#0ea5e9"      # Sky blue
-fireworkColor6 = "#a855f7"      # Vivid purple
-fireworkColor7 = "#f59e0b"      # Amber
-fireworkColor8 = "#ffffff"      # White
-fireworkRocketColor = "#ea580c" # Orange rocket body
-fireworkGlowColor = "#fbbf24"   # Golden glow effect
-rocketFlameColor = "#fbbf24"     # Golden yellow rocket exhaust
-rocketFlameCoreColor = "#fef3c7" # Hotter pale gold core
-
 [css]
 content = """
 /* Amber Dusk - Deuteranopia Accessible Theme */

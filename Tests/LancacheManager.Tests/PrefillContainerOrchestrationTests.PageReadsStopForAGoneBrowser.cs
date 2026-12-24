@@ -44,10 +44,11 @@ public sealed partial class PrefillContainerOrchestrationTests
         }
 
         // Steam never answers the key test, so the request is held until its own token ends it: the request token when
-        // it reaches the request, or else the client's 10 s limit, after which the key test reports the key as not valid.
+        // it reaches the request, or else the client's 10 s limit, after which the key test fails with errors.http.hostUnreachable.
         using HeldHandler steamWebApi = new();
         SteamApiKeysController keys = new(
             new SteamWebApiService(NullLogger<SteamWebApiService>.Instance, new SingleHandlerHttpClients(steamWebApi), null!),
+            null!,
             NullLogger<SteamApiKeysController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }

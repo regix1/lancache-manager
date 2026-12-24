@@ -225,20 +225,6 @@ eventColor6 = "#b91c1c"       # Dark red
 eventColor7 = "#be123c"       # Dark rose
 eventColor8 = "#d97706"       # Dark amber-orange
 
-# Firework/celebration colors - Tritanopia accessible (reds/greens/pinks, no blue/yellow)
-fireworkColor1 = "#dc2626"    # Primary firework particle - crimson
-fireworkColor2 = "#16a34a"    # Secondary firework particle - forest green
-fireworkColor3 = "#db2777"    # Tertiary firework particle - deep pink
-fireworkColor4 = "#ea580c"    # Fourth firework particle - coral-orange
-fireworkColor5 = "#22c55e"    # Fifth firework particle - bright green
-fireworkColor6 = "#be123c"    # Sixth firework particle - dark rose
-fireworkColor7 = "#d97706"    # Seventh firework particle - dark amber-orange
-fireworkColor8 = "#ffffff"    # Eighth firework particle - white
-fireworkRocketColor = "#dc2626"  # Main rocket body (matches primaryColor)
-fireworkGlowColor = "#f87171"    # Glow effect color - light red
-rocketFlameColor = "#fdba74"     # Rocket exhaust - light orange
-rocketFlameCoreColor = "#ffedd5" # Hotter inner core - pale orange
-
 [css]
 content = """
 /* Crimson Ember - Accessible Tritanopia Theme */

@@ -41,7 +41,6 @@ test("another admin's change sent before this window's newest pick never outrank
       client.hub.deliver('SystemRefreshRateChanged', { refreshRate: 'RELAXED', saveId: null });
     }
     void client.value().setRefreshRate('SLOW');
-    const [slow] = client.saves.splice(0);
     if (ownPushFirst) {
       // RELAXED, then this window's own LIVE push: the server wrote RELAXED before LIVE, so before SLOW.
       client.hub.deliver('SystemRefreshRateChanged', { refreshRate: 'RELAXED', saveId: null });
@@ -50,8 +49,9 @@ test("another admin's change sent before this window's newest pick never outrank
         ...sentWith(live)
       });
     }
-    await client.answer(slow, 200);
     await client.answer(live, 200);
+    const [slow] = client.saves.splice(0);
+    await client.answer(slow, 200);
     const ended = await client.settle();
     if (ended.refreshRate !== 'SLOW' || ended.systemRate !== 'SLOW')
       wrong.push(
@@ -66,13 +66,15 @@ test("another admin's change sent before this window's newest pick never outrank
   );
 });
 
-test("another writer's change to the rate of an older pick still saving is not read as that pick's push", async () => {
+test("another writer's change to the rate of an older pick already saved is not read as that pick's push", async () => {
   const server = { ...STANDARD_SERVER };
   const client = await mountWindow({ auth: ADMIN, own: { row: null }, server });
   await client.settle();
   void client.value().setRefreshRate('LIVE');
   void client.value().setRefreshRate('SLOW');
-  const [live, slow] = client.saves.splice(0);
+  const [live] = client.saves.splice(0);
+  await client.answer(live, 200);
+  const [slow] = client.saves.splice(0);
   // SLOW is written and announced; then another admin window saves LIVE.
   client.hub.deliver('SystemRefreshRateChanged', { refreshRate: 'SLOW', ...sentWith(slow) });
   client.hub.deliver('SystemRefreshRateChanged', {
@@ -80,7 +82,6 @@ test("another writer's change to the rate of an older pick still saving is not r
     saveId: 'another-window-1'
   });
   await client.answer(slow, 200);
-  await client.answer(live, 200);
 
   assert.deepEqual(
     await client.shown(),

@@ -4,6 +4,7 @@ import Badge from '@components/ui/Badge';
 import { ProgressBar } from '@components/ui/ProgressBar';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { MODAL_EXIT_MS, useExitPresence } from '@hooks/useExitPresence';
+import { useDialogFocus } from '@hooks/useDialogFocus';
 import { holdAppRoot, holdScrollLock } from '@utils/appRoot';
 import { getFocusable } from '@utils/focus';
 
@@ -66,6 +67,7 @@ export const SetupGate: React.FC<SetupGateProps> = ({
       if (previous instanceof HTMLElement && document.contains(previous)) previous.focus();
     };
   }, [present]);
+  useDialogFocus(dialog, opened, present, 80);
   if (!present) return null;
   return createPortal(
     <div
@@ -82,6 +84,8 @@ export const SetupGate: React.FC<SetupGateProps> = ({
         aria-labelledby={titleId}
         tabIndex={-1}
         onKeyDown={(event) => {
+          // React bubbles portal events along the component tree; ignore keys that started in a nested dialog.
+          if (event.target instanceof Node && !event.currentTarget.contains(event.target)) return;
           if (event.key === 'Escape' && onClose) {
             event.stopPropagation();
             onClose();

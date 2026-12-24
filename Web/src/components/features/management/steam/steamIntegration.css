@@ -41,12 +41,12 @@
   gap: 0.5rem;
 }
 
-.mgmt-row__title.steam-integration__status--ok {
-  color: var(--theme-success-text);
+.steam-integration .mgmt-row__title {
+  overflow-wrap: anywhere;
 }
 
-.mgmt-row__title.steam-integration__status--warn {
-  color: var(--theme-warning-text);
+.mgmt-row__title.steam-integration__status--ok {
+  color: var(--theme-success-text);
 }
 
 .mgmt-row__title.steam-integration__status--err {

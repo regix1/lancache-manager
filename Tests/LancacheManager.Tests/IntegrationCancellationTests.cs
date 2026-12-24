@@ -5,6 +5,7 @@ using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.EpicMapping;
+using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
@@ -284,6 +285,55 @@ public sealed class IntegrationCancellationTests
         await service.LogoutAsync(fixture.Owner).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.False(service.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task AnXboxLogoutThatMeetsADisposedUnstartedLoginReporterErasesLoginAsync()
+    {
+        using var fixture = new IntegrationFixture();
+        fixture.Xbox.SaveAuthData(new XboxAuthData
+        {
+            OwnerAccountId = fixture.Owner.AccountId,
+            RefreshToken = "saved-refresh",
+            DisplayName = "xbox-user"
+        });
+        using var authHttp = new HttpClient();
+        using var apiHttp = new HttpClient();
+        var notifications = new XboxScheduledRefreshProgressTests.RecordingNotifications();
+        var tracker = NewTracker();
+        DbContextOptions<AppDbContext> dbOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"xbox_logout_disposed_{Guid.NewGuid():N}")
+            .Options;
+        var contexts = new TestDbContextFactory(dbOptions);
+        var mappingService = new XboxMappingService(
+            contexts,
+            notifications,
+            new XboxApiDirectClient(apiHttp, NullLogger<XboxApiDirectClient>.Instance),
+            NullLogger<XboxMappingService>.Instance);
+        using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+        using var service = new XboxCatalogMappingService(
+            NullLogger<XboxCatalogMappingService>.Instance,
+            services.GetRequiredService<IServiceScopeFactory>(),
+            mappingService,
+            new XboxAuthClient(authHttp, NullLogger<XboxAuthClient>.Instance),
+            fixture.Xbox,
+            notifications,
+            tracker,
+            DispatchProxy.Create<IStateService, NullReturningProxy>());
+        var disposedReporter = new MappingOperationReporter(
+            notifications,
+            tracker,
+            MappingOperations.Xbox,
+            new RunNotice(NotificationMode.All, RunTrigger.Manual),
+            NullLogger.Instance);
+        await disposedReporter.DisposeAsync();
+        typeof(XboxCatalogMappingService).GetField("_loginReporter", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(service, disposedReporter);
+
+        await service.LogoutAsync(fixture.Owner).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(service.IsAuthenticated);
+        Assert.True(string.IsNullOrEmpty(fixture.Xbox.GetAuthData().RefreshToken));
     }
 
     [Fact]
@@ -713,7 +763,7 @@ public sealed class IntegrationCancellationTests
         // Signed out, a scheduled tick still resolves the stored patterns under its admitted notice.
         var signedOut = new RunNotice(NotificationMode.Manual, RunTrigger.Scheduled);
         await (Task)typeof(EpicMappingService).GetMethod("RunWithoutSignInAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(service, [CancellationToken.None, signedOut])!;
+            .Invoke(service, [CancellationToken.None, signedOut, null])!;
         var start = await service.GetAuthorizationUrl(fixture.Owner);
         await service.OnAuthCodeReceivedAsync("code", caller: fixture.Owner, attemptId: start.AttemptId);
         await SignInMappingEndsAsync(service);
@@ -831,7 +881,7 @@ public sealed class IntegrationCancellationTests
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(request.Method == HttpMethod.Post
-                    ? """{"access_token":"access","refresh_token":"refresh","expires_at":"2099-01-01T00:00:00Z","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic"}"""
+                    ? $$"""{"access_token":"access","refresh_token":"refresh","expires_at":"{{DateTime.UtcNow.AddHours(1):O}}","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic"}"""
                     : "[]", Encoding.UTF8, "application/json")
             };
         }

@@ -172,4 +172,78 @@ public sealed class ManualStartupGameDetectionFailureTests
             "a Manual Run Now claimed as GameDetectionService's startup run reported success when OnStartupAsync refused or threw:\n"
             + string.Join("\n", wrong));
     }
+
+    [Fact]
+    public async Task AStartupDetectionRefusedByAStalledLogMountReportsFailureWithTheMountKeyAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lm-auto-startup-detect-" + Guid.NewGuid().ToString("N"));
+        string logPath = Path.Combine(root, "logs");
+        Directory.CreateDirectory(logPath);
+        TaskCompletionSource<bool> stalledLog = await StalledCacheMountReasonTests.StallAsync(logPath);
+        try
+        {
+            IPathResolver paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
+            ((PathResolverProxy)(object)paths).Root = root;
+            string detectorBinary = paths.GetRustGameDetectorPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(detectorBinary)!);
+            await File.WriteAllTextAsync(detectorBinary, string.Empty);
+
+            StateService state = StateTestMethods.CreateStateService(Path.Combine(root, "state"));
+            state.SetSetupCompleted(true);
+            state.SetHasProcessedLogs(true);
+            state.SetServiceRunOnStartup("gameDetection", true);
+
+            var services = new ServiceCollection();
+            services.AddScoped<AppDbContext>(_ =>
+            {
+                StalledCacheMountReasonTests.RefuseCacheMountAsync(logPath, MountKind.Logs).GetAwaiter().GetResult();
+                throw new InvalidOperationException("Expected stalled log mount refusal");
+            });
+            await using ServiceProvider container = services.BuildServiceProvider();
+
+            var reconciliation = (CacheReconciliationService)System.Runtime.CompilerServices.RuntimeHelpers
+                .GetUninitializedObject(typeof(CacheReconciliationService));
+            var firstScanComplete = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            firstScanComplete.TrySetResult(true);
+            typeof(CacheReconciliationService)
+                .GetField("_firstStartupScanComplete", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(reconciliation, firstScanComplete);
+
+            var tracker = new UnifiedOperationTracker(
+                new ProcessManager(NullLogger<ProcessManager>.Instance),
+                NullLogger<UnifiedOperationTracker>.Instance);
+            var queue = new OperationWaitlistService(
+                tracker,
+                OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
+                NullLogger<OperationWaitlistService>.Instance);
+
+            using var detectionService = new GameDetectionService(
+                detectionService: null!,
+                state,
+                paths,
+                container.GetRequiredService<IServiceScopeFactory>(),
+                reconciliation,
+                queue,
+                NullLogger<GameDetectionService>.Instance,
+                new ConfigurationBuilder().Build());
+
+            ScheduledRunLoop.ScheduledRunEnd run = await ScheduledRunLoop.RunToEndAsync(
+                detectionService,
+                tracker,
+                CacheScanGateHarness.Idle(),
+                RunTrigger.Startup);
+
+            Assert.NotNull(run.Card);
+            Assert.False(run.Card!.Success);
+            Assert.Equal(OperationStatus.Failed, run.Card.Status);
+            Assert.Equal("errors.logs.mountNotAnswering", run.Card.StageKey);
+            Assert.Equal(logPath, run.Card.Context?["path"] as string);
+            Assert.Null(run.LastRunUtc);
+        }
+        finally
+        {
+            stalledLog.TrySetResult(true);
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
 }

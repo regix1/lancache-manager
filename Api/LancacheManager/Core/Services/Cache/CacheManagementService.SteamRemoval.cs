@@ -1,6 +1,10 @@
+using System.Data;
+using System.Globalization;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace LancacheManager.Core.Services;
 
@@ -71,9 +75,8 @@ public partial class CacheManagementService
         }
     }
 
-    private async Task DeleteSteamGameDetectionAsync(long steamAppId)
+    private async Task DeleteSteamGameDetectionAsync(long steamAppId, DateTime? endedBeforeUtc = null)
     {
-        await using var dbContext = await _dbContextFactory.CreateDbContextAsync();
         // Remove this game from cached game detection results so page reload shows correct data.
         // Direct DbContext delete is deliberate: removal drops the detection row outright instead of the load/upsert flow GameCacheDetectionDataService owns.
         // The evicted-game recovery holds this lock from its read of the history deleted above to its save, so
@@ -81,8 +84,13 @@ public partial class CacheManagementService
         await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync();
         try
         {
+            await using AppDbContext dbContext = await _dbContextFactory.CreateDbContextAsync();
+            // A row a later scan added stays; an evicted one names history that is gone.
             await dbContext.CachedGameDetections
-                .Where(CachedGameDetection => CachedGameDetection.SteamAppId == steamAppId)
+                .Where(CachedGameDetection => CachedGameDetection.SteamAppId == steamAppId
+                    && (endedBeforeUtc == null
+                        || CachedGameDetection.IsEvicted
+                        || CachedGameDetection.CreatedAtUtc < endedBeforeUtc))
                 .ExecuteDeleteAsync();
         }
         finally
@@ -94,13 +102,45 @@ public partial class CacheManagementService
         // The prefill "Cached" badges are a record of what prefill put on disk for this app, so
         // the removal that just deleted those files falsifies them. Left behind, the prefill
         // game picker keeps calling the game cached and the daemon skips it on the next run.
-        // Same rule the cache clear follows in CacheClearingService, scoped to one app id.
-        var prefillDepotsDeleted = await dbContext.PrefillCachedDepots
-            .Where(depot => depot.AppId == steamAppId)
-            .ExecuteDeleteAsync();
-        var appId = steamAppId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var prefillAppsDeleted = await dbContext.PrefillCachedApps
-            .Where(a => a.Platform == PrefillPlatform.Steam && a.AppId == appId).ExecuteDeleteAsync();
+        // Same rule the cache clear follows in CacheReconciliationService.EvictClearedSourcesAsync, scoped to one app id.
+        int prefillDepotsDeleted;
+        int prefillAppsDeleted;
+        await using (AppDbContext retryContext = await _dbContextFactory.CreateDbContextAsync())
+        {
+            IExecutionStrategy execution = retryContext.Database.CreateExecutionStrategy();
+            (prefillDepotsDeleted, prefillAppsDeleted) = await execution.ExecuteAsync(async () =>
+            {
+                await using AppDbContext transactionContext = await _dbContextFactory.CreateDbContextAsync();
+                bool relational = transactionContext.Database.IsRelational();
+                await using IDbContextTransaction? transaction = relational
+                    ? await transactionContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted)
+                    : null;
+                if (relational)
+                {
+                    long cacheLock = PrefillCacheService.SteamAppLockKey(steamAppId);
+                    await transactionContext.Database.TakeAdvisoryLockAsync(
+                        $"SELECT pg_advisory_xact_lock({cacheLock})",
+                        default);
+                }
+
+                int depotsDeleted = await transactionContext.PrefillCachedDepots
+                    .Where(depot => depot.AppId == steamAppId
+                        && (endedBeforeUtc == null || depot.CachedAtUtc < endedBeforeUtc))
+                    .ExecuteDeleteAsync();
+                string appId = steamAppId.ToString(CultureInfo.InvariantCulture);
+                int appsDeleted = await transactionContext.PrefillCachedApps
+                    .Where(a => a.Platform == PrefillPlatform.Steam && a.AppId == appId
+                        && (endedBeforeUtc == null || a.CachedAtUtc < endedBeforeUtc))
+                    .ExecuteDeleteAsync();
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync();
+                }
+
+                return (depotsDeleted, appsDeleted);
+            });
+        }
+
         if (prefillDepotsDeleted + prefillAppsDeleted > 0)
         {
             _logger.LogInformation("[GameRemoval] Removed {Count} prefill cached-depot rows for AppID: {AppId}", prefillDepotsDeleted, steamAppId);

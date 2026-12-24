@@ -43,12 +43,13 @@ public static class SteamLoginResponseMapper
 
         // A code Steam refused asks for a code again with its reason, in the shape that keeps the attempt and names the
         // reason by key, as the mobile-confirmation answer below does.
-        if (result.RequiresTwoFactor && result.StageKey is not null)
+        if ((result.RequiresTwoFactor || result.RequiresEmailCode) && result.StageKey is not null)
         {
             return new BadRequestObjectResult(new SteamAuthChallengeResponse
             {
                 Error = result.Message,
                 StageKey = result.StageKey,
+                RequiresEmailCode = result.RequiresEmailCode,
                 AttemptId = result.AttemptId,
                 ExpiresAtUtc = result.ExpiresAtUtc
             });

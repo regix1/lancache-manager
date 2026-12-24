@@ -367,8 +367,14 @@ public sealed class EndpointAuthorizationContractTests
         "GetCacheStatus",
         "GetRuns",
         "CancelPrefillRun",
+        "EndReconnectingRun",
+        "EndSession",
         "SetSelectedApps",
-        "StartPrefill"
+        "StartPrefill",
+        "StartLogin",
+        "ProvideCredential",
+        "GetChallenge",
+        "CancelLogin"
     ];
 
     private static readonly string[] RemovedDaemonActions =
@@ -378,8 +384,6 @@ public sealed class EndpointAuthorizationContractTests
         "GetSession",
         "CreateSession",
         "GetSessionStatus",
-        "StartLogin",
-        "ProvideCredential",
         "WaitForChallenge",
         "TerminateSession"
     ];
@@ -869,7 +873,7 @@ public sealed class EndpointAuthorizationContractTests
             {
                 Assert.True(
                     !routed.Contains(removed),
-                    $"'{controller}.{removed}' is still routed. The session lifecycle is served by the prefill hub and by PrefillAdminController.GetActiveSessions.");
+                    $"'{controller}.{removed}' is still routed. Sessions are created by the prefill hub and listed by PrefillAdminController.GetActiveSessions.");
             }
 
             foreach (var shared in SharedDaemonActions)

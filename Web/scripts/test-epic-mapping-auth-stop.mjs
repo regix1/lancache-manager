@@ -147,7 +147,9 @@ const { useEpicMappingAuth } = await import(
     ...hookAliases,
     '@services/apiError': apiErrorUrl,
     '@services/api.service': apiStubUrl,
-    '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);'),
+    '@utils/error': moduleUrl(
+      'export const getErrorMessage = (error) => String(error); export const getChangeErrorMessage = getErrorMessage;'
+    ),
     '@contexts/useAuth': moduleUrl(
       "export const useAuth = () => ({authenticationEnabled:true,authMode:'authenticated',accountId:'a',sessionId:'a',isLoading:false});"
     ),

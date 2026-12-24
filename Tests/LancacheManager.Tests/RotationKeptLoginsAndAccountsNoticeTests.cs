@@ -27,8 +27,14 @@ public sealed class RotationKeptLoginsAndAccountsNoticeTests
 
         // No saved Steam login is active, and the member's saved login cannot be deleted: only the accounts are kept.
         Assert.False(File.Exists(credentials), "a Steam login was already saved, so the first rotation proves nothing");
-        var accountsKept = await RotateWithFailingDeletesAsync(installation, ownerSession);
+        // A folder in place of the member's login file refuses the delete, while the delete of the missing active login succeeds.
+        Directory.CreateDirectory(installation.Logins.SavedPath(memberId));
+        IActionResult accountsKept = await installation.Rotation(ownerSession).RegenerateApiKeyAsync();
         Assert.True(await MemberExistsAsync(installation, memberId), "the first rotation deleted the member, so it kept no accounts");
+        var accountsKeptMessage = Assert.IsType<ApiKeyRegenerateResponse>(Assert.IsType<OkObjectResult>(accountsKept).Value).Message;
+        Assert.Contains("Steam", accountsKeptMessage, StringComparison.Ordinal);
+        Assert.Contains("Epic", accountsKeptMessage, StringComparison.Ordinal);
+        Assert.Contains("Xbox", accountsKeptMessage, StringComparison.Ordinal);
 
         // The owner's Steam login is saved and cannot be wiped, and no other account is left: only the logins are kept.
         installation.Logins.Seed();

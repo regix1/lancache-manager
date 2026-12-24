@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { turn } from './component-hooks.mjs';
-import { challenge, codeDuringPhoneWait, guest, persistent } from './login-hook-drivers.mjs';
+import { challenge, codeDuringPhoneWait, persistent } from './login-hook-drivers.mjs';
 import { MemoryStorage } from './transpile-module.mjs';
 
 /**
@@ -68,32 +68,28 @@ test('a reloaded persistent sign-in window still shows the phone wait, its deadl
 });
 
 test('a reopened prefill sign-in window still shows the phone wait, its deadline and the code', async () => {
-  const flow = guest();
+  const flow = await persistent(new MemoryStorage(), SERVICE);
   try {
     // A reopened window signs in again, and the server resumes the sign-in it holds: the code ask.
-    flow.reply = codeDuringPhoneWait();
-    const view = await flow.start();
+    flow.startReply = async () => ({ ...codeDuringPhoneWait(), sessionId: 'page' });
+    const page = await flow.sessionDriver();
+    await page.logIn();
+    const view = page.render();
     assert.deepEqual(
       {
         phoneWait: view.state.waitingForMobileConfirmation,
         codeBox: view.state.needsTwoFactor,
         loading: view.state.loading,
-        deadline: typeof view.loginDeadline === 'number',
+        deadline: typeof page.entry.loginDeadline === 'number',
         codeOffered: view.actions.switchToManualCode !== undefined
       },
       { phoneWait: true, codeBox: false, loading: false, deadline: true, codeOffered: true },
       'the reopened window shows the phone wait with its deadline and offers the code'
     );
-    assert.equal(
-      flow.calls.some(
-        ([name, , , credential]) => name === 'ProvideCredentialAsync' && credential === 'confirm'
-      ),
-      false,
-      'the code ask was answered as a phone approval'
-    );
+    assert.deepEqual(page.sent('submit'), [], 'the code ask was answered as a phone approval');
     view.actions.switchToManualCode();
-    assert.equal(flow.render().state.needsTwoFactor, true, 'opening the code box does not show it');
+    assert.equal(page.render().state.needsTwoFactor, true, 'opening the code box does not show it');
   } finally {
-    flow.unmount();
+    flow.close();
   }
 });

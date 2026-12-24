@@ -23,7 +23,19 @@ public partial class OperationStateService
     /// <summary>False while another log position reset runs; a true answer is ended by <see cref="EndLogReset"/>.</summary>
     public bool TryBeginLogReset() => Interlocked.CompareExchange(ref _logResetRunning, 1, 0) == 0;
 
-    public void EndLogReset() => Volatile.Write(ref _logResetRunning, 0);
+    public void EndLogReset()
+    {
+        _admissionGate.Wait();
+        try
+        {
+            Volatile.Write(ref _logResetRunning, 0);
+            SignalWorkChanged();
+        }
+        finally
+        {
+            _admissionGate.Release();
+        }
+    }
 
     public bool IsLogResetRunning => Volatile.Read(ref _logResetRunning) != 0;
 
@@ -65,13 +77,13 @@ public partial class OperationStateService
     }
 
     /// <summary>
-    /// A step waits for the current import pass to end and for the speed tracker to stop; no new
-    /// pass starts while a step waits, and an import that waited through a step goes next. A reopen
-    /// waits only for a step, and a step waits for a reopen; neither the import nor the speed tracker
-    /// waits for a reopen. A step that waits only behind a reopen does not hold off the live import's
-    /// pass, since it cannot be granted while the reopen holds; a manual pass still waits for the step.
-    /// A person's log action (<paramref name="personLogAction"/>) is refused at the grant, not only
-    /// before its wait, while an unmapped removal runs.
+    /// A step waits for the current import pass and every log reader to end and for the speed tracker
+    /// to stop; an import may still start while a step waits behind a reader or a reopen (a manual
+    /// pass waits behind a reopen), and an import that waited through a step goes next. While a log
+    /// position reset waits, a manual pass waits for it, so it reads the positions the reset writes.
+    /// A reopen waits only for a step, and a step waits for a reopen; neither the import nor the speed
+    /// tracker waits for a reopen. A person's log action (<paramref name="personLogAction"/>) is
+    /// refused at the grant, not only before its wait, while an unmapped removal runs.
     /// </summary>
     public async Task<LogFileLock> LockLogFilesAsync(
         Guid? operationId,
@@ -82,8 +94,9 @@ public partial class OperationStateService
     {
         var request = new LogFileLock(this, operationId, operationType, kind);
         var step = kind is LogFileLockKind.Rows or LogFileLockKind.Rewrite;
-        // Only the live import's pass may start beside a reopen while a step waits; a manual pass or
-        // batch datasource keeps the turn rule, so no new pass starts ahead of a waiting step.
+        // Only the live import's pass may start beside a reopen while a step waits; any import may
+        // start while a step waits behind a reader, but a manual pass or batch datasource does not
+        // while a log position reset runs. Those two also wait behind a reopen.
         var liveIngest = kind == LogFileLockKind.Ingest
             && operationId is { } ingestId
             && _operationTracker.GetOperation(ingestId)?.LiveIngest == true;
@@ -125,7 +138,12 @@ public partial class OperationStateService
                         : kind == LogFileLockKind.Read
                             ? _logStepWaiters == 0 && (_logHolder is null || _logHolder.Kind == LogFileLockKind.Ingest)
                             : _logHolder is null
-                                && (step ? _reopenHolder is null && !_ingestTurnOwed : _logStepWaiters == 0 || _ingestTurnOwed || (_reopenHolder is not null && liveIngest));
+                                && (step
+                                    ? _reopenHolder is null && !_ingestTurnOwed && _logReaders == 0
+                                    : _logStepWaiters == 0
+                                        || _ingestTurnOwed
+                                        || (_logReaders > 0 && (liveIngest || !IsLogResetRunning))
+                                        || (_reopenHolder is not null && liveIngest));
                     if (granted)
                     {
                         if (kind == LogFileLockKind.Reopen)
@@ -222,7 +240,7 @@ public partial class OperationStateService
                 await _admissionGate.WaitAsync(cancellationToken);
                 try
                 {
-                    if (!_speedTrackerRunning && _logReaders == 0)
+                    if (!_speedTrackerRunning)
                     {
                         return request;
                     }
@@ -269,7 +287,9 @@ public partial class OperationStateService
                 return;
             }
             _logHolder = null;
-            if (held.Kind != LogFileLockKind.Ingest && _ingestWaiters > 0)
+            // No turn is owed while a log position reset runs: a pass that goes first would import from
+            // the position the person asked to change.
+            if (held.Kind != LogFileLockKind.Ingest && _ingestWaiters > 0 && !IsLogResetRunning)
             {
                 _ingestTurnOwed = true;
             }

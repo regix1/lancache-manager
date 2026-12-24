@@ -38,7 +38,7 @@ import {
   type LoginService
 } from '@utils/loginService';
 import { copyText } from '@utils/clipboard';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { getApiUrl } from '@utils/constants';
 import '@/styles/features/access-setup.css';
@@ -307,6 +307,13 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
     let sent = formValues;
     const editedSince = (): boolean =>
       JSON.stringify(formValuesRef.current) !== JSON.stringify(sent);
+    const clearSecrets = (): void => {
+      setPassword('');
+      setClientSecret('');
+      setPrivateKey('');
+    };
+    // Only the two requests that change something may still go through without an answer.
+    let changing = false;
     try {
       if (needsSignIn) {
         if (ownerSso) {
@@ -329,7 +336,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         return;
       }
       if (needsLocalPassword) {
+        changing = true;
         await authService.setMainAdminPassword(apiKey.trim(), localUsername.trim(), localPassword);
+        changing = false;
         if (editedSince()) {
           await refreshAuth();
           setError(failedAttempt(t('accessSetup.changedWhileSaving')));
@@ -357,6 +366,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         .split('\n')
         .map((subject) => subject.trim())
         .filter(Boolean);
+      changing = true;
       const result = await authService.configureAccess({
         mode,
         apiKey: apiKey.trim(),
@@ -394,6 +404,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
             }
           : {})
       });
+      changing = false;
       // The switch was saved, so the confirm's task is done.
       setWipeCount(null);
       setError(null);
@@ -405,9 +416,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         setError(failedAttempt(t('accessSetup.changedWhileSaving')));
         return;
       }
-      setPassword('');
-      setClientSecret('');
-      setPrivateKey('');
+      clearSecrets();
       if (credentialsNeeded || result.requiresLoginTest || result.requiresOidcTest) {
         await refreshAuth();
         changeStep('test');
@@ -421,8 +430,30 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
     } catch (failure: unknown) {
       // The server keeps going after the browser stops waiting, so it may have saved the change.
       if (isTimeoutError(failure)) {
-        await refreshAuth();
+        const status = await refreshAuth();
         await refreshSetupStatus();
+        // Only a mode that changed or an initial setup that finished shows in the status; new
+        // credentials for the same already-configured mode do not.
+        if (
+          status &&
+          status.accountMode === mode &&
+          (mode !== accountMode ||
+            (authenticationSetupRequired && !status.authenticationSetupRequired)) &&
+          !status.loginSetupPending &&
+          !status.oidcPending
+        ) {
+          setWipeCount(null);
+          setWipeError(null);
+          if (editedSince()) {
+            setError(failedAttempt(t('accessSetup.changedWhileSaving')));
+            return;
+          }
+          setError(null);
+          clearSecrets();
+          setApiKey('');
+          onClose?.();
+          return;
+        }
       }
       // The server asks for the confirm, with the count it will delete, before it deletes anything.
       const count = failure instanceof ApiError ? failure.body?.context?.count : undefined;
@@ -436,8 +467,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         setWipeCount(count);
         return;
       }
-      if (confirmedCount !== undefined) setWipeError(failedAttempt(getErrorMessage(failure)));
-      else setError(failedAttempt(getErrorMessage(failure)));
+      const text = changing ? getChangeErrorMessage(failure) : getErrorMessage(failure);
+      if (confirmedCount !== undefined) setWipeError(failedAttempt(text));
+      else setError(failedAttempt(text));
     } finally {
       setBusy(false);
     }

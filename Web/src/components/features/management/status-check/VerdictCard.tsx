@@ -9,6 +9,8 @@ import { Alert } from '@components/ui/Alert';
 import type { StatusLevel } from '@components/ui/Badge.types';
 import { Tooltip } from '@components/ui/Tooltip';
 import { HelpPopover } from '@components/ui/HelpPopover';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
+import { useMockMode } from '@contexts/useMockMode';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import type {
   StatusCheckResult,
@@ -95,6 +97,7 @@ const VerdictCard: React.FC<VerdictCardProps> = ({
   resolverControl
 }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   const keys = 'management.sections.statusCheck';
   const lastCheckedTime = useFormattedDateTime(lastResult?.completedAtUtc);
   const runErrorText = runError
@@ -172,9 +175,23 @@ const VerdictCard: React.FC<VerdictCardProps> = ({
           </div>
           <div className="status-check-verdict-actions">
             {resolverChoice}
-            <Button variant="filled" color="run" size="md" onClick={onRun}>
-              {t(`${keys}.runCheck`)}
-            </Button>
+            <DisabledActionGate
+              disabled={mockMode}
+              reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+              label={t(`${keys}.runCheck`)}
+              className="block"
+            >
+              <Button
+                variant="filled"
+                color="run"
+                size="md"
+                fullWidth
+                disabled={mockMode}
+                onClick={onRun}
+              >
+                {t(`${keys}.runCheck`)}
+              </Button>
+            </DisabledActionGate>
           </div>
         </div>
         {runErrorText && (

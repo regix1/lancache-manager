@@ -75,9 +75,6 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<Guid?>("BannedUserId")
                         .HasColumnType("uuid");
 
-                    b.Property<DateTime?>("ExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<bool>("IsLifted")
                         .HasColumnType("boolean");
 
@@ -1394,6 +1391,9 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.Property<string>("Role")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Username")
                         .IsRequired()

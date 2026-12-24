@@ -19,6 +19,7 @@ import {
 import { useColorHistory } from '@hooks/useColorHistory';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useScrollAreaHeight } from '@hooks/useScrollAreaHeight';
+import { type FailureAttempt } from '@utils/failureAttempt';
 import { type EditableTheme } from '../../features/management/theme/types';
 import themeService from '@services/theme.service';
 import '@/styles/features/theme-editor-modal.css';
@@ -33,6 +34,7 @@ interface CreateThemeModalProps {
   newTheme: EditableTheme;
   setNewTheme: React.Dispatch<React.SetStateAction<EditableTheme>>;
   loading: boolean;
+  saveError: FailureAttempt | null;
 }
 
 const CreateThemeModal: React.FC<CreateThemeModalProps> = ({
@@ -42,7 +44,8 @@ const CreateThemeModal: React.FC<CreateThemeModalProps> = ({
   isAdmin,
   newTheme,
   setNewTheme,
-  loading
+  loading,
+  saveError
 }) => {
   const { t } = useTranslation();
   const { notifyError } = useErrorHandler();
@@ -117,6 +120,7 @@ const CreateThemeModal: React.FC<CreateThemeModalProps> = ({
   }, [opened]);
 
   const requestClose = () => {
+    if (loading) return;
     if (hasEdits) {
       setConfirmingClose(true);
       return;
@@ -223,6 +227,12 @@ const CreateThemeModal: React.FC<CreateThemeModalProps> = ({
               </div>
             </CustomScrollbar>
           </div>
+
+          {saveError && (
+            <p key={saveError.attempt} className="text-sm text-themed-error" role="alert">
+              {saveError.text}
+            </p>
+          )}
 
           <div className="theme-editor-modal__actions">
             <Button variant="default" size={THEME_MODAL_CONTROL_SIZE} onClick={requestClose}>

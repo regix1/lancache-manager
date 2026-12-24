@@ -5,6 +5,7 @@ import { useNotifications } from '@contexts/notifications';
 import { getErrorMessage } from '@utils/error';
 import { ApiError } from '@services/apiError';
 import { createUuid } from '@utils/uuid';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import {
   getIntegrationReasonKey,
   type IntegrationAccess,
@@ -84,7 +85,6 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
   const formCurrent = formIdentityRef.current === integration?.identity;
   const requestRef = useRef(0);
   const attemptRef = useRef<string | null>(null);
-  const canceledAttemptRef = useRef<string | null>(null);
   const busyRef = useRef(false);
   const integrationIdentity = integration?.identity;
   const integrationAccess = integration?.access ?? null;
@@ -175,7 +175,6 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
   };
 
   const resetAuthForm = () => {
-    if (attemptRef.current) canceledAttemptRef.current = attemptRef.current;
     attemptRef.current = null;
     setAttemptId(null);
     cancelPendingRequest();
@@ -201,6 +200,14 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     setEndingWait(null);
   };
 
+  // Steam now wants the emailed code, so an app-code box opened during the phone wait closes: its empty field
+  // would keep Verify off.
+  const openEmailStep = () => {
+    setNeedsEmailCode(true);
+    setNeedsTwoFactor(false);
+    setUseManualCode(false);
+  };
+
   // Reads once how the sign-in with this attempt id ended and acts on it: true when it saved, false when it ended
   // another way (or the form moved on to another attempt), null while the server still runs it with nothing to show.
   const readLoginEnding = async (
@@ -211,7 +218,8 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     const identity = integration?.identity;
     const status = await fetch(
       `/api/steam-auth/status?attemptId=${encodeURIComponent(askedAttempt)}`,
-      ApiService.getFetchOptions()
+      // A sign-in whose answer was lost waits for this read, so it ends by itself.
+      ApiService.getFetchOptions({ signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
     )
       .then((response) =>
         ApiService.handleResponse<
@@ -244,7 +252,6 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
         (status.canManage === true || status.ownershipReason === 'login-in-progress')
       ) {
         attemptRef.current = null;
-        canceledAttemptRef.current = null;
         onSuccess?.(t('modals.steamAuth.success.authenticatedAs', { username: askedUsername }));
         resetAuthForm();
         return true;
@@ -261,7 +268,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       // open, the reason the last code was refused stays.
       if (!needsTwoFactor && !needsEmailCode) setError(null);
       setWaitingForMobileConfirmation(false);
-      if (status.pendingPrompt === 'email') setNeedsEmailCode(true);
+      if (status.pendingPrompt === 'email') openEmailStep();
       else setNeedsTwoFactor(true);
       if (status.loginExpiresAtUtc) setLoginDeadline(Date.parse(status.loginExpiresAtUtc));
       setEndingWait(null);
@@ -356,7 +363,6 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
   const cancelLogin = () => {
     if (!formCurrent || identityRef.current !== integration?.identity) return;
     const canceled = attemptId;
-    if (canceledAttemptRef.current === canceled) canceledAttemptRef.current = null;
     if (!integration || !canceled) return;
     void ApiService.cancelSteamLogin(canceled)
       .catch((error: unknown) => {
@@ -376,7 +382,6 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     clearUncertainRefreshTimer();
     errorAccessRef.current = null;
     attemptRef.current = null;
-    canceledAttemptRef.current = null;
     setAttemptId(null);
     setUsername('');
     resetAuthForm();
@@ -469,7 +474,6 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     const identity = integration?.identity;
     const current = () => requestRef.current === request && identityRef.current === identity;
     const submittedAttempt = integration ? (attemptRef.current ?? createUuid()) : null;
-    canceledAttemptRef.current = null;
     attemptRef.current = submittedAttempt;
     setAttemptId(submittedAttempt);
 
@@ -584,13 +588,12 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
 
         if (result.requiresEmailCode) {
           setWaitingForMobileConfirmation(false);
-          setNeedsEmailCode(true);
+          openEmailStep();
           return false;
         }
 
         if (result.success) {
           attemptRef.current = null;
-          canceledAttemptRef.current = null;
           onSuccess?.(t('modals.steamAuth.success.authenticatedAs', { username }));
           resetAuthForm();
           return true;
@@ -609,8 +612,12 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       if (result.attemptId) {
         attemptRef.current = result.attemptId;
         setAttemptId(result.attemptId);
-        setNeedsTwoFactor(true);
-        setUseManualCode(true);
+        if (result.requiresEmailCode) {
+          openEmailStep();
+        } else {
+          setNeedsTwoFactor(true);
+          setUseManualCode(true);
+        }
         if (result.expiresAtUtc) setLoginDeadline(Date.parse(result.expiresAtUtc));
         if (refusal?.body?.stageKey) setError(t(refusal.body.stageKey, refusal.body.context ?? {}));
         return false;

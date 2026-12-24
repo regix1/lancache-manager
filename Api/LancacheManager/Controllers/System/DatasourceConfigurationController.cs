@@ -1,5 +1,6 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -20,17 +21,20 @@ public class DatasourceConfigurationController : ControllerBase
     private readonly DatasourceService _datasourceService;
     private readonly CacheManagementService _cacheManagementService;
     private readonly IDashboardBatchService _dashboardBatchService;
+    private readonly ISignalRNotificationService _notifications;
 
     public DatasourceConfigurationController(
         IStateService stateService,
         DatasourceService datasourceService,
         CacheManagementService cacheManagementService,
-        IDashboardBatchService dashboardBatchService)
+        IDashboardBatchService dashboardBatchService,
+        ISignalRNotificationService notifications)
     {
         _stateService = stateService;
         _datasourceService = datasourceService;
         _cacheManagementService = cacheManagementService;
         _dashboardBatchService = dashboardBatchService;
+        _notifications = notifications;
     }
 
     /// <summary>
@@ -57,6 +61,8 @@ public class DatasourceConfigurationController : ControllerBase
         _stateService.SetDatasourceCacheSizeOverride(datasource.Name, overrideBytes);
         _cacheManagementService.InvalidateConfiguredCacheSize();
         _dashboardBatchService.InvalidateLiveCache();
+        // After both kept values are dropped, so a page that reads again gets the new size.
+        await _notifications.NotifyAllAsync(SignalREvents.DatasourceCacheSizeChanged);
 
         // The resolution set is enabled datasources only. A disabled datasource is absent, so reflect
         // the value we just persisted instead of throwing, so setting a size on a disabled datasource

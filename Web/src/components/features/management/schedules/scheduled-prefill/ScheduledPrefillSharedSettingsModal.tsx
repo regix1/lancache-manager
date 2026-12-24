@@ -14,7 +14,12 @@ import { serviceNames } from '@components/features/management/sections/clientsSa
 import ApiService from '@services/api.service';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useErrorHandler } from '@hooks/useErrorHandler';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import {
+  getChangeErrorMessage,
+  getErrorMessage,
+  isAbortError,
+  isUnansweredError
+} from '@utils/error';
 import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { SCHEDULED_PREFILL_SERVICE_RUN_ORDER } from './constants';
 import type { ScheduledPrefillPersistenceMode } from './types';
@@ -62,10 +67,12 @@ export function ScheduledPrefillSharedSettingsModal({
   });
   const dirty = useRef({ days: false, mode: false });
   const revisions = useRef({ days: 0, mode: 0, clear: 0 });
-  const daysWrite = useRef({ serial: 0, pending: 0 });
+  // `unanswered`: the last write may have been stored without an answer, so the saved value no longer
+  // says what the server holds and every pick needs a save.
+  const daysWrite = useRef({ serial: 0, pending: 0, unanswered: false });
   // The last value typed in the days box, read when a write ends after an edit made during it.
   const editedDays = useRef<number | null>(null);
-  const modeWrite = useRef({ serial: 0, pending: 0 });
+  const modeWrite = useRef({ serial: 0, pending: 0, unanswered: false });
   const session = useRef({ opened, id: 0 });
   if (session.current.opened !== opened) session.current = { opened, id: session.current.id + 1 };
 
@@ -107,6 +114,7 @@ export function ScheduledPrefillSharedSettingsModal({
           if (daysWrite.current.serial !== daysSerialAtRead || daysWrite.current.pending > 0)
             return;
           saved.current.days = result.days;
+          daysWrite.current.unanswered = false;
           if (!dirty.current.days) setDays(result.days);
         }
       })
@@ -125,6 +133,7 @@ export function ScheduledPrefillSharedSettingsModal({
           // A read that left before the mode write stored still has the previous mode.
           if (modeWrite.current.serial === modeSerialAtRead && modeWrite.current.pending === 0) {
             saved.current.mode = result.persistenceMode;
+            modeWrite.current.unanswered = false;
             if (!dirty.current.mode) setMode(result.persistenceMode);
           }
         }
@@ -194,7 +203,9 @@ export function ScheduledPrefillSharedSettingsModal({
         setClearOutcome(
           failedWith({
             failed: true,
-            text: t(`${baseKey}.settings.clearLogins.failed`, { error: getErrorMessage(error) })
+            text: t(`${baseKey}.settings.clearLogins.failed`, {
+              error: getChangeErrorMessage(error)
+            })
           })
         );
       } finally {
@@ -217,6 +228,7 @@ export function ScheduledPrefillSharedSettingsModal({
           .then(() => {
             daysWrite.current.pending -= 1;
             daysWrite.current.serial += 1;
+            daysWrite.current.unanswered = false;
             if (revisions.current.days !== daysRevision) {
               // The server holds the sent days; a newer edit still needs a save unless it ended on
               // them, also when it returned to the value the dialog opened with.
@@ -236,12 +248,18 @@ export function ScheduledPrefillSharedSettingsModal({
           .catch((error: unknown) => {
             daysWrite.current.pending -= 1;
             daysWrite.current.serial += 1;
+            // The days can be typed back to the old value while the write runs, and that value then
+            // still needs a save.
+            if (isUnansweredError(error)) {
+              daysWrite.current.unanswered = true;
+              dirty.current.days = true;
+            }
             if (current())
               setSaveErrors((previous) => ({
                 ...previous,
-                days: failedAttempt(getErrorMessage(error))(previous.days ?? null)
+                days: failedAttempt(getChangeErrorMessage(error))(previous.days ?? null)
               }));
-            else closedErrors.push(getErrorMessage(error));
+            else closedErrors.push(getChangeErrorMessage(error));
           })
       );
     }
@@ -257,6 +275,7 @@ export function ScheduledPrefillSharedSettingsModal({
             modeWrite.current.serial += 1;
             if (revisions.current.mode !== modeRevision) return;
             saved.current.mode = result.persistenceMode;
+            modeWrite.current.unanswered = false;
             dirty.current.mode = false;
             if (!current()) {
               if (session.current.opened) setMode(result.persistenceMode);
@@ -269,12 +288,13 @@ export function ScheduledPrefillSharedSettingsModal({
           .catch((error: unknown) => {
             modeWrite.current.pending -= 1;
             modeWrite.current.serial += 1;
+            if (isUnansweredError(error)) modeWrite.current.unanswered = true;
             if (current())
               setSaveErrors((previous) => ({
                 ...previous,
-                mode: failedAttempt(getErrorMessage(error))(previous.mode ?? null)
+                mode: failedAttempt(getChangeErrorMessage(error))(previous.mode ?? null)
               }));
-            else closedErrors.push(getErrorMessage(error));
+            else closedErrors.push(getChangeErrorMessage(error));
           })
       );
     }
@@ -346,7 +366,8 @@ export function ScheduledPrefillSharedSettingsModal({
                             revisions.current.days += 1;
                             editedDays.current = value;
                             setDays(value);
-                            dirty.current.days = value !== saved.current.days;
+                            dirty.current.days =
+                              daysWrite.current.unanswered || value !== saved.current.days;
                             setSaveErrors((previous) => ({ ...previous, days: undefined }));
                           }}
                         />
@@ -394,7 +415,8 @@ export function ScheduledPrefillSharedSettingsModal({
                           if (!selected) return;
                           revisions.current.mode += 1;
                           setMode(selected);
-                          dirty.current.mode = selected !== saved.current.mode;
+                          dirty.current.mode =
+                            modeWrite.current.unanswered || selected !== saved.current.mode;
                           setSaveErrors((previous) => ({ ...previous, mode: undefined }));
                         }}
                       />

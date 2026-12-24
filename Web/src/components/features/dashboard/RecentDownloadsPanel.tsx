@@ -56,7 +56,11 @@ import {
   formatServiceLabel,
   getServiceFilterKey
 } from '@utils/serviceDisplayName';
-import { buildClientFilterOptions, findClientFilterGroup } from '@utils/clientFilterOptions';
+import {
+  activeClientFilter,
+  buildClientFilterOptions,
+  findClientFilterGroup
+} from '@utils/clientFilterOptions';
 import { resolveClientLabel } from '@utils/clientLabel';
 import type { Download, EventSummary, GameSpeedInfo, GameDetectionSummary } from '@/types';
 import { downloadGameKey, resolveGameDetection } from '@utils/gameDetection';
@@ -66,6 +70,17 @@ const UNFILTERED_DOWNLOADS: DownloadFilters = { service: 'all', client: 'all' };
 
 /** The settings menu's Service and Client lists each scroll past this height. */
 const FILTER_SECTION_MAX_HEIGHT = 'min(16rem, 30vh)';
+
+/** Opens the Downloads page on these picks alone, replacing the filters an earlier visit left there. */
+const openDownloads = (search: string, service: string, client: string): void => {
+  storage.setItem('lancache_downloads_search', search);
+  storage.setItem(STORAGE_KEYS.SERVICE_FILTER, service);
+  storage.setItem('lancache_downloads_client', client);
+  storage.setItem('lancache_downloads_hit_miss_filter', 'all');
+  window.dispatchEvent(
+    new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, { detail: { tab: 'downloads' } })
+  );
+};
 
 interface RecentDownloadsPanelProps {
   /** The games the panel draws, folded and ordered by the server. */
@@ -400,10 +415,7 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
   const handleClick = useCallback(() => {
     // Service buckets use a synthesized display name ("Wsus Downloads") that the
     // downloads search can't match — search by the raw service instead.
-    storage.setItem('lancache_downloads_search', isServiceBucket ? display.service : display.name);
-    window.dispatchEvent(
-      new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, { detail: { tab: 'downloads' } })
-    );
+    openDownloads(isServiceBucket ? display.service : display.name, 'all', 'all');
   }, [isServiceBucket, display.service, display.name]);
 
   return (
@@ -473,7 +485,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
 }) => {
   const { t } = useTranslation();
   const [selectedService, setSelectedService] = useState<string>('all');
-  const [selectedClient, setSelectedClient] = useState<string>('all');
+  const [pickedClient, setSelectedClient] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'recent' | 'active'>('recent');
   const { anchorRef, holdHeight } = useHeldHeight();
   const handleViewModeChange = useCallback(
@@ -495,7 +507,8 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
     storage.setItem(STORAGE_KEYS.RECENT_DOWNLOADS_DETAILED, String(next));
   };
   const { fetchAssociations, getAssociations, refreshVersion } = useDownloadAssociations();
-  const { getGroupForIp } = useClientGroups();
+  const { getGroupForIp, nicknamesHidden } = useClientGroups();
+  const selectedClient = activeClientFilter(pickedClient, nicknamesHidden);
   const { getHostnameForIp } = useClientHostnames();
   // The dropdowns list every service and client the range holds, so those two come back
   // unfiltered; the totals and the rows below them come back narrowed by the selection.
@@ -622,6 +635,10 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
     });
   }, [groups, selectedService, selectedClient, selectedClientGroup]);
 
+  // With one of these on, the range itself may hold downloads, so an empty list says "No matches".
+  const hasNarrowingFilter =
+    selectedService !== 'all' || selectedClient !== 'all' || selectedEventIds.length > 0;
+
   const displayCount = 10;
 
   // Live previews render above the recorded rows and share the 10-row cap. Recorded rows
@@ -700,11 +717,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
 
   const showsAllLink =
     viewMode === 'recent' && !loading && visibleGroups.length > visibleDbItems.length;
-  const showAllDownloads = () => {
-    window.dispatchEvent(
-      new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, { detail: { tab: 'downloads' } })
-    );
-  };
+  const showAllDownloads = () => openDownloads('', selectedService, selectedClient);
 
   // The filters live in the menu, so a narrowed list says so outside it, one chip per filter,
   // each clearing only its own; otherwise a filtered list reads as a short one. They sit in the
@@ -999,14 +1012,20 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
                     <EmptyState
                       variant="panel"
                       icon={Clock}
-                      title={t('dashboard.downloadsPanel.emptyStates.noDownloads')}
+                      title={
+                        hasNarrowingFilter
+                          ? t('ui.dropdown.noMatches')
+                          : t('dashboard.downloadsPanel.emptyStates.noDownloads')
+                      }
                       // "All Time" and "Custom" do not read as a period inside a sentence.
                       subtitle={
-                        timeRange === 'live' || timeRange === 'custom'
-                          ? t('dashboard.downloadsPanel.emptyStates.noDownloadsToShow')
-                          : t('dashboard.downloadsPanel.emptyStates.noDownloadsInPeriod', {
-                              period: getTimeRangeLabel.toLowerCase()
-                            })
+                        hasNarrowingFilter
+                          ? undefined
+                          : timeRange === 'live' || timeRange === 'custom'
+                            ? t('dashboard.downloadsPanel.emptyStates.noDownloadsToShow')
+                            : t('dashboard.downloadsPanel.emptyStates.noDownloadsInPeriod', {
+                                period: getTimeRangeLabel.toLowerCase()
+                              })
                       }
                     />
                   )

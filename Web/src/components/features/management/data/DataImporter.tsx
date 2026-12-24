@@ -56,15 +56,11 @@ const DataImporter: React.FC<DataImporterProps> = ({ isAdmin, mockMode, onDataRe
         </Alert>
       )}
 
-      {isAdmin && !mockMode ? (
-        <DatabaseImportForm onImportComplete={handleImportComplete} showSkipButton={false} />
-      ) : (
-        <DatabaseImportForm
-          onImportComplete={handleImportComplete}
-          showSkipButton={false}
-          className="opacity-50 pointer-events-none"
-        />
-      )}
+      <DatabaseImportForm
+        onImportComplete={handleImportComplete}
+        showSkipButton={false}
+        disabled={!isAdmin || mockMode}
+      />
     </AccordionSection>
   );
 };

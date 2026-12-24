@@ -87,27 +87,23 @@ public sealed class ExclusionsVersionTests : IDisposable
     {
         await using var database = await TestDatabase.CreateAsync();
         var stored = StateTestMethods.CreateStateService(_root);
-        var firstStoreEntered = new ManualResetEventSlim();
-        var releaseFirstStore = new ManualResetEventSlim();
-        var firstStore = 1;
+        using HeldStateWrite held = new();
         // The first save's store waits until the second save has had its turn, so both saves hold the version
         // they read while neither has stored yet.
         var state = CacheScanGateHarness.CreateProxy<IStateService>((method, args) =>
         {
-            if (method.Name == nameof(IStateService.SetExcludedClientRules) && Interlocked.Exchange(ref firstStore, 0) == 1)
+            if (method.Name == nameof(IStateService.SetExcludedClientRules))
             {
-                firstStoreEntered.Set();
-                releaseFirstStore.Wait(TimeSpan.FromSeconds(10));
+                held.Hold();
             }
             return method.Invoke(stored, args);
         });
         var read = await ReadAsync(database, state);
 
         var one = Task.Run(() => SaveAsync(state, read.Version, "10.0.0.1"));
-        Assert.True(firstStoreEntered.Wait(TimeSpan.FromSeconds(10)));
+        held.WaitUntilHeld();
         var two = Task.Run(() => SaveAsync(state, read.Version, "10.0.0.2"));
-        await Task.WhenAny(two, Task.Delay(TimeSpan.FromMilliseconds(500)));
-        releaseFirstStore.Set();
+        await held.ReleaseAfterAsync(two);
         var answers = await Task.WhenAll(one, two);
 
         Assert.Single(answers.OfType<OkObjectResult>());

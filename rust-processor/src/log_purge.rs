@@ -195,21 +195,20 @@ pub fn publication_expectation(path: &Path) -> Result<Option<PublicationExpectat
     let canonical = path
         .canonicalize()
         .with_context(|| format!("failed to canonicalize log target {}", path.display()))?;
-    let expected = check
-        .files
-        .into_iter()
-        .find(|file| {
-            file.target_path
-                .canonicalize()
-                .map(|candidate| candidate == canonical)
-                .unwrap_or(false)
-        })
-        .with_context(|| {
-            format!(
-                "log publication check did not include {}",
-                canonical.display()
-            )
-        })?;
+    let Some(expected) = check.files.into_iter().find(|file| {
+        file.target_path
+            .canonicalize()
+            .map(|candidate| candidate == canonical)
+            .unwrap_or(false)
+    }) else {
+        // The host leaves a log it may not open out of the check, so that refusal is the error here.
+        File::open(path)
+            .with_context(|| format!("failed to open log target {}", path.display()))?;
+        anyhow::bail!(
+            "log publication check did not include {}",
+            canonical.display()
+        )
+    };
     let actual = file_identity(path)?;
     if actual != expected.original_identity {
         anyhow::bail!(
@@ -255,6 +254,17 @@ pub fn check_publication_targets(paths: &[&Path]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn unchanged_record(path: &Path, identity: FileIdentity) -> PublicationRecord {
+    PublicationRecord {
+        target_path: path.to_path_buf(),
+        original_identity: identity.clone(),
+        temporary_identity: None,
+        published_identity: Some(identity),
+        changed: false,
+        deleted: false,
+    }
 }
 
 fn write_publication_result(records: Vec<PublicationRecord>, success: bool) -> Result<()> {
@@ -754,14 +764,7 @@ where
                     publication_records
                         .lock()
                         .expect("publication_records mutex poisoned")
-                        .push(PublicationRecord {
-                            target_path: log_file.path.clone(),
-                            original_identity: original_identity.clone(),
-                            temporary_identity: None,
-                            published_identity: Some(original_identity),
-                            changed: false,
-                            deleted: false,
-                        });
+                        .push(unchanged_record(&log_file.path, original_identity));
                     return Ok((lines_total, 0, 0));
                 }
 
@@ -966,6 +969,14 @@ where
                     });
                     if is_permission_denied {
                         permission_errors.fetch_add(1, Ordering::Relaxed);
+                        // The refused file is as it was, and the host expects a record of every
+                        // file its check bound.
+                        if let Ok(Some(expected)) = publication_expectation(&log_file.path) {
+                            publication_records
+                                .lock()
+                                .expect("publication_records mutex poisoned")
+                                .push(unchanged_record(&log_file.path, expected.original_identity));
+                        }
                         eprintln!(
                             "  ERROR: Permission denied for file {}: {}",
                             log_file.path.display(),
@@ -1014,10 +1025,8 @@ where
     let records = publication_records
         .into_inner()
         .expect("publication_records mutex poisoned");
-    write_publication_result(
-        records,
-        final_permission_errors == 0 && final_other_errors == 0,
-    )?;
+    // A permission error leaves its file unchanged; the caller reports it from the outcome.
+    write_publication_result(records, final_other_errors == 0)?;
     Ok(LogRewriteOutcome {
         lines_removed: final_removed,
         permission_errors: final_permission_errors,

@@ -34,6 +34,7 @@ const fakeDocument = (root) => {
     activeElement: null,
     getElementById: (id) => (id === 'root' ? root : null),
     documentElement: {
+      clientWidth: 1440,
       classList: {
         add: (name) => classes.add(name),
         remove: (name) => classes.delete(name),
@@ -55,6 +56,7 @@ const gateWorld = () => {
   });
   const holdScrollLock = bindLifted(liftConstArrow('src/utils/appRoot.ts', 'holdScrollLock'), {
     document,
+    window: { innerWidth: 1440 },
     scrollHolds: 0
   });
   /** The holds one dialog takes while it is drawn; the returned function is the end of its fade. */
@@ -84,6 +86,7 @@ const gateWorld = () => {
     MODAL_EXIT_MS: 250,
     useExitPresence: (open) => ({ present: open, closing: false }),
     getFocusable: () => [],
+    useDialogFocus: () => undefined,
     holdAppRoot,
     holdScrollLock
   });

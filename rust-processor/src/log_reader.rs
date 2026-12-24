@@ -48,11 +48,11 @@ impl LogFileReader {
     /// Opens a counted reader and validates an optional saved prefix on the same handle.
     pub fn open_with_byte_counter_identity<P: AsRef<Path>>(
         path: P,
+        mut file: File,
         byte_counter: Arc<AtomicU64>,
         mark: Option<&crate::log_resume::FileMark>,
     ) -> Result<(Self, crate::log_purge::FileIdentity, u64, bool)> {
         let path = path.as_ref();
-        let mut file = open_file_shared_read(path)?;
         let identity = crate::log_purge::file_identity_of(&file)?;
         let len = file.metadata()?.len();
         let prefix_matched = mark.is_some_and(|mark| {
@@ -115,7 +115,7 @@ impl LogFileReader {
         Self::build(path, Box::new(counting)).map(Some)
     }
 
-    fn build(path: &Path, source: Box<dyn Read>) -> Result<Self> {
+    pub fn build(path: &Path, source: Box<dyn Read>) -> Result<Self> {
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
         // Reduced buffer sizes from 8MB to 512KB for better memory efficiency
@@ -161,7 +161,7 @@ impl LogFileReader {
 
 /// Opens a file for reading with proper sharing on Windows
 /// This allows other processes (like lancache) to continue writing while we read
-fn open_file_shared_read(path: &Path) -> Result<File> {
+pub fn open_file_shared_read(path: &Path) -> Result<File> {
     #[cfg(target_os = "windows")]
     {
         // On Windows, use share_mode to allow other processes to read, write, and delete
@@ -308,8 +308,13 @@ mod tests {
         let counter = Arc::new(AtomicU64::new(0));
 
         let (mut reader, identity, len, prefix_matched) =
-            LogFileReader::open_with_byte_counter_identity(&path, counter.clone(), Some(&mark))
-                .expect("open appended fixture");
+            LogFileReader::open_with_byte_counter_identity(
+                &path,
+                open_file_shared_read(&path).expect("open listed fixture"),
+                counter.clone(),
+                Some(&mark),
+            )
+            .expect("open appended fixture");
         let mut contents = String::new();
         reader
             .inner
@@ -341,6 +346,7 @@ mod tests {
         let (mut reader, identity, len, prefix_matched) =
             LogFileReader::open_with_byte_counter_identity(
                 &path,
+                open_file_shared_read(&path).expect("open listed fixture"),
                 Arc::new(AtomicU64::new(0)),
                 Some(&mark),
             )

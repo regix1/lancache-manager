@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.ExceptionServices;
 using LancacheManager.Hubs;
 using LancacheManager.Middleware;
@@ -332,7 +333,10 @@ public partial class CacheManagementService
         }
     }
 
-    private async Task DeleteServiceDetectionAsync(string serviceName, bool requireNoLoggedUrls = false)
+    private async Task DeleteServiceDetectionAsync(
+        string serviceName,
+        bool requireNoLoggedUrls = false,
+        DateTime? endedBeforeUtc = null)
     {
         // Prefill records a depot and manifest per app, which is Steam's content model, so every
         // row in the table belongs to this one platform and removing its service deletes the
@@ -342,7 +346,7 @@ public partial class CacheManagementService
         // prefill records of them stay true. Both deletes run in one transaction under
         // DetectionRowWriteLock so a logged URL arriving mid-delete rolls back both.
         var (detectionDeleted, prefillChanged) = await _gameCacheDetectionService
-            .RemoveServiceFromCacheAsync(serviceName, requireNoLoggedUrls);
+            .RemoveServiceFromCacheAsync(serviceName, requireNoLoggedUrls, endedBeforeUtc);
         if (detectionDeleted)
         {
             _logger.LogInformation("[ServiceRemoval] Removed cached service detection entry for: {Service}", serviceName);
@@ -366,7 +370,7 @@ public partial class CacheManagementService
 
         // Format: "Bytes freed: 1.23 GB" or "Bytes freed: 123.45 MB"
         var bytesMatch = System.Text.RegularExpressions.Regex.Match(stderr, @"Bytes freed:\s*([\d.]+)\s*(GB|MB)");
-        if (bytesMatch.Success && double.TryParse(bytesMatch.Groups[1].Value, out var bytes))
+        if (bytesMatch.Success && double.TryParse(bytesMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var bytes))
         {
             var unit = bytesMatch.Groups[2].Value;
             report.TotalBytesFreed = unit == "GB"

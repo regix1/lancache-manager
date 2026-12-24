@@ -14,7 +14,7 @@ test('the English sentence reads right for one remaining row and for several', (
   for (const count of [1, 2]) {
     assert.equal(
       en(KEY, { errorDetail: 'timeout', count }),
-      `Download history upgrade failed: timeout. Rows still waiting to merge: ${count}. It tries again at the next start.`
+      `Download history upgrade failed. Rows still waiting to merge: ${count}. It tries again at the next start. The server log has the details.`
     );
   }
 });
@@ -24,5 +24,7 @@ test('the Chinese sentence carries the count for one row and for several', () =>
   for (const count of [1, 2]) {
     const sentence = zh(KEY, { errorDetail: 'timeout', count });
     assert.ok(sentence.includes(`仍有 ${count} 行等待合并`), sentence);
+    assert.ok(!sentence.includes('timeout'), sentence);
+    assert.ok(sentence.endsWith('详情请查看服务器日志。'), sentence);
   }
 });

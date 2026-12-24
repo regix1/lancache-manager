@@ -5,11 +5,9 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
-using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -199,8 +197,8 @@ public sealed class GlobalNotificationDisplayModeTests : IDisposable
 
     private ServiceScheduleRegistry CreateSchedules(StateService state, RecordingNotificationProxy notifications)
     {
-        var scheduled = new ProbeScheduledService();
-        var configurable = new ProbeConfigurableService();
+        var scheduled = new IdleScheduledService("logRotation", TimeSpan.FromHours(1));
+        var configurable = new IdleConfigurableService("depotMapping", TimeSpan.FromHours(1));
         var prefill = new ScheduledPrefillService(
             NullLogger<ScheduledPrefillService>.Instance,
             new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
@@ -213,40 +211,7 @@ public sealed class GlobalNotificationDisplayModeTests : IDisposable
             [scheduled, configurable, prefill], state, (ISignalRNotificationService)(object)notifications,
             ScheduleExecutionTestService.Create(), tracker);
 
-        // The registry re-sends the schedules on process-wide run events that other test classes raise
-        // under these same keys. Detached, so every send counted here is one this test caused.
-        var onRunStateChanged = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), schedules,
-            typeof(ServiceScheduleRegistry).GetMethod("OnServiceExecutionStateChangedAsync", BindingFlags.Instance | BindingFlags.NonPublic)!);
-        ScheduledBackgroundService.ServiceExecutionStateChanged -= onRunStateChanged;
-        ConfigurableScheduledService.ServiceExecutionStateChanged -= onRunStateChanged;
+        ScheduleExecutionTestService.DetachRunEvents(schedules);
         return schedules;
-    }
-
-    private sealed class ProbeScheduledService : ScheduledBackgroundService
-    {
-        public ProbeScheduledService()
-            : base(NullLogger<ProbeScheduledService>.Instance, new ConfigurationBuilder().Build())
-        {
-        }
-
-        public override string ServiceKey => "logRotation";
-        protected override string ServiceName => "logRotation";
-        protected override TimeSpan Interval => TimeSpan.FromHours(1);
-        public override bool DefaultRunOnStartup => false;
-
-        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    }
-
-    private sealed class ProbeConfigurableService : ConfigurableScheduledService
-    {
-        public ProbeConfigurableService()
-            : base(NullLogger<ProbeConfigurableService>.Instance, TimeSpan.FromHours(1))
-        {
-        }
-
-        public string ScheduleServiceKey => "depotMapping";
-        protected override string ServiceName => ScheduleServiceKey;
-
-        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

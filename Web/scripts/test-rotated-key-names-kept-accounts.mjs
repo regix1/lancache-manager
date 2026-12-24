@@ -29,7 +29,11 @@ test('the regenerate handler keeps the kept-accounts key from the rotation answe
       getFetchOptions: (options) => options,
       handleResponse: async () => ({ apiKey: 'lm_new', stageKey: KEPT })
     },
-    getErrorMessage: (error) => String(error)
+    getErrorMessage: (error) => String(error),
+    getChangeErrorMessage: (error) => String(error),
+    isTimeoutError: () => false,
+    LONG_CHANGE_TIMEOUT_MS: 120000,
+    refreshAuth: async () => null
   });
 
   await regenerate();
@@ -49,6 +53,12 @@ test('the new-key dialog says the other accounts were kept, in en and zh', () =>
       shown.includes(translator(locale)(KEPT)),
       `the ${locale} dialog does not say the other accounts were kept; it shows ${JSON.stringify(shown)}`
     );
+    for (const store of ['Steam', 'Epic', 'Xbox']) {
+      assert.ok(
+        shown.some((part) => part.includes(store)),
+        `the ${locale} dialog does not mention saved ${store} logins may be gone; it shows ${JSON.stringify(shown)}`
+      );
+    }
   }
 });
 

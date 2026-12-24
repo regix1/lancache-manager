@@ -69,6 +69,7 @@ public sealed class ClientHostnameService : IClientHostnameService
     private readonly ClientHostnameCache _cache;
 
     private readonly SemaphoreSlim _resolverLock = new(1, 1);
+    private readonly object _resolverStateLock = new();
     private CachedResolver? _cachedResolver;
     private long _resolverGeneration;
     private string? _promotedResolverIp;
@@ -178,10 +179,14 @@ public sealed class ClientHostnameService : IClientHostnameService
     /// <summary>Drops every remembered name and the resolver chain, so the next request rebuilds both.</summary>
     private void Forget()
     {
-        Interlocked.Increment(ref _resolverGeneration);
+        lock (_resolverStateLock)
+        {
+            Interlocked.Increment(ref _resolverGeneration);
+            Volatile.Write(ref _cachedResolver, null);
+            Volatile.Write(ref _promotedResolverIp, null);
+        }
+
         _cache.Clear();
-        Volatile.Write(ref _cachedResolver, null);
-        Volatile.Write(ref _promotedResolverIp, null);
     }
 
     public async Task<ClientHostnameLookupOutcome> ResolveAsync(
@@ -712,9 +717,12 @@ public sealed class ClientHostnameService : IClientHostnameService
                 ? _failedResultsCacheDuration
                 : _resolverTtl;
             CachedResolver built = new(resolvers, DateTime.UtcNow + lifetime, prefixes, lifetime);
-            if (Interlocked.Read(ref _resolverGeneration) == generation)
+            lock (_resolverStateLock)
             {
-                Volatile.Write(ref _cachedResolver, built);
+                if (Interlocked.Read(ref _resolverGeneration) == generation)
+                {
+                    Volatile.Write(ref _cachedResolver, built);
+                }
             }
 
             return OrderResolvers(built);

@@ -76,6 +76,11 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
     if (signedInStatus) setError(null);
   }, [signedInStatus]);
 
+  // A Retry starts the sign-in inside the hook, so its success shows here only as the code step opening.
+  useEffect(() => {
+    if (state.needsAuthorizationCode) setError(null);
+  }, [state.needsAuthorizationCode]);
+
   useEffect(() => {
     onAuthStateChange?.(state.loading);
     return () => {
@@ -146,6 +151,17 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
             ? t('signalr.epicMapping.canceled')
             : t('signalr.epicMapping.mappingFailed')}
         </Alert>
+        {reason && (
+          <SignInReason
+            reason={reason}
+            onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
+          />
+        )}
+        {error && (
+          <Alert color="error" key={error.attempt}>
+            {error.text}
+          </Alert>
+        )}
         <Button
           variant="filled"
           color="primary"

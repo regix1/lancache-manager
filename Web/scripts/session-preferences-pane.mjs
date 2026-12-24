@@ -7,8 +7,9 @@
 
 import assert from 'node:assert/strict';
 import React from 'react';
-import { eventHub, hookStore, turn } from './component-hooks.mjs';
+import { eventHub, hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
+import { failedWith } from './failure-attempt.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -18,6 +19,16 @@ import {
   make,
   moduleUrl
 } from './transpile-module.mjs';
+
+const {
+  getChangeErrorMessage,
+  getErrorMessage: shippedGetErrorMessage,
+  isTimeoutError
+} = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
 
 const PANE = 'src/components/features/user/SessionPreferences.tsx';
 export const SAVE_FAILED_KEY = 'activeSessions.errors.savePreferences';
@@ -119,25 +130,32 @@ export const mountSessionPreferencesPane = async ({
   viewer,
   api,
   cached = null,
-  t = (key) => key
+  t = (key) => key,
+  getErrorMessage = shippedGetErrorMessage,
+  notifyError = () => undefined
 }) => {
-  const { hooks, draw } = hookStore();
+  const { hooks, draw, unmount } = hookStore();
   const hub = eventHub();
   globalThis.fetch = () => new Promise(() => undefined);
   const controls = Object.fromEntries(CONTROLS.map((name) => [name, inert(name)]));
   const { Root: Pane } = await featureTree(PANE, 'SessionPreferences', {
     React: { ...React, ...hooks },
     ...hooks,
+    useSyncExternalStore: hooks.useSyncExternalStore ?? ((_subscribe, read) => read()),
     useTranslation: () => ({ t }),
     useSignalR: () => hub,
     useReconnectRefetch: () => undefined,
     useActiveExpiry: make('src/hooks/useActiveExpiry.ts', 'useActiveExpiry', hooks),
     useSessionPreferences: () => ({ getSessionPreferences: () => cached }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
+    useErrorHandler: () => ({ notifyError }),
+    useSaveFailure: saveFailure(hooks, notifyError),
     useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
     useAuth: () => ({ sessionType: viewer }),
     useRefreshRate: () => ({ systemRate: 'STANDARD' }),
-    getErrorMessage: (error) => error.message,
+    getChangeErrorMessage,
+    getErrorMessage,
+    isTimeoutError,
+    failedWith,
     assertOk: async () => undefined,
     isAccountHolder: (sessionType) => sessionType === 'admin' || sessionType === 'user',
     ApiService: api,
@@ -160,14 +178,17 @@ export const mountSessionPreferencesPane = async ({
       retry: async () => undefined
     }
   };
-  const view = () => draw(() => Pane(props));
+  const view = (nextSession) => {
+    if (nextSession !== undefined) props.session = nextSession;
+    return draw(() => Pane(props));
+  };
   const settle = async () => {
     for (let step = 0; step < 10; step += 1) {
       await turn();
       view();
     }
   };
-  return { view, settle, hub, ...controls };
+  return { view, settle, unmount, hub, ...controls };
 };
 
 const PREFERENCES_SECTION = 'user.panes.sections.prefs';
@@ -233,9 +254,11 @@ export const mountPane = async (session, row) => {
   );
   // The guest's thread defaults are read with fetch, which the mount holds forever, so the rows
   // show no default.
+  const notices = [];
   const {
     view,
     settle,
+    unmount,
     hub,
     ToggleSwitch,
     Button,
@@ -243,7 +266,12 @@ export const mountPane = async (session, row) => {
     PaneSettingRow,
     SaveBar,
     LoadingSpinner
-  } = await mountSessionPreferencesPane({ session, viewer: 'admin', api });
+  } = await mountSessionPreferencesPane({
+    session,
+    viewer: 'admin',
+    api,
+    notifyError: (title, reason) => notices.push({ title, reason })
+  });
   const section = (tree, title) =>
     elementsIn(tree).filter(
       (element) => element.type === PaneSection && element.props.title === title
@@ -297,8 +325,10 @@ export const mountPane = async (session, row) => {
   return {
     server,
     writes,
+    notices,
     view,
     settle,
+    unmount,
     section,
     rowLabels,
     rowSwitch,

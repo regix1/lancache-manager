@@ -43,6 +43,7 @@ const compiled = ts.transpileModule(
         ApiService,
         applyCachedScan,
         setCachedLoadError,
+        setHiddenScanId,
         notifyError,
         beginLoad,
         markLoaded,
@@ -69,6 +70,7 @@ const createScope = () => {
     loads: [],
     applied: [],
     errors: [],
+    hidden: [],
     notices: [],
     started: 0,
     finished: 0
@@ -92,6 +94,7 @@ const createScope = () => {
       calls.applied.push({ result, method });
     },
     setCachedLoadError: (error) => calls.errors.push(error),
+    setHiddenScanId: (scanId) => calls.hidden.push(scanId),
     notifyError: (...args) => calls.notices.push(args),
     beginLoad: () => {
       calls.started += 1;
@@ -165,5 +168,6 @@ test('a late removal reload cannot replace a newer selection', async () => {
 
   assert.deepEqual(calls.applied, []);
   assert.deepEqual(calls.errors, []);
+  assert.deepEqual(calls.hidden, ['scan-1'], 'the card knows the server still holds a scan');
   assert.equal(calls.finished, 1);
 });

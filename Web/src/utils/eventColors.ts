@@ -39,7 +39,6 @@ export type ColorTier =
   | 'subtle'
   | 'muted'
   | 'emphasis'
-  | 'intense'
   | 'strong'
   | 'on-bg'
   | 'on-bg-soft'

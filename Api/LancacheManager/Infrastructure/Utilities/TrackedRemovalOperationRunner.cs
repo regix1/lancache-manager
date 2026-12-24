@@ -231,8 +231,8 @@ internal static class TrackedRemovalOperationRunner
             catch (Exception ex)
             {
                 // A refusal names its reason by key, so a card drawn from the run after a reload
-                // shows that reason in the reader's language. Any other error ends on the generic key
-                // whose sentence names the text, and keeps the text as the run's error detail. The run
+                // shows that reason in the reader's language. Any other error ends on the generic key,
+                // whose sentence names the server log, and the text goes along as errorDetail. The run
                 // and its repair keep the key with its values (the refusal's own, or the text as
                 // errorDetail), so the ending, live or restored, words the failure with them.
                 var keyed = ex is ApiException { StageKey: not null };

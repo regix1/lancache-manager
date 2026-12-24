@@ -134,7 +134,15 @@ public partial class SteamKit2Service
 
             var changeNumberForError = await TryGetLastChangeNumberAsync() ?? 0;
 
-            // Return viability check with error - caller will handle as connection failure
+            RunWarning? refusal = RefusalReason(ex);
+            string stageKey = ex switch
+            {
+                SteamLogonException logon => logon.StageKey,
+                _ when refusal is not null => refusal.StageKey,
+                _ => "errors.steam.connectionFailed"
+            };
+
+            // Return viability check with a keyed failure and no raw exception text.
             return new IncrementalViabilityCheck
             {
                 IsViable = false,
@@ -144,9 +152,13 @@ public partial class SteamKit2Service
                 IsLargeGap = false, // Not a large gap - it's a connection error
                 WillTriggerFullScan = false, // Don't trigger full scan for connection errors
                 EstimatedAppsToScan = 0,
-                Error = $"Connection failed: {ex.Message}",
-                StageKey = "errors.steam.connectionFailed",
-                Context = new() { ["detail"] = ex.Message }
+                Error = stageKey,
+                StageKey = stageKey,
+                Context = ex is SteamLogonException logonEx
+                    ? new Dictionary<string, object?> { ["result"] = logonEx.Result }
+                    : refusal is not null
+                        ? new Dictionary<string, object?>(refusal.Context)
+                        : null
             };
         }
     }
@@ -175,7 +187,7 @@ public partial class SteamKit2Service
 
         var committed = _stateService.GetState().LastPicsChangeNumber;
         return new DepotBaseline(databaseMappingCount, jsonMappingCount, committed ?? lastChangeNumber,
-            committed == null || committed == lastChangeNumber, committed.HasValue);
+            committed == null || committed <= lastChangeNumber, committed.HasValue);
     }
 
     internal virtual async Task<(uint CurrentChangeNumber, bool RequiresFullScan)> CheckChangesAsync(uint changeNumberToCheck, CancellationToken cancellationToken)
@@ -257,11 +269,12 @@ public partial class SteamKit2Service
     /// <summary>
     /// Snapshot of the depot data available to seed an incremental crawl. With no mappings in the
     /// database or JSON snapshot and no saved change number there is nothing to diff against, so a
-    /// full scan is required before incremental updates can start.
+    /// full scan is required before incremental updates can start. A JSON snapshot ahead of the
+    /// committed cursor still covers it because the next crawl restarts from the committed cursor.
     /// </summary>
-    internal readonly record struct DepotBaseline(int DatabaseMappingCount, int JsonMappingCount, uint LastChangeNumber, bool CursorMatches = true, bool Committed = false)
+    internal readonly record struct DepotBaseline(int DatabaseMappingCount, int JsonMappingCount, uint LastChangeNumber, bool CoversCursor = true, bool Committed = false)
     {
-        public bool HasUsableBaseline => LastChangeNumber > 0 && CursorMatches
+        public bool HasUsableBaseline => LastChangeNumber > 0 && CoversCursor
             && (Committed ? DatabaseMappingCount > 0 && JsonMappingCount > 0 : DatabaseMappingCount > 0 || JsonMappingCount > 0);
     }
 

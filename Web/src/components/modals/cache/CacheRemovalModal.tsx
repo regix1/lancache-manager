@@ -6,6 +6,7 @@ import { ProgressBar } from '@components/ui/ProgressBar';
 import type { FailureAttempt } from '@utils/failureAttempt';
 import { formatBytes, formatCount, formatPercent } from '@utils/formatters';
 import { detectionGameKey } from '@utils/gameDetection';
+import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { useTranslation } from 'react-i18next';
 import type { GameCacheInfo, ServiceCacheInfo } from '../../../types';
@@ -147,7 +148,9 @@ const CacheRemovalModal: React.FC<CacheRemovalModalProps> = ({
 
   let body: React.ReactNode = null;
   if (shownTarget) {
-    const name = isGame ? shownTarget.data.game_name : shownTarget.data.service_name;
+    const name = isGame
+      ? shownTarget.data.game_name
+      : formatServiceLabel(shownTarget.data.service_name);
     const filesCount = shownTarget.data.cache_files_found;
     const totalSize = shownTarget.data.total_size_bytes;
     const depotCount = isGame ? shownTarget.data.depot_ids.length : 0;

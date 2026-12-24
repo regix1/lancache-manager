@@ -2,6 +2,7 @@ using System.Net;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 
@@ -62,7 +63,7 @@ public class EpicApiDirectClient
             ["token_type"] = "eg1"
         });
 
-        HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
@@ -74,7 +75,7 @@ public class EpicApiDirectClient
             throw new ValidationException($"Epic OAuth failed: {response.StatusCode}. Check your authorization code.")
             {
                 StageKey = "errors.epic.oauthFailed",
-                Context = new Dictionary<string, object?> { ["status"] = response.StatusCode.ToString() }
+                Context = new Dictionary<string, object?> { ["status"] = (int)response.StatusCode }
             };
         }
 
@@ -116,13 +117,15 @@ public class EpicApiDirectClient
             ["token_type"] = "eg1"
         });
 
-        HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
             _logger.LogWarning("Epic OAuth refresh failed with status {StatusCode}", response.StatusCode);
-            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized)
+            // A 403 can also refuse the address, which a new sign-in would not change, so the error code decides.
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized
+                || (response.StatusCode == HttpStatusCode.Forbidden && NamesRefusedRefreshToken(json)))
             {
                 throw new ValidationException($"Epic OAuth refresh failed: {response.StatusCode}")
                 {
@@ -153,6 +156,21 @@ public class EpicApiDirectClient
         };
     }
 
+    private static bool NamesRefusedRefreshToken(string json)
+    {
+        try
+        {
+            using JsonDocument body = JsonDocument.Parse(json);
+            return body.RootElement.TryGetProperty("errorCode", out JsonElement errorCode)
+                && errorCode.GetString()?.EndsWith(".invalid_refresh_token", StringComparison.Ordinal) == true;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            // A block page is not Epic's error reply.
+            return false;
+        }
+    }
+
     /// <summary>
     /// Creates a short-lived exchange code from the manager-owned Epic access token.
     /// </summary>
@@ -163,7 +181,7 @@ public class EpicApiDirectClient
             $"{AccountServiceUrl}/account/api/oauth/exchange");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
@@ -201,7 +219,7 @@ public class EpicApiDirectClient
             ["token_type"] = "eg1"
         });
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
@@ -243,9 +261,10 @@ public class EpicApiDirectClient
 
     /// <summary>
     /// Fetches owned games from Epic's launcher assets API, then enriches with catalog metadata.
-    /// Returns OwnedGame DTOs compatible with EpicGameMappingService.MergeOwnedGamesAsync().
+    /// Returns OwnedGame DTOs compatible with EpicGameMappingService.MergeOwnedGamesAsync(), and how many games'
+    /// catalog reads failed. A game Epic has no catalog entry for (404) is not a failure.
     /// </summary>
-    public async Task<List<OwnedGame>> GetOwnedGamesAsync(string accessToken, Func<int, int, Task> onProgress, CancellationToken cancellationToken = default)
+    public async Task<(List<OwnedGame> Games, int Failed)> GetOwnedGamesAsync(string accessToken, Func<int, int, Task> onProgress, CancellationToken cancellationToken = default)
     {
         _logger.LogInformation("Fetching Epic owned assets...");
 
@@ -266,6 +285,7 @@ public class EpicApiDirectClient
         var games = new List<OwnedGame>();
         var batchSize = 25;
         var processed = 0;
+        int failed = 0;
 
         for (var i = 0; i < assets.Count; i += batchSize)
         {
@@ -277,10 +297,10 @@ public class EpicApiDirectClient
 
                 try
                 {
-                    EpicCatalogItem? metadata = await GetCatalogMetadataAsync(accessToken, asset.Namespace, asset.CatalogItemId, cancellationToken);
-
                     // Small delay between catalog metadata API calls to avoid rate limiting (429)
                     await Task.Delay(100, cancellationToken);
+
+                    EpicCatalogItem? metadata = await GetCatalogMetadataAsync(accessToken, asset.Namespace, asset.CatalogItemId, cancellationToken);
 
                     _logger.LogTrace("Epic catalog metadata for {AppName}: title={Title}", asset.AppName, metadata?.Title ?? "(null)");
                     if (metadata != null)
@@ -314,10 +334,11 @@ public class EpicApiDirectClient
                 // games read so far are returned and the one in flight is left out, so a cancel stores no name-only game.
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    return games;
+                    return (games, failed);
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
+                    failed++;
                     _logger.LogWarning(ex, "Failed to get catalog metadata for {AppName}, leaving the name empty", asset.AppName);
                     games.Add(new OwnedGame
                     {
@@ -332,15 +353,16 @@ public class EpicApiDirectClient
         }
 
         _logger.LogInformation("Resolved {Count} Epic games with metadata", games.Count);
-        return games;
+        return (games, failed);
     }
 
     /// <summary>
     /// Gets CDN info from owned assets by looking up each asset's manifest to obtain the
     /// real CDN base URL. The manifest URI contains the actual path used by Epic's CDN
     /// (e.g., /Builds/Org/o-xxx/hash/default) which is what appears in lancache logs.
+    /// Also returns how many games' manifest reads failed; a game Epic has no path for is not a failure.
     /// </summary>
-    public async Task<List<CdnInfo>> GetCdnInfoAsync(string accessToken, IReadOnlySet<string> skipAppIds, Func<int, int, Task> onProgress, CancellationToken cancellationToken = default)
+    public async Task<(List<CdnInfo> Paths, int Failed)> GetCdnInfoAsync(string accessToken, IReadOnlySet<string> skipAppIds, Func<int, int, Task> onProgress, CancellationToken cancellationToken = default)
     {
         _logger.LogInformation("Fetching Epic CDN info from assets...");
 
@@ -349,8 +371,7 @@ public class EpicApiDirectClient
 
         if (!assetsResponse.IsSuccessStatusCode)
         {
-            _logger.LogWarning("Failed to fetch Epic assets for CDN info: {StatusCode}", assetsResponse.StatusCode);
-            return new List<CdnInfo>();
+            throw new InvalidOperationException($"Failed to fetch Epic assets for CDN info: {assetsResponse.StatusCode}");
         }
 
         var assets = JsonSerializer.Deserialize<List<EpicAsset>>(assetsJson) ?? new List<EpicAsset>();
@@ -393,13 +414,12 @@ public class EpicApiDirectClient
                 else
                 {
                     _logger.LogWarning("Manifest lookup returned no CDN path for {AppName}, skipping", asset.AppName);
-                    failCount++;
                 }
             }
             // The caller's own cancel returns the paths resolved so far; a request that times out is skipped below.
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                return cdnInfos;
+                return (cdnInfos, failCount);
             }
             catch (Exception ex)
             {
@@ -414,7 +434,7 @@ public class EpicApiDirectClient
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                return cdnInfos;
+                return (cdnInfos, failCount);
             }
 
             processed++;
@@ -424,7 +444,7 @@ public class EpicApiDirectClient
         _logger.LogInformation(
             "Epic CDN manifest resolution complete: {SuccessCount} succeeded, {FailCount} failed, {TotalCount} total patterns",
             successCount, failCount, cdnInfos.Count);
-        return cdnInfos;
+        return (cdnInfos, failCount);
     }
 
     /// <summary>
@@ -437,7 +457,7 @@ public class EpicApiDirectClient
         var request = new HttpRequestMessage(HttpMethod.Get,
             $"{LauncherServiceUrl}/launcher/api/public/assets/Windows?label=Live");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        return await _httpClient.SendAsync(request, cancellationToken);
+        return await _httpClient.SendToHostAsync(request, cancellationToken);
     }
 
     /// <summary>
@@ -452,8 +472,13 @@ public class EpicApiDirectClient
         var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-        HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode) return null;
+        HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
+        // 404 means that Epic has no manifest for this game; any other refusal is a failed read.
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Epic manifest request failed: {response.StatusCode}");
+        }
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var manifestResponse = JsonSerializer.Deserialize<EpicManifestResponse>(json);
@@ -486,8 +511,13 @@ public class EpicApiDirectClient
         var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-        HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode) return null;
+        HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
+        // 404 means that Epic has no catalog entry for this game; any other refusal is a failed read.
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Epic catalog request failed: {response.StatusCode}");
+        }
 
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var items = JsonSerializer.Deserialize<Dictionary<string, EpicCatalogItem>>(json);
@@ -590,7 +620,8 @@ public class EpicApiDirectClient
 
         _logger.LogInformation("Fetching Epic free games promotions...");
 
-        HttpResponseMessage response = await _httpClient.GetAsync(url, cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        HttpResponseMessage response = await _httpClient.SendToHostAsync(request, cancellationToken);
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)

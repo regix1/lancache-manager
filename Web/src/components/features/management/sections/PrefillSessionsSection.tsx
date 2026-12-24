@@ -41,7 +41,7 @@ import ApiService, {
 } from '@services/api.service';
 import type { PrefillSessionStatus } from '@/types/operations';
 import { GAME_SERVICES, type GameServiceId } from '@/types/gameService';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { formatBytes } from '@utils/formatters';
 import { FormattedTimestamp } from '@components/common/FormattedDateTime';
@@ -58,6 +58,7 @@ import { useActivityStatus } from '@contexts/ActivityContext/useActivityStatus';
 import { useRefreshRate } from '@contexts/useRefreshRate';
 import { useRefreshThrottle } from '@hooks/useRefreshThrottle';
 import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { cleanIpAddress } from '@components/features/user/types';
 import { rowToggleHandlers } from '@utils/rowToggle';
 import LoadingSpinner from '@components/common/LoadingSpinner';
@@ -553,6 +554,7 @@ const BannedUserCard: React.FC<{
   isLifting: boolean;
 }> = ({ ban, isAdmin, onLiftBan, isLifting }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
 
   return (
     <div className="mgmt-row">
@@ -582,12 +584,6 @@ const BannedUserCard: React.FC<{
               {t('management.prefillSessions.bannedUsers.reason', { reason: ban.banReason })}
             </span>
           )}
-          {ban.expiresAtUtc && (
-            <span>
-              {t('management.prefillSessions.bannedUsers.expires', { time: '' })}
-              <FormattedTimestamp timestamp={ban.expiresAtUtc} />
-            </span>
-          )}
           {ban.isLifted && ban.liftedAtUtc && (
             <span>
               {t('management.prefillSessions.bannedUsers.liftedAt', { time: '' })}
@@ -598,9 +594,21 @@ const BannedUserCard: React.FC<{
       </div>
       {isAdmin && ban.isActive && (
         <div className="mgmt-row__actions">
-          <Button variant="default" size="xs" onClick={onLiftBan} loading={isLifting}>
-            {t('management.prefillSessions.tooltips.liftBan')}
-          </Button>
+          <DisabledActionGate
+            disabled={mockMode}
+            reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+            label={t('management.prefillSessions.tooltips.liftBan')}
+          >
+            <Button
+              variant="default"
+              size="xs"
+              onClick={onLiftBan}
+              disabled={mockMode}
+              loading={isLifting}
+            >
+              {t('management.prefillSessions.tooltips.liftBan')}
+            </Button>
+          </DisabledActionGate>
         </div>
       )}
     </div>
@@ -672,7 +680,7 @@ const PersistentContainerCard: React.FC<{
     container.isAuthenticated;
 
   const runTone = isRunning ? VARIANT_BY_STATUS.running : VARIANT_BY_STATUS.stopped;
-  const runLabel = isRunning ? t('status.words.running') : t('status.words.canceled');
+  const runLabel = isRunning ? t('status.words.running') : t('prefill.persistent.stopped');
 
   const showLoginState = isRunning && !isAnonymous;
   const loginLabel = container.needsRelogin
@@ -951,6 +959,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     }
     setLoadingSessions(true);
     const pushesAtStart = snapshotSessionPushes(sessionPushesRef.current);
+    let readsLastPage = false;
     try {
       const [sessionsRes, activeRes] = await Promise.all([
         ApiService.getPrefillSessions(
@@ -962,6 +971,14 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
         ApiService.getActivePrefillSessions()
       ]);
       if (request !== sessionsRequestRef.current) return;
+      // The list got shorter than the page asked for. The page change reads the last page, and the
+      // rows and the loading mark stay until that answer, so the list is not called empty.
+      const lastPage = Math.max(1, Math.ceil(sessionsRes.totalCount / pageSize));
+      if (page > lastPage) {
+        readsLastPage = true;
+        setPage(lastPage);
+        return;
+      }
       setSessionsError(null);
       setSessions(sessionsRes.sessions);
       setTotalCount(sessionsRes.totalCount);
@@ -1011,13 +1028,18 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       if (request !== sessionsRequestRef.current) return;
       setSessionsError(getErrorMessage(error));
     } finally {
-      if (request === sessionsRequestRef.current) setLoadingSessions(false);
+      if (request === sessionsRequestRef.current && !readsLastPage) setLoadingSessions(false);
     }
   }, [mockMode, page, pageSize, statusFilter, platformFilter, storeHistory, finishHistoryRead]);
 
   // Load bans
   const loadBans = useCallback(async () => {
     const request = ++bansRequestRef.current;
+    if (mockMode) {
+      setBans([]);
+      setLoadingBans(false);
+      return;
+    }
     setLoadingBans(true);
     try {
       // Always fetch full ban list so toggling the filter doesn't trigger reloads.
@@ -1032,12 +1054,17 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     } finally {
       if (request === bansRequestRef.current) setLoadingBans(false);
     }
-  }, []);
+  }, [mockMode]);
 
   // Load persistent containers (system-owned; separate list from guest live sessions) together
   // with the schedules they run, so a row and its schedule count land in the same render.
   const loadPersistentContainers = useCallback(async () => {
     const request = ++persistentRequestRef.current;
+    if (mockMode) {
+      setPersistentContainers([]);
+      setLoadingPersistent(false);
+      return;
+    }
     setLoadingPersistent(true);
     try {
       const [containers, config] = await Promise.all([
@@ -1054,7 +1081,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     } finally {
       if (request === persistentRequestRef.current) setLoadingPersistent(false);
     }
-  }, []);
+  }, [mockMode]);
 
   // Load prefill history for a session
   const loadHistory = useCallback(
@@ -1185,6 +1212,11 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       void loadBans();
     };
 
+    const handleBansChanged = () => {
+      void loadBans();
+    };
+
+    on('PrefillBansChanged', handleBansChanged);
     on('DatabaseResetProgress', handleDatabaseResetProgress);
     on('DaemonSessionCreated', handleSessionCreated);
     on('DaemonSessionUpdated', handleSessionUpdated);
@@ -1208,6 +1240,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     on('XboxPrefillHistoryUpdated', handlePrefillHistoryUpdated);
 
     return () => {
+      off('PrefillBansChanged', handleBansChanged);
       off('DatabaseResetProgress', handleDatabaseResetProgress);
       off('DaemonSessionCreated', handleSessionCreated);
       off('DaemonSessionUpdated', handleSessionUpdated);
@@ -1249,7 +1282,8 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       await ApiService.terminatePrefillSession(sessionId, 'Terminated by admin');
       onSuccess(t('management.prefillSessions.actions.terminateSession'));
     } catch (error: unknown) {
-      onError(t('management.prefillSessions.errors.terminateSession'), error);
+      if (isTimeoutError(error)) onError(t('common.errors.changeNoAnswer'));
+      else onError(t('management.prefillSessions.errors.terminateSession'), error);
     } finally {
       await loadSessions();
       setTerminatingSession(null);
@@ -1263,7 +1297,8 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       onSuccess(t('management.prefillSessions.terminatedCount', { count: result.count }));
       setTerminateAllConfirm(false);
     } catch (error: unknown) {
-      onError(t('management.prefillSessions.errors.terminateAll'), error);
+      if (isTimeoutError(error)) onError(t('common.errors.changeNoAnswer'));
+      else onError(t('management.prefillSessions.errors.terminateAll'), error);
     } finally {
       await loadSessions();
       setTerminatingAll(false);
@@ -1281,7 +1316,8 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       onSuccess(t('management.prefillSessions.actions.banUser'));
       setBanConfirm(null);
     } catch (error: unknown) {
-      onError(t('management.prefillSessions.errors.banUser'), error);
+      if (isTimeoutError(error)) onError(t('common.errors.changeNoAnswer'));
+      else onError(t('management.prefillSessions.errors.banUser'), error);
     } finally {
       await Promise.all([loadSessions(), loadBans()]);
       setBanningSession(null);
@@ -1294,10 +1330,12 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       await ApiService.liftPrefillBan(banId);
       onSuccess(t('management.prefillSessions.actions.liftBan'));
       setLiftBanConfirm(null);
-      await loadBans();
     } catch (error) {
-      onError(t('management.prefillSessions.errors.liftBan'), error);
+      if (isTimeoutError(error)) onError(t('common.errors.changeNoAnswer'));
+      else onError(t('management.prefillSessions.errors.liftBan'), error);
     } finally {
+      // The dialog does not stay locked on the ban-list read.
+      void loadBans();
       setLiftingBan(null);
     }
   };

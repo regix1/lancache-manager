@@ -737,6 +737,13 @@ public abstract class ScheduledServiceBase : BackgroundService
 
             // A wake cancels this delay from the run-queue reader, and Cancel runs continuations on the
             // caller's thread; yielding keeps the woken loop off the reader and out of IntervalLock.
+            // Task.Delay refuses more than about 49.7 days, so a longer sleep is waited out a day at a time.
+            TimeSpan day = TimeSpan.FromDays(1);
+            while (delay > day)
+            {
+                await Task.Delay(day, linkedCts.Token).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                delay -= day;
+            }
             await Task.Delay(delay, linkedCts.Token).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             return false;
         }
@@ -856,8 +863,10 @@ public abstract class ScheduledServiceBase : BackgroundService
     /// </summary>
     protected void LoadStateOverrides(IStateService stateService, string serviceKey)
     {
-        var savedInterval = stateService.GetServiceInterval(serviceKey);
-        if (savedInterval.HasValue)
+        double? savedInterval = stateService.GetServiceInterval(serviceKey);
+        // The state file can hold an interval saved without a limit. One too large would stop every start, so the
+        // service keeps its default instead.
+        if (savedInterval.HasValue && ScheduledPrefillConfigFactory.IsIntervalHoursValid(savedInterval.Value))
         {
             ApplyLoadedInterval(TimeSpan.FromHours(savedInterval.Value));
         }

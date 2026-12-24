@@ -6,10 +6,7 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -80,11 +77,8 @@ public sealed class SteamKit2HybridFullScanFallbackTests
             var tracker = new UnifiedOperationTracker(processes, NullLogger<UnifiedOperationTracker>.Instance);
             var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>();
             var steam = new SteamService(new HttpClient(), NullLogger<SteamService>.Instance);
-            var encryption = new SecureStateEncryptionService(
-                DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "dp-keys"))),
-                new ApiKeyService(NullLogger<ApiKeyService>.Instance, new ConfigurationBuilder().Build(), paths),
-                NullLogger<SecureStateEncryptionService>.Instance);
-            var storage = new SteamAuthStorageService(NullLogger<SteamAuthStorageService>.Instance, paths, encryption);
+            (_, SecureStateEncryptionService encryption, SteamAuthStorageService storage) =
+                OperationRepairTests.StateParts(root);
             var state = new StateService(NullLogger<StateService>.Instance, paths, encryption, storage);
             // No HTTP client: the Steam Web API answers nothing (and no key is stored), and a GitHub download fails.
             var clients = DispatchProxy.Create<IHttpClientFactory, NullReturningProxy>();

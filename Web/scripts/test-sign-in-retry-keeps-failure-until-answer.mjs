@@ -4,11 +4,11 @@ import { createComponent, reactUrl, turn } from './component-hooks.mjs';
 import {
   challenge,
   deferred,
-  guest,
   logoutOf,
   messages,
   persistent,
-  persistentCodeStep
+  persistentCodeStep,
+  sendCode
 } from './login-hook-drivers.mjs';
 import { reply } from './sign-out-auth-service.mjs';
 import { compileToUrl, MemoryStorage, moduleUrl } from './transpile-module.mjs';
@@ -72,8 +72,11 @@ const aliases = {
   './useErrorHandler': moduleUrl(
     'const handler = { notifyError() {} }; export const useErrorHandler = () => handler;'
   ),
-  '@utils/error': moduleUrl('export const getErrorMessage = (error) => error.message;'),
+  '@utils/error': moduleUrl(
+    'export const getErrorMessage = (error) => error.message; export const getChangeErrorMessage = getErrorMessage;'
+  ),
   '@utils/uuid': moduleUrl("export const createUuid = () => 'attempt-a';"),
+  '@utils/saveQueue': moduleUrl('export const SAVE_TIMEOUT_MS = 30000;'),
   '../types': moduleUrl("export const getIntegrationReasonKey = (reason) => 'reason.' + reason;"),
   './useEpicMappingRun': moduleUrl(
     'const clear = () => {}; const run = { phase: "none", percent: 0, stageKey: null, context: null }; export const useEpicMappingRun = () => ({ run, clear });'
@@ -229,63 +232,96 @@ test('a Steam sign-in sent again that is refused too shows the new reason', asyn
   dialog.unmount();
 });
 
+test('a refused Steam email code keeps the email box and shows why', async () => {
+  const { dialog, submit } = await steamDialog();
+  const asked = submit();
+  asked.held.resolve(reply(200, { requiresEmailCode: true, attemptId: 'attempt-a' }));
+  await asked.running;
+  assert.equal(dialog.draw().state.needsEmailCode, true);
+  dialog.draw().actions.setEmailCode('WRONG');
+  const refused = submit();
+  refused.held.resolve(
+    reply(400, {
+      stageKey: 'modals.steamAuth.errors.emailCodeRejected',
+      requiresEmailCode: true,
+      attemptId: 'attempt-a'
+    })
+  );
+  await refused.running;
+  const { state } = dialog.draw();
+  assert.equal(state.error, 'modals.steamAuth.errors.emailCodeRejected');
+  assert.equal(state.needsEmailCode, true);
+  assert.equal(state.needsTwoFactor, false);
+  assert.equal(state.useManualCode, false);
+  dialog.unmount();
+});
+
 /** A prefill sign-in at its code step whose first code send failed. */
-const guestCodeStep = async () => {
-  const flow = guest();
-  flow.reply = challenge('code-1', '2fa');
-  await flow.start();
-  assert.equal(flow.render().state.needsTwoFactor, true);
+const pageCodeStep = async () => {
+  const flow = await persistent(new MemoryStorage());
+  const page = await flow.sessionDriver();
+  flow.startReply = async () => ({ ...challenge('code-1', '2fa'), sessionId: 'page' });
+  await page.logIn();
+  assert.equal(page.render().state.needsTwoFactor, true);
   flow.provide = async () => {
     throw new Error('could not reach');
   };
-  flow.render().actions.setTwoFactorCode('111111');
-  await flow.render().actions.handleAuthenticate();
-  assert.equal(flow.render().state.error, 'prefill.auth.errors.signInStepFailed');
-  return flow;
+  await sendCode(page, '2fa');
+  assert.equal(page.render().state.error, 'could not reach');
+  return { flow, page };
 };
 
-test('a prefill code sent again keeps the last failure until the daemon asks again, which clears it', async () => {
-  const flow = await guestCodeStep();
-  const sent = deferred();
-  flow.provide = () => sent.promise;
-  flow.render().actions.setTwoFactorCode('222222');
-  const running = flow.render().actions.handleAuthenticate();
-  await turn();
-  assert.equal(flow.render().state.loading, true);
-  assert.equal(
-    flow.render().state.error,
-    'prefill.auth.errors.signInStepFailed',
-    'the failure stays while the code goes'
-  );
-  flow.wait(challenge('code-2', '2fa'));
-  sent.resolve();
-  await running;
-  assert.equal(flow.render().state.error, null, 'a new ask answers the code');
-  flow.unmount();
+test('a prefill code sent again keeps the last failure until the daemon asks again, which replaces it', async () => {
+  const { flow, page } = await pageCodeStep();
+  try {
+    const sent = deferred();
+    flow.provide = () => sent.promise;
+    const running = sendCode(page, '2fa');
+    await turn();
+    assert.equal(page.render().state.loading, true);
+    assert.equal(
+      page.render().state.error,
+      'could not reach',
+      'the failure stays while the code goes'
+    );
+    sent.resolve();
+    await turn();
+    page.prompt(challenge('code-2', '2fa'));
+    await running;
+    assert.equal(
+      page.render().state.error,
+      'modals.steamAuth.errors.codeRejected',
+      'a new ask says the code was refused'
+    );
+  } finally {
+    flow.close();
+  }
 });
 
 test('a prefill code sent again that fails too shows the new failure', async () => {
-  const flow = await guestCodeStep();
-  const sent = deferred();
-  flow.provide = () => sent.promise;
-  flow.render().actions.setTwoFactorCode('222222');
-  const running = flow.render().actions.handleAuthenticate();
-  await turn();
-  assert.equal(flow.render().state.error, 'prefill.auth.errors.signInStepFailed');
-  flow.wait({ ...challenge('code-2', '2fa'), expiresAt: 'invalid' });
-  sent.resolve();
-  await running;
-  assert.equal(flow.render().state.error, 'prefill.auth.errors.noChallenge');
-  flow.unmount();
+  const { flow, page } = await pageCodeStep();
+  try {
+    const sent = deferred();
+    flow.provide = () => sent.promise;
+    const running = sendCode(page, '2fa');
+    await turn();
+    assert.equal(page.render().state.error, 'could not reach');
+    sent.resolve();
+    await turn();
+    page.prompt({ ...challenge('code-2', '2fa'), expiresAt: 'invalid' });
+    await running;
+    assert.equal(page.render().state.error, 'prefill.auth.errors.noChallenge');
+  } finally {
+    flow.close();
+  }
 });
 
-test('a persistent code sent again keeps the last failure until the next ask, which clears it', async () => {
+test('a persistent code sent again keeps the last failure until the next ask, which replaces it', async () => {
   const flow = await persistentCodeStep();
   try {
     const sent = deferred();
     flow.provide = () => sent.promise;
-    flow.render().actions.setTwoFactorCode('222222');
-    const running = flow.render().actions.handleAuthenticate();
+    const running = sendCode(flow, '2fa');
     await turn();
     assert.equal(flow.store.getPersistentLoginState('Steam').loading, true);
     assert.equal(
@@ -300,7 +336,11 @@ test('a persistent code sent again keeps the last failure until the next ask, wh
       challenge: challenge('code-2', '2fa')
     });
     await running;
-    assert.equal(flow.render().state.error, null, 'a new ask answers the code');
+    assert.equal(
+      flow.render().state.error,
+      'modals.steamAuth.errors.codeRejected',
+      'a new ask says the code was refused'
+    );
   } finally {
     flow.close();
   }
@@ -311,8 +351,7 @@ test('a persistent code sent again that fails shows its own failure', async () =
   try {
     const sent = deferred();
     flow.provide = () => sent.promise;
-    flow.render().actions.setTwoFactorCode('222222');
-    const running = flow.render().actions.handleAuthenticate();
+    const running = sendCode(flow, '2fa');
     await turn();
     assert.equal(flow.render().state.error, 'shown failure');
     sent.reject(new Error('code not delivered'));

@@ -107,7 +107,7 @@ export function ScheduledPrefillPersistentCard({
     status.account === 'loginFailed' ||
     status.account === 'loggingIn';
   const loginDisabled =
-    disabled || actionPending || status.account === 'loggingIn' || loginCanceling;
+    disabled || actionPending || loginDialogOpen || loginCanceling || savedLoginInProgress;
 
   const savedLoginHint = (() => {
     if (integrationLoginAvailabilityLoading) return t(`${containersKey}.savedLoginChecking`);
@@ -123,7 +123,10 @@ export function ScheduledPrefillPersistentCard({
     return t('errors.integration.statusUnavailable');
   })();
   const reuseIntegrationDisabled =
-    loginDisabled ||
+    disabled ||
+    actionPending ||
+    status.account === 'loggingIn' ||
+    loginCanceling ||
     integrationLoginAvailabilityLoading ||
     !integrationLoginAvailability?.available;
 

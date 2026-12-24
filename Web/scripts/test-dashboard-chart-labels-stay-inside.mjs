@@ -67,6 +67,7 @@ test(
               .getByRole('combobox', { name: t('common.languageSelector.title') })
               .first()
               .click();
+            await page.evaluate(settle);
             await page.getByRole('option', { selected: false }).first().click();
             await page
               .getByText(zh('nav.dashboard'), { exact: true })

@@ -52,7 +52,7 @@ public sealed class StateFileReadFailureTests : IDisposable
             "state.json is readable again, and the app still answers with default settings (setup not completed) "
             + "because one failed read left them in place until a restart");
 
-        service.UpdateState(state => state.CrawlIntervalHours = 3.5);
+        service.UpdateState(state => state.HasProcessedLogs = true);
         AppState reloaded = StateTestMethods.CreateStateService(_root).GetState();
         Assert.True(
             reloaded.SetupCompleted && reloaded.TopGameCount == 77,

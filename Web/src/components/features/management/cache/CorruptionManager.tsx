@@ -20,6 +20,7 @@ import {
   failedResetIncludes,
   type CorruptionDetectionCompleteEvent,
   type CorruptionRemovalCompleteEvent,
+  type CorruptionScanDeletedEvent,
   type DatabaseResetProgressEvent,
   type ResetTableKey
 } from '@contexts/SignalRContext/types';
@@ -39,7 +40,7 @@ import { DiskObjectActionGate } from '@components/features/management/DiskObject
 import { NginxReopenActionGate } from '@components/features/management/NginxReopenActionGate';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { formatCount } from '@utils/formatters';
@@ -139,7 +140,7 @@ const removeAllEventOperationId = (event: CorruptionRemovalCompleteEvent): strin
 
 const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMode, onError }) => {
   const { t } = useTranslation();
-  const { runs, addNotification, isAnyRemovalRunning } = useNotifications();
+  const { runs, addNotification, isAnyRemovalRunning, waitForRunEnd } = useNotifications();
   const { notifyError } = useErrorHandler();
   const { notifySuccess } = useNotifySuccess();
   const { on, off, isConnected } = useSignalR();
@@ -170,6 +171,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     'repeated_miss' | StructuralScanMode | null
   >(null);
   const scanRequestInFlightRef = useRef(false);
+  // Counts the scan starts, so the end of an earlier start's run never ends a newer start.
+  const scanRequestRef = useRef(0);
   const isStartingScan = startingScanAction !== null;
   const isScanning = isScanningFromNotification || isStartingScan;
   const isScanBusy = isScanning || isScanWaitingFromNotification;
@@ -189,6 +192,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const [scanCoverage, setScanCoverage] = useState<CorruptionScanCoverage | null>(null);
   const [hasCachedResults, setHasCachedResults] = useState(false);
   const [scanId, setScanId] = useState<string | null>(null);
+  // The saved scan whose rows a change of the sensitivity or the time span took off the card.
+  const [hiddenScanId, setHiddenScanId] = useState<string | null>(null);
   const [detectionMethod, setDetectionMethod] =
     useState<CorruptionDetectionMethod>('repeated_miss');
   const [missThreshold, setMissThreshold] = useState(3);
@@ -248,7 +253,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     hasInitiallyLoaded,
     beginLoad: beginManagerLoad,
     markLoaded: markManagerLoaded,
-    markFailed: markManagerFailed
+    markFailed: markManagerFailed,
+    clearLoaded
   } = useManagerLoading();
   const cachedReadPendingRef = useRef(false);
   const beginLoad = useCallback(
@@ -398,6 +404,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
 
   const applyCachedScan = useCallback(
     (cached: CachedCorruptionDetectionResponse, expectedMethod: CorruptionDetectionMethod) => {
+      setHiddenScanId(null);
       if (!cached.hasCachedResults) {
         clearLoadedResults();
         return false;
@@ -530,6 +537,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         const cached = await ApiService.getCachedCorruptionDetection(method);
         if (read !== cachedReadRef.current) return;
         if (requestEpoch !== resultEpochRef.current) {
+          setHiddenScanId(cached.scanId ?? null);
           markLoaded();
           return;
         }
@@ -653,18 +661,22 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       const threshold = Number(value);
       if (threshold === missThreshold) return;
       clearLoadedResults();
+      setHiddenScanId((current) => scanId ?? current);
       setMissThreshold(threshold);
     },
-    [clearLoadedResults, missThreshold]
+    [clearLoadedResults, missThreshold, scanId]
   );
 
   const handleMethodChange = useCallback(
     (value: string) => {
       if (!isCorruptionDetectionMethod(value) || value === detectionMethod) return;
       clearLoadedResults();
+      setHiddenScanId(null);
+      // The first-load effect reads the picked method's saved scan.
+      clearLoaded();
       setDetectionMethod(value);
     },
-    [clearLoadedResults, detectionMethod]
+    [clearLoaded, clearLoadedResults, detectionMethod]
   );
 
   const handleLookbackChange = useCallback(
@@ -672,9 +684,10 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       const days = Number(value);
       if (days === lookbackDays) return;
       clearLoadedResults();
+      setHiddenScanId((current) => scanId ?? current);
       setLookbackDays(days);
     },
-    [clearLoadedResults, lookbackDays]
+    [clearLoadedResults, lookbackDays, scanId]
   );
 
   const handleCurrentSnapshotDeleted = useCallback(
@@ -683,13 +696,28 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       // the other method's current snapshot leaves this panel (and the selector)
       // untouched; clearLoadedResults bumps the epoch so late loads discard, and
       // reloading keeps a newer scan that completed before the delete from being lost.
-      if (scanId === deletedScanId) {
+      if (scanId === deletedScanId || hiddenScanId === deletedScanId) {
         clearLoadedResults();
+        setHiddenScanId(null);
         void loadCachedData();
       }
     },
-    [clearLoadedResults, loadCachedData, scanId]
+    [clearLoadedResults, hiddenScanId, loadCachedData, scanId]
   );
+
+  // A saved scan deleted in another window. Results of any other scan stay as they are, with the
+  // services ticked in them.
+  useEffect(() => {
+    const handleScanDeleted = (event: CorruptionScanDeletedEvent) => {
+      setHistoryRefreshKey((key) => key + 1);
+      // A read still out may have been answered before the delete, so it is replaced.
+      if (scanId !== event.scanId && cachedReadPendingRef.current) void loadCachedData();
+      handleCurrentSnapshotDeleted(event.scanId);
+    };
+
+    on('CorruptionScanDeleted', handleScanDeleted);
+    return () => off('CorruptionScanDeleted', handleScanDeleted);
+  }, [handleCurrentSnapshotDeleted, loadCachedData, off, on, scanId]);
 
   // The loaded rows belong to the selected method (changing it clears them), so the removal's
   // logs and nginx needs follow it, not the method of a scan another client is running.
@@ -769,6 +797,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       }
 
       scanRequestInFlightRef.current = true;
+      const request = ++scanRequestRef.current;
       setStartingScanAction(action);
       const hadInFlightRead = cachedReadPendingRef.current;
       if (hadInFlightRead) {
@@ -791,12 +820,23 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         );
         started = response.status === 'running';
         if (started && cachedReadRef.current === readsAtClick) setCachedLoadError(null);
-      } catch (error: unknown) {
-        // This route answers the same 400 for a refused scan and for a fleet with unusable
-        // cache-key evidence, so neither can be softened without hiding the other.
-        notifyError(t('management.corruption.errors.startScan'), error, {
-          logLabel: '[CorruptionManager] Failed to start scan'
+        // A run that starts and ends while the live connection is down is never listed and its
+        // completion event is lost, so this start also ends with its run.
+        void waitForRunEnd(response.operationId).then(() => {
+          if (request !== scanRequestRef.current) return;
+          setStartingScanAction(null);
+          scanRequestInFlightRef.current = false;
         });
+      } catch (error: unknown) {
+        if (isTimeoutError(error)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+        } else {
+          // This route answers the same 400 for a refused scan and for a fleet with unusable
+          // cache-key evidence, so neither can be softened without hiding the other.
+          notifyError(t('management.corruption.errors.startScan'), error, {
+            logLabel: '[CorruptionManager] Failed to start scan'
+          });
+        }
         setStartingScanAction(null);
         scanRequestInFlightRef.current = false;
       }
@@ -816,7 +856,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       missThreshold,
       notifyError,
       scanBlocked,
-      t
+      t,
+      waitForRunEnd
     ]
   );
 
@@ -841,7 +882,10 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         try {
           const result = await ApiService.getCachedCorruptionDetection(detectionMethod);
           if (read !== cachedReadRef.current) return;
-          if (requestEpoch !== resultEpochRef.current) return;
+          if (requestEpoch !== resultEpochRef.current) {
+            setHiddenScanId(result.scanId ?? null);
+            return;
+          }
           applyCachedScan(result, detectionMethod);
         } catch (error: unknown) {
           if (read !== cachedReadRef.current) return;
@@ -892,7 +936,10 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         try {
           const result = await ApiService.getCachedCorruptionDetection(detectionMethod);
           if (read !== cachedReadRef.current) return;
-          if (requestEpoch !== resultEpochRef.current) return;
+          if (requestEpoch !== resultEpochRef.current) {
+            setHiddenScanId(result.scanId ?? null);
+            return;
+          }
           applyCachedScan(result, detectionMethod);
         } catch (error: unknown) {
           if (read !== cachedReadRef.current) return;
@@ -1085,7 +1132,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     } catch (error: unknown) {
       console.error('[CorruptionManager] Failed to remove service findings:', error);
       if (pendingServiceRemovalRef.current === service) {
-        setServiceRemovalError(failedAttempt(getErrorMessage(error)));
+        setServiceRemovalError(failedAttempt(getChangeErrorMessage(error)));
       } else {
         notifyError(
           t('management.corruption.errors.removeCorrupted', {
@@ -1139,7 +1186,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     } catch (error: unknown) {
       console.error('[CorruptionManager] Failed to remove all findings:', error);
       if (pendingRemoveAllRef.current) {
-        setRemoveAllError(failedAttempt(getErrorMessage(error)));
+        setRemoveAllError(failedAttempt(getChangeErrorMessage(error)));
       } else {
         notifyError(t('management.corruption.errors.removeAllCorrupted'), error, {
           logLabel: '[CorruptionManager] Failed to remove all findings'
@@ -1163,7 +1210,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     } catch (error: unknown) {
       console.error('[CorruptionManager] Failed to remove selected findings:', error);
       if (pendingRemoveSelectedRef.current) {
-        setRemoveSelectedError(failedAttempt(getErrorMessage(error)));
+        setRemoveSelectedError(failedAttempt(getChangeErrorMessage(error)));
       } else {
         notifyError(t('management.corruption.errors.removeAllCorrupted'), error, {
           logLabel: '[CorruptionManager] Failed to remove selected findings'
@@ -1282,7 +1329,15 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                     : !nginxReopenAvailable
                       ? nginxReopenUnavailableMessage
                       : !scanId
-                        ? t('management.corruption.emptyStates.noCachedData.title')
+                        ? t(
+                            isLoading
+                              ? 'management.corruption.loadingCachedData'
+                              : cachedLoadError !== null
+                                ? 'management.corruption.errors.loadCachedData'
+                                : hiddenScanId !== null
+                                  ? 'management.corruption.emptyStates.hiddenScan.title'
+                                  : 'management.corruption.emptyStates.noCachedData.title'
+                          )
                         : projection.total === 0
                           ? t('management.corruption.history.zeroResultTitle')
                           : '';
@@ -1787,11 +1842,17 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           ) : !isScanBusy && !cachedLoadError ? (
             <EmptyState
               icon={Search}
-              title={t('management.corruption.emptyStates.noCachedData.title')}
+              title={t(
+                hiddenScanId !== null
+                  ? 'management.corruption.emptyStates.hiddenScan.title'
+                  : 'management.corruption.emptyStates.noCachedData.title'
+              )}
               subtitle={t(
-                detectionMethod === 'structural'
-                  ? 'management.corruption.emptyStates.noCachedData.structuralSubtitle'
-                  : 'management.corruption.emptyStates.noCachedData.repeatedMissSubtitle'
+                hiddenScanId !== null
+                  ? 'management.corruption.emptyStates.hiddenScan.subtitle'
+                  : detectionMethod === 'structural'
+                    ? 'management.corruption.emptyStates.noCachedData.structuralSubtitle'
+                    : 'management.corruption.emptyStates.noCachedData.repeatedMissSubtitle'
               )}
             />
           ) : null}

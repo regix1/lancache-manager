@@ -149,8 +149,8 @@ test('Select All takes the rows on screen, not the cached ones being hidden', ()
       '[...selectedGames, ...cachedGames, ...availableGames]'
     ),
     {
-      setLocalSelected: (next) => {
-        replacedWith = next;
+      setLocalSelected: (update) => {
+        replacedWith = update(localSelected);
       },
       selectedGames: runMemo('selectedGames', bindings),
       cachedGames: runMemo('cachedGames', bindings),
@@ -198,10 +198,11 @@ test('Steam import keeps existing selections and reports duplicates and missing 
     liftHookCallback(modalPath, 'useCallback', 'const appIds = parseImportText(importText)'),
     {
       importText,
+      localSelected: selection,
       parseImportText,
       gameIdSet: new Set(['1', '2', '3']),
-      setLocalSelected: (update) => {
-        selection = update(selection);
+      setLocalSelected: (next) => {
+        selection = next;
       },
       setImportResult: (next) => {
         result = next;
@@ -421,7 +422,7 @@ test('clear and reopen keep their existing ownership paths', () => {
   assert.deepEqual([...selection], []);
 
   const resetSelection = bindLifted(
-    liftHookCallback(modalPath, 'useEffect', 'const selection = new Set(selectedAppIds)'),
+    liftHookCallback(modalPath, 'useLayoutEffect', 'const selection = new Set(selectedAppIds)'),
     {
       opened: true,
       openedRef: { current: false },
@@ -687,20 +688,20 @@ test('every library reload in the prefill panel goes through the shared pass', (
   assert.equal(panel.text.includes('void reloadGamesOnce();'), true);
 });
 
-test('populated refresh keeps local selection and active filters when parent arrays change', () => {
-  let selection = new Set(['1']);
+test("a selection stored while the picker is open moves the draft and keeps the person's own changes and filters", () => {
+  let selection = new Set(['1', '3']);
   let search = 'Alpha';
   const openedRef = { current: true };
   const reset = bindLifted(
-    liftHookCallback(modalPath, 'useEffect', 'const selection = new Set(selectedAppIds)'),
+    liftHookCallback(modalPath, 'useLayoutEffect', 'const selection = new Set(selectedAppIds)'),
     {
       opened: true,
       openedRef,
       openEpochRef: { current: 1 },
       openingSelectionRef: { current: new Set(['1']) },
       selectedAppIds: ['2'],
-      setLocalSelected: (value) => {
-        selection = value;
+      setLocalSelected: (update) => {
+        selection = typeof update === 'function' ? update(selection) : update;
       },
       setSearch: (value) => {
         search = value;
@@ -712,7 +713,7 @@ test('populated refresh keeps local selection and active filters when parent arr
     }
   );
   reset();
-  assert.deepEqual([...selection], ['1']);
+  assert.deepEqual([...selection], ['2', '3']);
   assert.equal(search, 'Alpha');
 });
 

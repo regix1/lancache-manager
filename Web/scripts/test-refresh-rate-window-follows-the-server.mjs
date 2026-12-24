@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
-import { ACCOUNT, ADMIN, GUEST, RATES, mountWindow } from './refresh-rate-window.mjs';
+import {
+  ACCOUNT,
+  ADMIN,
+  GUEST,
+  RATES,
+  mountWindow,
+  openAtRelaxed
+} from './refresh-rate-window.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -184,7 +191,10 @@ test("an admin's two quick picks and a later failed pick end on the newest saved
   const wrong = [];
   const steps = ['LIVE saves', 'SLOW saves', 'ULTRA is picked', 'ULTRA fails'];
   const orders = ordersOf(steps).filter(
-    (order) => order.indexOf('ULTRA is picked') < order.indexOf('ULTRA fails')
+    (order) =>
+      order.indexOf('ULTRA is picked') < order.indexOf('ULTRA fails') &&
+      order.indexOf('LIVE saves') < order.indexOf('SLOW saves') &&
+      order.indexOf('SLOW saves') < order.indexOf('ULTRA fails')
   );
   for (const order of orders) {
     const client = await mountWindow({
@@ -196,14 +206,18 @@ test("an admin's two quick picks and a later failed pick end on the newest saved
     void client.value().setRefreshRate('LIVE');
     void client.value().setRefreshRate('SLOW');
     const pending = {};
-    [pending.LIVE, pending.SLOW] = client.saves.splice(0);
+    [pending.LIVE] = client.saves.splice(0);
     for (const step of order) {
       if (step === 'ULTRA is picked') {
         void client.value().setRefreshRate('ULTRA');
-        [pending.ULTRA] = client.saves.splice(0);
+        await client.settle();
+        if (client.saves.length > 0) [pending.ULTRA] = client.saves.splice(0);
       } else {
         const [rate, outcome] = step.split(' ');
         await client.answer(pending[rate], outcome === 'saves' ? 200 : 500);
+        if (rate === 'LIVE') [pending.SLOW] = client.saves.splice(0);
+        else if (rate === 'SLOW' && client.saves.length > 0)
+          [pending.ULTRA] = client.saves.splice(0);
       }
     }
     const ended = await client.shown();
@@ -224,29 +238,27 @@ test("a window's own announcement of its first pick never redraws that pick whil
   const wrong = [];
   const steps = ['LIVE saves', 'LIVE is announced', 'SLOW saves', 'SLOW is announced'];
   const orders = ordersOf(steps).filter(
-    (order) => order.indexOf('LIVE is announced') < order.indexOf('SLOW is announced')
+    (order) =>
+      order.indexOf('LIVE is announced') < order.indexOf('SLOW is announced') &&
+      order.indexOf('LIVE saves') < order.indexOf('SLOW saves') &&
+      order.indexOf('LIVE saves') < order.indexOf('SLOW is announced')
   );
   for (const [role, auth] of [
     ['a guest', GUEST],
     ['a user-role account', ACCOUNT]
   ]) {
     for (const order of orders) {
-      const own = { row: { refreshRate: 'RELAXED', refreshRateLocked: false } };
-      const client = await mountWindow({
-        auth,
-        own,
-        server: { systemRate: 'STANDARD', guestDefault: 'STANDARD' }
-      });
-      await client.settle();
+      const { client, own } = await openAtRelaxed(auth);
       void client.value().setRefreshRate('LIVE');
       void client.value().setRefreshRate('SLOW');
       const pending = {};
-      [pending.LIVE, pending.SLOW] = client.saves.splice(0);
+      [pending.LIVE] = client.saves.splice(0);
       let slowSaving = true;
       for (const step of order) {
         const [rate, outcome] = step.split(' ');
         if (outcome === 'saves') {
           await client.answer(pending[rate], 200);
+          if (rate === 'LIVE') [pending.SLOW] = client.saves.splice(0);
           if (rate === 'SLOW') slowSaving = false;
         } else {
           // The server's UserPreferencesUpdated for this session, stored by the preferences provider.
@@ -277,13 +289,7 @@ test('a rate the server announces while a guest window saves its own pick is wha
     ['the admin locks the row at SLOW', 403],
     ['the admin sets SLOW for this session', 200]
   ]) {
-    const own = { row: { refreshRate: 'RELAXED', refreshRateLocked: false } };
-    const client = await mountWindow({
-      auth: GUEST,
-      own,
-      server: { systemRate: 'STANDARD', guestDefault: 'STANDARD' }
-    });
-    await client.settle();
+    const { client, own } = await openAtRelaxed(GUEST);
     void client.value().setRefreshRate('LIVE');
     const [save] = client.saves.splice(0);
     if (announced === 'the admin locks the row at SLOW') {
@@ -304,6 +310,7 @@ test('a rate the server announces while a guest window saves its own pick is wha
     if (announced === 'the admin sets SLOW for this session') {
       // A later pick that fails goes back to the rate the server holds.
       void client.value().setRefreshRate('ULTRA');
+      await client.settle();
       await client.answer(client.saves.shift(), 500);
       const reverted = await client.shown();
       if (reverted.shown !== 'SLOW')
@@ -339,13 +346,7 @@ test("an admin window whose save answers after another admin's change ends on th
 });
 
 test('a broadcast that carries no new rate during a save leaves the saved pick on screen', async () => {
-  const own = { row: { refreshRate: 'RELAXED', refreshRateLocked: false } };
-  const client = await mountWindow({
-    auth: GUEST,
-    own,
-    server: { systemRate: 'STANDARD', guestDefault: 'STANDARD' }
-  });
-  await client.settle();
+  const { client } = await openAtRelaxed(GUEST);
   void client.value().setRefreshRate('LIVE');
   const [save] = client.saves.splice(0);
   // The guest default moves while the save is out; the window's own row still says RELAXED, and the

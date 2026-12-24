@@ -52,7 +52,7 @@ public class PrefillAdminController : ControllerBase
     }
 
     /// <summary>
-    /// Builds a BannedPrefillUserDto from a BannedPrefillUser entity (always sets IsActive = true for new bans).
+    /// Builds the answer to a new ban.
     /// </summary>
     private static BannedPrefillUserDto ToBanDto(BannedPrefillUser ban) => new()
     {
@@ -62,9 +62,8 @@ public class PrefillAdminController : ControllerBase
         BannedBySessionId = TryParseGuid(ban.BannedBySessionId),
         BannedAtUtc = ban.BannedAtUtc,
         BannedBy = ban.BannedBy,
-        ExpiresAtUtc = ban.ExpiresAtUtc,
         IsLifted = ban.IsLifted,
-        IsActive = true
+        IsActive = !ban.IsLifted
     };
 
     /// <summary>
@@ -372,11 +371,10 @@ public class PrefillAdminController : ControllerBase
                     : null,
             BannedAtUtc = b.BannedAtUtc,
             BannedBy = b.BannedBy,
-            ExpiresAtUtc = b.ExpiresAtUtc,
             IsLifted = b.IsLifted,
             LiftedAtUtc = b.LiftedAtUtc,
             LiftedBy = b.LiftedBy,
-            IsActive = !b.IsLifted && (b.ExpiresAtUtc == null || b.ExpiresAtUtc > DateTime.UtcNow)
+            IsActive = !b.IsLifted
         }).ToList());
     }
 
@@ -413,13 +411,17 @@ public class PrefillAdminController : ControllerBase
             : Task.FromResult(new GuestPrefillStopResult(0, 0));
         try
         {
-            var ban = await _sessionService.BanUserBySessionAsync(sessionId, request.Reason, adminSessionId, request.ExpiresAt);
+            BannedPrefillUser? ban = await _sessionService.BanUserBySessionAsync(sessionId, request.Reason, adminSessionId);
             if (ban == null)
                 return BadRequest(ApiResponse.Error("Could not ban user - session not found or has no identity to ban."));
-            var stopped = guest != null
-                ? await cleanup
-                : await StopSessionAsync(sessionId, "Banned by admin", PrefillDaemonServiceBase.BannedReasonKey,
+            // The ban is stored whether or not the stop succeeds, so it is announced before the stop's result is
+            // read. The stop starts first, so a window that is slow to read the push does not hold it up.
+            Task<GuestPrefillStopResult> stopping = guest != null
+                ? cleanup
+                : StopSessionAsync(sessionId, "Banned by admin", PrefillDaemonServiceBase.BannedReasonKey,
                     force: true, adminSessionId);
+            await _notifications.NotifyAdminAsync(SignalREvents.PrefillBansChanged);
+            GuestPrefillStopResult stopped = await stopping;
             if (!stopped.Success)
             {
                 var error = ApiResponse.Error("The ban was saved, but prefill cleanup is incomplete. Retry this action.",
@@ -453,15 +455,16 @@ public class PrefillAdminController : ControllerBase
         var adminSessionId = HttpContext.GetRequiredSessionId();
         var adminSessionIdString = adminSessionId.ToString();
 
-        var ban = await _sessionService.BanUserAsync(
+        BannedPrefillUser ban = await _sessionService.BanUserAsync(
             request.Username,
             request.Reason,
             request.SessionId?.ToString(),
-            adminSessionIdString,
-            request.ExpiresAt);
+            adminSessionIdString);
 
         _logger.LogWarning("Admin session {AdminId} banned prefill user {Username}. Reason: {Reason}",
             adminSessionId, ban.Username, request.Reason);
+
+        await _notifications.NotifyAdminAsync(SignalREvents.PrefillBansChanged);
 
         return Ok(ToBanDto(ban));
     }
@@ -485,6 +488,8 @@ public class PrefillAdminController : ControllerBase
         }
 
         _logger.LogInformation("Admin session {AdminId} lifted ban {BanId}", adminSessionId, banId);
+
+        await _notifications.NotifyAdminAsync(SignalREvents.PrefillBansChanged);
 
         return Ok(new MessageOnlyResponse { Message = "Ban lifted" });
     }

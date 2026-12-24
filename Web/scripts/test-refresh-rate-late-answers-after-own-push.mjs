@@ -64,9 +64,11 @@ test("an older pick's push that arrives after a newer pick went out never outran
     ['guest', GUEST]
   ]) {
     // Pick LIVE, then SLOW; the server stores LIVE, then SLOW. LIVE's answer, SLOW going out, LIVE's
-    // push and SLOW's answer cross in every order SLOW's pick allows; SLOW's own push is still on its way.
+    // push and SLOW's answer cross in every order allowed when SLOW waits for LIVE's answer.
     const orders = ordersOf(['live answer', 'pick slow', 'live push', 'slow answer']).filter(
-      (order) => order.indexOf('pick slow') < order.indexOf('slow answer')
+      (order) =>
+        order.indexOf('pick slow') < order.indexOf('slow answer') &&
+        order.indexOf('live answer') < order.indexOf('slow answer')
     );
     for (const order of orders) {
       const server = { ...STANDARD_SERVER };
@@ -77,10 +79,13 @@ test("an older pick's push that arrives after a newer pick went out never outran
       const [live] = client.saves.splice(0);
       let slow = null;
       for (const step of order) {
-        if (step === 'live answer') await client.answer(live, 200);
-        else if (step === 'pick slow') {
+        if (step === 'live answer') {
+          await client.answer(live, 200);
+          if (!slow && client.saves.length > 0) [slow] = client.saves.splice(0);
+        } else if (step === 'pick slow') {
           void client.value().setRefreshRate('SLOW');
-          [slow] = client.saves.splice(0);
+          await client.settle();
+          if (client.saves.length > 0) [slow] = client.saves.splice(0);
         } else if (step === 'live push') {
           announceOwn(client, own, server, auth, 'LIVE', live);
         } else {

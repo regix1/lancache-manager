@@ -1138,7 +1138,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var history = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var deps = MakeDeps(contexts, history, Config(PersistenceMode.FullPersistence, true)) with
         {
-            NetworkOptions = new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "bridge", LancacheIp = "cache.lan.invalid" }),
+            NetworkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions { NetworkMode = "bridge", LancacheIp = "cache.lan.invalid" }),
             Locator = new TestLancacheServerLocator(location: new LancacheServerLocation { Source = "config" })
         };
         var gateway = new RecordingContainerGateway();
@@ -1165,12 +1165,12 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Equal(0, gateway.ContainerCount);
     }
 
-    // A guest Start that fails for a reason with no key of its own (an image with no ID, an image Docker does not
-    // have) is answered with the key the HTTP routes give an unexpected failure, never an English sentence.
+    // A missing image is answered with its own key and image values, an image with no ID with the key
+    // the HTTP routes give an unexpected failure, and neither with an English sentence.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task HubCreate_FailureWithoutAKey_AnswersTheUnexpectedKey(bool imageHasNoId)
+    public async Task HubCreate_ImageFailure_AnswersTheKey(bool imageHasNoId)
     {
         var (_, contexts) = NewDatabase();
         var history = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
@@ -1196,7 +1196,17 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Null(refused);
         var wire = JsonSerializer.SerializeToElement(answer, HubWire);
         Assert.Equal(JsonValueKind.Null, wire.GetProperty("session").ValueKind);
-        Assert.Equal("errors.http.unexpected", wire.GetProperty("stageKey").GetString());
+        if (imageHasNoId)
+        {
+            Assert.Equal("errors.http.unexpected", wire.GetProperty("stageKey").GetString());
+        }
+        else
+        {
+            Assert.Equal("errors.prefill.imageDownloadFailed", wire.GetProperty("stageKey").GetString());
+            JsonElement context = wire.GetProperty("context");
+            Assert.Equal("ghcr.io/regix1/steam-prefill-daemon:latest", context.GetProperty("image").GetString());
+            Assert.Equal("ghcr.io", context.GetProperty("registry").GetString());
+        }
         Assert.Equal(0, gateway.ContainerCount);
     }
 
@@ -1212,7 +1222,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         typeof(PrefillDaemonServiceBase).GetField("_locator", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(daemon, new TestLancacheServerLocator(location: new LancacheServerLocation { Source = "config" }));
         typeof(PrefillDaemonServiceBase).GetField("_networkOptions", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(daemon, new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "bridge", LancacheIp = "cache.lan.invalid" }));
+            .SetValue(daemon, new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions { NetworkMode = "bridge", LancacheIp = "cache.lan.invalid" }));
         Assert.NotNull(await Record.ExceptionAsync(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None)));
         var registered = new ServiceCollection();
         registered.AddSingleton<SteamDaemonService>(daemon);
@@ -1299,7 +1309,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     // A guest's End session that Docker could not finish answers the key of the failure, and pressing End
     // session again finishes the removal and stores the key of who ended the session.
     [Fact]
-    public async Task HubEndSession_RemovalFails_SaysSoAndARetryFinishesIt()
+    public async Task EndSession_RemovalFails_SaysSoAndARetryFinishesIt()
     {
         var (options, contexts) = NewDatabase();
         var history = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
@@ -1319,12 +1329,18 @@ public sealed partial class PrefillContainerOrchestrationTests
         var created = CreatedSessionId(await CreateAsPageAsync(hub));
         gateway.FailNextRemoveContainer(new IOException("simulated remove failure"));
 
-        dynamic failed = await (dynamic)hub.EndSessionAsync(created);
-        Assert.Equal("errors.prefill.containerRemovalFailed", (string?)failed.StageKey);
-        Assert.Equal("Steam", ((Dictionary<string, object?>)failed.Context)["service"]);
+        SteamDaemonController controller = new(daemon, NullLogger<SteamDaemonController>.Instance, stateService: null!, userPreferencesService: null!);
+        DefaultHttpContext httpContext = new();
+        httpContext.Items["Session"] = new UserSession { Id = owner, SessionType = SessionType.Guest };
+        controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
 
-        dynamic retried = await (dynamic)hub.EndSessionAsync(created);
-        Assert.Null((string?)retried.StageKey);
+        ServiceUnavailableException failed = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => controller.EndSessionAsync(created));
+        Assert.Equal("errors.prefill.containerRemovalFailed", failed.StageKey);
+        Assert.Equal("Steam", failed.Context!["service"]);
+
+        ActionResult retried = await controller.EndSessionAsync(created);
+        Assert.IsType<OkResult>(retried);
 
         Assert.Equal(0, gateway.ContainerCount);
         Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(options, created))!.Status);

@@ -313,7 +313,7 @@ const mountPrefill = (boxIndex) => {
     sessionStore: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
     i18n: { t: (key) => key },
     getErrorMessage: (error) => error.message,
-    prefillServiceConfig: () => ({ serviceNameKey: 'steam' }),
+    prefillServiceConfig: () => ({ serviceNameKey: 'steam', requiresLogin: true }),
     registerPrefillEventHandlers: () => undefined,
     InfiniteBackoffRetryPolicy: class InfiniteBackoffRetryPolicy {},
     useReconnectRefetch: () => undefined,
@@ -361,7 +361,7 @@ const mountPrefill = (boxIndex) => {
   const mainHubReconnects = () => {
     const current = signalR();
     bindLifted(reconnectCall.arguments[1].getText(pageSource), {
-      reloadGamesOnce: async () => undefined,
+      refreshGames: async () => undefined,
       signalR: current,
       retryConnection: current.retryConnection,
       retryAfterStartRef

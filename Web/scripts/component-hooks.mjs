@@ -6,6 +6,7 @@
 
 import React from 'react';
 import { withStubs } from './component-tree.mjs';
+import { ApiError, isAbortError, isErrorWithoutReason } from './failure-attempt.mjs';
 import { compileTree, declaredValue, make, moduleUrl } from './transpile-module.mjs';
 
 const changed = (previous, next) =>
@@ -17,6 +18,29 @@ export const turn = () => new Promise((resolve) => setImmediate(resolve));
 /** Waits `count` turns of the event loop, so a chain of answered promises runs to its end. */
 export const turns = async (count) => {
   for (let step = 0; step < count; step += 1) await turn();
+};
+
+/** Steps the fake clock one second at a time: `onTick` before each step, `onSecond` once its work has run. */
+export const advanceSeconds = async (t, seconds, onTick, onSecond) => {
+  for (let second = 1; second <= seconds; second += 1) {
+    onTick(second);
+    t.mock.timers.tick(1000);
+    await turns(6);
+    await onSecond(second);
+  }
+};
+
+/** Replaces `AbortSignal.timeout` for one test: `timeouts` holds each limit asked for, `controllers` the deadline to end by hand. */
+export const stubTimeout = (t) => {
+  const timeouts = [];
+  const controllers = [];
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    timeouts.push(ms);
+    const controller = new AbortController();
+    controllers.push(controller);
+    return controller.signal;
+  });
+  return { timeouts, controllers };
 };
 
 /** Runs `run` with the console's error and warning lines held back, and returns what it returns. */
@@ -82,6 +106,13 @@ export const loadLifecycle = (hooks) =>
     ...hooks,
     getErrorMessage: (error) => error.message,
     isAbortError: (error) => error?.name === 'AbortError'
+  });
+
+/** The shipped `useSaveFailure`, run on `hooks`; `notifyError` gets a failure that outlived its pane. */
+export const saveFailure = (hooks, notifyError = () => undefined) =>
+  make('src/hooks/useSaveFailure.ts', 'useSaveFailure', {
+    ...hooks,
+    useErrorHandler: () => ({ notifyError })
   });
 
 /**
@@ -374,23 +405,42 @@ const CONFIG = 'src/contexts/ConfigContext.tsx';
 export const mountConfigContext = () => {
   const hub = eventHub();
   const requests = [];
+  const scheduled = [];
   const fetch = (url, options) =>
     new Promise((resolve, reject) => {
       requests.push({ url: String(url), options, resolve, reject });
     });
 
-  const t = (key) => key;
+  let t = (key) => key;
+  const schedule = (fn) => {
+    scheduled.push(fn);
+  };
   const { draw, unmount } = mount(CONFIG, 'ConfigProvider', {
     useTranslation: () => ({ t }),
     useSignalR: () => hub,
+    useTimeoutCallback: () => schedule,
     ConfigContext: { Provider: 'ConfigContext.Provider' },
+    DatabaseUpgradeCard: 'DatabaseUpgradeCard',
     StartupErrorCard: 'StartupErrorCard',
     LoadingSpinner: 'LoadingSpinner',
+    ApiError,
+    isAbortError,
+    isErrorWithoutReason,
     ApiService: {
       getFetchOptions: (options) => options,
       handleResponse: async (response) => {
         if (!response.ok) {
-          throw new Error(response.error);
+          const status = response.status ?? 500;
+          const message =
+            typeof response.error === 'string' && response.error.trim()
+              ? response.error
+              : `HTTP ${status}`;
+          throw new ApiError({
+            message,
+            status,
+            kind: 'http',
+            body: response.body ?? null
+          });
         }
         return response.body;
       }
@@ -403,6 +453,10 @@ export const mountConfigContext = () => {
   });
 
   const render = () => draw({ children: 'app-body' });
+  const runScheduled = () => {
+    const pending = scheduled.splice(0);
+    for (const fn of pending) fn();
+  };
   const reconnect = async () => {
     hub.isConnected = false;
     render();
@@ -411,5 +465,15 @@ export const mountConfigContext = () => {
     await turns(2);
   };
 
-  return { hub, requests, render, reconnect, unmount };
+  return {
+    hub,
+    requests,
+    render,
+    reconnect,
+    runScheduled,
+    setTranslator: (next) => {
+      t = next;
+    },
+    unmount
+  };
 };

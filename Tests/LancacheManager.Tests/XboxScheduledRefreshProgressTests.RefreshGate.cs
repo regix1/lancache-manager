@@ -150,13 +150,7 @@ public partial class XboxScheduledRefreshProgressTests
         StubDeviceCodeHandler auth,
         RunTrigger trigger = RunTrigger.Manual)
     {
-        using var signer = XblRequestSigner.CreateNew();
-        harness.AuthStorage.SaveAuthData(new XboxAuthData
-        {
-            OwnerAccountId = Guid.NewGuid(),
-            RefreshToken = "original",
-            DeviceKeyPkcs8 = signer.ExportPkcs8Base64()
-        });
+        SaveXboxLogin(harness);
         StateTestMethods.SignIn(harness.Service);
 
         Task<XboxCatalogRefreshResult> refresh = harness.Service.RefreshNowAsync(trigger);

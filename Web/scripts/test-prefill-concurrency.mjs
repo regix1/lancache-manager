@@ -3,6 +3,7 @@ import test from 'node:test';
 import { compileToUrl, bindLifted, liftHookCallback, liftConstArrow } from './transpile-module.mjs';
 import { moduleUrl } from './transpile-module.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
+import { runningRun, runningSession, signInPushes, signInStore } from './prefill-page.mjs';
 
 const {
   mergePrefillRuns,
@@ -14,13 +15,7 @@ const {
   retainPrefillCompletions,
   isPrefillRunActive
 } = await import(await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts'));
-const features = [
-  'concurrentPrefill',
-  'operationProgress',
-  'targetedCancel',
-  'inlineSelection',
-  'activeOperations'
-];
+const { features } = runningSession();
 
 test('completion identity retention expires at 24 hours and caps at 256 entries', () => {
   const now = 200000000;
@@ -50,37 +45,22 @@ test('completion identity retention expires at 24 hours and caps at 256 entries'
     prefillRunKey({ sessionId: 's1', daemonInstanceId: 'd2', runId: 'r1' })
   );
 });
-const run = (id, sequence = 1, state = 'downloading') => ({
-  runId: id,
-  sessionId: 'session',
-  daemonInstanceId: 'daemon',
-  options: {
-    appIds: [id],
-    selection: 'selected',
-    operatingSystems: ['windows'],
-    force: false,
-    maxConcurrency: 4
-  },
-  snapshot: {
-    operationId: id,
-    daemonInstanceId: 'daemon',
-    sequence,
-    startedAt: `2026-09-12T10:00:0${id}Z`,
-    updatedAt: '2026-09-12T10:01:00Z',
-    state,
-    totalApps: 3,
-    completedApps: 0,
-    cachedApps: 0,
-    failedApps: 0,
-    canceledApps: 0,
-    skippedApps: 0,
-    bytesTransferred: 12,
-    selectionResolved: true
-  },
-  recovering: false,
-  cancelRequested: false,
-  historyIncomplete: false
-});
+const run = (id, sequence = 1, state = 'downloading') => {
+  const base = runningRun();
+  return {
+    ...base,
+    runId: id,
+    sessionId: 'session',
+    options: { ...base.options, appIds: [id] },
+    snapshot: {
+      ...base.snapshot,
+      operationId: id,
+      sequence,
+      startedAt: `2026-09-12T10:00:0${id}Z`,
+      state
+    }
+  };
+};
 const progress = (id, sequence, state = 'downloading') => ({
   operationId: id,
   daemonInstanceId: 'daemon',
@@ -206,17 +186,16 @@ test('targeted cancel waits for server terminal without affecting siblings or ar
     liftHookCallback(
       'src/components/features/prefill/hooks/usePrefillSignalR.ts',
       'useCallback',
-      "'CancelPrefillRunAsync'"
+      'ApiService.cancelPrefillRun'
     ),
     {
-      hubConnection: {
-        current: {
-          invoke: async (...args) => {
-            calls.push(args);
-            await pending;
-          }
+      ApiService: {
+        cancelPrefillRun: async (...args) => {
+          calls.push(args);
+          await pending;
         }
       },
+      serviceBasePath: 'steam-daemon',
       sessionRef: { current: { id: 'session' } },
       runsRef,
       cancelRunsRef,
@@ -235,7 +214,7 @@ test('targeted cancel waits for server terminal without affecting siblings or ar
   await cancel('1');
   assert.equal(runs[0].cancelRequested, true);
   assert.equal(runs[1], sibling);
-  assert.deepEqual(calls, [['CancelPrefillRunAsync', 'session', '1']]);
+  assert.deepEqual(calls, [['session', '1', 'steam-daemon']]);
   release();
   await request;
   assert.equal(runs[0].cancelRequested, true);
@@ -312,6 +291,7 @@ test('a persistent run cancel keeps the earlier error on screen until the cancel
       },
       setPersistentContainers: (update) => update([container]),
       getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message,
       failedAttempt,
       ApiService: {
         cancelPersistentPrefill: () =>
@@ -353,10 +333,11 @@ test('a Prefill tab run cancel keeps the earlier error on screen until the cance
     liftHookCallback(
       'src/components/features/prefill/hooks/usePrefillSignalR.ts',
       'useCallback',
-      "'CancelPrefillRunAsync'"
+      'ApiService.cancelPrefillRun'
     ),
     {
-      hubConnection: { current: { invoke: async () => pending } },
+      ApiService: { cancelPrefillRun: async () => pending },
+      serviceBasePath: 'steam-daemon',
       sessionRef: { current: { id: 'session' } },
       runsRef,
       cancelRunsRef: { current: new Set() },
@@ -442,6 +423,13 @@ const loadEventHandlers = async () => {
       './prefillTypes': await compileToUrl(
         '../src/components/features/prefill/hooks/prefillTypes.ts'
       ),
+      '../persistentPrefillConstants': await compileToUrl(
+        '../src/components/features/prefill/persistentPrefillConstants.ts'
+      ),
+      '@components/features/management/schedules/scheduled-prefill/usePersistentLoginChallengeSignalR':
+        signInPushes,
+      '@components/features/management/schedules/scheduled-prefill/persistentLoginStore':
+        signInStore,
       '@utils/constants': moduleUrl('export const STORAGE_KEYS = {};'),
       '@utils/storage': moduleUrl('export const sessionStore = {};')
     })
@@ -469,62 +457,11 @@ test('a Prefill tab reacts only to its own session sign-in state', async () => {
 
   // Another session signing in, or being asked for a password, is not this tab's business.
   onAuthState({ sessionId: 'B', authState: 'Authenticated' });
-  onAuthState({ sessionId: 'B', authState: 'PasswordRequired' });
+  onAuthState({ sessionId: 'B', authState: 'LoggingIn' });
   assert.deepEqual(states, []);
 
   onAuthState({ sessionId: 'A', authState: 'Authenticated' });
   assert.deepEqual(states, ['Authenticated']);
-});
-
-test('a refused sign-in shows its reason in the dialog and draws no popup of its own', () => {
-  const effect = liftHookCallback(
-    'src/hooks/usePrefillSteamAuth.ts',
-    'useEffect',
-    'handleAuthStateChanged'
-  );
-  const handlers = new Map();
-  const popups = [];
-  const errors = [];
-  const noop = () => undefined;
-  bindLifted(effect, {
-    hubConnection: { on: (name, fn) => handlers.set(name, fn), off: noop },
-    sessionId: 'A',
-    serviceId: 'steam',
-    getEventName: (name) => name,
-    hasStartedAuthRef: { current: true },
-    loginAttemptRef: { current: null },
-    isOtherAttempt: () => false,
-    endSignIn: noop,
-    retiredChallengeIdsRef: { current: new Set() },
-    waitRef: { current: null },
-    deviceConfirmationTimeoutRef: { current: null },
-    isWaitingForDeviceConfirmationRef: { current: false },
-    finishAuthStep: noop,
-    setLoginDeadline: noop,
-    setPendingChallenge: noop,
-    setWaitingForMobileConfirmation: noop,
-    setNeedsDeviceCode: noop,
-    setNeedsTwoFactor: noop,
-    setNeedsEmailCode: noop,
-    setNeedsAuthorizationCode: noop,
-    setPassword: noop,
-    setLoading: noop,
-    t: (key) => key,
-    addNotification: (notice) => popups.push(notice),
-    setError: (message) => errors.push(message),
-    onError: noop,
-    onSuccess: noop
-  })();
-
-  handlers.get('AuthStateChanged')({
-    sessionId: 'A',
-    authState: 'NotAuthenticated',
-    loginAttempt: 3
-  });
-
-  // The server's run card is the one notice; the dialog keeps its own sentence.
-  assert.deepEqual(popups, []);
-  assert.deepEqual(errors, ['prefill.auth.signInRefused']);
 });
 
 test('all service handlers route keyed progress and terminals without clearing sibling legacy state', async () => {
@@ -569,13 +506,17 @@ test('all service handlers route keyed progress and terminals without clearing s
   }
 });
 
-test('a run list fetched from the server drops the finished runs it no longer lists, and a push keeps them', async () => {
-  const hookPath = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
-  const sessionRef = { current: { id: 'session' } };
-  const runsRef = { current: [] };
+const PREFILL_HOOK = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
+
+/**
+ * The run list of the Prefill page: `updateRuns` and `refetch`, the shipped merge and the shipped
+ * read, on `sessionRef` and `runsRef`. `listed` answers the read of a session id, and `shown` gets
+ * the ids of the runs each write puts on the page.
+ */
+const runList = (listed, sessionRef, runsRef = { current: [] }) => {
   const shown = [];
   const updateRuns = bindLifted(
-    liftHookCallback(hookPath, 'useCallback', 'pendingProgressRef.current.values()'),
+    liftHookCallback(PREFILL_HOOK, 'useCallback', 'pendingProgressRef.current.values()'),
     {
       sessionRef,
       runsRef,
@@ -585,35 +526,51 @@ test('a run list fetched from the server drops the finished runs it no longer li
       setRuns: (next) => shown.push(next.map((entry) => entry.runId))
     }
   );
-  const refetch = bindLifted(liftHookCallback(hookPath, 'useCallback', "'GetPrefillRuns'"), {
-    supportsConcurrentPrefill: () => true,
-    sessionRef,
-    runsRef,
-    runsRequestRef: { current: new Map() },
-    runsAgainRef: { current: new Set() },
-    updateRuns,
-    dropUnlistedFinishedRuns,
-    isPrefillRunActive,
-    getErrorMessage: (error) => error.message,
-    expectedAppCountRef: { current: 0 },
-    setIsPrefillActive: () => undefined,
-    setPrefillProgress: () => undefined
-  });
-  const answering = (listed) => ({ invoke: async () => listed });
+  const refetch = bindLifted(
+    liftHookCallback(PREFILL_HOOK, 'useCallback', 'runsRequestRef.current.get'),
+    {
+      API_BASE: '/api',
+      serviceBasePath: 'steam-daemon',
+      fetch: async (url, options) => listed(url.split('/').at(-2), options),
+      ApiService: {
+        getFetchOptions: (options) => options,
+        handleResponse: async (answer) => answer
+      },
+      supportsConcurrentPrefill: () => true,
+      sessionRef,
+      runsRef,
+      runsRequestRef: { current: new Map() },
+      runsAgainRef: { current: new Set() },
+      updateRuns,
+      dropUnlistedFinishedRuns,
+      isPrefillRunActive,
+      getErrorMessage: (error) => error.message
+    }
+  );
+  return { runsRef, shown, updateRuns, refetch };
+};
+
+test('a run list fetched from the server drops the finished runs it no longer lists, and a push keeps them', async () => {
+  const sessionRef = { current: { id: 'session' } };
+  let listed = [];
+  const { runsRef, shown, updateRuns, refetch } = runList(() => listed, sessionRef);
 
   // A reset deleted finished run 1; the server now lists only the running run 2.
   runsRef.current = [run('1', 5, 'failed'), run('2', 3)];
-  await refetch(answering([run('2', 4)]), 'session');
+  listed = [run('2', 4)];
+  await refetch('session');
   assert.deepEqual(shown.at(-1), ['2']);
 
   // A running run the list leaves out stays, as before.
   runsRef.current = [run('1', 5, 'completed'), run('2', 3)];
-  await refetch(answering([]), 'session');
+  listed = [];
+  await refetch('session');
   assert.deepEqual(shown.at(-1), ['2']);
 
   // A finished run the list still holds stays.
   runsRef.current = [run('1', 5, 'completed')];
-  await refetch(answering([run('1', 5, 'completed')]), 'session');
+  listed = [run('1', 5, 'completed')];
+  await refetch('session');
   assert.deepEqual(shown.at(-1), ['1']);
 
   // A push names one run, so it never drops the others.
@@ -623,45 +580,19 @@ test('a run list fetched from the server drops the finished runs it no longer li
 });
 
 test('a session update after a reset drops the finished runs the server no longer lists', async () => {
-  const hookPath = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
   const { getEventName, registerPrefillEventHandlers } = await loadEventHandlers();
   const sessionRef = { current: { id: 'session', expiresAt: '2026-09-12T11:00:00Z', runs: [] } };
-  const runsRef = { current: [run('1', 5, 'failed')] };
-  const shown = [];
-  const updateRuns = bindLifted(
-    liftHookCallback(hookPath, 'useCallback', 'pendingProgressRef.current.values()'),
-    {
-      sessionRef,
-      runsRef,
-      mergePrefillRuns,
-      applyPrefillRunProgress,
-      pendingProgressRef: { current: new Map() },
-      setRuns: (next) => shown.push(next.map((entry) => entry.runId))
-    }
-  );
-  const refetch = bindLifted(liftHookCallback(hookPath, 'useCallback', "'GetPrefillRuns'"), {
-    supportsConcurrentPrefill: () => true,
-    sessionRef,
-    runsRef,
-    runsRequestRef: { current: new Map() },
-    runsAgainRef: { current: new Set() },
-    updateRuns,
-    dropUnlistedFinishedRuns,
-    isPrefillRunActive,
-    getErrorMessage: (error) => error.message,
-    expectedAppCountRef: { current: 0 },
-    setIsPrefillActive: () => undefined,
-    setPrefillProgress: () => undefined
+  const { shown, updateRuns, refetch } = runList(() => [], sessionRef, {
+    current: [run('1', 5, 'failed')]
   });
-  const sessionEffect = liftHookCallback(hookPath, 'useEffect', 'updateRuns(session.runs)');
+  const sessionEffect = liftHookCallback(PREFILL_HOOK, 'useEffect', 'updateRuns(session.runs)');
   const handlers = new Map();
   const requests = [];
   registerPrefillEventHandlers(
     {
       on: (name, fn) => handlers.set(name, fn),
       onreconnecting: () => undefined,
-      onreconnected: () => undefined,
-      invoke: async () => []
+      onreconnected: () => undefined
     },
     {
       serviceId: 'steam',
@@ -671,8 +602,8 @@ test('a session update after a reset drops the finished runs the server no longe
         bindLifted(sessionEffect, { session: sessionRef.current, updateRuns })();
       },
       setTimeRemaining: () => undefined,
-      rehydratePrefillProgress: (connection, sessionId) => {
-        const request = refetch(connection, sessionId);
+      rehydratePrefillProgress: (sessionId) => {
+        const request = refetch(sessionId);
         requests.push(request);
         return request;
       }
@@ -699,54 +630,56 @@ test('a session update after a reset drops the finished runs the server no longe
 });
 
 test("a run-list read for the new session is not merged into the old session's read", async () => {
-  const hookPath = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
   const sessionRef = { current: { id: 'A' } };
-  const runsRef = { current: [] };
-  const shown = [];
-  const updateRuns = bindLifted(
-    liftHookCallback(hookPath, 'useCallback', 'pendingProgressRef.current.values()'),
-    {
-      sessionRef,
-      runsRef,
-      mergePrefillRuns,
-      applyPrefillRunProgress,
-      pendingProgressRef: { current: new Map() },
-      setRuns: (next) => shown.push(next.map((entry) => entry.runId))
-    }
-  );
-  const refetch = bindLifted(liftHookCallback(hookPath, 'useCallback', "'GetPrefillRuns'"), {
-    supportsConcurrentPrefill: () => true,
-    sessionRef,
-    runsRef,
-    runsRequestRef: { current: new Map() },
-    runsAgainRef: { current: new Set() },
-    updateRuns,
-    dropUnlistedFinishedRuns,
-    isPrefillRunActive,
-    getErrorMessage: (error) => error.message,
-    expectedAppCountRef: { current: 0 },
-    setIsPrefillActive: () => undefined,
-    setPrefillProgress: () => undefined
-  });
   const asked = [];
   let answerA;
-  const connection = {
-    invoke: (method, sessionId) => {
-      asked.push(sessionId);
-      if (sessionId === 'A') return new Promise((resolve) => (answerA = resolve));
-      return Promise.resolve([{ ...run('9'), sessionId: 'B' }]);
-    }
+  const answerRuns = (sessionId) => {
+    asked.push(sessionId);
+    if (sessionId === 'A') return new Promise((resolve) => (answerA = resolve));
+    return [{ ...run('9'), sessionId: 'B' }];
   };
+  const { shown, refetch } = runList(answerRuns, sessionRef);
 
   // Session A's read is still in flight when the page moves to session B and reads B's runs.
-  const readA = refetch(connection, 'A');
+  const readA = refetch('A');
   sessionRef.current = { id: 'B' };
-  const readB = refetch(connection, 'B');
+  const readB = refetch('B');
   answerA([]);
   await Promise.all([readA, readB]);
 
   assert.ok(asked.includes('B'), `asked ${asked.join(',')}`);
   assert.deepEqual(shown.at(-1), ['9']);
+});
+
+test('a run-list read ends after 30 s and lets a read that joined it run', async (t) => {
+  const timeouts = [];
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    timeouts.push(ms);
+    return controller.signal;
+  });
+  let reads = 0;
+  const answerRuns = (_sessionId, options) => {
+    reads += 1;
+    if (reads === 1) {
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(options.signal.reason), {
+          once: true
+        });
+      });
+    }
+    return [run('2', 4)];
+  };
+  const { shown, refetch } = runList(answerRuns, { current: { id: 'session' } });
+
+  const first = refetch('session');
+  assert.deepEqual(timeouts, [30000]);
+  const second = refetch('session');
+  controller.abort(new DOMException('timed out', 'TimeoutError'));
+  await Promise.all([first, second]);
+
+  assert.equal(reads, 2);
+  assert.deepEqual(shown.at(-1), ['2']);
 });
 
 test('a newer progress clears the reconnecting mark and offers Start again; a replay of the same step keeps it', () => {

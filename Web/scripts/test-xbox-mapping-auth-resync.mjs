@@ -97,7 +97,9 @@ const handler = {
 export const useErrorHandler = () => handler;
 `);
 
-const errorUtilStubUrl = moduleUrl(`export const getErrorMessage = (error) => String(error);`);
+const errorUtilStubUrl = moduleUrl(
+  'export const getErrorMessage = (error) => String(error); export const getChangeErrorMessage = getErrorMessage;'
+);
 
 const reconnectUrl = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
   react: reactUrl

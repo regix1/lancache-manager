@@ -1,13 +1,9 @@
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -151,34 +147,7 @@ public sealed class StateSaveFailureTests : IDisposable
         Directory.CreateDirectory(TempStateFilePath);
     }
 
-    private StateService CreateStateService()
-    {
-        var configuration = new ConfigurationBuilder().Build();
-
-        var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
-        ((PathResolverProxy)(object)pathResolver).Root = _root;
-
-        var dataProtection = DataProtectionProvider.Create(
-            new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-        var apiKeyService = new ApiKeyService(
-            NullLogger<ApiKeyService>.Instance,
-            configuration,
-            pathResolver);
-        var encryption = new SecureStateEncryptionService(
-            dataProtection,
-            apiKeyService,
-            NullLogger<SecureStateEncryptionService>.Instance);
-        var steamAuthStorage = new SteamAuthStorageService(
-            NullLogger<SteamAuthStorageService>.Instance,
-            pathResolver,
-            encryption);
-
-        return new StateService(
-            NullLogger<StateService>.Instance,
-            pathResolver,
-            encryption,
-            steamAuthStorage);
-    }
+    private StateService CreateStateService() => StateTestMethods.CreateStateService(_root);
 
     /// <summary>
     /// Runs one request through <see cref="GlobalExceptionMiddleware"/> whose inner delegate throws

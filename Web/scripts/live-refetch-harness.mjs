@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sourceFiles, tokens } from './source-contracts.mjs';
-import { answers, openTab, resize } from './tab-page.mjs';
+import { answers, openTab, pickOption, resize } from './tab-page.mjs';
 import { builtAppOrigin, server, settle } from './transpile-module.mjs';
 
 /**
@@ -48,15 +48,18 @@ const closingIndex = (text, open) => {
   return found[bracket.pair].offset;
 };
 
-/** Splits `text` on commas that sit outside every bracket, string and comment. */
+/** Splits `text` on commas that sit outside every bracket, generic type list, string and comment. */
 const topLevelParts = (text) => {
   const found = tokens(text);
   const parts = [];
   let start = 0;
+  let angles = 0;
   for (let index = 0; index < found.length; index += 1) {
     const token = found[index];
     if (token.pair > index) index = token.pair;
-    else if (token.text === ',') {
+    else if (token.text === '<') angles += 1;
+    else if (token.text === '>' && angles > 0) angles -= 1;
+    else if (token.text === ',' && angles === 0) {
       parts.push(text.slice(start, token.offset).trim());
       start = token.offset + 1;
     }
@@ -67,7 +70,7 @@ const topLevelParts = (text) => {
 };
 
 /** The body of the method `name` declared in `source`, braces excluded. */
-const methodBody = (source, name) => {
+export const methodBody = (source, name) => {
   const declaration = new RegExp(
     `(?:public|private|internal|protected)[^;{=()]*\\b${name}\\s*\\(`
   ).exec(source);
@@ -78,7 +81,7 @@ const methodBody = (source, name) => {
 };
 
 const signalREvents = readApi('Hubs/SignalREvents.cs');
-const eventNameOf = (expression) => {
+export const eventNameOf = (expression) => {
   const constant = /^SignalREvents\.(\w+)$/.exec(expression.trim());
   assert.ok(constant, `cannot read the event name ${expression}`);
   const declared = new RegExp(`const\\s+string\\s+${constant[1]}\\s*=\\s*"([^"]+)"`).exec(
@@ -296,6 +299,17 @@ export const themeAnswers = (theme, overrides = {}) => ({
 
 export const iso = (offsetSec) => new Date(Date.now() + offsetSec * 1000).toISOString();
 
+/** An event row from its id, name, start and end times (ISO UTC strings). */
+export const eventRow = (id, name, startTimeUtc, endTimeUtc) => ({
+  id,
+  name,
+  description: '',
+  startTimeUtc,
+  endTimeUtc,
+  colorIndex: 1,
+  createdAtUtc: startTimeUtc
+});
+
 /**
  * `themeAnswers` with the schedule cards and the scheduled prefill table filled: a running Steam
  * container, a stopped Xbox container, a Battle.net container downloading one run, and no Epic or
@@ -354,7 +368,7 @@ export const schedulesAnswers = (theme) => {
       sched('scheduledPrefill')
     ],
     '/api/system/schedules/scheduledPrefill/config': {
-      version: 1,
+      version: 7,
       maxServiceRuntime: '04:00:00',
       stallTimeout: '00:30:00',
       persistenceMode: 'keepAcrossRestart',
@@ -396,6 +410,96 @@ export const schedulesAnswers = (theme) => {
     },
     '/api/operations/runs': { runs: [], revision: 1 }
   });
+};
+
+/** Opens the custom minutes box from a `ScheduleIntervalPicker` trigger without scrolling the page. */
+export const openMinutesBox = async (page, trigger, t) => {
+  await trigger.evaluate((element) => element.click());
+  await page.evaluate(settle);
+  const label = t('management.schedules.intervals.custom');
+  await page.locator('.ed-dropdown [role="option"]', { hasText: label }).first().click();
+  await page.locator('.schedule-interval-popover').waitFor({ state: 'visible' });
+  await page.evaluate(settle);
+};
+
+/** Opens Management > Schedules, every request answered by `route`. */
+export const openSchedules = (browser, { route, width = 1440 }) =>
+  openTab(browser, {
+    width,
+    language: 'en',
+    stored: { selectedTheme: 'dark-default', 'management-active-section': 'schedules' },
+    route,
+    tab: 'management',
+    shown: '.scheduled-prefill-schedule-table__cell--interval'
+  });
+
+/** Opens the "Edit schedule" dialog of the "Steam nightly" row. */
+export const openPrefillDialog = async (page, t) => {
+  const row = page
+    .locator('.scheduled-prefill-schedule-table__row')
+    .filter({ hasText: 'Steam nightly' })
+    .first();
+  await row.locator('.scheduled-prefill-schedule-table__cell--action button').first().click();
+  await page.evaluate(settle);
+  await page
+    .getByText(t('management.schedules.services.scheduledPrefill.config.records.edit'), {
+      exact: true
+    })
+    .last()
+    .click();
+  const dialog = page.locator('.scheduled-prefill-focused-dialog');
+  await dialog.waitFor();
+  await page.evaluate(settle);
+  return dialog;
+};
+
+/** Picks `optionLabel` in a `ScheduleIntervalPicker` and returns the custom schedule dialog it opens. */
+export const openCustomDialog = async (page, trigger, optionLabel) => {
+  await pickOption(page, trigger, optionLabel);
+  const dialog = page.locator('[role="dialog"]').last();
+  await dialog.waitFor();
+  await page.evaluate(settle);
+  return dialog;
+};
+
+/** Opens Management > Schedules > "Steam nightly" > Edit schedule dialog. */
+export const openScheduleEditor = async (browser, { width, height, t }) => {
+  const { context, page } = await openSchedules(browser, {
+    route: server(schedulesAnswers('dark-default')),
+    width
+  });
+  if (height !== undefined) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(settle);
+  }
+  const dialog = await openPrefillDialog(page, t);
+  const trigger = dialog.locator('.schedule-interval-picker .ed-trigger');
+  return { context, page, dialog, trigger };
+};
+
+/** Opens Management > Preferences, where the themes are, every request answered by `route`. */
+export const openThemes = (browser, route, t) =>
+  openTab(browser, {
+    width: 1440,
+    language: 'en',
+    stored: { 'management-active-section': 'preferences' },
+    route,
+    tab: 'management',
+    shown: `button[aria-label="${t('management.actions.menuLabel')}"]`
+  });
+
+/** Opens the "Create new theme" dialog of that page. */
+export const openCreateTheme = async (page, t) => {
+  await page
+    .locator(`button[aria-label="${t('management.actions.menuLabel')}"]`)
+    .first()
+    .click();
+  await page.evaluate(settle);
+  await page.getByText(t('management.themes.createNewTheme'), { exact: true }).first().click();
+  const dialog = page.locator('[role="dialog"]').last();
+  await dialog.waitFor({ state: 'visible' });
+  await page.evaluate(settle);
+  return dialog;
 };
 
 /** The signed-in admin's answers with full schedule cards, an empty dashboard and `runs` listed. */
@@ -1000,23 +1104,15 @@ const DOWNLOAD_GROUPS = Array.from({ length: TOTAL }, (_, index) => {
 });
 
 /**
- * The signed-in admin's Downloads page with the `TOTAL` groups served page by page from
+ * The signed-in admin's Downloads page with the first `total` groups served page by page from
  * `/api/downloads/retro`, nothing downloading now, and `overrides` laid over the other answers.
  */
-export const downloadsRoute = (overrides = {}) => {
+export const downloadsRoute = (overrides = {}, total = TOTAL) => {
   const base = {
     ...adminAnswers,
     '/api/dashboard/batch': dashboardBatch(),
-    '/api/speeds/history': [],
-    '/api/speeds/current': {
-      timestampUtc: '2026-12-07T12:00:00Z',
-      totalBytesPerSecond: 0,
-      entries: [],
-      gameSpeeds: [],
-      clientSpeeds: [],
-      windowSeconds: 2,
-      hasActiveDownloads: false
-    },
+    '/api/speeds/history': { totalBytes: 0 },
+    '/api/speeds/current': idleSpeeds,
     '/api/state/get-evicted-data-mode': { mode: 'hide' },
     '/api/game-images/available': { images: [] },
     '/api/events': [],
@@ -1033,13 +1129,13 @@ export const downloadsRoute = (overrides = {}) => {
       const asked = Number(url.searchParams.get('pageSize')) || 100;
       const isRetro = url.searchParams.get('groupByGame') !== 'true';
       const size = isRetro ? RETRO_PAGE_SIZE : Math.min(asked, 200);
-      const items = DOWNLOAD_GROUPS.slice((page - 1) * size, page * size);
+      const items = DOWNLOAD_GROUPS.slice(0, total).slice((page - 1) * size, page * size);
       return route.fulfill({
         json: {
           items,
-          totalItems: TOTAL,
-          totalDownloads: TOTAL,
-          totalPages: Math.ceil(TOTAL / size),
+          totalItems: total,
+          totalDownloads: total,
+          totalPages: Math.ceil(total / size),
           currentPage: page,
           pageSize: size
         }

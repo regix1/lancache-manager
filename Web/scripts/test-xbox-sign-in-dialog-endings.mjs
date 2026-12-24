@@ -161,6 +161,7 @@ const mountSignIn = async () => {
     useXboxMappingAuth,
     useActiveExpiry: () => null,
     parseUtcDate: (value) => new Date(value),
+    isTimeoutError: () => false,
     useHeldValue: make(HELD_VALUE, 'useHeldValue', host.hooks),
     getIntegrationReasonKey,
     DaemonStatusCard: inert('DaemonStatusCard'),

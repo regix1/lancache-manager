@@ -1591,18 +1591,18 @@ public sealed class RemovalLogStepTests
         using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
         var tracker = new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
         var logger = new CapturingLogger<RustLogProcessorService>();
+        using var context = new ScheduledPrefillServiceTests.TempStateServiceContext();
         var processor = new RustLogProcessorService(
             logger,
             pathResolver: null!,
             notifications: null!,
-            stateService: null!,
+            context.StateService,
             serviceProvider: null!,
             rustProcessHelper: null!,
             datasourceService: null!,
             tracker,
             TimeProvider.System);
-        var reservation = await processor.TryReserveProcessingGateAsync();
-        Assert.NotNull(reservation);
+        LogsControllerRustFileOperationsTests.SetRunFlag(processor, true);
         using CancellationTokenSource wait = new();
         wait.CancelAfter(TimeSpan.FromSeconds(1));
 

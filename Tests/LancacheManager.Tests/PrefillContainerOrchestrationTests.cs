@@ -23,7 +23,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -167,7 +166,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var deps = MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)) with
         {
-            NetworkOptions = new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "host" }),
+            NetworkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions { NetworkMode = "host" }),
             Locator = new TestLancacheServerLocator(location: new LancacheServerLocation { CacheIps = ["172.17.0.1"], Source = "dns" })
         };
         var gateway = new RecordingContainerGateway();
@@ -190,7 +189,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var deps = MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)) with
         {
-            NetworkOptions = new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "host" }),
+            NetworkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions { NetworkMode = "host" }),
             Locator = new TestLancacheServerLocator(location: new LancacheServerLocation { CacheIps = ["192.168.1.10"], Source = "dns" })
         };
         var daemon = new TestSteamDaemon(deps, new RecordingContainerGateway());
@@ -237,7 +236,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var sessionService = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var deps = MakeDeps(contexts, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)) with
         {
-            NetworkOptions = new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "host" }),
+            NetworkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions { NetworkMode = "host" }),
             Locator = new TestLancacheServerLocator(location: new LancacheServerLocation { CacheIps = ["192.168.1.10"], Source = "dns" })
         };
         var gateway = new RecordingContainerGateway();
@@ -684,7 +683,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         }
         else
         {
-            await Assert.ThrowsAsync<FileNotFoundException>(() => first);
+            DaemonCommandException failure = await Assert.ThrowsAsync<DaemonCommandException>(() => first);
+            Assert.Equal("errors.prefill.requestFailed", failure.StageKey);
         }
 
         var firstContainerId = Assert.Single(gateway.Removals).Id;
@@ -1371,6 +1371,159 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         Assert.Contains("errors.prefill.dockerUnavailable", ((StageKeyRecorder)(object)notifications).StageKeys);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScheduledTick_HoldsDueScheduleUntilFirstImageCheckEndsAsync(bool firstCheckSucceeds)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        await SeedPriorPersistentRowAsync(sessions, PrefillSessionStatus.Orphaned, DateTime.UtcNow.AddDays(17));
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        ScheduledPrefillConfigDto config = Config(PersistenceMode.FullPersistence, true);
+        Guid scheduleId = config.Steam.Schedules[0].Id;
+        string scheduleKey = scheduleId.ToString("N");
+        var due = new ScheduledPrefillSchedule
+        {
+            Id = scheduleId,
+            Name = "Daily",
+            Enabled = true,
+            IntervalHours = -1,
+            NotificationMode = NotificationMode.Silent,
+            MaxConcurrency = new ScheduledPrefillMaxConcurrencyDto { Mode = ScheduledPrefillMaxConcurrencyMode.Auto }
+        };
+        config.Steam.Schedules.Clear();
+        config.Steam.Schedules.Add(due);
+        config.Epic.Schedules.Clear();
+        config.Xbox.Schedules.Clear();
+        config.BattleNet.Schedules.Clear();
+        config.Riot.Schedules.Clear();
+        DaemonDeps deps = MakeDeps(database, sessions, config);
+        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true);
+        using var daemon = new TestSteamDaemon(deps, gateway, () => client);
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, StageKeyRecorder>();
+        var tracker = new UnifiedOperationTracker(new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .AddSingleton<IUnifiedOperationTracker>(tracker)
+            .AddSingleton(notifications)
+            .BuildServiceProvider();
+        using var scheduler = new ScheduledPrefillService(NullLogger<ScheduledPrefillService>.Instance,
+            services.GetRequiredService<IServiceScopeFactory>(), deps.StateService);
+        var imageService = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+        MethodInfo execute = typeof(ScheduledPrefillService).GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        await ((Task)execute.Invoke(scheduler, [CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+
+        Assert.Empty(((StageKeyRecorder)(object)notifications).StageKeys);
+        Assert.Null(deps.StateService.GetScheduledPrefillServiceLastRun(scheduleKey));
+        Assert.Equal(0, gateway.CountOf("Create:"));
+
+        if (firstCheckSucceeds)
+        {
+            gateway.OnImagePull = () => gateway.ImageExists = true;
+        }
+        else
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                gateway.ImagePullFailures.Enqueue(new IOException("registry unavailable"));
+            }
+        }
+
+        await imageService.RunOnceAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        await ((Task)execute.Invoke(scheduler, [CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(10));
+        await scheduler.StopAsync(CancellationToken.None);
+
+        List<string?> stageKeys = ((StageKeyRecorder)(object)notifications).StageKeys;
+        Assert.NotNull(deps.StateService.GetScheduledPrefillServiceLastRun(scheduleKey));
+        if (firstCheckSucceeds)
+        {
+            Assert.NotNull(daemon.GetActivePersistentSession());
+            Assert.DoesNotContain("signalr.scheduledPrefill.needsPersistentContainer", stageKeys);
+        }
+        else
+        {
+            Assert.Null(daemon.GetActivePersistentSession());
+            Assert.Contains("signalr.scheduledPrefill.needsPersistentContainer", stageKeys);
+        }
+    }
+
+    [Fact]
+    public async Task PersonsStartDuringBackgroundDownloadCreatesOneContainerAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        await SeedPriorPersistentRowAsync(sessions, PrefillSessionStatus.Orphaned, DateTime.UtcNow.AddDays(17));
+        var gateway = new RecordingContainerGateway { ImageExists = false, HoldImagePull = true };
+        gateway.OnImagePull = () => gateway.ImageExists = true;
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, steamEnabled: true)),
+            gateway,
+            () => new ScriptedLoginDaemonClient(alreadyLoggedIn: true));
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var imageService = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await daemon.StartAsync(CancellationToken.None);
+        Task background = imageService.RunOnceAsync(CancellationToken.None);
+        await gateway.ImagePullEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task<DaemonSession> personStart = daemon.StartPersistentSessionAsync(
+            PrefillPlatform.Steam,
+            ScheduledPrefillConstants.DeriveSystemUserId());
+        gateway.ReleaseImagePull.SetResult();
+
+        await Task.WhenAll(background, personStart).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, gateway.CountOf($"Create:{ScopedSteamContainerName}"));
+        Assert.Equal(1, gateway.ContainerCount);
+        Assert.NotNull(daemon.GetActivePersistentSession());
+    }
+
+    [Fact]
+    public async Task ServiceTurnedOffDuringBackgroundDownloadCreatesNoContainerAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        await SeedPriorPersistentRowAsync(sessions, PrefillSessionStatus.Orphaned, DateTime.UtcNow.AddDays(17));
+        var gateway = new RecordingContainerGateway { ImageExists = false, HoldImagePull = true };
+        gateway.OnImagePull = () => gateway.ImageExists = true;
+        ScheduledPrefillConfigDto config = Config(PersistenceMode.FullPersistence, steamEnabled: true);
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, config),
+            gateway,
+            () => new ScriptedLoginDaemonClient(alreadyLoggedIn: true));
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var imageService = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await daemon.StartAsync(CancellationToken.None);
+        Task background = imageService.RunOnceAsync(CancellationToken.None);
+        await gateway.ImagePullEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        config.Steam.Schedules.Clear();
+        gateway.ReleaseImagePull.SetResult();
+
+        await background.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(0, gateway.CountOf("Create:"));
+        Assert.Equal(0, gateway.ContainerCount);
+        Assert.Null(daemon.GetActivePersistentSession());
+        Assert.False(daemon.HasPersistentImageWork);
+    }
+
     // A Start after a failed Stop first finishes that Stop's teardown, so the old session's history,
     // client and event are closed before a new container comes up; when Docker fails again, the Start
     // answers the removal failure and creates nothing.
@@ -1834,7 +1987,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         Assert.Equal(PrefillSessionStatus.Active, (await GetRowAsync(options, sessionId))!.Status);
     }
 
-    // A startup image inspect that times out ends startup at once, and the next Start succeeds.
+    // Startup skips image inspection, lists containers without hanging, and the next Start succeeds.
     [Fact]
     public async Task StartAsync_ImageInspectTimesOut_FinishesAndNextStartStarts()
     {
@@ -1846,7 +1999,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             () => new ScriptedLoginDaemonClient());
         await daemon.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(gateway.IsAvailable);
-        Assert.Equal(0, gateway.CountOf("List"));
+        Assert.Equal(2, gateway.CountOf("List"));
         gateway.OnImageInspect = null;
 
         var started = await daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
@@ -1920,6 +2073,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         using var daemon = new TestSteamDaemon(MakeDeps(database, sessionService, Config(mode, steamEnabled: true)), gateway, () => client);
         readopting = daemon;
         await daemon.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAsync<DockerTimeoutException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
         gateway.HoldInspectContainer = false;
         Assert.Equal(sessionId, daemon.GetActivePersistentSession()?.Id);
         Assert.True(gateway.IsAvailable);
@@ -2431,14 +2585,11 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         daemon.Dispose();
     }
 
-    // The challenge GET/reconcile poll is a THIRD challenge-delivery channel (besides the event and
-    // the login command's return value). The transports share ONE waiter slot between the login
-    // command and the poll, so a poll reaching the transport mid-attempt would take over the slot
-    // and receive the exact challenge the attempt is about to cancel. The service-level gate must
-    // answer "no challenge" without ever touching the client. The fake deliberately keeps the
-    // theft-capable pre-guard transport shape, so this pins the service gate on its own.
+    // A page can read the prompt while an automatic sign-in waits for its own. The daemon client has one waiter for a
+    // challenge, so a read that waited there would take the challenge the attempt is about to cancel. The read answers
+    // "no prompt" and never waits on the client; the fake lets a second waiter take the challenge, so this proves it.
     [Fact]
-    public async Task WaitForChallenge_PollDuringHeadlessAttempt_NeverReceivesTheHeadlessChallenge()
+    public async Task ReadDuringHeadlessAttempt_NeverReceivesTheHeadlessChallenge()
     {
         var challenge = new CredentialChallenge
         {
@@ -2460,52 +2611,14 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         // The attempt's login command has installed its waiter; the daemon's challenge is held back.
         await client.ChallengeDispatchReached.Task;
 
-        // A poll arrives mid-attempt (the UI/reconcile GET surface).
-        var pollTask = daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromSeconds(2));
+        (CredentialChallenge? during, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null).WaitAsync(TestTimeout);
 
         client.ReleaseChallengeDispatch.SetResult();
-        var poll = await pollTask;
         await headless;
 
-        Assert.Null(poll);                               // the poll never receives the headless challenge
-        Assert.Equal(0, client.WaitForChallengeCallCount); // ...and never reached the transport at all
+        Assert.Null(during);                             // the read never receives the headless challenge
+        Assert.Equal(0, client.WaitForChallengeCallCount); // ...and never waited on the client
         Assert.Equal(1, client.CancelLoginCallCount);    // the coordinator received and canceled it
-        Assert.Null(session.PendingLoginChallenge);
-        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
-
-        daemon.Dispose();
-    }
-
-    // A poll that was ALREADY waiting inside the transport when the headless attempt began: the
-    // login command's own waiter install supersedes the poll's, so the poll starves harmlessly to
-    // its timeout while the coordinator receives and cancels the challenge.
-    [Fact]
-    public async Task WaitForChallenge_PollAlreadyWaitingWhenHeadlessAttemptStarts_StarvesWithoutAChallenge()
-    {
-        var challenge = new CredentialChallenge
-        {
-            ChallengeId = "headless-poll-2",
-            CredentialType = "username",
-            CreatedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-        };
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: challenge);
-        var (_, dbFactory) = NewDatabase();
-        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-        var daemon = new TestSteamDaemon(
-            MakeDeps(dbFactory, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)),
-            new RecordingContainerGateway());
-        var session = InjectedPersistentSession(daemon, client);
-
-        // The poll enters FIRST (suppression not yet set) and installs its waiter in the transport.
-        var pollTask = daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromMilliseconds(600));
-        await client.PollWaiterInstalled.Task;
-
-        await daemon.AttemptHeadlessPersistentSelfAuthAsync(session);
-
-        var poll = await pollTask;
-        Assert.Null(poll);                             // starved to its timeout, no challenge
-        Assert.Equal(1, client.CancelLoginCallCount);  // the coordinator, not the poll, got it and canceled
         Assert.Null(session.PendingLoginChallenge);
         Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
 
@@ -3732,7 +3845,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var gateway = new RecordingContainerGateway { HoldListContainers = true };
         var deps = MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)) with
         {
-            NetworkOptions = new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "auto" })
+            NetworkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions { NetworkMode = "auto" })
         };
         using var daemon = new TestSteamDaemon(deps, gateway);
 
@@ -4118,7 +4231,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         return networkMode == "host"
             ? deps with
             {
-                NetworkOptions = new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "host" }),
+                NetworkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions { NetworkMode = "host" }),
                 Locator = new TestLancacheServerLocator(location: new LancacheServerLocation { CacheIps = ["172.16.2.104"], Source = "dns" })
             }
             : deps;
@@ -4139,7 +4252,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     // Helpers
     // ==================================================================================================
 
-    private static (DbContextOptions<AppDbContext> Options, IDbContextFactory<AppDbContext> Factory) NewDatabase(params IInterceptor[] interceptors)
+    internal static (DbContextOptions<AppDbContext> Options, IDbContextFactory<AppDbContext> Factory) NewDatabase(params IInterceptor[] interceptors)
     {
         // Closing a run saves it inside a transaction, which the in-memory store only warns about.
         var options = new DbContextOptionsBuilder<AppDbContext>()
@@ -4163,7 +4276,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             .FirstOrDefaultAsync(s => s.Platform == platform && s.IsPersistent && s.Status == PrefillSessionStatus.Active);
     }
 
-    private static async Task<string> SeedActivePersistentRowAsync(
+    internal static async Task<string> SeedActivePersistentRowAsync(
         PrefillSessionService sessionService, DateTime expiresAt, PrefillPlatform platform = PrefillPlatform.Steam, string containerName = SteamPersistentContainerName)
     {
         var sessionId = Guid.NewGuid().ToString("N")[..16];
@@ -4236,7 +4349,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             _ => throw new ArgumentOutOfRangeException(nameof(platform))
         };
 
-    private DaemonDeps MakeDeps(
+    internal DaemonDeps MakeDeps(
         IDbContextFactory<AppDbContext> dbFactory, PrefillSessionService sessionService, ScheduledPrefillConfigDto config, int validityDays = 90,
         ISignalRNotificationService? notifications = null,
         string? image = null,
@@ -4255,11 +4368,11 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
                 ["Prefill:SteamDockerImage"] = image
             })
             .Build();
-        var networkOptions = new StaticOptionsMonitor(new PrefillNetworkOptions { NetworkMode = "bridge" });
+        var networkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions { NetworkMode = "bridge" });
         return new DaemonDeps(notifications, configuration, pathResolver, stateService, sessionService, cacheService, networkOptions, new TestLancacheServerLocator(), cacheStatusClock, operationTracker);
     }
 
-    private static ScheduledPrefillConfigDto Config(PersistenceMode global, bool steamEnabled)
+    internal static ScheduledPrefillConfigDto Config(PersistenceMode global, bool steamEnabled)
     {
         var b = ScheduledPrefillConfigFactory.CreateDefault();
         var defaultSchedule = b.Steam.Schedules.Single();
@@ -4310,14 +4423,14 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         };
     }
 
-    private static ConcurrentDictionary<string, DaemonSession> SessionsOf(PrefillDaemonServiceBase daemon)
+    internal static ConcurrentDictionary<string, DaemonSession> SessionsOf(PrefillDaemonServiceBase daemon)
         => (ConcurrentDictionary<string, DaemonSession>)typeof(PrefillDaemonServiceBase)
             .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(daemon)!;
 
     // Runs the persistent Start route through the exception middleware, as a browser request reaches it. A
     // Start that succeeds writes no body here, because the test never executes the returned result.
-    private static async Task<(int Status, string? StageKey)> StartRouteAsync(TestSteamDaemon daemon, DaemonDeps deps)
+    internal static async Task<(int Status, string? StageKey)> StartRouteAsync(TestSteamDaemon daemon, DaemonDeps deps)
     {
         var controller = new PersistentPrefillController(
             new SingleDaemonServiceProvider(daemon), deps.StateService, deps.CacheService,
@@ -4456,19 +4569,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
     // ---------- Test doubles ----------
 
-    private sealed record DaemonDeps(
-        ISignalRNotificationService Notifications,
-        IConfiguration Configuration,
-        IPathResolver PathResolver,
-        IStateService StateService,
-        PrefillSessionService SessionService,
-        PrefillCacheService CacheService,
-        IOptionsMonitor<PrefillNetworkOptions> NetworkOptions,
-        ILancacheServerLocator Locator,
-        TimeProvider? CacheStatusClock = null,
-        IUnifiedOperationTracker? OperationTracker = null);
-
-    private sealed class TestSteamDaemon : SteamDaemonService
+    internal sealed class TestSteamDaemon : SteamDaemonService
     {
         private readonly Func<IDaemonClient>? _clientFactory;
 
@@ -4511,36 +4612,6 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         }
     }
 
-    // The Epic/Xbox mapping service is a game-catalog dependency the startup re-adopt path never touches
-    // (the fake reconnect client reports null live status, so no auth hooks that would use it ever fire;
-    // a scripted client's sign-in reaches Epic's owned-games hook, which logs its failure and goes on),
-    // so it is passed null here rather than standing up its heavy dependency graph.
-    private sealed class TestEpicDaemon : EpicPrefillDaemonService
-    {
-        private readonly IDaemonClient? _client;
-
-        public TestEpicDaemon(DaemonDeps d, IPrefillContainerGateway g, IDaemonClient? client = null)
-            : base(NullLogger<EpicPrefillDaemonService>.Instance, d.Notifications, d.Configuration, d.PathResolver, d.StateService, d.SessionService, d.CacheService, null!, d.NetworkOptions, d.Locator, new SingleContainerGatewayFactory(g))
-        {
-            _client = client;
-        }
-        protected override IDaemonClient CreateDaemonClient(bool useTcpMode, int? tcpHostPort, string socketPath, string socketSecret)
-            => _client ?? new FakeReconnectDaemonClient();
-    }
-
-    private sealed class TestXboxDaemon : XboxPrefillDaemonService
-    {
-        private readonly IDaemonClient? _client;
-
-        public TestXboxDaemon(DaemonDeps d, IPrefillContainerGateway g, IDaemonClient? client = null)
-            : base(NullLogger<XboxPrefillDaemonService>.Instance, d.Notifications, d.Configuration, d.PathResolver, d.StateService, d.SessionService, d.CacheService, null!, d.NetworkOptions, d.Locator, new SingleContainerGatewayFactory(g), cacheStatusClock: d.CacheStatusClock)
-        {
-            _client = client;
-        }
-        protected override IDaemonClient CreateDaemonClient(bool useTcpMode, int? tcpHostPort, string socketPath, string socketSecret)
-            => _client ?? new FakeReconnectDaemonClient();
-    }
-
     private sealed class TestBattleNetDaemon : BattleNetDaemonService
     {
         public TestBattleNetDaemon(DaemonDeps d, IPrefillContainerGateway g)
@@ -4570,15 +4641,6 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             serviceType == typeof(SteamDaemonService) ? _daemon : null;
     }
 
-    private sealed class StaticOptionsMonitor : IOptionsMonitor<PrefillNetworkOptions>
-    {
-        public StaticOptionsMonitor(PrefillNetworkOptions value) => CurrentValue = value;
-        public PrefillNetworkOptions CurrentValue { get; }
-        public PrefillNetworkOptions Get(string? name) => CurrentValue;
-        public IDisposable OnChange(Action<PrefillNetworkOptions, string?> listener) => new Noop();
-        private sealed class Noop : IDisposable { public void Dispose() { } }
-    }
-
     // IStateService stub returning a configurable scheduled-prefill config + persistent validity window,
     // and default/null for every other member (mirrors the DispatchProxy pattern in the sibling tests).
     private class OrchestrationStateService : DispatchProxy
@@ -4587,6 +4649,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         private int _validityDays;
         private string _installId = TestInstallId;
         private readonly Dictionary<PrefillPlatform, string> _persistentVolumes = new();
+        private readonly Dictionary<string, DateTime> _lastRuns = new(StringComparer.Ordinal);
 
         public static IStateService New(ScheduledPrefillConfigDto config, int validityDays)
         {
@@ -4631,6 +4694,17 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
                 return null;
             }
 
+            if (targetMethod?.Name == nameof(IStateService.GetScheduledPrefillServiceLastRun))
+            {
+                return _lastRuns.TryGetValue((string)args![0]!, out DateTime lastRun) ? lastRun : null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.SetScheduledPrefillServiceLastRun))
+            {
+                _lastRuns[(string)args![0]!] = (DateTime)args[1]!;
+                return null;
+            }
+
             return DefaultReturn(targetMethod?.ReturnType);
         }
 
@@ -4662,6 +4736,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         private int _validityDays;
         private string _installId = TestInstallId;
         private readonly Dictionary<PrefillPlatform, string> _persistentVolumes = new();
+        private readonly Dictionary<string, DateTime> _lastRuns = new(StringComparer.Ordinal);
 
         public int Reads { get; private set; }
 
@@ -4715,6 +4790,17 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             if (targetMethod?.Name == nameof(IStateService.SetPersistentPrefillVolume))
             {
                 _persistentVolumes[(PrefillPlatform)args![0]!] = (string)args[1]!;
+                return null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.GetScheduledPrefillServiceLastRun))
+            {
+                return _lastRuns.TryGetValue((string)args![0]!, out DateTime lastRun) ? lastRun : null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.SetScheduledPrefillServiceLastRun))
+            {
+                _lastRuns[(string)args![0]!] = (DateTime)args[1]!;
                 return null;
             }
 

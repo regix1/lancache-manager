@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { hookStore, loadLifecycle, quietConsole, turn } from './component-hooks.mjs';
+import { hookStore, loadLifecycle, quietConsole, saveFailure, turn } from './component-hooks.mjs';
 import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { compileToUrl, inert, make } from './transpile-module.mjs';
+import {
+  dropPendingPreference,
+  getPendingValue,
+  setPendingPreference,
+  subscribe
+} from '../src/utils/pendingPreferences.ts';
 
 /**
  * A Retry in an error box stays busy until the read it stands for has answered. Three boxes start
@@ -179,13 +185,19 @@ test('session preferences: a Retry clicked while a switch is saving stays busy u
         defaultGuestRefreshRate: 'STANDARD',
         guestDefaultsLoaded: true
       },
-      {
+      (hooks) => ({
         DEFAULT_PREFERENCES,
         sameStoredValue,
+        useSyncExternalStore: (_subscribe, read) => read(),
+        getPendingValue,
+        setPendingPreference,
+        dropPendingPreference,
+        subscribe,
         PREFILL_SERVICES: [],
         prefillServiceRecord: () => ({}),
         refreshRateOptions: [],
         useErrorHandler: () => ({ notifyError: () => undefined }),
+        useSaveFailure: saveFailure(hooks),
         useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
         useSessionPreferences: () => ({ getSessionPreferences: () => null }),
         SaveBar,
@@ -194,7 +206,7 @@ test('session preferences: a Retry clicked while a switch is saving stays busy u
           updateSessionPreference: writes.start,
           setSessionRefreshRate: writes.start
         })
-      }
+      })
     );
 
     // The rows load, then a reload the server pushed fails, so the error box shows above them.

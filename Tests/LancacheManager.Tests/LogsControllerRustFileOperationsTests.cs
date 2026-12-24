@@ -42,7 +42,7 @@ public sealed class LogsControllerRustFileOperationsTests
         var response = Assert.IsType<LogPositionResponse>(Assert.IsType<OkObjectResult>(result).Value);
         Assert.Equal(0, response.Position);
         Assert.Equal(0, fixture.State.GetLogPosition("alpha"));
-        Assert.Equal(0, fixture.State.GetLogTotalLines("alpha"));
+        Assert.Equal(41, fixture.State.GetLogTotalLines("alpha"));
         Assert.Empty(fixture.RustHelper.CountRequests);
         Assert.False(File.Exists(fixture.ResumePath("alpha")));
         Assert.True(File.Exists(fixture.ResumePath("beta")));
@@ -219,7 +219,7 @@ public sealed class LogsControllerRustFileOperationsTests
             case "failed":
                 fixture.RustHelper.CountHandler = (_, _) =>
                     throw new RustProcessException("log_service_manager", 1, "fixture failure", "count-lines");
-                await Assert.ThrowsAsync<RustProcessException>(
+                await Assert.ThrowsAsync<ServiceUnavailableException>(
                     () => fixture.Controller.ResetDatasourceLogPositionAsync("alpha", toEnd));
                 break;
             case "doneAfterWaiting":
@@ -333,9 +333,10 @@ public sealed class LogsControllerRustFileOperationsTests
         fixture.RustHelper.CountHandler = (_, _) =>
             throw new RustProcessException("log_service_manager", 1, "fixture failure", "count-lines");
 
-        await Assert.ThrowsAsync<RustProcessException>(() =>
+        ServiceUnavailableException refusal = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
             fixture.Controller.ResetDatasourceLogPositionAsync("alpha", request: null));
 
+        Assert.Equal("errors.logs.countFailed", refusal.StageKey);
         Assert.Equal(12, fixture.State.GetLogPosition("alpha"));
         Assert.Equal(13, fixture.State.GetLogTotalLines("alpha"));
         Assert.True(File.Exists(fixture.ResumePath("alpha")));
@@ -357,9 +358,10 @@ public sealed class LogsControllerRustFileOperationsTests
             ? throw new RustProcessException("log_service_manager", 1, "fixture failure", "count-lines")
             : Task.FromResult(new LogLineCountResult(3, 1, new Dictionary<string, long> { ["access.log"] = 3 }));
 
-        await Assert.ThrowsAsync<RustProcessException>(() =>
+        ServiceUnavailableException refusal = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
             fixture.Controller.ResetLogPositionAsync(request: null));
 
+        Assert.Equal("errors.logs.countFailed", refusal.StageKey);
         Assert.Equal(
             new Dictionary<string, long> { ["access.log"] = 1 },
             fixture.State.GetLogSourcePositions("alpha"));
@@ -435,11 +437,10 @@ public sealed class LogsControllerRustFileOperationsTests
             new UpdateLogPositionRequest { Position = 1 });
         await countStarted.Task;
 
-        Assert.True(fixture.Processor.IsProcessing);
-        Assert.False(await fixture.Processor.StartProcessingAsync(
-            fixture.AlphaLogPath,
-            liveIngest: true,
-            datasourceName: "alpha"));
+        Assert.False(fixture.Processor.IsProcessing);
+        OperationInfo activeRun = Assert.Single(fixture.Tracker.GetActiveOperations());
+        Assert.Equal(OperationType.LogProcessing, activeRun.Type);
+        Assert.Equal(NotificationMode.Hidden, activeRun.Notice?.Mode);
         var conflict = await fixture.Checker.CheckAsync(
             OperationType.LogProcessing,
             ConflictScope.Bulk(),
@@ -458,28 +459,18 @@ public sealed class LogsControllerRustFileOperationsTests
     }
 
     [Fact]
-    public async Task ProcessingCleanupCannotClearResetReservationAsync()
+    public void ResetToEndRun_DoesNotTouchRunningPassFlag()
     {
         using var fixture = new ControllerFixture();
-        var reservation = await fixture.Processor.TryReserveProcessingGateAsync();
-        Assert.NotNull(reservation);
-
-        SetRunFlag(fixture.Processor, false);
-
-        Assert.True(fixture.Processor.IsProcessing);
-        fixture.Processor.ReleaseProcessingGate(reservation.Value);
+        Guid runId = fixture.Processor.BeginResetToEndRun();
         Assert.False(fixture.Processor.IsProcessing);
-    }
+        Assert.Single(fixture.Tracker.GetActiveOperations());
 
-    [Fact]
-    public void StaleReservationReleaseCannotClearRunningPass()
-    {
-        using var fixture = new ControllerFixture();
         SetRunFlag(fixture.Processor, true);
-
-        fixture.Processor.ReleaseProcessingGate(Guid.NewGuid());
+        fixture.Processor.EndResetToEndRun(runId);
 
         Assert.True(fixture.Processor.IsProcessing);
+        Assert.Empty(fixture.Tracker.GetActiveOperations());
         SetRunFlag(fixture.Processor, false);
     }
 
@@ -598,7 +589,8 @@ public sealed class LogsControllerRustFileOperationsTests
             "alpha",
             new UpdateLogPositionRequest { Position = 1 });
         await fixture.RepairOwner.WaitForLogStepAsync(active: true, CancellationToken.None).WaitAsync(_wait);
-        Assert.True(fixture.Processor.IsProcessing);
+        Assert.False(fixture.Processor.IsProcessing);
+        Assert.Empty(fixture.Tracker.GetActiveOperations());
 
         // A person who leaves now does not stop the reset; it finishes once the child exits.
         fixture.RepairOwner.EndSpeedTrackerRun();
@@ -1572,6 +1564,8 @@ public sealed class LogsControllerRustFileOperationsTests
         new SeedCase("a restart before any pass, then a reset to the beginning and a restart", ["logs", "start", "start", "reset", "start"], false),
         new SeedCase("a restart before any pass, a pass, then a per-table LogEntries reset", ["logs", "start", "start", "pass", "db-reset-table", "start"], false),
         new SeedCase("a stop during the seed count, then a LogEntries reset", ["logs", "start-stopped", "db-reset", "start"], false),
+        new SeedCase("a failed count, then a log file delete and a service's log removal", ["logs", "start-count-fails", "delete", "removal", "start"], true),
+        new SeedCase("a failed count, then a reset to the beginning that finds no log", ["logs", "start-count-fails", "no-folder", "reset", "logs", "start"], false),
     };
 
     [Theory]
@@ -1655,6 +1649,13 @@ public sealed class LogsControllerRustFileOperationsTests
                     break;
                 case "reset":
                     await fixture.Processor.ResetLogPosition("beta");
+                    break;
+                case "delete":
+                    // What a log file delete saves when no read line survives it.
+                    fixture.State.SetLogSourcePositions("beta", new Dictionary<string, long>());
+                    break;
+                case "removal":
+                    fixture.State.ClearLogSourcePositions("beta", ["steam-access.log"]);
                     break;
                 case "db-reset":
                     fixture.State.ClearLogProcessingPositions();
@@ -2165,6 +2166,27 @@ public sealed class LogsControllerRustFileOperationsTests
     }
 
     [Fact]
+    public async Task GetLogPositions_ACountThatFailsLeavesTheOtherDatasourcesRowReadableAsync()
+    {
+        using var fixture = new ControllerFixture();
+        fixture.RustHelper.CountHandler = (path, _) => path == fixture.AlphaLogPath
+            ? throw new RustProcessException("log_service_manager", 1, "fixture failure", "count-lines")
+            : Task.FromResult(new LogLineCountResult(42, 1, new Dictionary<string, long>()));
+
+        IActionResult? result = null;
+        Exception? failure = await Record.ExceptionAsync(async () =>
+            result = await fixture.Controller.GetLogPositionsAsync(CancellationToken.None));
+
+        Assert.Null(failure);
+        List<DatasourceLogPositionResponse> rows = Assert.IsType<List<DatasourceLogPositionResponse>>(
+            Assert.IsType<OkObjectResult>(result).Value);
+        Assert.True(rows.Single(row => row.Datasource == "alpha").TotalLinesUnknown);
+        DatasourceLogPositionResponse beta = rows.Single(row => row.Datasource == "beta");
+        Assert.Equal(42, beta.TotalLines);
+        Assert.False(beta.TotalLinesUnknown);
+    }
+
+    [Fact]
     public async Task GetLogPositions_DoesNotOverwriteTotalWrittenWhileCountRanAsync()
     {
         using var fixture = new ControllerFixture(includeBeta: false);
@@ -2378,7 +2400,7 @@ public sealed class LogsControllerRustFileOperationsTests
             LogFileLockKind.Rewrite,
             CancellationToken.None);
 
-    private static void SetRunFlag(RustLogProcessorService processor, bool value)
+    internal static void SetRunFlag(RustLogProcessorService processor, bool value)
     {
         typeof(RustLogProcessorService)
             .GetProperty(nameof(RustLogProcessorService.IsProcessing))!
@@ -2391,16 +2413,23 @@ public sealed class LogsControllerRustFileOperationsTests
         private readonly string _root;
         private readonly ServiceProvider _services;
         private readonly OperationStateService _repairOwner;
+        private readonly bool _keepRoot;
 
+        /// <param name="discoveryRoot">
+        /// An app start over this folder: it finds its datasources in the cache and logs folders there, reads the
+        /// state an earlier start saved, and keeps the folder for the next start.
+        /// </param>
         public ControllerFixture(
             Func<IPathResolver, NginxLogRotationService>? nginx = null,
             IOperationWaitlist? operationQueue = null,
             bool includeBeta = true,
             ILogger<RustProcessHelper>? rustLogger = null,
             ILogger<CacheManagementService>? cacheLogger = null,
-            ILogger<LogsController>? controllerLogger = null)
+            ILogger<LogsController>? controllerLogger = null,
+            string? discoveryRoot = null)
         {
-            _root = Path.Combine(Path.GetTempPath(), $"logs-controller-rust-{Guid.NewGuid():N}");
+            _keepRoot = discoveryRoot is not null;
+            _root = discoveryRoot ?? Path.Combine(Path.GetTempPath(), $"logs-controller-rust-{Guid.NewGuid():N}");
             Directory.CreateDirectory(_root);
             AlphaLogPath = Path.Combine(_root, "alpha-logs");
             BetaLogPath = Path.Combine(_root, "beta-logs");
@@ -2424,6 +2453,16 @@ public sealed class LogsControllerRustFileOperationsTests
                 settings["LanCache:DataSources:1:LogPath"] = BetaLogPath;
                 settings["LanCache:DataSources:1:Enabled"] = "true";
             }
+            if (discoveryRoot is not null)
+            {
+                settings = new Dictionary<string, string?>
+                {
+                    ["LanCache:AutoDiscoverDatasources"] = "true",
+                    ["LanCache:CachePath"] = Path.Combine(_root, "cache"),
+                    ["LanCache:LogPath"] = Path.Combine(_root, "logs"),
+                    ["NginxLogRotation:Enabled"] = "false"
+                };
+            }
 
             IConfigurationRoot configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(settings)
@@ -2439,7 +2478,9 @@ public sealed class LogsControllerRustFileOperationsTests
                 configuration,
                 pathResolver,
                 NullLogger<DatasourceService>.Instance);
-            State = CreateStateService(_root, configuration, pathResolver);
+            State = _keepRoot
+                ? StateTestMethods.CreateStateService(_root)
+                : CreateStateService(_root, configuration, pathResolver);
             RustHelper = new FakeRustProcessHelper(pathResolver, rustLogger);
 
             Tracker = new UnifiedOperationTracker(
@@ -2562,7 +2603,10 @@ public sealed class LogsControllerRustFileOperationsTests
             }
             _repairOwner.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
             _services.Dispose();
-            Directory.Delete(_root, recursive: true);
+            if (!_keepRoot)
+            {
+                Directory.Delete(_root, recursive: true);
+            }
         }
 
         private static WriteFailingStateService CreateStateService(
@@ -2640,6 +2684,7 @@ public sealed class LogsControllerRustFileOperationsTests
 
         public List<string> CountRequests { get; } = new();
         public List<string?> CountResumePaths { get; } = new();
+        public List<DateTime?> CountSinceUtc { get; } = new();
         public List<string> DeleteRequests { get; } = new();
         public List<IReadOnlyList<string>> TrackedProgressEventArgs { get; } = new();
         public List<TimeSpan?> RecordedSilenceLimits { get; } = new();
@@ -2680,12 +2725,14 @@ public sealed class LogsControllerRustFileOperationsTests
         public override Task<LogLineCountResult> CountLogLinesAsync(
             string logsPath,
             string? resumePath = null,
+            DateTime? sinceUtc = null,
             CancellationToken cancellationToken = default)
         {
             lock (_recordLock)
             {
                 CountRequests.Add(logsPath);
                 CountResumePaths.Add(resumePath);
+                CountSinceUtc.Add(sinceUtc);
             }
             return CountHandler(logsPath, cancellationToken);
         }

@@ -26,11 +26,25 @@ export const readToolbar = (page, mark) =>
     mark
   });
 
+/** Turns Demo Mode on, on a page that shows Management > Settings. */
+export const turnOnDemo = async (page) => {
+  await page.getByText('Demo Mode').first().click();
+  await page
+    .getByRole('button', { name: /^Disabled$/ })
+    .first()
+    .click();
+  await page.evaluate(settle);
+};
+
 /**
  * Opens the built app at `width` in `theme` with Demo Mode turned on from Management > Settings,
- * the Downloads page stored on the `view` layout, and returns the context and page.
+ * the Downloads page stored on the `view` layout, and returns the context and page. `route` answers
+ * the requests in place of the default answers, and `stored` adds to localStorage.
  */
-export const openDemo = async (browser, { width, theme = 'dark-default', view = 'normal' }) => {
+export const openDemo = async (
+  browser,
+  { width, theme = 'dark-default', view = 'normal', route, stored = {} }
+) => {
   const answered = answers();
   answered['/api/user-preferences'] = {
     ...answered['/api/user-preferences'],
@@ -41,18 +55,14 @@ export const openDemo = async (browser, { width, theme = 'dark-default', view = 
     language: 'en',
     stored: {
       'management-active-section': 'settings',
-      lancache_downloads_view_mode: view
+      lancache_downloads_view_mode: view,
+      ...stored
     },
-    route: server(answered),
+    route: route ?? server(answered),
     tab: 'management',
     shown: 'text=Demo Mode'
   });
-  await page.getByText('Demo Mode').first().click();
-  await page
-    .getByRole('button', { name: /^Disabled$/ })
-    .first()
-    .click();
-  await page.evaluate(settle);
+  await turnOnDemo(page);
   return { context, page };
 };
 

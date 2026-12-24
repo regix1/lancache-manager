@@ -29,6 +29,12 @@ public class UpdateScheduleRunOnStartupRequest
     public bool RunOnStartup { get; set; }
 }
 
+public sealed class StoredTiming
+{
+    public required double IntervalHours { get; init; }
+    public CustomSchedule? CustomSchedule { get; init; }
+}
+
 public class UpdateScheduleCustomScheduleRequest
 {
     /// <summary>
@@ -36,4 +42,10 @@ public class UpdateScheduleCustomScheduleRequest
     /// wrapper rather than the schedule posted directly: an empty body is the clear operation.
     /// </summary>
     public CustomSchedule? CustomSchedule { get; set; }
+
+    /// <summary>
+    /// The interval and custom schedule the caller last read; null saves without checking for
+    /// concurrent changes.
+    /// </summary>
+    public StoredTiming? Expected { get; set; }
 }

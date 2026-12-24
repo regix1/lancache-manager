@@ -33,6 +33,7 @@ public sealed class DetectionLockHoldersRunApartTests
             typeof(NamedRemovalBesideEvictedRecoveryTests),
             typeof(GameDetectionDuplicateRowTests),
             typeof(NoLogServiceRemovalCommitWindowTests),
+            typeof(PrefillCacheOverlappingClearTests),
             typeof(DiskSummaryRefreshBesideScanSaveTests),
             typeof(UnmappedSaveConcurrentEmptyRefreshTests)
         ]);

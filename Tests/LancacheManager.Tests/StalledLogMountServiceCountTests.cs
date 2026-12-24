@@ -23,8 +23,7 @@ public sealed class StalledLogMountServiceCountTests
         using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture();
         string root = Path.GetDirectoryName(fixture.AlphaLogPath)!;
         string child = Path.Combine(root, nameof(IPathResolver.GetRustLogManagerPath));
-        File.WriteAllText(child, "#!/bin/sh\nexec sleep 600\n");
-        File.SetUnixFileMode(child, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ExecutableFile.Write(child, "#!/bin/sh\nexec sleep 600\n");
 
         // Hold an unanswered read on AlphaLogPath so LogMount treats the mount as stalled.
         var mount = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);

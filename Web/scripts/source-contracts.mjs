@@ -173,7 +173,7 @@ export const tagNameOf = (node) => {
   return null;
 };
 
-/** Every `const [value, setValue] = useState(...)` of a file, as value name to setter name. */
+/** Every `const [value, setValue] = useState(...)` or `useSaveFailure(...)` of a file, as value name to setter name. */
 export const stateSetters = (sourceFile) =>
   new Map(
     collectNodes(
@@ -183,7 +183,7 @@ export const stateSetters = (sourceFile) =>
         ts.isArrayBindingPattern(node.name) &&
         node.initializer !== undefined &&
         ts.isCallExpression(node.initializer) &&
-        /\buseState$/.test(node.initializer.expression.getText(sourceFile))
+        /\buse(?:State|SaveFailure)$/.test(node.initializer.expression.getText(sourceFile))
     )
       .filter((node) => node.name.elements.length === 2)
       .map((node) => node.name.elements.map((element) => element.name.getText(sourceFile)))

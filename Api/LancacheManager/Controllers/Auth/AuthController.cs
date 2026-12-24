@@ -485,62 +485,71 @@ public class AuthController : ControllerBase
         }
 
         await using var context = await _dbContextFactory.CreateDbContextAsync();
-        var account = await context.UserAccounts.FirstOrDefaultAsync(a => a.Id == accountId);
-        if (account == null)
+        await AccountsController._accountWriteLock.WaitAsync();
+        try
         {
-            // The account was deleted while this session was open. SessionService.ValidateSessionAsync
-            // rejects such a session on its next request, so this is the same answer arriving here
-            // first rather than a state of its own.
-            return StatusCode(
-                StatusCodes.Status403Forbidden,
-                new CredentialRefusalResponse
-                {
-                    StageKey = CredentialRefusalResponse.AccountRequired,
-                    Error = "This session is not signed in as an account"
-                });
-        }
-
-        if (_accountLockout.IsLocked(accountId))
-        {
-            return StatusCode(
-                StatusCodes.Status403Forbidden,
-                new CredentialRefusalResponse
-                {
-                    StageKey = CredentialRefusalResponse.AccountLocked,
-                    Error = "Too many failed password attempts. Try again later."
-                });
-        }
-
-        var current = _passwordHasher.VerifyHashedPassword(account, account.PasswordHash, request.CurrentPassword);
-        if (current == PasswordVerificationResult.Failed)
-        {
-            _accountLockout.RecordFailure(accountId);
-            return StatusCode(
-                StatusCodes.Status401Unauthorized,
-                new CredentialRefusalResponse
-                {
-                    StageKey = CredentialRefusalResponse.PasswordIncorrect,
-                    Error = "The current password is incorrect"
-                });
-        }
-
-        // The rules the account was created under, run against the replacement, so a password that
-        // could not have been chosen at sign-up cannot be arrived at by changing to it. The single
-        // validator is the one place those rules live, which is why this builds one rather than
-        // restating them.
-        var proposed = new AccountCredentialsRequestValidator().Validate(
-            new AccountCredentialsRequest { Username = account.Username, Password = request.NewPassword });
-        if (!proposed.IsValid)
-        {
-            return BadRequest(new CredentialRefusalResponse
+            UserAccount? account = await context.UserAccounts.FirstOrDefaultAsync(a => a.Id == accountId);
+            if (account == null)
             {
-                StageKey = CredentialRefusalResponse.PasswordRejected,
-                Error = proposed.Errors[0].ErrorMessage
-            });
-        }
+                // The account was deleted while this session was open. SessionService.ValidateSessionAsync
+                // rejects such a session on its next request, so this is the same answer arriving here
+                // first rather than a state of its own.
+                return StatusCode(
+                    StatusCodes.Status403Forbidden,
+                    new CredentialRefusalResponse
+                    {
+                        StageKey = CredentialRefusalResponse.AccountRequired,
+                        Error = "This session is not signed in as an account"
+                    });
+            }
 
-        account.PasswordHash = _passwordHasher.HashPassword(account, request.NewPassword);
-        await context.SaveChangesAsync();
+            if (_accountLockout.IsLocked(accountId))
+            {
+                return StatusCode(
+                    StatusCodes.Status403Forbidden,
+                    new CredentialRefusalResponse
+                    {
+                        StageKey = CredentialRefusalResponse.AccountLocked,
+                        Error = "Too many failed password attempts. Try again later."
+                    });
+            }
+
+            PasswordVerificationResult current = _passwordHasher.VerifyHashedPassword(account, account.PasswordHash, request.CurrentPassword);
+            if (current == PasswordVerificationResult.Failed)
+            {
+                _accountLockout.RecordFailure(accountId);
+                return StatusCode(
+                    StatusCodes.Status401Unauthorized,
+                    new CredentialRefusalResponse
+                    {
+                        StageKey = CredentialRefusalResponse.PasswordIncorrect,
+                        Error = "The current password is incorrect"
+                    });
+            }
+
+            // The rules the account was created under, run against the replacement, so a password that
+            // could not have been chosen at sign-up cannot be arrived at by changing to it. The single
+            // validator is the one place those rules live, which is why this builds one rather than
+            // restating them.
+            FluentValidation.Results.ValidationResult proposed = new AccountCredentialsRequestValidator().Validate(
+                new AccountCredentialsRequest { Username = account.Username, Password = request.NewPassword });
+            if (!proposed.IsValid)
+            {
+                return BadRequest(new CredentialRefusalResponse
+                {
+                    StageKey = CredentialRefusalResponse.PasswordRejected,
+                    Error = proposed.Errors[0].ErrorMessage
+                });
+            }
+
+            account.PasswordHash = _passwordHasher.HashPassword(account, request.NewPassword);
+            account.UpdatedAtUtc = DateTimeExtensions.StoredNow();
+            await context.SaveChangesAsync();
+        }
+        finally
+        {
+            AccountsController._accountWriteLock.Release();
+        }
 
         _accountLockout.Clear(accountId);
 

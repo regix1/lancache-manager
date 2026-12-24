@@ -80,6 +80,12 @@ public class PrefillSessionService
     #region Ban Management
 
     /// <summary>
+    /// The bans that keep a user out now: a ban lasts until someone lifts it.
+    /// </summary>
+    private static IQueryable<BannedPrefillUser> ActiveBans(AppDbContext context) =>
+        context.BannedPrefillUsers.Where(b => !b.IsLifted);
+
+    /// <summary>
     /// Checks if a prefill account username is banned.
     /// Returns true if the user is banned and the ban is active.
     /// Comparison is case-insensitive.
@@ -92,10 +98,9 @@ public class PrefillSessionService
         var normalizedUsername = username.Trim().ToLowerInvariant();
         await using var context = await _contextFactory.CreateDbContextAsync();
 
-        var ban = await context.BannedPrefillUsers
+        BannedPrefillUser? ban = await ActiveBans(context)
             .AsNoTracking()
-            .Where(b => b.Username == normalizedUsername && !b.IsLifted)
-            .Where(b => b.ExpiresAtUtc == null || b.ExpiresAtUtc > DateTime.UtcNow)
+            .Where(b => b.Username == normalizedUsername)
             .FirstOrDefaultAsync();
 
         return ban != null;
@@ -113,10 +118,9 @@ public class PrefillSessionService
 
         await using var context = await _contextFactory.CreateDbContextAsync();
 
-        var ban = await context.BannedPrefillUsers
+        BannedPrefillUser? ban = await ActiveBans(context)
             .AsNoTracking()
-            .Where(b => b.BannedUserId == userId && !b.IsLifted)
-            .Where(b => b.ExpiresAtUtc == null || b.ExpiresAtUtc > DateTime.UtcNow)
+            .Where(b => b.BannedUserId == userId)
             .FirstOrDefaultAsync();
 
         return ban != null;
@@ -129,8 +133,7 @@ public class PrefillSessionService
         string username,
         string? reason = null,
         string? bannedBySessionId = null,
-        string? bannedBy = null,
-        DateTime? expiresAt = null)
+        string? bannedBy = null)
     {
         if (string.IsNullOrWhiteSpace(username))
             throw new ArgumentException("Username is required", nameof(username));
@@ -139,8 +142,8 @@ public class PrefillSessionService
         await using var context = await _contextFactory.CreateDbContextAsync();
 
         // Check if already banned
-        var existingBan = await context.BannedPrefillUsers
-            .Where(b => b.Username == normalizedUsername && !b.IsLifted)
+        BannedPrefillUser? existingBan = await ActiveBans(context)
+            .Where(b => b.Username == normalizedUsername)
             .FirstOrDefaultAsync();
 
         if (existingBan != null)
@@ -155,8 +158,7 @@ public class PrefillSessionService
             BanReason = reason,
             BannedBySessionId = bannedBySessionId,
             BannedBy = bannedBy ?? "admin",
-            BannedAtUtc = DateTime.UtcNow,
-            ExpiresAtUtc = expiresAt
+            BannedAtUtc = DateTime.UtcNow
         };
 
         context.BannedPrefillUsers.Add(ban);
@@ -176,8 +178,7 @@ public class PrefillSessionService
         Guid bannedUserId,
         string? reason = null,
         string? bannedBySessionId = null,
-        string? bannedBy = null,
-        DateTime? expiresAt = null)
+        string? bannedBy = null)
     {
         if (bannedUserId == Guid.Empty)
             throw new ArgumentException("BannedUserId is required", nameof(bannedUserId));
@@ -185,8 +186,8 @@ public class PrefillSessionService
         await using var context = await _contextFactory.CreateDbContextAsync();
 
         // Check if already banned
-        var existingBan = await context.BannedPrefillUsers
-            .Where(b => b.BannedUserId == bannedUserId && !b.IsLifted)
+        BannedPrefillUser? existingBan = await ActiveBans(context)
+            .Where(b => b.BannedUserId == bannedUserId)
             .FirstOrDefaultAsync();
 
         if (existingBan != null)
@@ -202,8 +203,7 @@ public class PrefillSessionService
             BanReason = reason,
             BannedBySessionId = bannedBySessionId,
             BannedBy = bannedBy ?? "admin",
-            BannedAtUtc = DateTime.UtcNow,
-            ExpiresAtUtc = expiresAt
+            BannedAtUtc = DateTime.UtcNow
         };
 
         context.BannedPrefillUsers.Add(ban);
@@ -245,16 +245,14 @@ public class PrefillSessionService
     {
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
-        return await context.BannedPrefillUsers
+        return await ActiveBans(context)
             .AsNoTracking()
-            .Where(b => !b.IsLifted)
-            .Where(b => b.ExpiresAtUtc == null || b.ExpiresAtUtc > DateTime.UtcNow)
             .OrderByDescending(b => b.BannedAtUtc)
             .ToListAsync(cancellationToken);
     }
 
     /// <summary>
-    /// Gets all bans (including lifted and expired).
+    /// Gets all bans (including lifted).
     /// </summary>
     public async Task<List<BannedPrefillUser>> GetAllBansAsync(CancellationToken cancellationToken = default)
     {
@@ -403,7 +401,7 @@ public class PrefillSessionService
             session.AccountUsername = username.Trim();
             await context.SaveChangesAsync();
 
-            _logger.LogDebug("Set username for session {SessionId}: {Username}", sessionId, username);
+            _logger.LogDebug("Set username for session {SessionId}", sessionId);
         }
     }
 
@@ -1283,8 +1281,7 @@ public class PrefillSessionService
     public async Task<BannedPrefillUser?> BanUserBySessionAsync(
         string sessionId,
         string? reason = null,
-        string? bannedBy = null,
-        DateTime? expiresAt = null)
+        string? bannedBy = null)
     {
         await using var context = await _contextFactory.CreateDbContextAsync();
 
@@ -1309,8 +1306,7 @@ public class PrefillSessionService
                 session.AccountUsername,
                 reason,
                 bannedBySessionId,
-                bannedBy,
-                expiresAt);
+                bannedBy);
         }
 
         // Anonymous session (e.g. Battle.net): ban by the shared auth-session UserId.
@@ -1324,8 +1320,7 @@ public class PrefillSessionService
             session.CreatedBySessionId,
             reason,
             bannedBySessionId,
-            bannedBy,
-            expiresAt);
+            bannedBy);
     }
 
     #endregion

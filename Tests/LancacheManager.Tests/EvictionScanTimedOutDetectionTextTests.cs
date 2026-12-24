@@ -8,8 +8,8 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Every eviction scan runs a full game detection first. When that detection times out, it names
 /// its reason by stage key so each reader words it in their own language. The scan card shows the
-/// failed detection as "Game cache detection failed: {{errorDetail}}", so the key must reach the
-/// card as a key the browser translates, never as the text printed inside that sentence.
+/// failed detection through signalr.gameDetect.error.fatal, so the key must reach the
+/// card as a key the browser translates, never as the text of a raw detection failure.
 /// </summary>
 // A registry holding a run starts it when the process-wide downloads-ended event fires, so these
 // tests share that event's collection and never see another class raise it mid-test.
@@ -61,8 +61,8 @@ public sealed class EvictionScanTimedOutDetectionTextTests
             SignalREvents.EvictionScanProgress, value => value is EvictionScanProgress { StageKey: "signalr.evictionScan.scanning" }));
         var context = progress.Context ?? new Dictionary<string, object?>();
 
-        // The browser prints this value inside "Game cache detection failed: {{errorDetail}}"
-        // (detectionErrorDetail in detailMessageFormatters.ts), as the server's own warning does
+        // The browser treats this value as a raw detection failure (signalr.gameDetect.error.fatal,
+        // detectionErrorDetail in detailMessageFormatters.ts), as the server's own warning does
         // (UnifiedOperationTracker.ReadWarnings).
         var printed = context.GetValueOrDefault("detectionError") as string;
         Assert.False(

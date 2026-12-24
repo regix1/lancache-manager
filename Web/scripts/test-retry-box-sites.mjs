@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
-import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { failedAttempt, shownText, upgradeBindings } from './failure-attempt.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -246,12 +246,12 @@ test('the prefill connection box stays up through Retry, which shows busy for an
     (candidate) =>
       typescript.isCallExpression(candidate) &&
       candidate.expression.getText(panelFile) === 'useReconnectRefetch' &&
-      candidate.arguments[1]?.getText(panelFile).includes('reloadGamesOnce')
+      candidate.arguments[1]?.getText(panelFile).includes('refreshGames')
   );
   let retries = 0;
   const retryAfterStartRef = { current: false };
   bindLifted(reconnect.arguments[1].getText(panelFile), {
-    reloadGamesOnce: async () => undefined,
+    refreshGames: async () => undefined,
     signalR: { hubConnectFailed: true, isConnecting: false, isInitializing: true },
     retryConnection: async () => {
       retries += 1;
@@ -631,7 +631,7 @@ test('log positions, log counts and themes keep their boxes through Retry', asyn
         mockMode: false,
         markLoaded: noop,
         markFailed: noop,
-        countsRequestRef: { current: 0 },
+        countsRequestRef: { current: null },
         beginLoad: noop,
         ApiService: { getServiceLogCountsByDatasource: () => read.promise },
         setDatasourceCounts: noop,
@@ -859,7 +859,8 @@ test('Startup config card: the recovery form keeps its failure until a save answ
         setPassword: noop,
         t: (key) => key,
         onSaved: noop,
-        getErrorMessage: (error) => error.message
+        getErrorMessage: (error) => error.message,
+        getChangeErrorMessage: (error) => error.message
       }
     )();
 
@@ -895,6 +896,7 @@ test('Startup config card: Retry keeps the card up and busy until the read answe
         configRequestRef: { current: 0 },
         setError: error.set,
         setIsLoading: loading.set,
+        ...upgradeBindings(),
         window: { setTimeout: () => 1, clearTimeout: noop },
         CONFIG_TIMEOUT_MS: 8000,
         API_BASE: '/api',
@@ -973,6 +975,8 @@ test('Corruption results: Start scan keeps the saved-scan failure until the star
       detectionMethod: 'repeated_miss',
       scanBlocked: false,
       scanRequestInFlightRef: { current: false },
+      scanRequestRef: { current: 0 },
+      waitForRunEnd: () => new Promise(() => undefined),
       setStartingScanAction: noop,
       cachedReadPendingRef: { current: false },
       resultEpochRef: { current: 0 },
@@ -983,6 +987,7 @@ test('Corruption results: Start scan keeps the saved-scan failure until the star
       lookbackDays: 30,
       loadCachedData: noop,
       notifyError: noop,
+      isTimeoutError: () => false,
       t: (key) => key
     })();
 
@@ -1058,6 +1063,8 @@ for (const [ending, handler, event] of [
         detectionMethod: 'repeated_miss',
         scanBlocked: false,
         scanRequestInFlightRef: { current: false },
+        scanRequestRef: { current: 0 },
+        waitForRunEnd: () => new Promise(() => undefined),
         setStartingScanAction: noop,
         cachedReadPendingRef: { current: false },
         resultEpochRef: resultGeneration,
@@ -1068,6 +1075,7 @@ for (const [ending, handler, event] of [
         lookbackDays: 30,
         loadCachedData: noop,
         notifyError: noop,
+        isTimeoutError: () => false,
         t: (key) => key
       }
     )();

@@ -105,7 +105,7 @@ test('reconnect returning held session in Failed state clears isLoggedIn', async
       i18n: { t: (key) => key },
       getErrorMessage: (error) => error.message,
       formatTimeRemaining: (seconds) => `${seconds} s`,
-      prefillServiceConfig: () => ({ serviceNameKey: 'steam' }),
+      prefillServiceConfig: () => ({ serviceNameKey: 'steam', requiresLogin: true }),
       registerPrefillEventHandlers: () => undefined,
       InfiniteBackoffRetryPolicy: class InfiniteBackoffRetryPolicy {},
       useReconnectRefetch: () => undefined,

@@ -29,9 +29,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     // is noticed; progress is pushed independently by the daemon relay.
     private static readonly TimeSpan _stopDetectionSlice = TimeSpan.FromMilliseconds(250);
 
-    // The longest a sign-in that ends by itself holds the login lock is a person's "Use my saved login":
-    // two 30 s round trips, a 10 s status read, up to 2 min for the daemon and a 10 s cancel, 3 min 20 s
-    // in all. An automatic sign-in holds it about 80 s.
+    // The longest sign-in that ends by itself is a person's "Use my saved login": two 30 s round trips, a 10 s
+    // status read, up to 2 min for the daemon and a 10 s cancel, 3 min 20 s in all. An automatic sign-in takes
+    // about 80 s, and one that a person's Log in stops ends within its 10 s cancel.
     private static readonly TimeSpan _signInLockWait = TimeSpan.FromMinutes(4);
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -154,9 +154,10 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             {
                 var session = PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, platform)?.GetActivePersistentSession();
                 if (session is null) continue;
+                // A container that stays down keeps its session recovering with no time limit, so only its runs count.
                 // The logout writes its closure and its mark under this lock, so the pair is read whole.
                 lock (session.PrefillLock)
-                    recovering |= session.Recovering || session.AdmissionClosed && !session.LoggingOut;
+                    recovering |= session.AdmissionClosed && !session.LoggingOut;
                 foreach (var run in session.Runs.Values)
                 {
                     recovering |= run.Recovering;
@@ -368,73 +369,91 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         var bypassDueCheck = trigger is RunTrigger.Manual or RunTrigger.RunAll;
         var now = DateTime.UtcNow;
         var dueSchedules = new List<ScheduledPrefillServiceConfigDto>();
-        foreach (var schedule in schedules)
+        IServiceScope? scope = null;
+        try
         {
-            if (!schedule.Enabled)
+            foreach (var schedule in schedules)
             {
-                continue;
+                if (!schedule.Enabled)
+                {
+                    continue;
+                }
+
+                if (bypassDueCheck)
+                {
+                    dueSchedules.Add(schedule);
+                    continue;
+                }
+
+                var key = schedule.ScheduleId.ToString("N");
+                var lastRun = _stateService.GetScheduledPrefillServiceLastRun(key);
+                bool hasRunThisProcess;
+                lock (_ranThisProcess)
+                {
+                    hasRunThisProcess = _ranThisProcess.Contains(schedule.ScheduleId);
+                }
+
+                if (ScheduledPrefillRunGates.IsServiceDue(
+                        schedule.IntervalHours,
+                        lastRun,
+                        now,
+                        hasRunThisProcess,
+                        schedule.CustomSchedule))
+                {
+                    scope ??= _scopeFactory.CreateScope();
+                    PrefillDaemonServiceBase? daemon = PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId);
+                    if (daemon?.RecreateAwaitsFirstImageCheck == true)
+                    {
+                        continue;
+                    }
+
+                    dueSchedules.Add(schedule);
+                }
             }
 
-            if (bypassDueCheck)
+            if (dueSchedules.Count == 0)
             {
-                dueSchedules.Add(schedule);
-                continue;
+                return;
             }
 
-            var key = schedule.ScheduleId.ToString("N");
-            var lastRun = _stateService.GetScheduledPrefillServiceLastRun(key);
-            bool hasRunThisProcess;
-            lock (_ranThisProcess)
-            {
-                hasRunThisProcess = _ranThisProcess.Contains(schedule.ScheduleId);
-            }
+            scope ??= _scopeFactory.CreateScope();
 
-            if (ScheduledPrefillRunGates.IsServiceDue(
-                    schedule.IntervalHours,
-                    lastRun,
-                    now,
-                    hasRunThisProcess,
-                    schedule.CustomSchedule))
+            // Each run of this tick reuses its platform's adopt, so a Docker that never answers costs one wait per platform.
+            var tickAdopts = new Dictionary<PrefillPlatform, Task<DaemonSession?>>();
+            foreach (var serviceId in dueSchedules.Select((ScheduledPrefillServiceConfigDto schedule) => schedule.ServiceId).Distinct())
             {
-                dueSchedules.Add(schedule);
+                var daemon = PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, serviceId);
+                if (daemon is null || daemon.GetActivePersistentSession() is not null)
+                {
+                    continue;
+                }
+
+                Task<DaemonSession?> adopt = daemon.AdoptRunningPersistentSessionAsync(cancellationToken);
+                tickAdopts[serviceId] = adopt;
+                try
+                {
+                    await adopt;
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // The run's own adopt meets the same failure and reports it on the card.
+                    _logger.LogDebug(ex, "[ScheduledPrefill] Could not adopt the {Service} container before the tick", serviceId);
+                }
             }
+            // An adopt above, or one a page made meanwhile, loaded the runs its container still has after the restore at the
+            // top found no session. Restored here, they hold their schedules before the claims below.
+            RestoreRuns(config);
+
+            var tickId = Guid.NewGuid();
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task work = RunDueServicesAsync(dueSchedules, config, parentNotice, tickAdopts, _detachedRunLifetime.Token);
+            _detachedRuns[tickId] = WatchTickAsync(work, tickId, ready.Task);
+            ready.SetResult();
         }
-
-        if (dueSchedules.Count == 0)
+        finally
         {
-            return;
+            scope?.Dispose();
         }
-
-        using var scope = _scopeFactory.CreateScope();
-
-        // Each run of this tick reuses its platform's adopt, so a Docker that never answers costs one wait per platform.
-        var tickAdopts = new Dictionary<PrefillPlatform, Task<DaemonSession?>>();
-        foreach (var serviceId in dueSchedules.Select((ScheduledPrefillServiceConfigDto schedule) => schedule.ServiceId).Distinct())
-        {
-            var daemon = PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, serviceId);
-            if (daemon is null || daemon.GetActivePersistentSession() is not null)
-            {
-                continue;
-            }
-
-            Task<DaemonSession?> adopt = daemon.AdoptRunningPersistentSessionAsync(cancellationToken);
-            tickAdopts[serviceId] = adopt;
-            try
-            {
-                await adopt;
-            }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-            {
-                // The run's own adopt meets the same failure and reports it on the card.
-                _logger.LogDebug(ex, "[ScheduledPrefill] Could not adopt the {Service} container before the tick", serviceId);
-            }
-        }
-
-        var tickId = Guid.NewGuid();
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task work = RunDueServicesAsync(dueSchedules, config, parentNotice, tickAdopts, _detachedRunLifetime.Token);
-        _detachedRuns[tickId] = WatchTickAsync(work, tickId, ready.Task);
-        ready.SetResult();
     }
 
     private async Task WatchTickAsync(Task work, Guid tickId, Task ready)
@@ -497,11 +516,12 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             {
                 config = _stateService.GetScheduledPrefillConfig();
                 var candidates = dueServices.Select(schedule => schedule.ScheduleId).ToHashSet();
+                bool bypassDueCheck = trigger is RunTrigger.Manual or RunTrigger.RunAll;
                 dueServices = config.GetSchedulesInRunOrder()
                     .Where(schedule => candidates.Contains(schedule.ScheduleId) && schedule.Enabled)
                     .Where(schedule =>
                     {
-                        if (trigger is RunTrigger.Manual or RunTrigger.RunAll) return true;
+                        if (bypassDueCheck) return true;
                         lock (_ranThisProcess)
                             return ScheduledPrefillRunGates.IsServiceDue(schedule.IntervalHours,
                                 _stateService.GetScheduledPrefillServiceLastRun(schedule.ScheduleId.ToString("N")),
@@ -510,6 +530,13 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 foreach (var schedule in dueServices)
                     if (TryClaimRun(schedule, out var claimId))
                         claimedPlatforms.Add(schedule.ScheduleId, claimId);
+                if (!bypassDueCheck)
+                {
+                    // A schedule still running from an earlier tick, a Run Now or before a restart gets no second run and
+                    // no card. Its basis moves on, so the next tick does not ask again and its next run stays ahead.
+                    StampScheduleBasis(dueServices.Where(schedule => !claimedPlatforms.ContainsKey(schedule.ScheduleId)).ToList());
+                    dueServices = dueServices.Where(schedule => claimedPlatforms.ContainsKey(schedule.ScheduleId)).ToList();
+                }
                 if (dueServices.Count == 0) return;
 
                 operationId = tracker.RegisterOperation(
@@ -764,10 +791,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             }
             else
             {
-                await ReportProgressAsync(
-                    notifications, serviceRun, "skipped",
-                    "Another schedule is using this platform. This attempt was skipped and does not wait to run later.",
-                    stageKey: "signalr.scheduledPrefill.skippedOverlap");
+                result = await ReportAlreadyRunningAsync(notifications, serviceRun);
             }
         }
         catch (OperationCanceledException) when (serviceRun.State.Detached)
@@ -1087,6 +1111,10 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         if (serviceRun.RestoredRun is { } restoredRun)
             return await WatchRunAsync(daemon, session, restoredRun, serviceRun, notifications, config);
 
+        // The adopt above can load a run of this schedule from before a restart. The next tick restores and watches it.
+        if (session.Runs.Values.Any((DaemonRun active) => active.IsActive && active.PrefillScheduleId == serviceConfig.ScheduleId))
+            return await ReportAlreadyRunningAsync(notifications, serviceRun);
+
         // An automatic sign-in (the startup try, a drop retry, an image update's try) holds the login lock
         // until it ends, so the run reads the session as that sign-in leaves it instead of signed out.
         bool signingInAutomatically;
@@ -1094,9 +1122,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         {
             signingInAutomatically = session.SigningInAutomatically;
         }
-        if (signingInAutomatically && await session.LoginLock.WaitAsync(_signInLockWait, ct))
+        if (signingInAutomatically)
         {
-            session.LoginLock.Release();
+            await WaitForSignInAsync(daemon, session, ct);
         }
 
         // Only the daemon knows why it is signed out. It reports the drop code after a dropped connection and
@@ -1108,13 +1136,23 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             try
             {
                 var status = await daemon.GetSessionStatusAsync(session.Id, ct);
-                if (status?.ErrorCode == "auth-lost"
-                    && await daemon.AttemptHeadlessPersistentSelfAuthAsync(session) is null
-                    && await session.LoginLock.WaitAsync(_signInLockWait, ct))
+                bool retryingSignIn;
+                lock (session.PrefillLock)
                 {
-                    // Another sign-in held the lock and has finished, or a person's sign-in is open; the
-                    // run below reads the session as it is now.
-                    session.LoginLock.Release();
+                    retryingSignIn = session.SignInAgainAfterDrop is { IsCompleted: false };
+                }
+                if (status?.ErrorCode == "auth-lost" || (status is not null && status.Status != "logged-in" && retryingSignIn))
+                {
+                    Task<LoginAttemptOutcome?> signIn = daemon.SignInWithSavedLoginAsync(session);
+                    // A canceled run leaves this sign-in to the container, so nothing else reads a later failure of it.
+                    _ = signIn.ContinueWith((Task<LoginAttemptOutcome?> ended) => ended.Exception, TaskScheduler.Default);
+                    // SignInWithSavedLoginAsync takes no cancellation token: the container keeps the sign-in.
+                    if (await signIn.WaitAsync(ct) is not LoginAttemptOutcome.Authenticated)
+                    {
+                        // Another sign-in was under way, or a person's Log in took this one over; the run below
+                        // reads the session as that sign-in leaves it.
+                        await WaitForSignInAsync(daemon, session, ct);
+                    }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -1188,6 +1226,42 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     }
 
     /// <summary>
+    /// Waits, within one limit, for a sign-in under way on the session, and holds nothing when it returns. The
+    /// automatic try ends first: it is published on the session or holds the login lock. The change slot comes last,
+    /// because a person's Log in takes it before it stops that try and keeps it until its own sign-in has ended or its
+    /// first prompt is open, while it asks for the login lock only after the try has freed it.
+    /// </summary>
+    private async Task WaitForSignInAsync(
+        PrefillDaemonServiceBase daemon, DaemonSession session, CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(_signInLockWait);
+        try
+        {
+            Task? savedSignIn;
+            lock (session.PrefillLock)
+            {
+                savedSignIn = session.StartupSignIn;
+            }
+            if (savedSignIn is not null)
+            {
+                // session.StartupSignIn is an already-running Task that takes no cancellation token.
+                await savedSignIn.WaitAsync(limit.Token);
+            }
+            await session.LoginLock.WaitAsync(limit.Token);
+            session.LoginLock.Release();
+            PersistentPrefillChangeLease change = await daemon.PersistentChangeGate.EnterChangeAsync(limit.Token);
+            await change.DisposeAsync();
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation(
+                "[ScheduledPrefill] A sign-in on session {SessionId} did not end within {Minutes} minutes; the run goes on without it",
+                session.Id, _signInLockWait.TotalMinutes);
+        }
+    }
+
+    /// <summary>
     /// Ends a run whose platform has no running persistent container: no container was adopted, or a Stop
     /// or an image update ended the session the run had read.
     /// </summary>
@@ -1237,6 +1311,18 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             "The persistent container is busy",
             percent: ScheduledPrefillRunGates.ComputeRunPercent(1),
             stageKey: "signalr.scheduledPrefill.skippedContainerBusy");
+        return ScheduledPrefillServiceRunResult.Skipped;
+    }
+
+    private async Task<ScheduledPrefillServiceRunResult> ReportAlreadyRunningAsync(
+        ISignalRNotificationService notifications, ScheduledPrefillServiceRun serviceRun)
+    {
+        await ReportProgressAsync(
+            notifications,
+            serviceRun,
+            "skipped",
+            "This schedule is already running. This attempt was skipped and does not wait to run later.",
+            stageKey: "signalr.scheduledPrefill.skippedOverlap");
         return ScheduledPrefillServiceRunResult.Skipped;
     }
 
@@ -1450,10 +1536,13 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         }
         var completion = BuildCompletionMessage(summary.BytesTransferred,
             summary.CachedApps > 0 && summary.CachedApps == summary.TotalApps);
+        // The daemon gives this reason only when another run held every game; a selection with no files to download has none.
+        bool overlapped = summary.Reason == "skippedOverlap";
         var stageKey = outcome switch
         {
             ScheduledPrefillServiceRunResult.Canceled => "signalr.scheduledPrefill.stopped",
-            ScheduledPrefillServiceRunResult.Skipped => "signalr.scheduledPrefill.skippedOverlap",
+            ScheduledPrefillServiceRunResult.Skipped => overlapped
+                ? "prefill.runs.overlap" : "signalr.scheduledPrefill.skippedNothingToDownload",
             ScheduledPrefillServiceRunResult.Ran => completion.StageKey,
             _ => run.CancelReason == "runtime-exceeded" ? "signalr.scheduledPrefill.failedMaxRuntime"
                 : run.CancelReason == "stalled" ? "signalr.scheduledPrefill.failedStalled"
@@ -1469,7 +1558,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         {
             ScheduledPrefillServiceRunResult.Ran => completion.Message,
             ScheduledPrefillServiceRunResult.Canceled => "Prefill stopped",
-            ScheduledPrefillServiceRunResult.Skipped => "All selected games overlapped another prefill; no work was performed.",
+            ScheduledPrefillServiceRunResult.Skipped => overlapped
+                ? "All selected games overlapped another prefill; no work was performed."
+                : "Nothing to download for this selection.",
             _ => run.ErrorMessage!
         }, bytesDownloaded: summary.BytesTransferred, downloadSessionId: session.Id,
             percent: 100, stageKey: stageKey, stageContext: outcome == ScheduledPrefillServiceRunResult.Ran ? completion.Context : null);

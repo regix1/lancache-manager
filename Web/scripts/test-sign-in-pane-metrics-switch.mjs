@@ -45,7 +45,8 @@ const mountRow = async (auth) => {
       getFetchOptions: (options = {}) => options
     },
     getErrorMessage: (error) => error.message,
-    isAbortError: () => false
+    isAbortError: () => false,
+    isTimeoutError: () => false
   });
   const tree = () => draw(() => drawFeatures(Row({})));
   const settle = async () => {

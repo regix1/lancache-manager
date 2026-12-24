@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage } from '@utils/error';
 import { useAuth } from '@contexts/useAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { createUuid } from '@utils/uuid';
@@ -62,7 +62,6 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   const requestRef = useRef(0);
   const statusRequestRef = useRef(0);
   const attemptRef = useRef<string | null>(null);
-  const canceledAttemptRef = useRef<string | null>(null);
   const busyRef = useRef(false);
   const wasSignedInRef = useRef(false);
   const uncertainEndingRef = useRef(false);
@@ -147,7 +146,6 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     requestRef.current += 1;
     busyRef.current = false;
     uncertainEndingRef.current = false;
-    if (attemptRef.current) canceledAttemptRef.current = attemptRef.current;
     attemptRef.current = null;
     setAttemptId(null);
     if (abortController) {
@@ -172,19 +170,23 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     setError(null);
   }, [resetAuthForm]);
 
+  const cancelAttempt = useCallback(
+    (canceled: string) => {
+      void ApiService.cancelEpicMappingLogin(canceled)
+        .catch((error: unknown) => {
+          console.warn('Epic sign-in cancellation was not acknowledged:', getErrorMessage(error));
+        })
+        .finally(() => {
+          void refreshStatus();
+        });
+    },
+    [refreshStatus]
+  );
+
   const cancelLogin = useCallback(() => {
-    if (identityRef.current !== identity || !formCurrent) return;
-    const canceled = attemptId;
-    if (canceledAttemptRef.current === canceled) canceledAttemptRef.current = null;
-    if (!canceled) return;
-    void ApiService.cancelEpicMappingLogin(canceled)
-      .catch((error: unknown) => {
-        console.warn('Epic sign-in cancellation was not acknowledged:', getErrorMessage(error));
-      })
-      .finally(() => {
-        void refreshStatus();
-      });
-  }, [refreshStatus, formCurrent, identity, attemptId]);
+    if (identityRef.current !== identity || !formCurrent || !attemptId) return;
+    cancelAttempt(attemptId);
+  }, [cancelAttempt, formCurrent, identity, attemptId]);
 
   useEffect(() => {
     formIdentityRef.current = identity;
@@ -192,7 +194,6 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     uncertainEndingRef.current = false;
     resetAuthForm();
     setError(null);
-    canceledAttemptRef.current = null;
     setStatus(null);
     setStatusIdentity(null);
     setStatusLoading(hasAccess);
@@ -220,7 +221,6 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     }
     resetAuthForm();
     const submittedAttempt = createUuid();
-    canceledAttemptRef.current = null;
     attemptRef.current = submittedAttempt;
     setAttemptId(submittedAttempt);
     busyRef.current = true;
@@ -253,7 +253,9 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         setLoading(false);
         return false;
       }
-      const message = getErrorMessage(error);
+      // The server may hold an attempt whose answer was lost, and a held attempt keeps every new sign-in off.
+      if (!(error instanceof ApiError && error.body?.stageKey)) cancelAttempt(submittedAttempt);
+      const message = getChangeErrorMessage(error);
       setError(message);
       onError?.(message);
       setLoading(false);
@@ -272,6 +274,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     authStatus,
     identity,
     refreshStatus,
+    cancelAttempt,
     formCurrent,
     accessUnavailable
   ]);
@@ -363,7 +366,11 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       void refreshStatus();
     };
     on('IntegrationLoginEnded', handleEnded);
-    return () => off('IntegrationLoginEnded', handleEnded);
+    on('EpicAuthStatusChanged', handleEnded);
+    return () => {
+      off('IntegrationLoginEnded', handleEnded);
+      off('EpicAuthStatusChanged', handleEnded);
+    };
   }, [on, off, refreshStatus]);
 
   const handleAuthenticate = useCallback(async (): Promise<boolean> => {

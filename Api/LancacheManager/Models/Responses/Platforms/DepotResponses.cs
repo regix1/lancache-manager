@@ -107,6 +107,6 @@ public class CrawlModeResponse
 public class CrawlIntervalResponse
 {
     public string Message { get; set; } = string.Empty;
-    public int IntervalHours { get; set; }
+    public double IntervalHours { get; set; }
 }
 

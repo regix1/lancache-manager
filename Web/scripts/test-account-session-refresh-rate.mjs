@@ -8,6 +8,7 @@ import {
   PREFILL_SERVICES,
   mountSessionPreferencesPane
 } from './session-preferences-pane.mjs';
+import { authModule, compileToUrl, compileTree, englishI18n } from './transpile-module.mjs';
 
 /**
  * A session's preference rows wait for their Save button: a Save whose writes fail keeps every edit
@@ -226,9 +227,16 @@ test('an unsaved rate edit whose row an admin lock hides is neither counted nor 
 });
 
 /** The shipped refresh-rate provider for the auth state `auth.current`, fed `preferences.current`. */
+const { isTimeoutError } = await import(
+  await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
+);
 const mountRefreshRates = async (auth, preferences, systemRead, hub = eventHub()) => {
   const { hooks, draw } = hookStore();
   const ContextValue = inert('ContextValue');
+  const { url: authUrl } = await authModule(auth.current.sessionId);
+  const { saveInTurn, SAVE_TIMEOUT_MS } = await import(
+    await compileToUrl('../src/utils/saveQueue.ts', { '@services/auth.service': authUrl })
+  );
   globalThis.window = { dispatchEvent: () => true };
   globalThis.fetch = (url, options) => {
     const method = options?.method ?? 'GET';
@@ -253,6 +261,9 @@ const mountRefreshRates = async (auth, preferences, systemRead, hub = eventHub()
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
       getErrorMessage: (error) => error.message,
+      isTimeoutError,
+      saveInTurn,
+      SAVE_TIMEOUT_MS,
       useSignalR: () => hub,
       useReconnectRefetch: () => undefined,
       useAuth: () => auth.current,

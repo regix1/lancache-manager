@@ -465,10 +465,10 @@ public class PersistentPrefillController : ControllerBase
     /// </summary>
     /// <remarks>
     /// Returns the initial credential challenge. AccountHolder analog of the user route
-    /// <c>POST {service}/sessions/{id}/login</c>, which enforces <c>ValidateSessionOwnership</c> and
-    /// always 403s for system-owned persistent sessions. Safe to bypass ownership here because this
-    /// controller is <c>[Authorize(Policy = "AccountHolder")]</c> and hard-restricted to persistent
-    /// sessions. Delegates to <see cref="PrefillDaemonServiceBase.StartLoginAsync(string, TimeSpan?, CancellationToken)"/>.
+    /// <c>POST {service}/sessions/{id}/login</c>, which refuses persistent sessions with 403 via
+    /// <c>ValidateSessionOwnership</c>. Safe to bypass ownership here because this controller is
+    /// <c>[Authorize(Policy = "AccountHolder")]</c> and hard-restricted to persistent sessions.
+    /// Delegates to <see cref="PrefillDaemonServiceBase.StartPersistentLoginAsync"/>.
     /// </remarks>
     [HttpPost("login")]
     [ProducesResponseType(typeof(CredentialChallenge), StatusCodes.Status200OK)]
@@ -527,35 +527,14 @@ public class PersistentPrefillController : ControllerBase
 
         if (challenge == null)
         {
-            // No challenge means either already logged in, a fail-fast daemon failure, or a genuine timeout.
-            var status = await daemon.GetSessionStatusAsync(session.Id, cancellationToken);
-            if (status?.Status == "logged-in")
+            (PersistentLoginStatusResponse? loggedIn, ErrorResponse? refusal) =
+                await daemon.ResolveStartWithoutChallengeAsync(session!, loginCommandDispatched, cancellationToken);
+            if (loggedIn is not null)
             {
-                // Every successful login response (logged in or a challenge) carries the resolved sessionId so the frontend can pin the session this flow belongs to.
-                return Ok(new PersistentLoginStatusResponse
-                {
-                    SessionId = session.Id,
-                    Status = "logged-in",
-                    Message = loginCommandDispatched ? "Logged in" : "Already logged in"
-                });
+                return Ok(loggedIn);
             }
 
-            // The answer names its reason by the key the run's ending picks for the same state (the failure's own key,
-            // else the refused sign-in), so the card words it in the reader's language; the text stays as its error.
-            if (!string.IsNullOrEmpty(session.LastLoginFailureMessage))
-            {
-                return BadRequest(new ErrorResponse
-                {
-                    Error = session.LastLoginFailureMessage,
-                    StageKey = session.LastLoginFailureKey is { } failureKey ? failureKey : "prefill.auth.signInRefused"
-                });
-            }
-
-            return BadRequest(new ErrorResponse
-            {
-                Error = "Login timeout - daemon may not be ready",
-                StageKey = "prefill.persistent.loginTimedOut"
-            });
+            return BadRequest(refusal);
         }
 
         // Stamp the resolved sessionId on the challenge so the frontend pins the flow to this session. The id
@@ -657,56 +636,18 @@ public class PersistentPrefillController : ControllerBase
             return error;
         }
 
-        // A refused or stopped sign-in sends no further challenge, so the reader of that attempt is told how it ended. A
-        // sign-in that succeeded answers "logged-in" below.
-        if (loginAttempt is { } attempt
-            && daemon!.GetLoginEnding(session!, attempt) is { Status: not OperationStatus.Completed } ending)
+        (CredentialChallenge? challenge, PersistentLoginStatusResponse? status) =
+            await daemon!.ReadLoginChallengeAsync(session!, loginAttempt, cancellationToken);
+        if (status is not null)
         {
-            return Ok(new PersistentLoginStatusResponse { SessionId = session!.Id, Status = "ended", LoginEnding = ending });
+            return Ok(status);
         }
 
-        CredentialChallenge? challenge;
-        lock (session!.PrefillLock)
+        if (challenge is null)
         {
-            challenge = session.AuthState != DaemonAuthState.Authenticated ? session.PendingLoginChallenge : null;
-
-            // The browser's confirm consumes the phone-approval challenge while Steam goes on waiting for the phone, so
-            // until the sign-in ends a reread is answered with that wait and its deadline. Only a challenge of the wait
-            // rebuilds it: another credential answered while it runs is not a phone approval.
-            if (challenge == null && session.AuthState == DaemonAuthState.DeviceConfirmationRequired
-                && !session.LoginCanceling && session.LoginCancelTask is null && !session.SuppressLoginChallengePublication
-                && session.LoginExpiresAtUtc is { } deadline && session.LastConsumedLoginChallengeId is { } waitId
-                && session.LastConsumedPhoneApproval)
-            {
-                challenge = new CredentialChallenge
-                {
-                    ChallengeId = waitId,
-                    CredentialType = "device-confirmation",
-                    // A confirm whose send failed is sent again with the wait's own key.
-                    ServerPublicKey = session.UndeliveredPhoneWait is { } kept && kept.ChallengeId == waitId
-                        ? kept.ServerPublicKey
-                        : string.Empty,
-                    ExpiresAt = deadline,
-                    OperationId = session.LoginOperationId?.ToString(),
-                    LoginAttempt = session.LoginAttempt
-                };
-            }
-        }
-
-        if (challenge == null)
-        {
-            // Answers from the same state the session list shows, so a person's cancel that holds the
-            // container signed out is not read back as signed in
-            var status = await daemon!.GetSessionStatusAsync(session.Id, cancellationToken);
-            if (status?.Status == "logged-in" && !ScheduledPrefillRunGates.PersonCanceledSignIn(session))
-            {
-                return Ok(new PersistentLoginStatusResponse { SessionId = session.Id, Status = "logged-in" });
-            }
             return NoContent();
         }
 
-        // Stamp the resolved sessionId onto the challenge so the frontend can (re-)pin the flow.
-        challenge.SessionId = session.Id;
         return Ok(challenge);
     }
 

@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
 import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
+import { hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
-import { failedAttempt, failedWith } from './failure-attempt.mjs';
+import {
+  ApiError,
+  failedAttempt,
+  failedWith,
+  isTimeoutError,
+  isUnansweredError
+} from './failure-attempt.mjs';
 import { compileTree, inert, make } from './transpile-module.mjs';
 
 /**
@@ -18,13 +24,18 @@ const SECTIONS = 'src/components/features/management/sections';
 export const CLIENTS = `${SECTIONS}/ClientsSection.tsx`;
 const CLIENT_PANE = `${SECTIONS}/ClientPane.tsx`;
 const PREFILL_PANE = `${SECTIONS}/PrefillTrafficPane.tsx`;
+const HOSTNAME_PANE = `${SECTIONS}/HostnameLookupPane.tsx`;
 const RULE_ROW = `${SECTIONS}/RuleRow.tsx`;
 const ADDRESS_PICKER = `${SECTIONS}/AddressPicker.tsx`;
 const SELECTION_SET = 'src/hooks/useSelectionSet.ts';
+const REFUSED_SAVE = 'src/hooks/useRefusedSave.ts';
 
 const clientsSave = await import(await compileTree(`../${SECTIONS}/clientsSave.ts`));
 const ipAddress = await import(await compileTree('../src/utils/ipAddress.ts'));
 const clientLabel = await import(await compileTree('../src/utils/clientLabel.ts'));
+const { sameStoredValue } = await import(
+  await compileTree('../src/components/features/user/preferenceDraftUtils.ts')
+);
 const prefillConstants = await import(
   await compileTree('../src/components/features/prefill/persistentPrefillConstants.ts')
 );
@@ -80,9 +91,15 @@ const sharedReal = {
   useTranslation: () => translation,
   noAutofill: {},
   getErrorMessage: (error) => error.message,
+  isTimeoutError,
+  isUnansweredError,
+  ApiError,
+  sameStoredValue,
+  SAVE_TIMEOUT_MS: 30000,
   failedAttempt,
   failedWith
 };
+const useRefusedSave = make(REFUSED_SAVE, 'useRefusedSave', bindingsFor(REFUSED_SAVE, sharedReal));
 const useSelectionSet = make(
   SELECTION_SET,
   'useSelectionSet',
@@ -136,6 +153,7 @@ export const mountClients = ({
     rules: clone(rules),
     puts: [],
     heldPuts: [],
+    heldPutRejects: [],
     holdPuts: false,
     failPuts: 0,
     reads: [],
@@ -145,12 +163,14 @@ export const mountClients = ({
     groups: clone(groups),
     loading: false,
     error: null,
+    loaded: true,
     writes: [],
     refuse: [],
     nextId: 100,
     stamp: 50
   };
   const errors = [];
+  const notifyErrors = [];
   const handlers = new Map();
 
   const ApiService = new Proxy(
@@ -165,6 +185,7 @@ export const mountClients = ({
               })
             )
           : Promise.resolve({ rules: clone(server.rules), unmeasuredPrefillPlatforms: [] }),
+      getClientGroups: async () => clone(nicknames.groups),
       updateStatsExclusionRules: (body) => {
         server.puts.push(clone(body));
         const store = () => {
@@ -176,7 +197,10 @@ export const mountClients = ({
           return Promise.reject(new Error('The rule save failed'));
         }
         if (server.holdPuts)
-          return new Promise((resolve) => server.heldPuts.push(() => resolve(store())));
+          return new Promise((resolve, reject) => {
+            server.heldPuts.push(() => resolve(store()));
+            server.heldPutRejects.push((message) => reject(new Error(message)));
+          });
         return Promise.resolve(store());
       }
     },
@@ -237,13 +261,29 @@ export const mountClients = ({
     clientGroups: nicknames.groups,
     loading: nicknames.loading,
     error: nicknames.error,
+    loaded: nicknames.loaded,
     refreshGroups: async () => undefined,
     deleteClientGroup: async () => undefined,
     getGroupById: findGroup,
     getGroupForIp: (ip) => nicknames.groups.find((entry) => entry.memberIps.includes(ip)) ?? null,
     ...groupWrites
   });
-  const hostnames = { enabled: false, getHostnameForIp: () => null };
+  const hostnames = {
+    enabled: false,
+    loading: false,
+    error: null,
+    reason: null,
+    settings: {
+      resolver: '',
+      guestAccess: false,
+      routerLookup: true,
+      dockerLookup: true
+    },
+    getHostnameForIp: () => null,
+    refreshHostnames: async () => undefined,
+    setEnabled: async () => true,
+    setSettings: async () => true
+  };
   const signalR = {
     on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
     off: (name, handler) =>
@@ -262,9 +302,16 @@ export const mountClients = ({
   const real = {
     ...sharedReal,
     useSelectionSet,
+    useRefusedSave,
+    useSaveFailure: saveFailure(hooks, (message, error) => notifyErrors.push({ message, error })),
     useClientGroups,
     useClientHostnames: () => hostnames,
+    useErrorHandler: () => ({
+      notifyError: (message, error) => notifyErrors.push({ message, error })
+    }),
     useTimeoutCallback: () => runNow,
+    getChangeErrorMessage: (error) => error.message,
+    getClientHostnameReasonKey: () => null,
     ApiService
   };
   const live = new Set();
@@ -277,9 +324,11 @@ export const mountClients = ({
   const AddressPicker = component(ADDRESS_PICKER, 'AddressPicker');
   const ClientPane = component(CLIENT_PANE, 'ClientPane', { RuleRow, AddressPicker });
   const PrefillTrafficPane = component(PREFILL_PANE, 'PrefillTrafficPane');
+  const HostnameLookupPane = component(HOSTNAME_PANE, 'HostnameLookupPane');
   const ClientsSection = component(CLIENTS, 'ClientsSection', {
     ClientPane,
     PrefillTrafficPane,
+    HostnameLookupPane,
     useIsDesktop: () => true,
     useHeldValue: (value) => value,
     useReconnectRefetch: () => undefined,
@@ -361,8 +410,9 @@ export const mountClients = ({
   const of = (type, owner) =>
     drawn.filter((entry) => entry.type === type && (owner === undefined || entry.owner === owner));
 
-  /** The client pane or the Prefill traffic pane on screen. */
-  const pane = () => sole([...of(ClientPane), ...of(PrefillTrafficPane)], 'pane');
+  /** The client pane, Prefill traffic pane, or Hostname lookup pane on screen. */
+  const pane = () =>
+    sole([...of(ClientPane), ...of(PrefillTrafficPane), ...of(HostnameLookupPane)], 'pane');
   const saveBar = () => sole(of(stub('SaveBar'), pane().id), 'save bar').props;
   const describe = (element) =>
     element === null || element === undefined
@@ -414,7 +464,12 @@ export const mountClients = ({
   return {
     server,
     nicknames,
+    // A test replaces one of these to answer that request its own way; settle the page after it.
+    api: ApiService,
+    groupWrites,
+    hostnames,
     errors,
+    notifyErrors,
     render,
     settle,
     of,
@@ -466,6 +521,6 @@ export const mountClients = ({
       for (const handler of handlers.get(name) ?? []) handler({});
       await settle();
     },
-    components: { ClientPane, PrefillTrafficPane, RuleRow, AddressPicker }
+    components: { ClientPane, PrefillTrafficPane, HostnameLookupPane, RuleRow, AddressPicker }
   };
 };

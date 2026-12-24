@@ -27,13 +27,17 @@ import {
   under
 } from './loading-pieces-harness.mjs';
 import {
+  loginButton,
   prefillAnswers,
   prefillSessionAnswers,
   runningRun,
   runningSession,
   session,
   SESSION_ID,
-  steamHubRoute
+  signInRoute,
+  steamHubRoute,
+  makeChallenge,
+  submitSteamPhoneStep
 } from './prefill-page.mjs';
 import { removeCounterStrike } from './remove-dialog-page.mjs';
 import { answers, resize, sectionIds, sectionToggle } from './tab-page.mjs';
@@ -61,7 +65,7 @@ const FLOOR_PX = 3;
 const ROUNDING_PX = 1;
 
 // The setup wizard's step strip, the progress bar placed straight in its dialog beside the scroll
-// area (`SetupGate.tsx:127-135`), runs edge to edge on purpose: it is the header's divider.
+// area (`SetupGate.tsx:131-139`), runs edge to edge on purpose: it is the header's divider.
 const SETUP_STEP_STRIP = '[role="dialog"]:has(> .setup-gate-scroll) > [role="progressbar"]';
 
 /** Holds every API read `stub` has no answer for, so whatever waits on it keeps loading. */
@@ -286,14 +290,14 @@ const clientsLoading = {
 const states = [
   dashboardLoading,
   clientsLoading,
-  {
-    name: 'Downloads page',
+  ...['normal', 'card', 'compact', 'retro'].map((view) => ({
+    name: `Downloads page, ${view} view`,
     tab: 'downloads',
-    stored: LIVE,
+    stored: { ...LIVE, lancache_downloads_view_mode: view },
     stub: base(),
     hold: under('/api/downloads'),
-    shown: 'main .skeleton-shimmer'
-  },
+    shown: view === 'retro' ? '.retro-skeleton' : '.virtual-list-loading'
+  })),
   {
     name: 'Events page',
     tab: 'events',
@@ -376,13 +380,12 @@ const states = [
     name: 'Prefill progress card while a prefill runs',
     tab: 'prefill',
     stored: PREFILL_PAGE,
-    stub: prefillStub(),
+    stub: {
+      ...prefillStub(),
+      [`/api/steam-daemon/sessions/${SESSION_ID}/runs`]: [runningRun()]
+    },
     hold: () => false,
-    wrap: (route) =>
-      steamHubRoute(route, {
-        GetMySessions: [runningSession()],
-        GetPrefillRuns: [runningRun()]
-      }),
+    wrap: (route) => steamHubRoute(route, { GetMySessions: [runningSession()] }),
     shown: '.prefill-progress-card'
   },
   {
@@ -391,31 +394,26 @@ const states = [
     stored: PREFILL_PAGE,
     stub: prefillStub(),
     hold: () => false,
+    // Steam asks for phone approval, so the attempt waits with its spinner until it expires.
     wrap: (route) =>
-      steamHubRoute(route, {
-        GetMySessions: [{ ...session(), authState: 'NotAuthenticated' }],
-        // Steam asks for phone approval, so the attempt waits with its spinner until it expires.
-        BeginLoginAsync: {
-          stageKey: null,
-          context: null,
-          challenge: {
-            type: 'credential-challenge',
-            challengeId: 'challenge-1',
-            credentialType: 'device-confirmation',
-            serverPublicKey: '',
-            createdAt: '2026-12-07T10:00:00Z',
-            expiresAt: '2099-01-01T00:00:00Z',
-            loginAttempt: null
-          }
-        }
-      }),
+      signInRoute(
+        'steam',
+        {
+          ...makeChallenge('device-confirmation'),
+          operationId: 'op-1',
+          sessionId: SESSION_ID,
+          loginAttempt: 1
+        },
+        steamHubRoute(route, {
+          GetMySessions: [{ ...session(), authState: 'NotAuthenticated', loginAttempt: 0 }]
+        }),
+        { cancels: 0 }
+      ),
     shown: '.prefill-log-card',
     act: async (page) => {
-      await page.getByRole('button', { name: 'Login to Steam' }).first().click();
+      await loginButton(page, 'steam').click();
       const dialog = page.locator('[role="dialog"]');
-      await dialog.locator('input:not([type="password"])').first().fill('placeholder-user');
-      await dialog.locator('input[type="password"]').fill('placeholder-password');
-      await dialog.getByRole('button', { name: 'Log in', exact: true }).click();
+      await submitSteamPhoneStep(page);
       await dialog.locator('.animate-spin').first().waitFor({ state: 'visible' });
     },
     scope: '[role="dialog"]'

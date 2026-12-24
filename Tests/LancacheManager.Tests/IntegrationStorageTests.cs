@@ -187,11 +187,10 @@ public sealed class IntegrationStorageTests
         Assert.Equal(scratch, File.ReadAllText(path + ".tmp"));
     }
 
-    [Theory]
-    [InlineData("null")]
-    [InlineData("{\"UnexpectedLogin\":\"preserved\"}")]
-    public async Task MalformedScratchBlocksCleanupWithoutOverwritingActiveCredentials(string scratch)
+    [Fact]
+    public async Task MalformedScratchBlocksCleanupWithoutOverwritingActiveCredentials()
     {
+        const string scratch = "null";
         using var fixture = new IntegrationFixture();
         fixture.Seed();
         var path = fixture.Storage.GetCredentialsFilePath();
@@ -202,6 +201,116 @@ public sealed class IntegrationStorageTests
         Assert.Equal(before, File.ReadAllBytes(path));
         Assert.Equal(scratch, File.ReadAllText(path + ".tmp"));
     }
+
+    [Fact]
+    public async Task ScratchWithAnUnknownFieldBlocksSteamReplacement()
+    {
+        const string scratch = "{\"UnexpectedLogin\":\"preserved\"}";
+        using var fixture = new IntegrationFixture();
+        fixture.Seed();
+        string path = fixture.Storage.GetCredentialsFilePath();
+        byte[] before = File.ReadAllBytes(path);
+        File.WriteAllText(path + ".tmp", scratch);
+        await Assert.ThrowsAsync<IOException>(() => fixture.Storage.ClearAccountLoginsAsync(
+            new HashSet<Guid> { fixture.Owner.AccountId!.Value }, CancellationToken.None));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal(scratch, File.ReadAllText(path + ".tmp"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{\"OwnerAccountId\":\"0f")]
+    public async Task AccountCleanupRemovesAnUnfinishedScratchAndKeepsAnotherAccountsLogin(string unfinished)
+    {
+        using var fixture = new IntegrationFixture();
+        fixture.Seed();
+        string path = fixture.Storage.GetCredentialsFilePath();
+        byte[] before = File.ReadAllBytes(path);
+        File.WriteAllText(path + ".tmp", unfinished);
+        Exception? refusal = await Record.ExceptionAsync(() => fixture.Storage.ClearAccountLoginsAsync(
+            new HashSet<Guid> { fixture.Other.AccountId!.Value }, CancellationToken.None));
+        Assert.True(refusal is null, $"an unfinished save stops the account delete: {refusal?.Message}");
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [Fact]
+    public void AFailedSaveTakesItsUnfinishedFileWithIt()
+    {
+        using var fixture = new IntegrationFixture();
+        Guid account = fixture.Owner.AccountId!.Value;
+        string path = fixture.SavedPath(account);
+        // A folder in place of the file refuses the last step of the save, on each system and for each user.
+        Directory.CreateDirectory(path);
+        Assert.NotNull(Record.Exception(() => fixture.Storage.SaveSavedLogin(account, fixture.Credentials())));
+        Assert.False(File.Exists(path + ".tmp"), "a failed save left its unfinished file");
+    }
+
+    [Theory]
+    [InlineData("Steam")]
+    [InlineData("Epic")]
+    [InlineData("Xbox")]
+    public async Task AccountCleanupRemovesALoginWithAFieldThisVersionDoesNotKnow(string platform)
+    {
+        using var fixture = new IntegrationFixture();
+        Guid account = fixture.Owner.AccountId!.Value;
+        string path = platform switch
+        {
+            "Steam" => fixture.Storage.GetCredentialsFilePath(),
+            "Epic" => fixture.Epic.GetCredentialsFilePath(),
+            _ => fixture.Xbox.GetCredentialsFilePath()
+        };
+        File.WriteAllText(path, $$"""{"OwnerAccountId":"{{account}}","RefreshToken":"ENC2:account-token","AddedLater":true}""");
+        var ids = new HashSet<Guid> { account };
+        Exception? refusal = await Record.ExceptionAsync(() => platform switch
+        {
+            "Steam" => fixture.Storage.ClearAccountLoginsAsync(ids, CancellationToken.None),
+            "Epic" => fixture.Epic.ClearAccountLoginsAsync(ids, CancellationToken.None),
+            _ => fixture.Xbox.ClearAccountLoginsAsync(ids, CancellationToken.None)
+        });
+        Assert.True(refusal is null, $"an unknown field stops the account delete: {refusal?.Message}");
+        Assert.True(!File.Exists(path) || !File.ReadAllText(path).Contains("account-token", StringComparison.Ordinal),
+            "the deleted account's login is still in the file");
+    }
+
+    [Fact]
+    public async Task ADamagedLoginStaysWithTheMainAdministratorUntilANewOneIsSaved()
+    {
+        using var fixture = new IntegrationFixture();
+        string path = fixture.Storage.GetCredentialsFilePath();
+        File.WriteAllText(path, "{");
+        SteamAuthData login = fixture.Credentials("new-token");
+        login.OwnerAccountId = fixture.Other.AccountId;
+
+        IntegrationLogin canceled = await fixture.Storage.BeginIntegrationLoginAsync(fixture.Other, recover: true);
+        fixture.Storage.CancelIntegrationLogin(fixture.Other, canceled.AttemptId);
+        AssertStillDamaged();
+
+        IntegrationLogin unsaved = await fixture.Storage.BeginIntegrationLoginAsync(fixture.Other, recover: true);
+        fixture.Storage.FailActiveWrite = true;
+        Assert.Throws<IOException>(() => fixture.Storage.CompleteIntegrationLogin(unsaved, login));
+        fixture.Storage.FailActiveWrite = false;
+        fixture.Storage.FinishIntegrationLogin(unsaved);
+        AssertStillDamaged();
+
+        IntegrationLogin saved = await fixture.Storage.BeginIntegrationLoginAsync(fixture.Other, recover: true);
+        Assert.True(fixture.Storage.CompleteIntegrationLogin(saved, login));
+        Assert.Equal("new-token", fixture.FreshStorage().GetAuthData().RefreshToken);
+        Assert.Equal("{", File.ReadAllText(path + ".damaged"));
+
+        void AssertStillDamaged()
+        {
+            Assert.Equal("{", File.ReadAllText(path));
+            foreach (SteamAuthStorageService storage in new[] { fixture.Storage, fixture.FreshStorage() })
+            {
+                Assert.True(storage.GetIntegrationAccess(fixture.Other).CanRecover);
+                IntegrationAccess refused = storage.GetIntegrationAccess(fixture.Owner);
+                Assert.False(refused.CanSignIn);
+                Assert.False(refused.CanRecover);
+            }
+        }
+    }
+
     [Theory]
     [InlineData("ENC2:unreadable-key")]
     [InlineData(null)]
@@ -255,9 +364,21 @@ public sealed class IntegrationStorageTests
     }
 
     [Theory]
-    [InlineData("null")]
     [InlineData("invalid")]
     [InlineData("{\"OwnerAccountId\":\"invalid\"}")]
+    public async Task AccountCleanupLeavesADamagedActiveLoginInPlace(string json)
+    {
+        using var fixture = new IntegrationFixture();
+        string path = fixture.Storage.GetCredentialsFilePath();
+        File.WriteAllText(path, json);
+        Exception? refusal = await Record.ExceptionAsync(() => fixture.Storage.ClearAccountLoginsAsync(
+            new HashSet<Guid> { fixture.Owner.AccountId!.Value }, CancellationToken.None));
+        Assert.True(refusal is null, $"a damaged login stops the account delete: {refusal?.Message}");
+        Assert.Equal(json, File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData("null")]
     [InlineData("{\"OwnerAccountId\":\"00000000-0000-0000-0000-000000000000\"}")]
     public async Task AccountCleanupRefusesUnreadableActiveOwnership(string json)
     {

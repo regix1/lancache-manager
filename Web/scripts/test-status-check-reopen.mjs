@@ -85,6 +85,8 @@ const openPage = ({ cached, statusReads, runStatusCheck }) => {
     finishedOperationIdsRef,
     currentOperationRef,
     statusVersionRef,
+    domainsRequestRef: { current: 0 },
+    domainsShownRef: { current: 0 },
     loadAll: (signal) => loadAll(signal),
     setStatus,
     setIsRunning,
@@ -108,6 +110,7 @@ const openPage = ({ cached, statusReads, runStatusCheck }) => {
     setProgress: () => undefined,
     setStatus,
     clearCancel: () => undefined,
+    isTimeoutError: () => false,
     keys: KEYS
   });
   return { page, currentOperationRef, loadAll, handleRun };

@@ -17,6 +17,8 @@ import { storage } from '@utils/storage';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useIsDesktop } from '@hooks/useMediaQuery';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { Card } from '@components/ui/Card';
 import { Button } from '@components/ui/Button';
@@ -125,6 +127,7 @@ const sessionMatchesSearch = (session: Session, query: string, deviceLabel: stri
 
 const UserTab: React.FC = () => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   const { accountId, isMainAdmin, authenticationEnabled, accountMode, sessionType } = useAuth();
   const isDesktop = useIsDesktop();
   const sessionsState = useUserSessions();
@@ -294,6 +297,8 @@ const UserTab: React.FC = () => {
     setGuestRefreshRateLocked(data.locked);
   }, []);
 
+  const handleThemesChanged = useCallback(() => void loadGuestDefaults(), [loadGuestDefaults]);
+
   // Refresh guest defaults when SignalR reconnects (catches config events missed during disconnect)
   useReconnectRefetch(isConnected, () => void loadGuestDefaults());
 
@@ -305,6 +310,7 @@ const UserTab: React.FC = () => {
     on('DefaultGuestThemeChanged', handleDefaultGuestThemeChanged);
     on('DefaultGuestRefreshRateChanged', handleDefaultGuestRefreshRateChanged);
     on('GuestRefreshRateLockChanged', handleGuestRefreshRateLockChanged);
+    on('ThemesChanged', handleThemesChanged);
 
     return () => {
       off('GuestModeLockChanged', handleGuestModeLockChanged);
@@ -312,6 +318,7 @@ const UserTab: React.FC = () => {
       off('DefaultGuestThemeChanged', handleDefaultGuestThemeChanged);
       off('DefaultGuestRefreshRateChanged', handleDefaultGuestRefreshRateChanged);
       off('GuestRefreshRateLockChanged', handleGuestRefreshRateLockChanged);
+      off('ThemesChanged', handleThemesChanged);
     };
   }, [
     on,
@@ -321,7 +328,8 @@ const UserTab: React.FC = () => {
     handleGuestDurationUpdated,
     handleDefaultGuestThemeChanged,
     handleDefaultGuestRefreshRateChanged,
-    handleGuestRefreshRateLockChanged
+    handleGuestRefreshRateLockChanged,
+    handleThemesChanged
   ]);
 
   // ============================================================
@@ -930,15 +938,23 @@ const UserTab: React.FC = () => {
                   refuses a user-role account. */}
               {authenticationEnabled && sessionType !== 'user' && (
                 <div className="split-view-list-foot">
-                  <Button
-                    variant="filled"
-                    color="primary"
-                    size="md"
-                    fullWidth
-                    onClick={() => setEditor({ account: null, username: '', password: '' })}
+                  <DisabledActionGate
+                    disabled={mockMode}
+                    reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                    label={t('user.accounts.actions.create')}
+                    className="block w-full"
                   >
-                    {t('user.accounts.actions.create')}
-                  </Button>
+                    <Button
+                      variant="filled"
+                      color="primary"
+                      size="md"
+                      fullWidth
+                      disabled={mockMode}
+                      onClick={() => setEditor({ account: null, username: '', password: '' })}
+                    >
+                      {t('user.accounts.actions.create')}
+                    </Button>
+                  </DisabledActionGate>
                 </div>
               )}
             </div>

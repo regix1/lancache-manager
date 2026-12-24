@@ -1,3 +1,4 @@
+import type { LoginKey } from '@components/features/prefill/persistentPrefillTypes';
 import {
   usePersistentPrefillAuth,
   type PersistentPrefillAuthActions
@@ -17,14 +18,16 @@ interface PersistentSteamAuthActions extends SteamAuthActions {
 }
 
 interface UsePersistentSteamAuthOptions {
+  loginKey?: LoginKey | null;
   onSuccess?: () => void;
   onError?: (message: string) => void;
 }
 
 export function usePersistentSteamAuth(options: UsePersistentSteamAuthOptions = {}) {
+  const key: LoginKey | null = 'loginKey' in options ? (options.loginKey ?? null) : 'Steam';
   const { state: coreState, actions: coreActions } = usePersistentPrefillAuth({
     ...options,
-    service: 'Steam'
+    loginKey: key
   });
 
   const state: PersistentSteamAuthState = {
@@ -32,7 +35,8 @@ export function usePersistentSteamAuth(options: UsePersistentSteamAuthOptions = 
     needsTwoFactor: coreState.needsTwoFactor,
     needsEmailCode: coreState.needsEmailCode,
     waitingForMobileConfirmation: coreState.waitingForMobileConfirmation,
-    useManualCode: coreState.useManualCode,
+    // The code box of a daemon sign-in takes only a code; an empty one starts no phone approval.
+    useManualCode: coreState.useManualCode || coreState.needsTwoFactor,
     username: coreState.username,
     password: coreState.password,
     twoFactorCode: coreState.twoFactorCode,

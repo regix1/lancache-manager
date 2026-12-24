@@ -11,6 +11,8 @@ export interface CacheInfo {
   driveCapacity: number;
   usedCacheSize: number;
   freeCacheSize: number;
+  /** Datasources whose cache disk did not answer, so the sizes leave their disks out. */
+  datasourcesNotAnswering?: string[];
   usagePercent: number;
   totalFiles: number;
   serviceSizes: Record<string, number>;
@@ -745,7 +747,13 @@ export interface UpdateEventRequest {
   startTime: number; // Unix timestamp
   endTime: number; // Unix timestamp
   colorIndex?: number; // 1-8, references theme event colors
+  /** Exact server timestamp string (never parsed to Date, which drops microseconds). */
+  expectedUpdatedAtUtc?: string;
 }
+
+export type SaveResult<TSaved, TCurrent> =
+  | { status: 'saved'; saved: TSaved }
+  | { status: 'stale'; current: TCurrent };
 
 export type EventDataStackMode = 'eventOnly' | 'eventAndCurrent';
 
@@ -1045,6 +1053,28 @@ export interface PrefillLoginEnding {
   loginAttempt: number;
   status: LoginEndingStatus;
   stageKey: string;
+  context?: Record<string, string | number | boolean>;
+}
+
+export interface CredentialChallenge {
+  type: string;
+  challengeId: string;
+  credentialType: string;
+  serverPublicKey: string;
+  email?: string;
+  authUrl?: string;
+  /** Microsoft device-code (Xbox): short code the user types at the verification URL. */
+  userCode?: string;
+  /** Microsoft device-code (Xbox): URL the user opens to enter the userCode. */
+  verificationUri?: string;
+  createdAt: string;
+  expiresAt: string;
+  /** Tracker id of the daemon sign-in this challenge belongs to. */
+  operationId?: string;
+  /** The server's attempt number: a persistent cancel names it, and a missed sign-in ending is matched by it. */
+  loginAttempt?: number | null;
+  /** A `2fa` ask the daemon sends while Steam keeps waiting for the phone approval: the code is offered beside it. */
+  duringPhoneApproval?: boolean;
 }
 
 export interface EpicMappingAuthStatus extends IntegrationAccess {
@@ -1095,6 +1125,15 @@ export interface OrphanedDownloadGroup {
 
 export interface OrphanedDownloadsResponse {
   groups: OrphanedDownloadGroup[];
+}
+
+/** Build and update check status returned by GET /api/version. */
+export interface VersionResponse {
+  version: string;
+  channel: string | null;
+  commit: string | null;
+  newerVersion: string | null;
+  newerCommit: string | null;
 }
 
 /** PICS data status returned by the /depots/status API endpoint */

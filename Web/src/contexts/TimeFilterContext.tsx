@@ -102,15 +102,10 @@ export const TimeFilterProvider: React.FC<TimeFilterProviderProps> = ({ children
     setSelectedEventIdsState(ids);
   }, []);
 
-  // Toggle a single event ID
+  // Pick one event, or clear it when it is the picked one. One at a time, because the statistics
+  // requests carry a single event id.
   const toggleEventId = useCallback((id: number) => {
-    setSelectedEventIdsState((prev) => {
-      if (prev.includes(id)) {
-        return prev.filter((eid) => eid !== id);
-      } else {
-        return [...prev, id];
-      }
-    });
+    setSelectedEventIdsState((prev) => (prev.includes(id) ? [] : [id]));
   }, []);
 
   // Clear all event filters

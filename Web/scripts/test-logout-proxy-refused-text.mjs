@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { compileToUrl, moduleUrl } from './transpile-module.mjs';
+import { loadAuthService } from './sign-out-auth-service.mjs';
 
 /**
  * A sign-out that the app never handled leaves the session and its cookie live, so the next page
@@ -10,40 +9,6 @@ import { compileToUrl, moduleUrl } from './transpile-module.mjs';
  * server saying it could not end the session, with the cookie cleared or still set, and has its own
  * notice. For every other refused answer the notice must tell the user to sign out again.
  */
-
-const languageTexts = (language) =>
-  JSON.parse(
-    readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8')
-  );
-
-/** The service with a translator that reads the shipped `language` file, as the user would. */
-const loadSignOutService = (language) =>
-  compileToUrl('../src/services/auth.service.ts', {
-    '@/i18n': moduleUrl(
-      `const texts = ${JSON.stringify(languageTexts(language))};
-      export default {
-        t: (key) => {
-          const text = key.split('.').reduce((node, part) => node?.[part], texts);
-          return typeof text === 'string' ? text : 'no ${language} text for ' + key;
-        }
-      };`
-    ),
-    '@utils/constants': moduleUrl(
-      `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
-    ),
-    '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(
-      `export const isAbortError = (e) => e?.name === 'AbortError';
-      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
-    ),
-    '@utils/userInteractionTracker': moduleUrl(
-      `export const hasRecentUserInteraction = () => false;`
-    ),
-    './apiError': moduleUrl(
-      `export class ApiError extends Error {}
-      export const assertOk = async (response) => response;`
-    )
-  }).then(async (url) => (await import(url)).default);
 
 /** The notices one sign-out raises in `language` when the answer has `status` and no JSON body. */
 const noticesAfterRefusedSignOut = async (language, status) => {
@@ -59,7 +24,7 @@ const noticesAfterRefusedSignOut = async (language, status) => {
   const originalError = console.error;
   console.error = () => undefined;
   try {
-    const authService = await loadSignOutService(language);
+    const authService = await loadAuthService(language);
     const result = await authService.logout();
     if (result.message !== null) {
       raised.push({ type: 'error', message: result.message });

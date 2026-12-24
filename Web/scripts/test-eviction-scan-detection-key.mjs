@@ -6,8 +6,8 @@ import { loadNotificationModules, moduleUrl } from './transpile-module.mjs';
  * The eviction scan card names its failed game detection. A detection that ended on its own reason
  * key (a timeout, a refusal) reaches the card as `detectionStageKey`, which the card translates by
  * itself; only a detection that failed with plain error text sends `detectionError`, which the card
- * prints inside "Game cache detection failed: {{errorDetail}}". Printing a key inside that sentence
- * showed the reader "Game cache detection failed: signalr.gameDetect.error.timedOut".
+ * reports as `signalr.gameDetect.error.fatal`. Printing a key under that error would hide the
+ * reason behind the generic fatal sentence instead of translating the timeout key.
  */
 
 const { detectionErrorDetail } = await loadNotificationModules(
@@ -24,10 +24,10 @@ test('a timed-out detection reaches the scan card as its own translated key', ()
   );
 });
 
-test('a detection that failed with error text keeps the text inside the failed sentence', () => {
+test('a detection that failed with error text names the fatal key without the text', () => {
   assert.equal(
     detectionErrorDetail({ context: { detectionError: 'Cache index could not be read' } }),
-    'signalr.gameDetect.error.fatal {"errorDetail":"Cache index could not be read"}'
+    'signalr.gameDetect.error.fatal'
   );
 });
 

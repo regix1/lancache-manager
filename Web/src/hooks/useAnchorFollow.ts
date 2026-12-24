@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 
 /**
@@ -19,7 +19,7 @@ export interface AnchorRect {
 /** Called when the anchor's position in the *document* changes, with its fresh viewport rect. */
 type AnchorMoveHandler = (rect: AnchorRect) => void;
 
-/** Called once the anchor leaves the viewport or the document. */
+/** Called when the anchor is disconnected, scrolled away by the user, or cannot be brought back into view. */
 type AnchorLostHandler = () => void;
 
 interface AnchorFollowOptions {
@@ -27,11 +27,13 @@ interface AnchorFollowOptions {
   enabled: boolean;
   /** The trigger element the overlay is positioned from. */
   anchorRef: RefObject<HTMLElement | null>;
+  /** Whether the overlay is closing and must not scroll its trigger back into view. */
+  closing?: boolean;
   /** Repositions the overlay. Runs inside the frame, so keep it cheap. */
   onAnchorMove: AnchorMoveHandler;
   /**
-   * Dismisses the overlay when its anchor is gone. Without this, an overlay whose
-   * trigger has been scrolled off screen keeps floating over unrelated content.
+   * Dismisses the overlay when the user scrolls its trigger away or when scrolling the
+   * trigger back into view cannot recover it.
    */
   onAnchorLost?: AnchorLostHandler;
 }
@@ -93,6 +95,65 @@ function isAnchorOffscreen(rect: AnchorRect): boolean {
   );
 }
 
+/** Distance from the top of the scrolled content, vertical clip state, and the scroll target to adjust. */
+interface AnchorScroll {
+  scrolledTop: number;
+  clipped: boolean;
+  target: HTMLElement | Window | null;
+}
+
+/**
+ * Sums the anchor's top offset with the scroll of every vertical scroll box around it
+ * and the page (counted once, unless an enclosing element is `position: fixed`).
+ */
+function readAnchorScroll(anchor: HTMLElement, rect: AnchorRect): AnchorScroll {
+  let scrolledTop = rect.top;
+  let clipped = false;
+  let inFixed = false;
+  let nearestScroller: HTMLElement | null = null;
+  let clippedScroller: HTMLElement | null = null;
+
+  for (let node: HTMLElement | null = anchor.parentElement; node; node = node.parentElement) {
+    if (node === document.body || node === document.documentElement) continue;
+    const style = getComputedStyle(node);
+    const overflowY = style.overflowY;
+    const isScrollable =
+      (overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight;
+    if (isScrollable) {
+      scrolledTop += node.scrollTop;
+      nearestScroller = node;
+    }
+    const clipsY =
+      overflowY === 'auto' ||
+      overflowY === 'scroll' ||
+      overflowY === 'hidden' ||
+      overflowY === 'clip';
+    if (!clipped && clipsY) {
+      const box = node.getBoundingClientRect();
+      const innerTop = box.top + node.clientTop;
+      const innerBottom = innerTop + node.clientHeight;
+      if (rect.bottom <= innerTop || rect.top >= innerBottom) {
+        clipped = true;
+        clippedScroller = nearestScroller;
+      }
+    }
+    if (style.position === 'fixed') {
+      inFixed = true;
+      break;
+    }
+  }
+
+  if (!inFixed) {
+    scrolledTop += window.scrollY;
+  }
+
+  return {
+    scrolledTop,
+    clipped,
+    target: clipped ? clippedScroller : inFixed ? nearestScroller : window
+  };
+}
+
 /**
  * Keeps a portalled overlay glued to its trigger.
  *
@@ -119,56 +180,79 @@ function isAnchorOffscreen(rect: AnchorRect): boolean {
  * reflow moves the anchor on the page. Its new coordinates must publish before
  * the browser paints so a portalled overlay stays attached during that frame.
  *
- * Since the overlay tracks its trigger, callers need not close on scroll to avoid a
- * stale position. What they do need is `onAnchorLost`: once the trigger is scrolled
- * off screen there is nothing left to anchor to, so the overlay should dismiss
- * rather than float over unrelated content.
+ * When the anchor leaves the viewport or an enclosing vertical scroll box, compare
+ * its distance from the top of the scrolled content with the last visible position.
+ * If that distance did not change, the user scrolled and `onAnchorLost` closes the
+ * overlay. If it changed and the overlay is not closing, scroll its container (or
+ * the page) instantly by that distance; close only if the anchor stays out of view,
+ * is hidden, left sideways, or has no earlier position after a resize.
  *
  * The loop runs only while the overlay is on screen, so keep `enabled` tied to
  * mounted-ness (including any exit animation) rather than to the open flag.
  *
- * Two signals decide the anchor is gone: its own rect against the viewport, and an
- * `IntersectionObserver`, whose intersection rect is clipped by every ancestor. The
- * second is what catches an anchor scrolled out of an inner `overflow` container while
- * the page itself has not moved.
+ * Two signals decide the anchor left view: its own rect against the viewport and
+ * enclosing vertical overflow boxes, and an `IntersectionObserver`, whose
+ * intersection rect is clipped by every ancestor.
  */
 export function useAnchorFollow(options: AnchorFollowOptions): void {
-  const { enabled, anchorRef, onAnchorMove, onAnchorLost } = options;
+  const { enabled, anchorRef, closing = false, onAnchorMove, onAnchorLost } = options;
 
   // Held in refs so a new callback identity each render never restarts the loop.
   const moveRef = useRef<AnchorMoveHandler>(onAnchorMove);
   const lostRef = useRef<AnchorLostHandler | undefined>(onAnchorLost);
+  const closingRef = useRef<boolean>(closing);
 
   useEffect(() => {
     moveRef.current = onAnchorMove;
     lostRef.current = onAnchorLost;
   }, [onAnchorMove, onAnchorLost]);
 
+  // Updated before paint so a closing render never scrolls on its first frame.
+  useLayoutEffect(() => {
+    closingRef.current = closing;
+  }, [closing]);
+
   useEffect(() => {
     if (!enabled) return;
 
     let frameId = 0;
     let lastPoint: DocumentPoint | null = null;
+    let lastScrolledTop: number | null = null;
     let lost = false;
     let active = true;
 
-    const reposition = (): void => {
-      const anchor = anchorRef.current;
-      if (anchor === null || lost) return;
+    const closeLost = (): void => {
+      lost = true;
+      lostRef.current?.();
+    };
 
-      if (!anchor.isConnected) {
-        lost = true;
-        lostRef.current?.();
-        return;
+    const followMovedAnchor = (
+      anchor: HTMLElement,
+      rect: AnchorRect,
+      scroll: AnchorScroll
+    ): AnchorRect | null => {
+      if (
+        closingRef.current ||
+        (rect.width === 0 && rect.height === 0) ||
+        rect.right <= 0 ||
+        rect.left >= window.innerWidth ||
+        lastScrolledTop === null ||
+        scroll.target === null
+      ) {
+        return null;
       }
+      const delta = scroll.scrolledTop - lastScrolledTop;
+      if (Math.abs(delta) <= ANCHOR_EPSILON_PX) return null;
 
-      const rect = readAnchorRect(anchor);
-      if (isAnchorOffscreen(rect)) {
-        lost = true;
-        lostRef.current?.();
-        return;
-      }
+      scroll.target.scrollBy({ top: delta, behavior: 'instant' });
+      const nextRect = readAnchorRect(anchor);
+      const nextScroll = readAnchorScroll(anchor, nextRect);
+      if (isAnchorOffscreen(nextRect) || nextScroll.clipped) return null;
+      lastScrolledTop = nextScroll.scrolledTop;
+      return nextRect;
+    };
 
+    const publishMove = (rect: AnchorRect): void => {
       const point = toDocumentPoint(rect);
       if (hasMovedOnPage(lastPoint, point)) {
         lastPoint = point;
@@ -178,26 +262,64 @@ export function useAnchorFollow(options: AnchorFollowOptions): void {
       }
     };
 
+    const reposition = (): void => {
+      const anchor = anchorRef.current;
+      if (anchor === null || lost) return;
+
+      if (!anchor.isConnected) {
+        closeLost();
+        return;
+      }
+
+      let rect = readAnchorRect(anchor);
+      const scroll = readAnchorScroll(anchor, rect);
+      if (isAnchorOffscreen(rect) || scroll.clipped) {
+        const nextRect = followMovedAnchor(anchor, rect, scroll);
+        if (nextRect === null) {
+          closeLost();
+          return;
+        }
+        rect = nextRect;
+      } else {
+        lastScrolledTop = scroll.scrolledTop;
+      }
+
+      publishMove(rect);
+    };
+
     const tick = (): void => {
       reposition();
       if (active) frameId = requestAnimationFrame(tick);
     };
 
     // A resize changes the viewport the overlay is clamped and flipped against
-    // without necessarily moving the anchor on the page, so force a recompute.
+    // without necessarily moving the anchor on the page, so force a recompute and
+    // drop the earlier scrolled position.
     const handleResize = (): void => {
       lastPoint = null;
+      lastScrolledTop = null;
       reposition();
     };
 
-    // The rect test above only sees the viewport edges, so an anchor scrolled out of an
-    // inner `overflow` box stays "visible" to it. An intersection is computed against
-    // every ancestor's clip, which is exactly the case the rect test cannot reach.
+    // The rect checks above only see the viewport and vertical overflow boxes; an
+    // intersection catches any other ancestor clip such as horizontal overflow or
+    // clip-path.
     const clipObserver = new IntersectionObserver((entries) => {
       const entry = entries[entries.length - 1];
       if (lost || entry === undefined || entry.isIntersecting) return;
-      lost = true;
-      lostRef.current?.();
+      const anchor = anchorRef.current;
+      if (anchor === null || !anchor.isConnected) {
+        closeLost();
+        return;
+      }
+      const rect = readAnchorRect(anchor);
+      const scroll = readAnchorScroll(anchor, rect);
+      const nextRect = followMovedAnchor(anchor, rect, scroll);
+      if (nextRect === null) {
+        closeLost();
+        return;
+      }
+      publishMove(nextRect);
     });
 
     const observedAnchor = anchorRef.current;

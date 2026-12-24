@@ -1,5 +1,6 @@
 using System.Reflection;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.SteamPrefill;
 
 namespace LancacheManager.Tests;
 
@@ -19,4 +20,29 @@ internal static class DaemonTestMethods
         await (Task)method.Invoke(daemon,
             [.. args, .. method.GetParameters().Skip(args.Length).Select(parameter => parameter.DefaultValue)])!;
     }
+
+    /// <summary>
+    /// Hands each status push of the session's client to the session, as
+    /// PrefillDaemonServiceBase.ConnectAndRegisterSessionAsync does for a live one.
+    /// </summary>
+    internal static void ApplyStatusPushes(PrefillDaemonServiceBase daemon, DaemonSession session)
+        => session.Client.OnStatusUpdate += status =>
+            InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session, status, null);
+
+    /// <summary>Pushes the daemon's status for a refused sign-in to the session.</summary>
+    internal static Task PushRefusalAsync(PrefillDaemonServiceBase daemon, DaemonSession session)
+        => InvokePrivateHandlerAsync(
+            daemon,
+            "ApplyStatusAsync",
+            session,
+            new DaemonStatus { Status = "awaiting-login", ErrorCode = "login-failed", Message = "Login failed: Credentials rejected." },
+            null);
+
+    /// <summary>A Unix socket client that reaches no daemon.</summary>
+    internal static SocketDaemonClient NewSocketClient() =>
+        new("/nonexistent.sock", "secret", null) { SignInLostStageKey = "errors.steam.signInLost" };
+
+    /// <summary>A TCP client that reaches no daemon: a daemon listens on 45555, not on this port.</summary>
+    internal static TcpDaemonClient NewTcpClient() =>
+        new("127.0.0.1", 45556, "secret", null) { SignInLostStageKey = "errors.steam.signInLost" };
 }

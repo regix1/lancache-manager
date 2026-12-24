@@ -10,6 +10,7 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -159,6 +160,85 @@ public sealed class DaemonCodedSignInRefusalTests
     }
 
     [Fact]
+    public async Task ASavedSignInWhoseHostCannotBeReachedKeepsTheKeyAndContextAsync()
+    {
+        var context = new Dictionary<string, object?> { ["host"] = "api.epicgames.dev" };
+        var hostFailure = new ServiceUnavailableException("Could not reach api.epicgames.dev.")
+        {
+            StageKey = "errors.http.hostUnreachable",
+            Context = context
+        };
+        Guid? operationId = null;
+        DaemonSession? activeSession = null;
+        IDaemonClient client = DispatchProxy.Create<IDaemonClient, ThrowingLoginClient>();
+        ((ThrowingLoginClient)(object)client).Configure(hostFailure, () => operationId = activeSession?.LoginOperationId);
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
+        OperationInfo? completedOperation = null;
+        tracker.OperationTerminal += completed =>
+        {
+            if (completed.Id == operationId) completedOperation = completed;
+        };
+        (SavedLoginDaemon service, DaemonSession session) = await CreateServiceAsync(client, tracker);
+        activeSession = session;
+
+        ServiceUnavailableException refusal = await Assert.ThrowsAsync<ServiceUnavailableException>(() => StartSavedSignInAsync(service, session));
+
+        Assert.Equal("errors.http.hostUnreachable", refusal.StageKey);
+        Assert.Equal("api.epicgames.dev", refusal.Context?["host"]);
+        Assert.Equal("errors.http.hostUnreachable", session.LastLoginFailureKey);
+        Assert.Equal("api.epicgames.dev", session.LastLoginFailure?.Context["host"]);
+        PrefillLoginEnding ending = Assert.IsType<PrefillLoginEnding>(service.GetLoginEnding(session, session.LoginAttempt));
+        Assert.Equal(OperationStatus.Failed, ending.Status);
+        Assert.Equal("errors.http.hostUnreachable", ending.StageKey);
+        Assert.Equal("api.epicgames.dev", ending.Context?["host"]);
+        Assert.NotNull(completedOperation);
+        Assert.Equal(OperationStatus.Failed, completedOperation.Status);
+        Assert.Equal("errors.http.hostUnreachable", completedOperation.FailureReason?.StageKey);
+        Assert.Equal("api.epicgames.dev", completedOperation.FailureReason?.Context["host"]);
+    }
+
+    [Fact]
+    public async Task ClearingTheFailureKeyClearsItsContextAsync()
+    {
+        IDaemonClient client = DispatchProxy.Create<IDaemonClient, UnansweredChallengeClient>();
+        (SavedLoginDaemon service, DaemonSession session) = await CreateServiceAsync(client);
+        session.LastLoginFailure = new RunWarning(
+            "errors.http.hostUnreachable",
+            new Dictionary<string, object?> { ["host"] = "api.epicgames.dev" });
+
+        await StartSavedSignInAsync(service, session);
+
+        Assert.Null(session.LastLoginFailureKey);
+        Assert.Null(session.LastLoginFailure);
+        AssertRefusedSignIn(service, session);
+    }
+
+    [Fact]
+    public async Task AControllerFailureAnswerCarriesTheFailureKeyAndContextAsync()
+    {
+        var refusal = new DaemonCommandException("prefill-active")
+        {
+            Context = new Dictionary<string, object?> { ["host"] = "api.epicgames.dev" }
+        };
+        IDaemonClient client = DispatchProxy.Create<IDaemonClient, ThrowingLoginClient>();
+        ((ThrowingLoginClient)(object)client).Configure(refusal);
+        (SavedLoginDaemon service, DaemonSession session) = await CreateServiceAsync(client);
+        PersistentPrefillController controller = CreateController(service);
+
+        ActionResult<CredentialChallenge> result = await controller.StartLoginAsync(new PersistentLoginRequest
+        {
+            Service = PrefillPlatform.Steam,
+            SessionId = session.Id
+        }, CancellationToken.None).WaitAsync(Bound);
+
+        BadRequestObjectResult badRequest = Assert.IsType<BadRequestObjectResult>(result.Result);
+        ErrorResponse body = Assert.IsType<ErrorResponse>(badRequest.Value);
+        Assert.Equal("errors.prefill.prefillActive", body.StageKey);
+        Assert.Equal("api.epicgames.dev", body.Context?["host"]);
+    }
+
+    [Fact]
     public async Task ASavedSignInWhoseCredentialIsRefusedWithoutACodeKeepsTheRefusedSignInAsync()
     {
         using var daemon = new ScriptedDaemon(type => type switch
@@ -290,7 +370,9 @@ public sealed class DaemonCodedSignInRefusalTests
         });
     }
 
-    private static async Task<(SavedLoginDaemon Service, DaemonSession Session)> CreateServiceAsync(IDaemonClient client)
+    private static async Task<(SavedLoginDaemon Service, DaemonSession Session)> CreateServiceAsync(
+        IDaemonClient client,
+        IUnifiedOperationTracker? operationTracker = null)
     {
         var database = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"coded_sign_in_refusal_{Guid.NewGuid():N}")
@@ -303,7 +385,7 @@ public sealed class DaemonCodedSignInRefusalTests
             DispatchProxy.Create<IStateService, NullReturningProxy>(),
             sessionService,
             new PrefillCacheService(database, NullLogger<PrefillCacheService>.Instance),
-            new UnifiedOperationTracker(
+            operationTracker ?? new UnifiedOperationTracker(
                 new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance));
         var session = new DaemonSession
         {
@@ -378,6 +460,39 @@ public sealed class DaemonCodedSignInRefusalTests
             nameof(IDaemonClient.ProvideEpicAutoLoginWithDispatchAsync) => Task.FromResult(false),
             _ => base.Invoke(targetMethod, args)
         };
+    }
+
+    /// <summary>A daemon client whose sign-in call throws a configured exception.</summary>
+    private class ThrowingLoginClient : NullReturningProxy
+    {
+        private Exception _failure = null!;
+        private Action? _beforeThrow;
+
+        public void Configure(Exception failure, Action? beforeThrow = null)
+        {
+            _failure = failure;
+            _beforeThrow = beforeThrow;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod?.Name)
+            {
+                case nameof(IDaemonClient.CancelLoginWithOutcomeAsync):
+                    return Task.FromResult(true);
+                case nameof(IDaemonClient.GetStatusAsync):
+                    return Task.FromResult<DaemonStatus?>(new DaemonStatus { Status = "awaiting-login" });
+                case nameof(IDaemonClient.ProvideEpicAutoLoginWithDispatchAsync):
+                    _beforeThrow?.Invoke();
+                    return Task.FromException<bool>(_failure);
+                case nameof(IDaemonClient.StartLoginAsync):
+                case nameof(IDaemonClient.StartLoginWithDispatchAsync):
+                    _beforeThrow?.Invoke();
+                    return Task.FromException<CredentialChallenge?>(_failure);
+                default:
+                    return base.Invoke(targetMethod, args);
+            }
+        }
     }
 
 }

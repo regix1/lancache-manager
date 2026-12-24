@@ -8,7 +8,6 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using static LancacheManager.Tests.HistoryImportSource;
@@ -19,13 +18,14 @@ namespace LancacheManager.Tests;
 /// When the app starts, the download history upgrade checks once whether its merge plan still has work. A user
 /// force stops a history import while its first rows are landing, before the import has sent any count, and that
 /// batch commits anyway and drops the merge plan. Wherever the app-start check stands when the import ends (done,
-/// holding a plan read taken before the commit, or not yet started), the imported passes must still be merged
-/// into one download per client without a restart.
+/// holding a plan read before it runs or after it answers, or not yet started), the imported passes must still be
+/// merged into one download per client without a restart.
 /// </summary>
 public sealed class ImportStoppedDuringStartupPlanReadMergeTests
 {
     private const string StartupCheckDoneFirst = "the app-start check finished before the import";
     private const string ImportEndsDuringStartupPlanRead = "the import ended while the app-start check held its plan read";
+    private const string ImportEndsBeforeStartupPlanReadRuns = "the import ended while the app-start check held its plan read before it ran";
     private const string ImportEndsBeforeStartupPlanRead = "the import ended before the app-start check read the plan";
 
     private static readonly DateTime SessionStart = new(2026, 9, 29, 12, 0, 0, DateTimeKind.Utc);
@@ -33,6 +33,7 @@ public sealed class ImportStoppedDuringStartupPlanReadMergeTests
     [Theory]
     [InlineData(StartupCheckDoneFirst)]
     [InlineData(ImportEndsDuringStartupPlanRead)]
+    [InlineData(ImportEndsBeforeStartupPlanReadRuns)]
     [InlineData(ImportEndsBeforeStartupPlanRead)]
     public async Task AForceStoppedImportIsMergedWhereverTheAppStartCheckStandsAsync(string order)
     {
@@ -45,7 +46,23 @@ public sealed class ImportStoppedDuringStartupPlanReadMergeTests
         }
 
         var connectionString = database.ConnectionString;
-        var planRead = new PlanReadHold();
+        // Holds one "is the merge plan empty" read before it runs or after its answer arrives, until the test lets it go.
+        var planReadHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var planReadReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int armed = 0;
+        async Task HoldPlanReadAsync(DbCommand command, CancellationToken cancellationToken)
+        {
+            if (!command.CommandText.Contains(DownloadHistoryUpgradeSql.PlanIsEmpty, StringComparison.Ordinal)
+                || Interlocked.Exchange(ref armed, 0) == 0) return;
+            planReadHeld.TrySetResult();
+            // TaskCompletionSource.Task takes no token
+            await planReadReleased.Task.WaitAsync(ForceStoppedOwnerHost.Timeout, cancellationToken);
+        }
+        var planRead = new CleanupCommandGate
+        {
+            ReaderStarting = order == ImportEndsBeforeStartupPlanReadRuns ? HoldPlanReadAsync : null,
+            ReaderFinished = order == ImportEndsDuringStartupPlanRead ? HoldPlanReadAsync : null
+        };
         var contexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(connectionString, settings => settings.EnableRetryOnFailure(3, TimeSpan.Zero, null))
             .AddInterceptors(planRead)
@@ -75,17 +92,17 @@ public sealed class ImportStoppedDuringStartupPlanReadMergeTests
         await upgrade.RunAsync(first, DownloadHistoryUpgradeSql.BatchSize, replan: false, CancellationToken.None);
         tracker.CompleteOperation(first, success: true);
 
-        if (order == ImportEndsDuringStartupPlanRead) planRead.Arm();
+        Volatile.Write(ref armed, 1);
         await upgrade.StartAsync(CancellationToken.None);
         if (order == StartupCheckDoneFirst)
         {
             startupCleanup.TrySetResult();
             await upgrade.StartupRequest.WaitAsync(ForceStoppedOwnerHost.Timeout);
         }
-        else if (order == ImportEndsDuringStartupPlanRead)
+        else if (order is ImportEndsDuringStartupPlanRead or ImportEndsBeforeStartupPlanReadRuns)
         {
             startupCleanup.TrySetResult();
-            await planRead.Held.WaitAsync(ForceStoppedOwnerHost.Timeout);
+            await planReadHeld.Task.WaitAsync(ForceStoppedOwnerHost.Timeout);
         }
 
         // Two passes of one client on one depot, two seconds apart, which the upgrade merges into one download.
@@ -129,7 +146,7 @@ public sealed class ImportStoppedDuringStartupPlanReadMergeTests
         }
 
         // The app-start check goes on from wherever it stood.
-        planRead.Release();
+        planReadReleased.TrySetResult();
         startupCleanup.TrySetResult();
         await upgrade.StartupRequest.WaitAsync(ForceStoppedOwnerHost.Timeout);
 
@@ -152,37 +169,5 @@ public sealed class ImportStoppedDuringStartupPlanReadMergeTests
                 ? "the download history upgrade never ran, so the imported passes stay unmerged until the next app start"
                 : "the upgrade ran") +
             "; the upgrade must merge the imported passes into one download per client");
-    }
-
-    /// <summary>
-    /// Once armed, holds the next "is the merge plan empty" read after its answer arrives and before the caller acts
-    /// on it, until the test lets it go. The server has already answered, so the plan table is not locked meanwhile.
-    /// </summary>
-    private sealed class PlanReadHold : DbCommandInterceptor
-    {
-        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _armed;
-
-        public Task Held => _held.Task;
-
-        public void Arm() => Volatile.Write(ref _armed, 1);
-
-        public void Release() => _released.TrySetResult();
-
-        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
-            DbCommand command, CommandExecutedEventData commandEvent, DbDataReader result,
-            CancellationToken cancellationToken = default)
-        {
-            if (command.CommandText.Contains(DownloadHistoryUpgradeSql.PlanIsEmpty, StringComparison.Ordinal)
-                && Interlocked.Exchange(ref _armed, 0) == 1)
-            {
-                _held.TrySetResult();
-                // TaskCompletionSource.Task takes no token
-                await _released.Task.WaitAsync(ForceStoppedOwnerHost.Timeout, cancellationToken);
-            }
-
-            return result;
-        }
     }
 }

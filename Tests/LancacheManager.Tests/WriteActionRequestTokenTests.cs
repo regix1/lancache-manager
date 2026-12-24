@@ -1,7 +1,18 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using LancacheManager.Configuration;
 using LancacheManager.Controllers;
+using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
+using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Models;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -24,7 +35,6 @@ public sealed class WriteActionRequestTokenTests
         "ScheduleController.TriggerRunAsync",
         "ScheduleController.TriggerAllAsync",
         "ScheduledPrefillConfigController.RunService",
-        "StatsController.UpdateEvictionSettingsAsync",
         "DaemonControllerBase.GetCacheStatusAsync",
         "DownloadsController.GetBatchEventsAsync",
         "DownloadsController.GetByIdsAsync",
@@ -52,6 +62,82 @@ public sealed class WriteActionRequestTokenTests
         Assert.True(bound.Count == 0,
             "these actions change data but stop when the browser goes away, because they bind the request token: "
             + string.Join(", ", bound));
+    }
+
+    [Fact]
+    public async Task UpdateEvictionSettings_RemoveMode_QueuesRemovalWhenRequestCancelsAfterSaveAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lm-eviction-setting-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            StateService state = StateTestMethods.CreateStateService(root);
+            using var request = new CancellationTokenSource();
+            ISignalRNotificationService notifications = CacheScanGateHarness.CreateProxy<ISignalRNotificationService>(
+                (method, args) =>
+                {
+                    if (method.Name == nameof(ISignalRNotificationService.NotifyAllAsync)
+                        && args?[0] is string eventName
+                        && eventName == SignalREvents.EvictionSettingsChanged)
+                    {
+                        request.Cancel();
+                    }
+
+                    return Task.CompletedTask;
+                });
+            var tracker = new UnifiedOperationTracker(
+                new ProcessManager(NullLogger<ProcessManager>.Instance),
+                NullLogger<UnifiedOperationTracker>.Instance);
+            // Park the removal without starting a bulk remover against an uninitialized service.
+            using var blockerCts = new CancellationTokenSource();
+            Guid blocker = tracker.RegisterOperation(
+                OperationType.EvictionRemoval,
+                "Eviction Removal",
+                blockerCts);
+            try
+            {
+                var queue = new OperationWaitlistService(
+                    tracker,
+                    OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
+                    NullLogger<OperationWaitlistService>.Instance);
+                string cachePath = Path.Combine(root, "cache");
+                string logPath = Path.Combine(root, "logs");
+                Directory.CreateDirectory(cachePath);
+                Directory.CreateDirectory(logPath);
+                DatasourceService datasources = CacheScanGateHarness.DatasourceServiceWith(
+                    ("alpha", cachePath, logPath, true, DatasourceSchemeOverrideValues.Monolithic));
+                var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
+                CacheScanGateHarness.SetField(controller, "_stateRepository", state);
+                CacheScanGateHarness.SetField(controller, "_notifications", notifications);
+                CacheScanGateHarness.SetField(controller, "_operationQueue", queue);
+                CacheScanGateHarness.SetField(controller, "_capabilityService", new DatasourceCapabilityService(datasources));
+                controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+
+                MethodInfo action = typeof(StatsController).GetMethod(nameof(StatsController.UpdateEvictionSettingsAsync))!;
+                var body = new UpdateEvictionSettingsRequest { EvictedDataMode = EvictedDataMode.Remove.ToWireString() };
+                object?[] arguments = action.GetParameters()
+                    .Select(parameter => parameter.ParameterType == typeof(CancellationToken) ? (object?)request.Token : body)
+                    .ToArray();
+
+                ActionResult<EvictionSettingsResponse> response =
+                    await (Task<ActionResult<EvictionSettingsResponse>>)action.Invoke(controller, arguments)!;
+
+                Assert.Equal(EvictedDataMode.Remove.ToWireString(), state.GetEvictedDataMode());
+                AcceptedResult accepted = Assert.IsType<AcceptedResult>(response.Result);
+                JsonElement responseBody = JsonSerializer.SerializeToElement(accepted.Value);
+                Assert.Equal(EvictedDataMode.Remove.ToWireString(), responseBody.GetProperty("evictedDataMode").GetString());
+                OperationInfo waiting = Assert.Single(tracker.GetWaitingOperations());
+                Assert.Equal(OperationType.EvictionRemoval, waiting.Type);
+            }
+            finally
+            {
+                tracker.CompleteOperation(blocker, success: true);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     private static string ControllerName(Type type)

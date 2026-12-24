@@ -1,15 +1,8 @@
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
-using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
-using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Models;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -27,7 +20,9 @@ public class PersistentLoginChallengePushTests
     [Fact]
     public async Task OnCredentialChallengeAsync_PushesChallengeToDownloadHub()
     {
-        var (daemon, session) = CreateSession();
+        var (daemon, session) = TestableSteamDaemonService.CreateSessionWithClient(
+            DispatchProxy.Create<IDaemonClient, NullReturningProxy>(),
+            notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
 
         var challenge = new CredentialChallenge
@@ -50,7 +45,9 @@ public class PersistentLoginChallengePushTests
         // The pre-existing per-connection broadcast (used by the mapping-flow live login, which
         // DOES call SubscribeToSessionAsync) must keep working unchanged alongside the new hub
         // mirror - this is an additive push, not a replacement.
-        var (daemon, session) = CreateSession();
+        var (daemon, session) = TestableSteamDaemonService.CreateSessionWithClient(
+            DispatchProxy.Create<IDaemonClient, NullReturningProxy>(),
+            notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
         session.SubscribedConnections.Add("conn-1");
 
@@ -63,60 +60,6 @@ public class PersistentLoginChallengePushTests
         Assert.Equal(SignalREvents.CredentialChallenge, rawSend.EventName);
         // Both delivery paths fire for the same challenge.
         Assert.Single(recorder.AdminCalls);
-    }
-
-    private static (TestableSteamDaemonService Daemon, DaemonSession Session) CreateSession()
-    {
-        var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"login_challenge_push_{Guid.NewGuid():N}")
-            .Options;
-        var dbFactory = new TestDbContextFactory(dbOptions);
-        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-        var cacheService = new PrefillCacheService(dbFactory, NullLogger<PrefillCacheService>.Instance);
-        var notifications = (ISignalRNotificationService)DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>();
-        var configuration = new ConfigurationBuilder().Build();
-        var pathResolver = (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>();
-        var stateService = (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>();
-        var networkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions());
-
-        var daemon = new TestableSteamDaemonService(
-            NullLogger<SteamDaemonService>.Instance, notifications, configuration, pathResolver,
-            stateService, sessionService, cacheService, networkOptions);
-
-        var session = new DaemonSession
-        {
-            Id = Guid.NewGuid().ToString("N")[..16],
-            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
-            Status = DaemonSessionStatus.Active,
-            IsPersistent = true,
-            AuthState = DaemonAuthState.NotAuthenticated,
-            CreatedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddDays(30),
-            Client = (IDaemonClient)DispatchProxy.Create<IDaemonClient, NullReturningProxy>()
-        };
-        daemon.InjectSession(session);
-
-        return (daemon, session);
-    }
-
-    private sealed class StaticOptionsMonitor<T> : IOptionsMonitor<T>
-    {
-        public StaticOptionsMonitor(T value)
-        {
-            CurrentValue = value;
-        }
-
-        public T CurrentValue { get; }
-
-        public T Get(string? name) => CurrentValue;
-
-        public IDisposable OnChange(Action<T, string?> listener) => NullDisposable.Instance;
-
-        private sealed class NullDisposable : IDisposable
-        {
-            public static readonly NullDisposable Instance = new();
-            public void Dispose() { }
-        }
     }
 
     private sealed record HubCall(string EventName, string SessionId, string ChallengeId);

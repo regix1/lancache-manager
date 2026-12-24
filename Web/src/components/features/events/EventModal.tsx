@@ -1,21 +1,30 @@
 import { noAutofill } from '@utils/autofill';
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CalendarDays, Trash2, Calendar, Check } from 'lucide-react';
 import { Modal } from '@components/ui/Modal';
 import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
+import { ChangedElsewhereAlert } from '@components/common/ChangedElsewhereAlert';
 import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
 import FormField from '@components/ui/FormField';
 import { useEvents } from '@contexts/useEvents';
 import { useReaderClock } from '@hooks/useReaderClock';
+import { useRefusedSave } from '@hooks/useRefusedSave';
 import { useTimeFilter } from '@contexts/useTimeFilter';
 import { formatTimestamp, type TimestampSettings } from '@utils/dateTimeFormat';
 import { getEventColorVar } from '@utils/eventColors';
 import DateTimePicker from '@components/common/DateTimePicker';
-import { getErrorMessage } from '@utils/error';
+import ApiService from '@services/api.service';
+import {
+  getChangeErrorMessage,
+  getErrorMessage,
+  isTimeoutError,
+  isUnansweredError
+} from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import type { Event, CreateEventRequest, UpdateEventRequest } from '../../../types';
 import { APP_EVENTS } from '@utils/constants';
 
@@ -42,7 +51,7 @@ const EventModal: React.FC<EventModalProps> = ({
   onSave
 }) => {
   const { t } = useTranslation();
-  const { createEvent, updateEvent, deleteEvent } = useEvents();
+  const { events, createEvent, updateEvent, deleteEvent } = useEvents();
   const clock = useReaderClock();
   const { setTimeRange, setSelectedEventIds } = useTimeFilter();
   const [saving, setSaving] = useState(false);
@@ -53,9 +62,12 @@ const EventModal: React.FC<EventModalProps> = ({
   const deletingRef = useRef(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteError, setDeleteError] = useState<FailureAttempt | null>(null);
+  const [shownEvent, setShownEvent] = useState<Event | null>(event);
   const [error, setError] = useState<FailureAttempt | null>(null);
   // Set only for a failed save; a validation message has no title.
   const [errorTitle, setErrorTitle] = useState<string>();
+  const errorRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [showEndPicker, setShowEndPicker] = useState(false);
   // Each open gets a fresh picker, because a picker reads its value only when it mounts.
@@ -94,6 +106,79 @@ const EventModal: React.FC<EventModalProps> = ({
 
   // Use existing event colorIndex, or default to 1
   const [colorIndex, setColorIndex] = useState(event?.colorIndex ?? 1);
+  // The start of every stored version this form has shown. An event that already began keeps its
+  // past start, so only a start picked here is held to today.
+  const storedStartsRef = useRef<number[]>(
+    event ? [Math.floor(new Date(event.startTimeUtc).getTime() / 1000)] : []
+  );
+  // Creates that got no answer. Each may have been stored, so the next Save looks for it
+  // before it sends another.
+  const unansweredCreatesRef = useRef<{ request: CreateEventRequest; knownIds: Set<number> }[]>([]);
+
+  const formValues: UpdateEventRequest = {
+    name,
+    description: description || undefined,
+    startTime: Math.floor(startDateTime.getTime() / 1000),
+    endTime: Math.floor(endDateTime.getTime() / 1000),
+    colorIndex
+  };
+
+  const holdsEventValues = useCallback(
+    (current: Event, sent: CreateEventRequest): boolean =>
+      current.name === sent.name.trim() &&
+      (current.description || undefined) === (sent.description?.trim() || undefined) &&
+      Math.floor(new Date(current.startTimeUtc).getTime() / 1000) === sent.startTime &&
+      Math.floor(new Date(current.endTimeUtc).getTime() / 1000) === sent.endTime &&
+      current.colorIndex === sent.colorIndex,
+    []
+  );
+
+  const {
+    save: saveRefused,
+    refusal,
+    putBack
+  } = useRefusedSave<UpdateEventRequest, Event, Event>({
+    values: formValues,
+    send: (values, from) =>
+      updateEvent(from.id, {
+        name: values.name.trim(),
+        description: values.description?.trim() || undefined,
+        startTime: values.startTime,
+        endTime: values.endTime,
+        colorIndex: values.colorIndex,
+        expectedUpdatedAtUtc: from.updatedAtUtc ?? from.createdAtUtc
+      }),
+    landed: holdsEventValues,
+    show: (current) => {
+      setShownEvent(current);
+      storedStartsRef.current.push(Math.floor(new Date(current.startTimeUtc).getTime() / 1000));
+      setName(current.name);
+      setDescription(current.description ?? '');
+      setStartDateTime(new Date(current.startTimeUtc));
+      setEndDateTime(new Date(current.endTimeUtc));
+      setColorIndex(current.colorIndex);
+      setErrorTitle(undefined);
+      setError(null);
+    },
+    giveBack: (typed) => {
+      setName(typed.name);
+      setDescription(typed.description ?? '');
+      setStartDateTime(new Date(typed.startTime * 1000));
+      setEndDateTime(new Date(typed.endTime * 1000));
+      setColorIndex(typed.colorIndex ?? 1);
+    }
+  });
+
+  const handlePutBack = useCallback(() => {
+    putBack();
+    nameInputRef.current?.focus();
+  }, [putBack]);
+
+  useEffect(() => {
+    if (error || refusal) {
+      errorRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [error, refusal]);
 
   // Format date/time for display
   const formatDateTime = (date: Date): string => {
@@ -124,14 +209,14 @@ const EventModal: React.FC<EventModalProps> = ({
         return;
       }
 
-      if (isBeforeToday(startDateTime)) {
+      const startTime = Math.floor(startDateTime.getTime() / 1000);
+      const endTime = Math.floor(endDateTime.getTime() / 1000);
+
+      if (isBeforeToday(startDateTime) && !storedStartsRef.current.includes(startTime)) {
         setErrorTitle(undefined);
         setError(failedAttempt(t('events.modal.errors.startInPast')));
         return;
       }
-
-      const startTime = Math.floor(startDateTime.getTime() / 1000);
-      const endTime = Math.floor(endDateTime.getTime() / 1000);
 
       if (endTime <= startTime) {
         setErrorTitle(undefined);
@@ -141,24 +226,47 @@ const EventModal: React.FC<EventModalProps> = ({
 
       savingRef.current = true;
       setSaving(true);
+      let sentCreate: { request: CreateEventRequest; knownIds: Set<number> } | null = null;
       try {
-        const data: CreateEventRequest | UpdateEventRequest = {
-          name: name.trim(),
-          description: description.trim() || undefined,
-          startTime,
-          endTime,
-          colorIndex
-        };
-
-        if (event) {
-          await updateEvent(event.id, data);
-        } else {
-          await createEvent(data);
+        let stored = shownEvent;
+        if (!stored && unansweredCreatesRef.current.length > 0) {
+          const listed = await ApiService.getEvents(AbortSignal.timeout(SAVE_TIMEOUT_MS));
+          const landed = listed.find((one) =>
+            unansweredCreatesRef.current.some(
+              ({ request, knownIds }) => !knownIds.has(one.id) && holdsEventValues(one, request)
+            )
+          );
+          if (landed) {
+            setShownEvent(landed);
+            stored = landed;
+          }
         }
-        onSave();
+        if (stored) {
+          const result = await saveRefused(stored);
+          if (result.status === 'saved') {
+            onSave();
+          }
+        } else {
+          const request: CreateEventRequest = {
+            name: name.trim(),
+            description: description.trim() || undefined,
+            startTime,
+            endTime,
+            colorIndex
+          };
+          sentCreate = { request, knownIds: new Set(events.map((one) => one.id)) };
+          await createEvent(request);
+          onSave();
+        }
       } catch (err) {
-        setErrorTitle(t('events.modal.errors.saveFailed'));
-        setError(failedAttempt(getErrorMessage(err)));
+        if (sentCreate && isUnansweredError(err)) unansweredCreatesRef.current.push(sentCreate);
+        if (isTimeoutError(err)) {
+          setErrorTitle(undefined);
+          setError(failedAttempt(t('common.errors.changeNoAnswer')));
+        } else {
+          setErrorTitle(t('events.modal.errors.saveFailed'));
+          setError(failedAttempt(getErrorMessage(err)));
+        }
       } finally {
         savingRef.current = false;
         setSaving(false);
@@ -170,9 +278,11 @@ const EventModal: React.FC<EventModalProps> = ({
       startDateTime,
       endDateTime,
       colorIndex,
-      event,
+      shownEvent,
+      events,
+      holdsEventValues,
       createEvent,
-      updateEvent,
+      saveRefused,
       onSave,
       t,
       isBeforeToday
@@ -187,22 +297,22 @@ const EventModal: React.FC<EventModalProps> = ({
   }, []);
 
   const handleDeleteConfirm = useCallback(async () => {
-    if (!event || savingRef.current || deletingRef.current) return;
+    if (!shownEvent || savingRef.current || deletingRef.current) return;
 
     deletingRef.current = true;
     setDeleting(true);
     try {
-      await deleteEvent(event.id);
+      await deleteEvent(shownEvent.id);
       setShowDeleteConfirm(false);
       onSave();
     } catch (err) {
       // The confirm stays open with the reason, and Confirm is the retry.
-      setDeleteError(failedAttempt(getErrorMessage(err)));
+      setDeleteError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       deletingRef.current = false;
       setDeleting(false);
     }
-  }, [event, deleteEvent, onSave]);
+  }, [shownEvent, deleteEvent, onSave]);
 
   const handleClose = useCallback(() => {
     if (savingRef.current || deletingRef.current) return;
@@ -210,11 +320,11 @@ const EventModal: React.FC<EventModalProps> = ({
   }, [onClose]);
 
   const handleViewOnDashboard = useCallback(() => {
-    if (!event) return;
+    if (!shownEvent || savingRef.current || deletingRef.current) return;
 
     // Set the event filter to show only downloads inside this event's dates
     // Use 'live' time range to show all stats for the event
-    setSelectedEventIds([event.id]);
+    setSelectedEventIds([shownEvent.id]);
     setTimeRange('live');
 
     // Close modal and navigate to dashboard via custom event
@@ -222,7 +332,7 @@ const EventModal: React.FC<EventModalProps> = ({
     window.dispatchEvent(
       new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, { detail: { tab: 'dashboard' } })
     );
-  }, [event, setSelectedEventIds, setTimeRange, onClose]);
+  }, [shownEvent, setSelectedEventIds, setTimeRange, onClose]);
 
   return (
     <>
@@ -234,13 +344,13 @@ const EventModal: React.FC<EventModalProps> = ({
           <div className="flex items-center gap-2">
             <CalendarDays className="w-5 h-5 text-[var(--theme-primary)]" />
             <span>
-              {readOnly && event
-                ? event.name
-                : event
+              {readOnly && shownEvent
+                ? shownEvent.name
+                : shownEvent
                   ? t('events.modal.editTitle')
                   : t('events.modal.createTitle')}
             </span>
-            {event && (
+            {shownEvent && (
               <Button
                 type="button"
                 variant="transparent"
@@ -261,7 +371,7 @@ const EventModal: React.FC<EventModalProps> = ({
             actions={
               /* Actions */
               <div className="event-modal-actions flex flex-row items-center justify-between gap-3 pt-4 border-t border-[var(--theme-border-primary)]">
-                {event && !readOnly ? (
+                {shownEvent && !readOnly ? (
                   <Button
                     type="button"
                     color="destructive"
@@ -284,7 +394,7 @@ const EventModal: React.FC<EventModalProps> = ({
                   </Button>
                   {!readOnly && (
                     <Button type="submit" variant="filled" color="primary" loading={saving}>
-                      {event
+                      {shownEvent
                         ? t('events.modal.actions.saveChanges')
                         : t('events.modal.actions.create')}
                     </Button>
@@ -293,17 +403,12 @@ const EventModal: React.FC<EventModalProps> = ({
               </div>
             }
           >
-            {error && (
-              <Alert key={error.attempt} color="error" title={errorTitle}>
-                {error.text}
-              </Alert>
-            )}
-
             {/* Name */}
             <div>
               <FormField label={t('events.modal.labels.name')} required>
                 {(field) => (
                   <input
+                    ref={nameInputRef}
                     {...noAutofill}
                     {...field}
                     type="text"
@@ -412,6 +517,19 @@ const EventModal: React.FC<EventModalProps> = ({
                 })}
               </div>
             </div>
+
+            {(error || refusal) && (
+              <div ref={errorRef} className="space-y-2">
+                {refusal && (
+                  <ChangedElsewhereAlert key={refusal.attempt} onPutBack={handlePutBack} />
+                )}
+                {error && (
+                  <Alert key={error.attempt} color="error" title={errorTitle}>
+                    {error.text}
+                  </Alert>
+                )}
+              </div>
+            )}
           </ModalScrollLayout>
         </form>
 
@@ -458,7 +576,7 @@ const EventModal: React.FC<EventModalProps> = ({
         icon={<Trash2 className="w-6 h-6 text-[var(--theme-status-error)]" />}
       >
         <p className="text-[var(--theme-text-secondary)]">
-          {t('events.modal.deleteConfirm', { name: event?.name })}
+          {t('events.modal.deleteConfirm', { name: shownEvent?.name })}
         </p>
         <p className="text-sm text-[var(--theme-text-muted)]">{t('events.modal.deleteWarning')}</p>
         {deleteError && (

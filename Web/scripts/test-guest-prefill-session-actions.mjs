@@ -81,6 +81,7 @@ for (const action of ['handleTerminateSession', 'handleTerminateAll', 'handleBan
         },
         onSuccess: (message) => events.push(['success', message]),
         onError: (message, error) => events.push(['error', message, error]),
+        isTimeoutError: () => false,
         t: (key) => key,
         loadSessions: async () => {
           events.push('sessions');
@@ -430,7 +431,7 @@ test('a section header shows no count until its list has been read once', () => 
   const read = {
     hasLoadedSessions: true,
     guestActiveSessions: [{ id: 'a' }, { id: 'b' }],
-    scheduledPrefillConfig: { version: 6 },
+    scheduledPrefillConfig: { version: 7 },
     persistentContainers: [{ sessionId: 'container-1' }],
     totalCount: 7,
     hasLoadedBans: true,
@@ -446,6 +447,7 @@ test('an older bans read that fails after a newer one succeeded shows no error',
   const state = { bans: [], errors: [], loading: [], loaded: [] };
   const { reads, request } = heldReads();
   const loadBans = bindLifted(liftHookCallback(path, 'useCallback', 'getPrefillBans'), {
+    mockMode: false,
     bansRequestRef: { current: 0 },
     ApiService: { getPrefillBans: request },
     setLoadingBans: (value) => state.loading.push(value),
@@ -478,10 +480,11 @@ test('an older persistent containers read that fails after a newer one succeeded
   const loadPersistentContainers = bindLifted(
     liftHookCallback(path, 'useCallback', 'getPersistentPrefillContainers'),
     {
+      mockMode: false,
       persistentRequestRef: { current: 0 },
       ApiService: {
         getPersistentPrefillContainers: request,
-        getScheduledPrefillConfig: async () => ({ version: 6 })
+        getScheduledPrefillConfig: async () => ({ version: 7 })
       },
       setLoadingPersistent: (value) => state.loading.push(value),
       setPersistentError: (value) => state.errors.push(value),
@@ -676,6 +679,7 @@ test('the bans list keeps its error until the next read answers', async () => {
   const errors = [];
   const { reads, request } = heldReads();
   const loadBans = bindLifted(liftHookCallback(path, 'useCallback', 'getPrefillBans'), {
+    mockMode: false,
     bansRequestRef: { current: 0 },
     ApiService: { getPrefillBans: request },
     setLoadingBans: () => undefined,
@@ -698,10 +702,11 @@ test('the persistent containers list keeps its error until the next read answers
   const loadPersistentContainers = bindLifted(
     liftHookCallback(path, 'useCallback', 'getPersistentPrefillContainers'),
     {
+      mockMode: false,
       persistentRequestRef: { current: 0 },
       ApiService: {
         getPersistentPrefillContainers: request,
-        getScheduledPrefillConfig: async () => ({ version: 6 })
+        getScheduledPrefillConfig: async () => ({ version: 7 })
       },
       setLoadingPersistent: () => undefined,
       setPersistentError: (value) => errors.push(value),

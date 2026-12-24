@@ -51,7 +51,7 @@ public sealed class AntiforgeryTokenTests
 
         using var refusedPost = await client.PostAsJsonAsync("/api/client-groups", NewGroup());
         using var refusedPut = await client.PutAsJsonAsync($"/api/client-groups/{groupId}", NewRename());
-        using var refusedPatch = await client.PatchAsJsonAsync("/api/user-preferences/selectedtheme", "dark");
+        using var refusedPatch = await client.PatchAsJsonAsync("/api/user-preferences/selectedtheme", "dark-default");
         using var refusedDelete = await client.DeleteAsync($"/api/client-groups/{groupId}");
 
         Assert.Equal(HttpStatusCode.BadRequest, refusedPost.StatusCode);
@@ -67,7 +67,7 @@ public sealed class AntiforgeryTokenTests
         using var put = await client.PutAsJsonAsync($"/api/client-groups/{groupId}", NewRename());
         Assert.Equal(HttpStatusCode.OK, put.StatusCode);
 
-        using var patch = await client.PatchAsJsonAsync("/api/user-preferences/selectedtheme", "dark");
+        using var patch = await client.PatchAsJsonAsync("/api/user-preferences/selectedtheme", "dark-default");
         Assert.Equal(HttpStatusCode.OK, patch.StatusCode);
 
         using var delete = await client.DeleteAsync($"/api/client-groups/{groupId}");

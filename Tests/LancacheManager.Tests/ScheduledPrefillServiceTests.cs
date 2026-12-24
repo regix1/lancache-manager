@@ -9,11 +9,8 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -656,13 +653,8 @@ public class ScheduledPrefillServiceTests
             Directory.CreateDirectory(_root);
 
             var pathResolver = new TempDirPathResolver(_root);
-            var configuration = new ConfigurationBuilder().Build();
-            var apiKeyService = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver);
-            var dataProtection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-            var encryption = new SecureStateEncryptionService(
-                dataProtection, apiKeyService, NullLogger<SecureStateEncryptionService>.Instance);
-            var steamAuthStorage = new SteamAuthStorageService(
-                NullLogger<SteamAuthStorageService>.Instance, pathResolver, encryption);
+            (_, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuthStorage) =
+                OperationRepairTests.StateParts(_root);
 
             StatePath = Path.Combine(pathResolver.GetStateDirectory(), "state.json");
             StateService = new TestStateService(
@@ -1012,7 +1004,9 @@ public class ScheduledPrefillServiceTests
         try
         {
             await InvokeExecuteWorkAsync(service).WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal("signalr.scheduledPrefill.skippedOverlap", harness.Notifications.Terminals[scheduleId].StageKey);
+            Assert.DoesNotContain(scheduleId, harness.Notifications.Terminals.Keys);
+            Assert.DoesNotContain("Scheduled Prefill - Riot - Default", harness.Tracker.RegisteredNames.Skip(1));
+            Assert.Contains(scheduleId.ToString("N"), ((PrefillConfigStateServiceProxy)harness.StateService).BasisWrites);
             Assert.Contains("Scheduled Prefill - BattleNet - Default", harness.Tracker.RegisteredNames);
             Assert.Null(service.TriggerServiceRun(PrefillPlatform.Riot, scheduleId));
             Assert.Equal(1, harness.Tracker.ActiveCount);
@@ -1023,6 +1017,30 @@ public class ScheduledPrefillServiceTests
             await service.StopAsync(CancellationToken.None);
         }
         Assert.Equal(0, harness.Tracker.ActiveCount);
+    }
+
+    [Fact]
+    public async Task ARunAllBesideARunningScheduleSaysItIsAlreadyRunningAsync()
+    {
+        RecordingHarness harness = CreateRecordingHarness<PrefillConfigStateServiceProxy>();
+        using ServiceProvider provider = harness.Provider;
+        using ScheduledPrefillService service = harness.Service;
+        Guid scheduleId = ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.Riot);
+        harness.Notifications.HoldStarted = scheduleId;
+        Assert.NotNull(service.TriggerServiceRun(PrefillPlatform.Riot, scheduleId));
+        await harness.Notifications.StartedHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        harness.Notifications.HoldStarted = null;
+        service.SelectRunNotice(new RunNotice(NotificationMode.All, RunTrigger.RunAll));
+        try
+        {
+            await InvokeExecuteWorkAsync(service).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("signalr.scheduledPrefill.skippedOverlap", harness.Notifications.Terminals[scheduleId].StageKey);
+        }
+        finally
+        {
+            harness.Notifications.ReleaseStarted.TrySetResult();
+            await service.StopAsync(CancellationToken.None);
+        }
     }
 
     [Theory]
@@ -1839,9 +1857,16 @@ public class ScheduledPrefillServiceTests
     private class PrefillConfigStateServiceProxy : DispatchProxy
     {
         public ScheduledPrefillConfigDto Config { get; set; } = ScheduledPrefillConfigFactory.CreateDefault();
+        public ConcurrentQueue<string> BasisWrites { get; } = new();
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (targetMethod?.Name == nameof(IStateService.SetScheduledPrefillServiceLastRun)
+                && args?[0] is string writtenScheduleId)
+            {
+                BasisWrites.Enqueue(writtenScheduleId);
+            }
+
             if (targetMethod?.Name == nameof(IStateService.GetScheduledPrefillConfig))
             {
                 return Config;

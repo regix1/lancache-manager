@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { eventHub, heldPage, mount, reconnectHub } from './component-hooks.mjs';
 import { modalTitled, ofType } from './component-tree.mjs';
+import { isTimeoutError } from './failure-attempt.mjs';
 
 /**
  * Management > Storage > Cache settings on a stand-in server, with each save on the card. Moved from
@@ -77,6 +78,8 @@ export const openCard = () => {
     useSectionExpanded: () => [true, () => undefined],
     useAccordionGroupItem: () => undefined,
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
+    isTimeoutError,
     formatBytes: (bytes) => `${bytes} B`,
     ApiService: {
       getCacheRemovalMode: read('getCacheRemovalMode'),

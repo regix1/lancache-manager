@@ -156,6 +156,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             BlockedByType = blockedBy?.Type,
             BlockedByTarget = blockedBy?.Target,
             BlockedByTargetKind = TargetKindOf(blockedBy),
+            BlockedByDatasource = blockedBy?.Datasource,
             BlockedByFullRepair = blockedByFullRepair,
             WaitingForDownload = waitingForDownload,
             Notice = notice,
@@ -190,7 +191,8 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                                     Func<OperationTerminalInfo, Task>? onTerminalEmit = null,
                                     Guid? parentOperationId = null, DateTime? startedAt = null,
                                     RunNotice? notice = null, bool ownerCompletes = false,
-                                    bool liveIngest = false, DetectionScanType? detectionScanType = null)
+                                    bool liveIngest = false, DetectionScanType? detectionScanType = null,
+                                    string? target = null, string? datasource = null)
     {
         var operation = new OperationInfo
         {
@@ -198,6 +200,8 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             ParentOperationId = parentOperationId,
             Type = type,
             Name = name,
+            Target = target,
+            Datasource = datasource,
             DetectionScanType = detectionScanType,
             Status = OperationStatus.Running,
             Message = "signalr.generic.starting",
@@ -342,12 +346,13 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.BlockedByType = null;
             operation.BlockedByTarget = null;
             operation.BlockedByTargetKind = null;
+            operation.BlockedByDatasource = null;
             operation.BlockedByFullRepair = false;
             operation.WaitingForDownload = false;
             operation.Message = "signalr.generic.starting";
+            operation.Metadata = state;
             // The running state names its own scope from here on.
             operation.RequestedScope = null;
-            operation.Metadata = state;
             operation.OnTerminalCleanup = onTerminalCleanup;
             operation.OnTerminalEmit = onTerminalEmit;
             operation.OwnerCompletes = ownerCompletes;
@@ -732,11 +737,13 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         OperationType? type = blocker?.Type;
         string? target = blocker?.Target;
         string? targetKind = TargetKindOf(blocker);
+        string? datasource = blocker?.Datasource;
         lock (operation)
         {
             if (operation.Status.IsTerminal()
                 || (operation.BlockedByName == name && operation.BlockedByType == type && operation.BlockedByTarget == target
                     && operation.BlockedByTargetKind == targetKind
+                    && operation.BlockedByDatasource == datasource
                     && operation.BlockedByFullRepair == fullRepair && operation.WaitingForLogLock == waitingForLogLock
                     && !operation.WaitingForDownload))
                 return;
@@ -746,6 +753,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.BlockedByType = type;
             operation.BlockedByTarget = target;
             operation.BlockedByTargetKind = targetKind;
+            operation.BlockedByDatasource = datasource;
             operation.BlockedByFullRepair = fullRepair;
             operation.WaitingForLogLock = waitingForLogLock;
             Publish(operation);
@@ -852,6 +860,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         {
             operation.Repairing = true;
             operation.RepairError = null;
+            operation.RepairFailureReason = null;
             Publish(operation);
         }
 
@@ -867,7 +876,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         }
     }
 
-    public void EndRepair(Guid operationId, string? error)
+    public void EndRepair(Guid operationId, string? error, RunWarning? reason = null)
     {
         if (_operations.TryGetValue(operationId, out var operation))
         {
@@ -878,6 +887,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                 {
                     operation.Repairing = false;
                     operation.RepairError = error;
+                    operation.RepairFailureReason = reason;
                     Publish(operation);
                     // The reaper scheduled at completion, and the reap CloseRun runs, both leave a
                     // repairing row in place, so the row is reaped from here instead.
@@ -1312,6 +1322,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.BlockedByType?.ToWireString(),
             operation.BlockedByTarget,
             operation.BlockedByTargetKind,
+            operation.BlockedByDatasource,
             operation.PreviousOperationId,
             operation.ParentOperationId,
             nextId,
@@ -1320,6 +1331,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             operation.Closed,
             operation.Repairing,
             operation.RepairError,
+            operation.RepairFailureReason,
             operation.Metadata is CacheClearingRepair { FullRepair: true },
             operation.ConsecutiveFailures,
             operation.LatestRunSucceeded,
@@ -1450,7 +1462,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         var value = state switch
         {
             IReadOnlyDictionary<string, object?> readOnly when readOnly.TryGetValue("context", out var v) => v,
-            IDictionary<string, object> mutable when mutable.TryGetValue("context", out var v) => v,
+            IDictionary<string, object> writable when writable.TryGetValue("context", out var v) => v,
             _ => null,
         };
 
@@ -1464,7 +1476,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         var value = state switch
         {
             IReadOnlyDictionary<string, object?> readOnly when readOnly.TryGetValue("integrationLogin", out var v) => v,
-            IDictionary<string, object> mutable when mutable.TryGetValue("integrationLogin", out var v) => v,
+            IDictionary<string, object> writable when writable.TryGetValue("integrationLogin", out var v) => v,
             _ => null,
         };
 

@@ -9,9 +9,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// A removal that fails with an error nobody keyed keeps the error's text as the value of its failure key.
-/// A card drawn from the run after a reload, or from the saved repair after a restart, words the failure
-/// with that key, so the key's sentence has to name the text or the reason is gone from both.
+/// A removal that fails with an error nobody keyed keeps the error's text as the value of its failure key
+/// on the wire and in the saved repair. The key's sentence itself omits the raw text so readers see the
+/// server-log message instead.
 /// </summary>
 public sealed class RemovalFailureDetailKeyTests
 {
@@ -79,7 +79,7 @@ public sealed class RemovalFailureDetailKeyTests
                 Path.Combine(root, "Web", "src", "i18n", "locales", locale + ".json")));
             var sentence = Resolve(document.RootElement, reason.StageKey);
             Assert.NotNull(sentence);
-            Assert.Contains("{{errorDetail}}", sentence);
+            Assert.DoesNotContain("{{errorDetail}}", sentence);
         }
     }
 

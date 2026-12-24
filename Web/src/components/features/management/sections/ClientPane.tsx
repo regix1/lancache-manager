@@ -17,11 +17,17 @@ import { ToggleSwitch } from '@components/ui/ToggleSwitch';
 import { useClientGroups } from '@contexts/useClientGroups';
 import { useClientHostnames } from '@contexts/useClientHostnames';
 import { useSelectionSet } from '@hooks/useSelectionSet';
+import { useRefusedSave } from '@hooks/useRefusedSave';
+import { useSaveFailure } from '@hooks/useSaveFailure';
+import ApiService from '@services/api.service';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { getOnOffOptions } from '@components/features/user/onOffOptions';
+import { sameStoredValue } from '@components/features/user/preferenceDraftUtils';
 import { noAutofill } from '@utils/autofill';
 import { resolveClientLabel } from '@utils/clientLabel';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith } from '@utils/failureAttempt';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import AddressPicker from './AddressPicker';
 import RuleRow from './RuleRow';
 import {
@@ -47,7 +53,12 @@ import type {
   RuleRowEntry,
   SaveRules
 } from './types';
-import type { ClientExclusionRule, ClientGroup } from '../../../../types';
+import type {
+  ClientExclusionRule,
+  ClientGroup,
+  CreateClientGroupResult,
+  SetMembersResponse
+} from '../../../../types';
 
 /** A client as the server holds it, as far as this pane knows. */
 interface HeldGroup {
@@ -58,6 +69,23 @@ interface HeldGroup {
   /** The nickname list's stamp for this client when the copy was taken. */
   listStamp: string | null;
 }
+
+/** The nickname part of one Save. */
+interface NicknameEdit {
+  nickname: string;
+  description: string;
+  separateMemberRows: boolean;
+  /** The addresses the pane started from. */
+  heldIps: string[];
+  /** The addresses the client should end up with. */
+  ips: string[];
+}
+
+/** Whether `group` holds the fields `sent` asked for; the addresses are a write of their own. */
+const holdsFields = (group: ClientGroup, sent: NicknameEdit): boolean =>
+  group.nickname === sent.nickname &&
+  (group.description ?? '') === sent.description &&
+  group.separateMemberRows === sent.separateMemberRows;
 
 /** A save that did not finish: which part, and the server's reason when it gave one. */
 interface PaneFailure {
@@ -121,7 +149,8 @@ const ClientPane: React.FC<ClientPaneProps> = ({
   onDelete
 }) => {
   const { t } = useTranslation();
-  const { getGroupById, createClientGroup, updateClientGroup, setMembers } = useClientGroups();
+  const { clientGroups, getGroupById, createClientGroup, updateClientGroup, setMembers } =
+    useClientGroups();
   const { getHostnameForIp } = useClientHostnames();
 
   // Set once a create succeeded, so a Retry or a second Save edits the nickname that now exists
@@ -136,10 +165,14 @@ const ClientPane: React.FC<ClientPaneProps> = ({
   const [description, setDescription] = useState(group?.description ?? '');
   const [separateMemberRows, setSeparateMemberRows] = useState(group?.separateMemberRows ?? false);
   /**
-   * The stamp of the copy this pane started from, moved forward by its own writes, so a save over
-   * another session's change gets the stale answer instead of overwriting it.
+   * The copy this pane started from, moved forward by its own writes, so a save over another
+   * session's change gets the stale answer instead of overwriting it. Null until a new entry or an
+   * unnamed address has a nickname on the server.
    */
-  const expectedUpdatedAtRef = useRef<string | null>(group?.updatedAtUtc ?? null);
+  const startedFromRef = useRef<ClientGroup | null>(group);
+  // Creates that got no answer. Each may have been stored, so the next Save looks for it before it
+  // sends another.
+  const unansweredCreatesRef = useRef<{ sent: NicknameEdit; knownIds: Set<number> }[]>([]);
   const [removedIps, setRemovedIps] = useState<string[]>([]);
   const chosen = useSelectionSet<string>();
   const [lookupNames, setLookupNames] = useState<Record<string, string>>({});
@@ -150,7 +183,9 @@ const ClientPane: React.FC<ClientPaneProps> = ({
   const [pickerOpen, setPickerOpen] = useState(() => (group?.memberIps ?? initialIps).length === 0);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
-  const [failure, setFailure] = useState<(PaneFailure & { attempt: number }) | null>(null);
+  const [failure, setFailure] = useSaveFailure<PaneFailure & { attempt: number }>(
+    (failed: PaneFailure) => ({ title: t(failed.key, failed.params), reason: failed.detail })
+  );
 
   // What this pane's last nickname write stored, with the stamp the nickname list showed then. The
   // list reloads on the server's event a moment later; until its stamp moves, the written copy is
@@ -281,17 +316,80 @@ const ClientPane: React.FC<ClientPaneProps> = ({
     setNickname(current.nickname);
     setDescription(current.description ?? '');
     setSeparateMemberRows(current.separateMemberRows);
-    expectedUpdatedAtRef.current = current.updatedAtUtc ?? null;
+    startedFromRef.current = current;
+  };
+
+  const nicknameEdit: NicknameEdit = {
+    nickname: nickname.trim(),
+    description: description.trim(),
+    separateMemberRows,
+    heldIps: baseIps,
+    ips: pendingIps
+  };
+  const { save: saveNickname } = useRefusedSave<NicknameEdit, SetMembersResponse, ClientGroup>({
+    values: nicknameEdit,
+    send: async (values: NicknameEdit, from: ClientGroup) => {
+      startedFromRef.current = from;
+      // The fields are written first and writing them moves the stamp, so this is the one place the
+      // copy the pane started from can still be compared against the server's.
+      const fields = await updateClientGroup(from.id, {
+        nickname: values.nickname,
+        description: values.description || undefined,
+        separateMemberRows: values.separateMemberRows,
+        expectedUpdatedAtUtc: from.updatedAtUtc ?? from.createdAtUtc
+      });
+      if (fields.status === 'stale') return { status: 'stale', current: fields.currentGroup };
+      startedFromRef.current = fields;
+      // A nickname found by findOwnCreate is not drawn here yet, so an address someone else gave it
+      // since is kept rather than removed unseen.
+      const addedElsewhere =
+        savedGroupId !== null
+          ? []
+          : from.memberIps.filter(
+              (ip: string) =>
+                !unansweredCreatesRef.current.some(({ sent }) => sent.ips.includes(ip))
+            );
+      const ips = [...values.ips, ...addedElsewhere];
+      if (sameStoredValue(ips, from.memberIps)) {
+        return { status: 'saved', saved: { group: fields, rejectedIps: [] } };
+      }
+      // One request carries the whole membership, so a partial apply cannot leave earlier addresses
+      // committed with no way back.
+      const members = await setMembers(from.id, ips, fields.updatedAtUtc ?? fields.createdAtUtc);
+      if (members.status === 'stale') return { status: 'stale', current: members.currentGroup };
+      startedFromRef.current = members.group;
+      return { status: 'saved', saved: members };
+    },
+    // The stamp also moves when someone else changes only the addresses, so they count too: as they
+    // were before this pane's address write, or as that write left them.
+    landed: (current: ClientGroup, sent: NicknameEdit) =>
+      holdsFields(current, sent) &&
+      (sameStoredValue(current.memberIps, sent.heldIps) ||
+        sameStoredValue(current.memberIps, sent.ips)),
+    show: reseedFromServerCopy,
+    // The pane offers no way back to the refused text, so there is nothing to give back.
+    giveBack: () => undefined
+  });
+
+  /** The nickname an unanswered create of this pane stored, or null when the server holds none. */
+  const findOwnCreate = async (): Promise<ClientGroup | null> => {
+    if (unansweredCreatesRef.current.length === 0) return null;
+    const listed = await ApiService.getClientGroups(AbortSignal.timeout(SAVE_TIMEOUT_MS));
+    const own = listed.find((one: ClientGroup) =>
+      unansweredCreatesRef.current.some(
+        ({ sent, knownIds }) => !knownIds.has(one.id) && holdsFields(one, sent)
+      )
+    );
+    return own ?? null;
   };
 
   const handleSave = async (): Promise<void> => {
     // Mock mode shows generated data, so nothing done on it reaches the real server.
     if (mockMode || savingRef.current || reviewNeeded) return;
-    const trimmedNickname = nickname.trim();
     const writesGroup = groupDirty;
     // Several addresses are one client only under a nickname; one address may save a rule alone.
     const needsNickname = savedGroupId !== null || pendingIps.length > 1;
-    if (needsNickname && trimmedNickname === '') {
+    if (needsNickname && nicknameEdit.nickname === '') {
       setFailure(
         failedWith({
           key: 'modals.clientGroup.errors.nicknameRequired',
@@ -315,18 +413,32 @@ const ClientPane: React.FC<ClientPaneProps> = ({
     let madeGroupId = createdGroupId;
     try {
       if (writesGroup) {
-        if (savedGroupId !== null) {
-          // The fields are written first and writing them moves the stamp, so this is the one
-          // place the copy the pane started from can still be compared against the server's.
-          // A nickname this pane created is edited, never created again.
-          const saved = await updateClientGroup(savedGroupId, {
-            nickname: trimmedNickname,
-            description: description.trim() || undefined,
-            separateMemberRows,
-            expectedUpdatedAtUtc: expectedUpdatedAtRef.current
-          });
-          if (saved.status === 'stale') {
-            reseedFromServerCopy(saved.currentGroup);
+        // A nickname this pane created is edited, never created again.
+        let stored = startedFromRef.current ?? (await findOwnCreate());
+        let created: CreateClientGroupResult | null = null;
+        if (stored === null) {
+          const knownIds = new Set(clientGroups.map((one: ClientGroup) => one.id));
+          try {
+            created = await createClientGroup({
+              nickname: nicknameEdit.nickname,
+              description: nicknameEdit.description || undefined,
+              initialIps: pendingIps,
+              separateMemberRows
+            });
+          } catch (err: unknown) {
+            if (isUnansweredError(err)) {
+              unansweredCreatesRef.current.push({ sent: nicknameEdit, knownIds });
+              throw err;
+            }
+            // An earlier create can land after the read above, and then this one is refused for the
+            // nickname the pane itself made.
+            stored = await findOwnCreate();
+            if (stored === null) throw err;
+          }
+        }
+        if (stored !== null) {
+          const answer = await saveNickname(stored);
+          if (answer.status === 'stale') {
             setFailure(
               failedWith({
                 key: 'management.sections.clients.pane.unsavedPart.nickname',
@@ -336,32 +448,12 @@ const ClientPane: React.FC<ClientPaneProps> = ({
             );
             return;
           }
-          expectedUpdatedAtRef.current = saved.updatedAtUtc ?? null;
-          if (removedIps.length > 0 || chosenList.length > 0) {
-            // One request carries the whole membership, so a partial apply cannot leave earlier
-            // addresses committed with no way back.
-            const result = await setMembers(savedGroupId, pendingIps, expectedUpdatedAtRef.current);
-            if (result.status === 'stale') {
-              reseedFromServerCopy(result.currentGroup);
-              setFailure(
-                failedWith({
-                  key: 'management.sections.clients.pane.unsavedPart.nickname',
-                  detail: t('modals.clientGroup.errors.changedElsewhere'),
-                  retry: true
-                })
-              );
-              return;
-            }
-            expectedUpdatedAtRef.current = result.group.updatedAtUtc ?? null;
-            rejected = result.rejectedIps;
+          rejected = answer.saved.rejectedIps;
+          if (savedGroupId === null) {
+            setCreatedGroupId(stored.id);
+            madeGroupId = stored.id;
           }
-        } else {
-          const created = await createClientGroup({
-            nickname: trimmedNickname,
-            description: description.trim() || undefined,
-            initialIps: pendingIps,
-            separateMemberRows
-          });
+        } else if (created !== null) {
           if (created.status === 'rejected') {
             // Not one address could be taken, so the server rolled the nickname back and there
             // is nothing to edit: no id is kept.
@@ -377,7 +469,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
             return;
           }
           setCreatedGroupId(created.id);
-          expectedUpdatedAtRef.current = created.updatedAtUtc ?? null;
+          startedFromRef.current = created;
           rejected = created.rejectedIps;
           madeGroupId = created.id;
         }
@@ -387,11 +479,11 @@ const ClientPane: React.FC<ClientPaneProps> = ({
         // edit still wants changed shows once, and a refused address is not offered again.
         const latest = editsRef.current;
         const latestRemoved = new Set(latest.removedIps);
-        const stored = pendingIps.filter((ip: string) => !rejected.includes(ip));
+        const storedIps = pendingIps.filter((ip: string) => !rejected.includes(ip));
         setWritten({
-          ips: stored,
-          nickname: trimmedNickname,
-          description: description.trim(),
+          ips: storedIps,
+          nickname: nicknameEdit.nickname,
+          description: nicknameEdit.description,
           separateMemberRows,
           listStamp: group?.updatedAtUtc ?? null
         });
@@ -399,21 +491,23 @@ const ClientPane: React.FC<ClientPaneProps> = ({
           ...baseIps.filter((ip: string) => !latestRemoved.has(ip)),
           ...latest.chosen
         ].filter((ip: string) => !rejected.includes(ip));
-        setRemovedIps(stored.filter((ip: string) => !desired.includes(ip)));
+        setRemovedIps(storedIps.filter((ip: string) => !desired.includes(ip)));
         chosen.clear();
         chosen.setMany(
-          desired.filter((ip: string) => !stored.includes(ip)),
+          desired.filter((ip: string) => !storedIps.includes(ip)),
           true
         );
       }
 
       const accepted = pendingIps.filter((ip: string) => !rejected.includes(ip));
-      if (ruleListChanged(accepted)) {
+      if (accepted.length > 0) {
         const acceptedSet = new Set(accepted);
         const sentDrafts = drafts;
         const sentEdits = kindEdits;
         const sentFrom = rules;
-        const saved = await saveRules(ruleChangesFor(accepted));
+        // Picks the server already holds, such as those of a save whose answer was lost, are saved
+        // without a request; kept as drafts they would read as this pane's own unsaved change.
+        const saved = ruleListChanged(accepted) ? await saveRules(ruleChangesFor(accepted)) : rules;
         if (saved !== null) {
           // An edit made while the request ran is newer than the answer, so it stays a draft,
           // judged from the answer.
@@ -468,7 +562,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
             : writesGroup
               ? 'management.sections.clients.pane.unsavedPart.nickname'
               : 'management.sections.clients.errors.failedToUpdateExcluded',
-          detail: getErrorMessage(err),
+          detail: getChangeErrorMessage(err),
           retry: true
         })
       );
@@ -588,15 +682,24 @@ const ClientPane: React.FC<ClientPaneProps> = ({
           group !== null ? (
             <RowActionsMenu open={menuOpen} onOpenChange={setMenuOpen}>
               {(close: () => void) => (
-                <ActionMenuDangerItem
-                  icon={<Trash2 className="w-4 h-4" />}
-                  onClick={() => {
-                    close();
-                    onDelete(group);
-                  }}
+                <DisabledActionGate
+                  disabled={mockMode}
+                  reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                  label={t('management.sections.clients.deleteNickname')}
+                  position="left"
+                  className="block w-full"
                 >
-                  {t('management.sections.clients.deleteNickname')}
-                </ActionMenuDangerItem>
+                  <ActionMenuDangerItem
+                    icon={<Trash2 className="w-4 h-4" />}
+                    disabled={mockMode}
+                    onClick={() => {
+                      close();
+                      onDelete(group);
+                    }}
+                  >
+                    {t('management.sections.clients.deleteNickname')}
+                  </ActionMenuDangerItem>
+                </DisabledActionGate>
               )}
             </RowActionsMenu>
           ) : undefined

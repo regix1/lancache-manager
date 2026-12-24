@@ -44,7 +44,9 @@ public class CacheSizeScanScheduledService : ScheduledBackgroundService
         _pathResolver = pathResolver;
         _operationQueue = operationQueue;
         _rustProcessHelper = rustProcessHelper;
-        _defaultInterval = TimeSpan.FromHours(configuration.GetValue("CacheSizeScan:IntervalHours", 24));
+        // Kept within the interval limit: a number too large for a TimeSpan or a date would stop the app at its start.
+        _defaultInterval = TimeSpan.FromHours(Math.Clamp(
+            configuration.GetValue("CacheSizeScan:IntervalHours", 24), -1d, ScheduledPrefillConfigFactory.MaxIntervalHours));
         LoadStateOverrides(stateService);
     }
 
@@ -124,15 +126,9 @@ public class CacheSizeScanScheduledService : ScheduledBackgroundService
         {
             _logger.LogInformation("[CacheSizeScan] Cache file scan held for a download: {Reason}", ex.Message);
         }
-        // A refused start (no datasource enabled) and any failure of a Run Now go on to the schedule's failure
-        // handling, which ends the run on the refusal's key; other automatic failures are only logged.
-        catch (Exception ex) when (ex is not ValidationException && CurrentRunNotice.Trigger != RunTrigger.Manual)
-        {
-            _logger.LogError(ex, "[CacheSizeScan] Cache file scan failed (trigger: {Trigger})", trigger);
-        }
     }
 
-    // The refusal repeats until a person enables a datasource, so it waits for the next scheduled run.
-    protected override bool ShouldRetryFailure(Exception error) =>
-        error is not ApiException { StageKey: "management.datasources.noActiveDatasources" };
+    // A refusal keyed by an ApiException (no enabled datasource, or a mount that did not answer)
+    // repeats the same a minute later, so wait for the next scheduled run.
+    protected override bool ShouldRetryFailure(Exception error) => error is not ApiException;
 }

@@ -113,6 +113,7 @@ public sealed class GamesControllerCancelTests : IDisposable
         var cacheService = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));
         CacheScanGateHarness.SetField(cacheService, "_logger", NullLogger<CacheManagementService>.Instance);
         CacheScanGateHarness.SetField(cacheService, "_pathResolver", pathResolver);
+        CacheScanGateHarness.SetField(cacheService, "_detectionBaselineLock", new SemaphoreSlim(1, 1));
         using CancellationTokenSource canceled = new();
         await canceled.CancelAsync();
 

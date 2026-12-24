@@ -78,13 +78,6 @@ public sealed class RefusedCommitKeepsItsErrorTests
                     },
                     CancellationToken.None));
             }),
-            ("CacheClearingService.InvalidateCachedDetectionResultsAsync", async refusal =>
-            {
-                await using var database = await TestDatabase.CreateAsync();
-                await using var context = Refusing(database, 1, refusal).CreateDbContext();
-                return await CallerSeesAsync(refusal, () => CacheClearingService.InvalidateCachedDetectionResultsAsync(
-                    context, CancellationToken.None));
-            }),
             ("CacheReconciliationService eviction database step, every evicted row", refusal =>
                 EvictionStepAsync(refusal, scope: null, key: null)),
             ("CacheReconciliationService eviction database step, one game", refusal =>

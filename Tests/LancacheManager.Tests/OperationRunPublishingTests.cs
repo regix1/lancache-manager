@@ -11,6 +11,7 @@ using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -1436,6 +1437,111 @@ public sealed class OperationRunPublishingTests
         Assert.Equal(expiresAt, SentRows(recorder).Last(row => row.OperationId == id).ResultExpiresAt);
 
         tracker.SetResultExpiry(Guid.NewGuid(), expiresAt);
+    }
+
+    [Fact]
+    public async Task FailedOutRepair_PublishesRefusalReasonAndClearsOnRetryAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lm-repair-reason-" + Guid.NewGuid().ToString("N"));
+        string logPath = Path.Combine(root, "logs");
+        Directory.CreateDirectory(logPath);
+        TaskCompletionSource<bool>? mount = null;
+        try
+        {
+            DateTime now = new(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc);
+            mount = await StalledCacheMountReasonTests.StallAsync(logPath);
+            await using OperationRepairTests.RepairHarness harness = await OperationRepairTests.RepairHarness.CreateAsync(
+                Path.Combine(root, "repair"),
+                now: () => now,
+                waitUntil: (retryAt, _) =>
+                {
+                    now = retryAt > now ? retryAt : now;
+                    return Task.CompletedTask;
+                },
+                apply: (_, cancellationToken) => LogMount.AskAsync(() => true, logPath, cancellationToken),
+                registrations: services => services.AddSingleton<ISignalRNotificationService>(
+                    new ScheduledRunReporterTests.CapturingNotificationService()));
+            var controller = new OperationsController(
+                harness.Tracker,
+                new OperationCancellationService(
+                    harness.Tracker,
+                    new ProcessManager(NullLogger<ProcessManager>.Instance),
+                    harness.Owner,
+                    NullLogger<OperationCancellationService>.Instance),
+                harness.Owner);
+
+            OperationRepair repair = OperationRepairTests.NewRemovalRepair(
+                OperationType.ServiceRemoval,
+                new CacheRepairTarget { Service = "steam" });
+            using var cts = new CancellationTokenSource();
+            repair.Id = harness.Tracker.RegisterOperation(
+                OperationType.ServiceRemoval,
+                repair.Name,
+                cts,
+                ownerCompletes: true);
+            await harness.Owner.PrepareRepairAsync(repair, CancellationToken.None);
+            await harness.Owner.StartWorkAsync(repair.Id, "alpha", CancellationToken.None);
+            await harness.Owner.FinishRepairAsync(repair.Id, false, true, null);
+            harness.Tracker.CompleteOperation(repair.Id, success: false, canceled: true);
+            await OperationRepairTests.WaitForAsync(() => harness.Tracker.GetOperation(repair.Id)?.RepairError is not null);
+
+            OperationRun failedRow = Run(harness.Tracker, repair.Id);
+            Assert.Equal("errors.logs.mountNotAnswering", failedRow.RepairError);
+            Assert.NotNull(failedRow.RepairFailureReason);
+            Assert.Equal("errors.logs.mountNotAnswering", failedRow.RepairFailureReason.StageKey);
+            Assert.Equal(logPath, Assert.IsType<string>(failedRow.RepairFailureReason.Context["path"]));
+
+            mount.TrySetResult(true);
+            await StalledLogMountBackgroundReadsTests.MountScene.UnansweredReadsEndAsync(logPath);
+
+            Assert.IsType<NoContentResult>(await controller.RetryRepairAsync(repair.Id));
+            OperationRun retriedRow = Run(harness.Tracker, repair.Id);
+            Assert.Null(retriedRow.RepairError);
+            Assert.Null(retriedRow.RepairFailureReason);
+            await OperationRepairTests.WaitForAsync(() => harness.StateService.LoadOperationRepairs().Single().Phase
+                == OperationRepairPhase.Completed);
+            await OperationRepairTests.WaitForAsync(() => !harness.Tracker.GetOperation(repair.Id)?.Repairing ?? true);
+
+            // An unkeyed exception ends with the generic repair failure key and no reason.
+            await using OperationRepairTests.RepairHarness ioHarness = await OperationRepairTests.RepairHarness.CreateAsync(
+                Path.Combine(root, "io-repair"),
+                now: () => now,
+                waitUntil: (retryAt, _) =>
+                {
+                    now = retryAt > now ? retryAt : now;
+                    return Task.CompletedTask;
+                },
+                apply: (_, _) => Task.FromException(new IOException("Injected repair failure.")),
+                registrations: services => services.AddSingleton<ISignalRNotificationService>(
+                    new ScheduledRunReporterTests.CapturingNotificationService()));
+            OperationRepair ioRepair = OperationRepairTests.NewRemovalRepair(
+                OperationType.ServiceRemoval,
+                new CacheRepairTarget { Service = "steam" });
+            using var ioCts = new CancellationTokenSource();
+            ioRepair.Id = ioHarness.Tracker.RegisterOperation(
+                OperationType.ServiceRemoval,
+                ioRepair.Name,
+                ioCts,
+                ownerCompletes: true);
+            await ioHarness.Owner.PrepareRepairAsync(ioRepair, CancellationToken.None);
+            await ioHarness.Owner.StartWorkAsync(ioRepair.Id, "alpha", CancellationToken.None);
+            await ioHarness.Owner.FinishRepairAsync(ioRepair.Id, false, true, null);
+            ioHarness.Tracker.CompleteOperation(ioRepair.Id, success: false, canceled: true);
+            await OperationRepairTests.WaitForAsync(() => ioHarness.Tracker.GetOperation(ioRepair.Id)?.RepairError is not null);
+
+            OperationRun ioRow = Run(ioHarness.Tracker, ioRepair.Id);
+            Assert.Equal("errors.operations.repairFailed", ioRow.RepairError);
+            Assert.Null(ioRow.RepairFailureReason);
+        }
+        finally
+        {
+            mount?.TrySetResult(true);
+            await StalledLogMountBackgroundReadsTests.MountScene.UnansweredReadsEndAsync(logPath);
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 
     internal static OperationStateService CreateLogLockService(IUnifiedOperationTracker tracker) => new(

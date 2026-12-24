@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { upgradeBindings } from './failure-attempt.mjs';
 import { transpile } from './transpile-module.mjs';
 
 /**
@@ -70,6 +71,7 @@ const loadWithServerZone = async (timeZone) => {
     configRequestRef: { current: 0 },
     setError: (failure) => failures.push(failure),
     setIsLoading: () => undefined,
+    ...upgradeBindings(),
     window: { setTimeout: () => 0, clearTimeout: (id) => id },
     CONFIG_TIMEOUT_MS: 8000,
     API_BASE: '/api',

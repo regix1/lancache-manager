@@ -1,5 +1,5 @@
 import ApiService from '@services/api.service';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import { getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import { ApiError } from '@services/apiError';
 import i18n from '../../i18n';
 import type { UnifiedNotification } from '@contexts/notifications';
@@ -62,7 +62,10 @@ export const CANCEL_CONFIG_BY_TYPE: Record<string, CancelConfig> = (() => {
 export const notifyToastError = (message: string, error: unknown): void => {
   window.dispatchEvent(
     new CustomEvent(APP_EVENTS.SHOW_TOAST, {
-      detail: { type: 'error', message, error: getErrorMessage(error) }
+      // A request with no answer in time may still go through, so its toast does not say it failed.
+      detail: isTimeoutError(error)
+        ? { type: 'error', message: i18n.t('common.errors.changeNoAnswer') }
+        : { type: 'error', message, error: getErrorMessage(error) }
     })
   );
 };
@@ -186,19 +189,16 @@ export const handleCancel = async (
       ),
       err
     );
-    updateNotification(live.id, (current) =>
-      !cancelUnreachable(current)
-        ? {
-            details: {
-              ...current.details,
-              cancelPending: false,
-              cancelRequested: false,
-              cancelSent: false,
-              canceling: false
-            }
-          }
-        : {}
-    );
+    // With no answer the stop may be under way, so the card keeps its cancel and the next press
+    // force stops.
+    const unanswered = isTimeoutError(err);
+    updateNotification(live.id, (current) => {
+      if (cancelUnreachable(current)) return {};
+      const details = { ...current.details, cancelPending: false };
+      return unanswered
+        ? { status: 'canceling', details: { ...details, canceling: true } }
+        : { details: { ...details, cancelRequested: false, cancelSent: false, canceling: false } };
+    });
   } finally {
     pendingCancels.delete(operationId);
   }

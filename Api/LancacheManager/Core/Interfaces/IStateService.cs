@@ -156,13 +156,13 @@ public interface IStateService
     DateTime? GetScheduledPrefillServiceLastActualRun(string platform);
     void SetScheduledPrefillServiceLastActualRun(string platform, DateTime lastRunUtc);
 
-    // Crawl Interval Methods
-    double GetCrawlIntervalHours();
-    void SetCrawlIntervalHours(double hours);
-
     // Per-game metric cap: how many games /metrics reports, so the setting survives a restart.
     int GetTopGameCount();
     void SetTopGameCount(int count);
+
+    // How often the metrics are collected, in seconds, so the setting survives a restart.
+    int GetMetricsUpdateInterval();
+    void SetMetricsUpdateInterval(int seconds);
 
     // Crawl Mode Methods
     object GetCrawlIncrementalMode();
@@ -216,6 +216,10 @@ public interface IStateService
     // Cache removal mode; defaults to Thorough
     CacheRemovalMode GetCacheRemovalMode();
     void SetCacheRemovalMode(CacheRemovalMode mode);
+
+    // How a cache clear deletes the files
+    CacheDeleteMode GetCacheDeleteMode();
+    void SetCacheDeleteMode(CacheDeleteMode mode);
 
     /// <summary>The DNS server an admin named for client hostname lookups, or null to discover one.</summary>
     string? GetClientHostnameResolver();

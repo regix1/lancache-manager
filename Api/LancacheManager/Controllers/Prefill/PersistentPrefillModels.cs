@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Models;
 
@@ -45,11 +46,32 @@ public sealed class PersistentLoginRequest
 }
 
 /// <summary>
+/// Request body for starting or resuming an interactive login on a daemon session.
+/// </summary>
+public sealed class SessionLoginRequest
+{
+    /// <summary>Client-assigned id for this login request so a cancel arriving before dispatch stops only it.</summary>
+    public Guid? LoginId { get; init; }
+}
+
+/// <summary>
+/// Request body for providing an encrypted credential in response to a login challenge.
+/// </summary>
+public class SessionCredentialRequest
+{
+    /// <summary>The challenge being answered (same shape as the user credential route).</summary>
+    public CredentialChallenge? Challenge { get; init; }
+
+    /// <summary>The encrypted credential value (same shape as the user credential route).</summary>
+    public string? Credential { get; init; }
+}
+
+/// <summary>
 /// Request body for providing a credential to the running persistent session. Carries the platform
 /// plus the exact same <see cref="CredentialChallenge"/> + credential payload the user route uses,
 /// so the frontend can reuse its login challenge types.
 /// </summary>
-public sealed class PersistentProvideCredentialRequest
+public sealed class PersistentProvideCredentialRequest : SessionCredentialRequest
 {
     /// <summary>Platform whose running persistent session the credential targets.</summary>
     public required PrefillPlatform Service { get; init; }
@@ -60,30 +82,13 @@ public sealed class PersistentProvideCredentialRequest
     /// <c>session_replaced</c> rather than letting the credential land on a replacement session.
     /// </summary>
     public string? SessionId { get; init; }
-
-    /// <summary>The challenge being answered (same shape as the user credential route).</summary>
-    public CredentialChallenge? Challenge { get; init; }
-
-    /// <summary>The encrypted credential value (same shape as the user credential route).</summary>
-    public string? Credential { get; init; }
 }
 
 /// <summary>
-/// Request body for canceling a persistent interactive login. Carries the pinned session id so a
-/// cancel for a since-replaced session is an idempotent
-/// no-op that never cancels the replacement session's login.
+/// Request body for canceling a pending interactive login.
 /// </summary>
-public sealed class PersistentCancelLoginRequest
+public class SessionCancelLoginRequest
 {
-    /// <summary>Platform whose running persistent session's login should be canceled.</summary>
-    public required PrefillPlatform Service { get; init; }
-
-    /// <summary>
-    /// Id of the persistent session whose in-flight login should be canceled. REQUIRED - a mismatch is
-    /// treated as an idempotent no-op (200) that does not touch the currently-active session's login.
-    /// </summary>
-    public string? SessionId { get; init; }
-
     /// <summary>
     /// The <c>loginAttempt</c> of the challenge this cancel belongs to. A cancel for an older attempt is an
     /// idempotent no-op (200). Null when the caller holds no challenge (Log out during a login that has not
@@ -96,7 +101,25 @@ public sealed class PersistentCancelLoginRequest
     /// Set when the browser's sign-in clock ends the attempt. A person's Cancel leaves this empty,
     /// which is what stores that cancel as theirs. The same key the abandoned-login sweep sends.
     /// </summary>
+    [AllowedValues(null, "common.notifications.warnings.signInExpired")]
     public string? StopReason { get; init; }
+}
+
+/// <summary>
+/// Request body for canceling a persistent interactive login. Carries the pinned session id so a
+/// cancel for a since-replaced session is an idempotent
+/// no-op that never cancels the replacement session's login.
+/// </summary>
+public sealed class PersistentCancelLoginRequest : SessionCancelLoginRequest
+{
+    /// <summary>Platform whose running persistent session's login should be canceled.</summary>
+    public required PrefillPlatform Service { get; init; }
+
+    /// <summary>
+    /// Id of the persistent session whose in-flight login should be canceled. REQUIRED - a mismatch is
+    /// treated as an idempotent no-op (200) that does not touch the currently-active session's login.
+    /// </summary>
+    public string? SessionId { get; init; }
 }
 
 /// <summary>Request body for stopping a persistent session.</summary>

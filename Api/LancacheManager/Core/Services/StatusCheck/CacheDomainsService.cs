@@ -4,7 +4,9 @@ using System.IO.Compression;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using CachedDomains = System.Tuple<LancacheManager.Models.CacheDomainsList, LancacheManager.Models.DomainsSource>;
 
@@ -59,6 +61,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
     // 5 minutes bounds worst-case retries to 12/hour, leaving headroom under GitHub's 60/hour limit.
     private static readonly TimeSpan _historyTransientRetryAfter = TimeSpan.FromMinutes(5);
     private readonly ConcurrentDictionary<string, HashSet<string>> _commitAdditions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _historyFailureLock = new();
     // Absolute UTC time and target repo/branch when the next commit-history lookup may ask GitHub again; cleared by Refresh.
     private RetryWait? _historyRetryWait;
     private long _historyRefreshGeneration;
@@ -115,7 +118,6 @@ public sealed class CacheDomainsService : ICacheDomainsService
             };
         }
 
-        Interlocked.Increment(ref _historyRefreshGeneration);
         ClearHistoryFailure();
         var (refreshedList, refreshedSource) = await LoadAsync(forceRefresh: true, cancellationToken);
         return new CacheDomainsRefreshOutcome { Success = true, Domains = refreshedList, Source = refreshedSource };
@@ -231,12 +233,17 @@ public sealed class CacheDomainsService : ICacheDomainsService
         catch (Exception ex) when ((ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
             || ex is HttpRequestException or JsonException)
         {
-            if (askedGitHub &&
-                Interlocked.Read(ref _historyRefreshGeneration) == refreshGeneration)
+            if (askedGitHub)
             {
-                Volatile.Write(
-                    ref _historyRetryWait,
-                    new RetryWait(_clock.GetUtcNow().UtcDateTime + RetryWaitForFailure(ex), repoUrl, branch));
+                lock (_historyFailureLock)
+                {
+                    if (Interlocked.Read(ref _historyRefreshGeneration) == refreshGeneration)
+                    {
+                        Volatile.Write(
+                            ref _historyRetryWait,
+                            new RetryWait(_clock.GetUtcNow().UtcDateTime + RetryWaitForFailure(ex), repoUrl, branch));
+                    }
+                }
             }
 
             _logger.LogWarning(ex, "Status Check: failed to read the commit history of the domain list");
@@ -353,17 +360,16 @@ public sealed class CacheDomainsService : ICacheDomainsService
 
             if (attemptFetch)
             {
-                (CacheDomainsList? fetched, TimeSpan retryAfter) = await TryFetchFromGitHubAsync(repoUrl, branch, cancellationToken);
+                (CacheDomainsList? fetched, TimeSpan retryAfter, DomainsFailureReason? failureReason) = await TryFetchFromGitHubAsync(repoUrl, branch, cancellationToken);
                 if (fetched == null)
                 {
-                    _fetchRetryWait = new RetryWait(_clock.GetUtcNow().UtcDateTime + retryAfter, repoUrl, branch);
+                    _fetchRetryWait = new RetryWait(_clock.GetUtcNow().UtcDateTime + retryAfter, repoUrl, branch, failureReason);
                 }
                 else
                 {
                     _fetchRetryWait = null;
                     if (sourceChanged)
                     {
-                        Interlocked.Increment(ref _historyRefreshGeneration);
                         ClearHistoryFailure();
                     }
 
@@ -391,6 +397,8 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 (CacheDomainsList List, string? RepoUrl, string? Branch, DateTime FetchedAtUtc)? disk = LoadFromDisk();
                 if (disk is { } saved)
                 {
+                    bool showDiskFailure = !noFetch && (attemptFetch || recentFailure);
+                    DomainsFailureReason? diskFailure = showDiskFailure ? _fetchRetryWait?.FailureReason : null;
                     var diskSource = new DomainsSource
                     {
                         RepoUrl = saved.RepoUrl ?? string.Empty,
@@ -400,14 +408,17 @@ public sealed class CacheDomainsService : ICacheDomainsService
                         NoFetch = noFetch,
                         FetchedAtUtc = saved.FetchedAtUtc,
                         FromCache = true,
-                        Error = !noFetch && (attemptFetch || recentFailure)
+                        Error = showDiskFailure
                             ? "Fetch failed; serving the last known domain list."
-                            : null
+                            : null,
+                        StageKey = diskFailure?.StageKey,
+                        Context = diskFailure?.Context
                     };
                     _cachedSnapshot = Tuple.Create(saved.List, diskSource);
                     return (saved.List, diskSource);
                 }
 
+                DomainsFailureReason? emptyFailure = !noFetch ? _fetchRetryWait?.FailureReason : null;
                 var emptyList = new CacheDomainsList();
                 var emptySource = new DomainsSource
                 {
@@ -420,29 +431,31 @@ public sealed class CacheDomainsService : ICacheDomainsService
                     FromCache = false,
                     Error = noFetch
                         ? "NOFETCH is enabled and no cached cache-domains list exists on disk yet."
-                        : "Unable to fetch the cache-domains list and no cached copy exists on disk."
+                        : "Unable to fetch the cache-domains list and no cached copy exists on disk.",
+                    StageKey = noFetch ? "errors.statusCheck.domainsNotSaved" : emptyFailure?.StageKey,
+                    Context = noFetch ? null : emptyFailure?.Context
                 };
                 _cachedSnapshot = Tuple.Create(emptyList, emptySource);
                 return (emptyList, emptySource);
             }
 
             // Serving the in-memory cache (fetch skipped by NOFETCH/freshness, or fetch failed).
+            bool showRetainedFailure = !noFetch && (attemptFetch || recentFailure);
+            DomainsFailureReason? retainedFailure = showRetainedFailure ? _fetchRetryWait?.FailureReason : null;
             var retainedSource = new DomainsSource
             {
-                RepoUrl = hasHeldList ? cachedSource!.RepoUrl : repoUrl,
-                Branch = hasHeldList ? cachedSource!.Branch : branch,
+                RepoUrl = cachedSource.RepoUrl,
+                Branch = cachedSource.Branch,
                 EnvFilePath = envFilePath,
                 EnvSource = envSource,
                 NoFetch = noFetch,
-                FetchedAtUtc = cachedSource?.FetchedAtUtc,
-                FromCache = hasHeldList,
-                Error = !hasHeldList
-                    ? (noFetch
-                        ? "NOFETCH is enabled and no cached cache-domains list exists on disk yet."
-                        : "Unable to fetch the cache-domains list and no cached copy exists on disk.")
-                    : !noFetch && (attemptFetch || recentFailure)
-                        ? "Fetch failed; serving the last known domain list."
-                        : null
+                FetchedAtUtc = cachedSource.FetchedAtUtc,
+                FromCache = true,
+                Error = showRetainedFailure
+                    ? "Fetch failed; serving the last known domain list."
+                    : null,
+                StageKey = retainedFailure?.StageKey,
+                Context = retainedFailure?.Context
             };
             _cachedSnapshot = Tuple.Create(cachedList, retainedSource);
             return (cachedList, retainedSource);
@@ -470,36 +483,40 @@ public sealed class CacheDomainsService : ICacheDomainsService
         return "defaults";
     }
 
-    private async Task<(CacheDomainsList? List, TimeSpan RetryAfter)> TryFetchFromGitHubAsync(string repoUrl, string branch, CancellationToken cancellationToken)
+    private async Task<(CacheDomainsList? List, TimeSpan RetryAfter, DomainsFailureReason? FailureReason)> TryFetchFromGitHubAsync(string repoUrl, string branch, CancellationToken cancellationToken)
     {
-        var archiveUrl = TryConvertToArchiveUrl(repoUrl, branch);
+        string? archiveUrl = TryConvertToArchiveUrl(repoUrl, branch);
         if (archiveUrl == null)
         {
             _logger.LogWarning("Status Check: CACHE_DOMAINS_REPO '{RepoUrl}' is not a recognizable GitHub URL; skipping fetch", repoUrl);
-            return (null, _staleAfter);
+            return (null, _staleAfter, _downloadFailedReason);
         }
 
+        // Declared outside try so the catch can read the final redirect host from RequestUri.
+        using var request = new HttpRequestMessage(HttpMethod.Get, archiveUrl);
         try
         {
-            using var httpClient = _httpClientFactory.CreateClient(GitHubMappingHttpClient.ClientName);
+            using HttpClient httpClient = _httpClientFactory.CreateClient(GitHubMappingHttpClient.ClientName);
             httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("LancacheManager/1.0");
             httpClient.Timeout = TimeSpan.FromSeconds(30);
             httpClient.MaxResponseContentBufferSize = MaxArchiveBytes;
 
-            var archiveBytes = await httpClient.GetByteArrayAsync(archiveUrl, cancellationToken);
-            var files = ExtractArchiveFiles(new MemoryStream(archiveBytes));
+            using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            byte[] archiveBytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+            Dictionary<string, string> files = ExtractArchiveFiles(new MemoryStream(archiveBytes));
 
-            if (!files.TryGetValue("cache_domains.json", out var manifestJson))
+            if (!files.TryGetValue("cache_domains.json", out string? manifestJson))
             {
                 _logger.LogWarning("Status Check: archive from {RepoUrl}@{Branch} contained no cache_domains.json", repoUrl, branch);
-                return (null, _staleAfter);
+                return (null, _staleAfter, _downloadFailedReason);
             }
 
-            var services = ParseCacheDomainsJson(manifestJson);
+            List<(string Name, string Description, List<string> DomainFiles)> services = ParseCacheDomainsJson(manifestJson);
             if (services.Count == 0)
             {
                 _logger.LogWarning("Status Check: cache_domains.json from {RepoUrl}@{Branch} had no recognizable service entries", repoUrl, branch);
-                return (null, _staleAfter);
+                return (null, _staleAfter, _downloadFailedReason);
             }
 
             var result = new CacheDomainsList();
@@ -538,7 +555,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 // list - serving it would cache an all-"none resolving" sweep for 24 hours. Fall
                 // through to the disk copy instead.
                 _logger.LogWarning("Status Check: archive from {RepoUrl}@{Branch} yielded no domains for any service; ignoring it", repoUrl, branch);
-                return (null, _staleAfter);
+                return (null, _staleAfter, _downloadFailedReason);
             }
 
             // Persist only after the archive proved usable, so a bad fetch can never clobber a
@@ -563,8 +580,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 await File.WriteAllTextAsync(Path.Combine(listFolder, "cache_domains.json"), manifestJson, CancellationToken.None);
                 string sourceJson = JsonSerializer.Serialize(new { repoUrl, branch });
                 await File.WriteAllTextAsync(Path.Combine(listFolder, "source.json"), sourceJson, CancellationToken.None);
-                await File.WriteAllTextAsync(pointerPath + ".tmp", listFolderName, CancellationToken.None);
-                File.Move(pointerPath + ".tmp", pointerPath, overwrite: true);
+                await AtomicFile.ReplaceFileAsync(pointerPath, listFolderName);
                 switched = true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -577,14 +593,6 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
                 {
                     _logger.LogWarning(cleanupEx, "Status Check: failed to delete the unused list folder {Path}", listFolder);
-                }
-                try
-                {
-                    File.Delete(pointerPath + ".tmp");
-                }
-                catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
-                {
-                    _logger.LogWarning(cleanupEx, "Status Check: failed to delete the temp file {Path}", pointerPath + ".tmp");
                 }
             }
 
@@ -619,24 +627,38 @@ public sealed class CacheDomainsService : ICacheDomainsService
             _logger.LogInformation(
                 "Status Check: fetched cache-domains archive from {RepoUrl}@{Branch} ({ServiceCount} services, {DomainCount} domains)",
                 repoUrl, branch, result.Services.Count, result.Services.Sum(s => s.Domains.Count));
-            return (result, TimeSpan.Zero);
+            return (result, TimeSpan.Zero, null);
         }
         // InvalidData/EndOfStream/Format cover a corrupt or truncated tarball (GZipStream and
         // TarReader throw all three) - a bad archive must degrade to the disk copy, never fail
         // the sweep. The caller's own cancel is not a failed fetch, so it propagates; the client timeout
-        // still counts as one.
+        // still counts as one. Oversized archives report ConfigurationLimitExceeded with no status
+        // code, which means the host did answer and the download failed.
         catch (Exception ex) when ((ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
             || ex is HttpRequestException or InvalidDataException or EndOfStreamException or FormatException)
         {
             _logger.LogWarning(ex, "Status Check: failed to fetch cache-domains archive from {RepoUrl}@{Branch}", repoUrl, branch);
-            return (null, RetryWaitForFailure(ex));
+            bool hostUnreachable = (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                || ex is HttpRequestException
+                {
+                    StatusCode: null,
+                    HttpRequestError: not HttpRequestError.ConfigurationLimitExceeded
+                };
+            DomainsFailureReason reason = hostUnreachable
+                ? new DomainsFailureReason(
+                    HttpClientExtensions.HostUnreachableStageKey,
+                    new DomainsSourceContext(request.RequestUri!.Host))
+                : _downloadFailedReason;
+            return (null, RetryWaitForFailure(ex), reason);
         }
         catch (JsonException ex)
         {
             _logger.LogWarning(ex, "Status Check: cache_domains.json from {RepoUrl}@{Branch} was not valid JSON", repoUrl, branch);
-            return (null, _staleAfter);
+            return (null, _staleAfter, _downloadFailedReason);
         }
     }
+
+    private static readonly DomainsFailureReason _downloadFailedReason = new("errors.statusCheck.domainsDownloadFailed");
 
     // The uklans archive is ~12 KB; these bounds only exist so a misconfigured CACHE_DOMAINS_REPO
     // pointing at a huge repository can't balloon memory.
@@ -758,13 +780,22 @@ public sealed class CacheDomainsService : ICacheDomainsService
         }
     }
 
-    private void ClearHistoryFailure() => Volatile.Write(ref _historyRetryWait, null);
+    private void ClearHistoryFailure()
+    {
+        lock (_historyFailureLock)
+        {
+            Interlocked.Increment(ref _historyRefreshGeneration);
+            Volatile.Write(ref _historyRetryWait, null);
+        }
+    }
 
     private static bool SameRepoAndBranch(string? leftRepoUrl, string? leftBranch, string rightRepoUrl, string rightBranch) =>
         string.Equals(leftRepoUrl?.Trim(), rightRepoUrl.Trim(), StringComparison.OrdinalIgnoreCase) &&
         string.Equals(leftBranch?.Trim(), rightBranch.Trim(), StringComparison.Ordinal);
 
-    private sealed record RetryWait(DateTime RetryAtUtc, string RepoUrl, string Branch)
+    private sealed record DomainsFailureReason(string StageKey, DomainsSourceContext? Context = null);
+
+    private sealed record RetryWait(DateTime RetryAtUtc, string RepoUrl, string Branch, DomainsFailureReason? FailureReason = null)
     {
         public bool IsActive(DateTime utcNow, string repoUrl, string branch) =>
             utcNow < RetryAtUtc && SameRepoAndBranch(RepoUrl, Branch, repoUrl, branch);

@@ -42,10 +42,9 @@ public sealed class StartupCleanupShutdownCancelTests
         Directory.CreateDirectory(pathResolver.GetOperationsDirectory());
         // The log manager is handed "count <log folder> <progress file>" and writes the counts it found there.
         var logManager = pathResolver.GetRustLogManagerPath();
-        File.WriteAllText(logManager,
+        ExecutableFile.Write(logManager,
             "#!/bin/sh\nprintf '{\"is_processing\":false,\"percent_complete\":100,\"status\":\"complete\",\"message\":\"\","
             + "\"service_counts\":{\"steam\":5}}' > \"$3\"\n");
-        File.SetUnixFileMode(logManager, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var datasources = new DatasourceService(
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {

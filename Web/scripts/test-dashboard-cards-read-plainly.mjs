@@ -119,6 +119,7 @@ const showView = async (page, labelKey) => {
     await tab.click();
   } else {
     await card.getByRole('combobox').locator('visible=true').first().click();
+    await page.evaluate(settle);
     await page.getByRole('option', { name, exact: true }).first().click();
   }
   await page.waitForTimeout(500);

@@ -140,6 +140,75 @@ public sealed class GameDetectionFailureKeyTests : IAsyncDisposable
             + $"so the card says only \"Operation failed\" instead of {KeySchemeUnavailable}");
     }
 
+    [Fact]
+    public async Task AScheduledDetectionRefusedByAStalledLogMountFailsWithTheMountKeyAndNoRetryAsync()
+    {
+        string logPath = Path.Combine(_root, "logs");
+        Directory.CreateDirectory(logPath);
+        TaskCompletionSource<bool> stalledLog = await StalledCacheMountReasonTests.StallAsync(logPath);
+        try
+        {
+            ScheduledRunLoop.ScheduledRunEnd scheduled = await RunDetectionAsync(
+                () => StalledCacheMountReasonTests.RefuseCacheMountAsync(logPath, MountKind.Logs));
+
+            Assert.NotNull(scheduled.NextRunUtc);
+            Assert.True(
+                scheduled.NextRunUtc!.Value > scheduled.EndedAtUtc.AddHours(1),
+                $"expected next run after the schedule interval, got {scheduled.NextRunUtc:O} (ended {scheduled.EndedAtUtc:O})");
+            Assert.Equal("errors.logs.mountNotAnswering", scheduled.Reason?.StageKey);
+            Assert.Equal(logPath, scheduled.Reason?.Context["path"] as string);
+            Assert.NotNull(scheduled.Card);
+            Assert.False(scheduled.Card!.Success);
+            Assert.Equal(OperationStatus.Failed, scheduled.Card.Status);
+            Assert.Equal("errors.logs.mountNotAnswering", scheduled.Card.StageKey);
+            Assert.Equal(logPath, scheduled.Card.Context?["path"] as string);
+            Assert.False(string.IsNullOrEmpty(scheduled.Error));
+        }
+        finally
+        {
+            stalledLog.TrySetResult(true);
+        }
+    }
+
+    [Fact]
+    public async Task AScheduledDetectionFailureWithoutAKeyFailsAndRetriesAfterOneMinuteAsync()
+    {
+        ScheduledRunLoop.ScheduledRunEnd scheduled = await RunDetectionAsync(
+            () => Task.FromException<OperationStartResponse>(new InvalidOperationException("Detection queue failed")));
+
+        Assert.Equal("Detection queue failed", scheduled.Error);
+        Assert.Null(scheduled.Reason);
+        Assert.NotNull(scheduled.NextRunUtc);
+        TimeSpan retryDelay = scheduled.NextRunUtc!.Value - scheduled.EndedAtUtc;
+        Assert.InRange(retryDelay, TimeSpan.FromSeconds(50), TimeSpan.FromSeconds(70));
+        Assert.NotNull(scheduled.Card);
+        Assert.False(scheduled.Card!.Success);
+        Assert.Equal(OperationStatus.Failed, scheduled.Card.Status);
+    }
+
+    private async Task<ScheduledRunLoop.ScheduledRunEnd> RunDetectionAsync(Func<Task<OperationStartResponse>> enqueue)
+    {
+        Directory.CreateDirectory(_root);
+        await using OperationRepairTests.RepairHarness repairs = await OperationRepairTests.RepairHarness.CreateAsync(Path.Combine(_root, "state"));
+        IStateService state = DispatchProxy.Create<IStateService, HybridDetectionHoldTests.HybridModeState>();
+        ((HybridDetectionHoldTests.HybridModeState)(object)state).LastFullScanUtc = DateTime.UtcNow.AddDays(-1);
+        IOperationWaitlist queue = CacheScanGateHarness.CreateProxy<IOperationWaitlist>((_, _) => enqueue());
+        using var schedule = new GameDetectionService(
+            detectionService: null!,
+            state,
+            pathResolver: null!,
+            scopeFactory: null!,
+            cacheReconciliationService: null!,
+            queue,
+            NullLogger<GameDetectionService>.Instance,
+            new ConfigurationBuilder().Build());
+        return await ScheduledRunLoop.RunToEndAsync(
+            schedule,
+            repairs.Tracker,
+            CacheScanGateHarness.Idle(),
+            RunTrigger.Scheduled);
+    }
+
     /// <summary>The queue's immediate door: nothing conflicts, so the run starts now and a refusal passes through.</summary>
     private static async Task<OperationStartResponse> StartNowAsync(Func<Task<Guid?>> start)
     {

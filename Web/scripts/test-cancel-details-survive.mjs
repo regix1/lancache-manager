@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compileToUrl, moduleUrl } from './transpile-module.mjs';
+import { applyUpdate, driveCancel, loadCancel, runningCard } from './status-word-mounts.mjs';
 
 /**
  * Exercises the real handleCancel compiled from product source.
@@ -12,115 +12,6 @@ import { compileToUrl, moduleUrl } from './transpile-module.mjs';
  * canceled card reads and colors itself from. The user saw a red "Failed to cancel operation"
  * card beside work that had in fact stopped.
  */
-
-/**
- * The merge NotificationsContext performs, copied because a .tsx module cannot be imported here.
- * Every element is replaced rather than mutated, so a caller holding the old object keeps a stale
- * snapshot - which is the production behavior under test.
- */
-const applyUpdate = (notifications, id, updates) => {
-  const index = notifications.findIndex((n) => n.id === id);
-  if (index === -1) {
-    return;
-  }
-  const current = notifications[index];
-  notifications[index] = {
-    ...current,
-    ...(typeof updates === 'function' ? updates(current) : updates)
-  };
-};
-
-const loadCancel = async (nonce) => {
-  const apiUrl = moduleUrl(`// ${nonce}
-export let cancelImpl = () => Promise.resolve({});
-export const setCancel = (fn) => {
-  cancelImpl = fn;
-};
-export const sent = [];
-const ApiService = {
-  cancelOperation: (operationId) => {
-    sent.push(operationId);
-    return cancelImpl(operationId);
-  },
-  forceKillOperation: (operationId) => {
-    sent.push(\`force:\${operationId}\`);
-    return Promise.resolve({});
-  }
-};
-export default ApiService;`);
-
-  const errorUrl = moduleUrl(`// ${nonce}
-export const isAbortError = (err) => err instanceof Error && err.name === 'AbortError';
-export const getErrorMessage = (err) => err.message;`);
-
-  const i18nUrl = moduleUrl(`// ${nonce}
-export default { t: (key) => key };`);
-
-  // The real map, compiled from source rather than stubbed, so the variant assertions below run
-  // the whole path a card is drawn from: status -> badge variant.
-  const statusVariantUrl = await compileToUrl('../src/utils/statusVariant.ts');
-
-  const registryUrl = moduleUrl(`// ${nonce}
-export const NOTIFICATION_REGISTRY = [
-  { type: 'game_detection', cancelKind: 'serverOp', cancelTooltipKey: 'common.actions.cancel' },
-  { type: 'prefill_login', cancelKind: 'serverOp', cancelTooltipKey: 'common.actions.cancel' },
-  { type: 'bulk_removal', cancelKind: 'clientQueue', cancelTooltipKey: 'common.actions.cancel' }
-];`);
-
-  const constantsUrl = moduleUrl(`// ${nonce}
-export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`);
-
-  const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
-    '@/i18n': i18nUrl,
-    '@utils/constants': constantsUrl
-  });
-  const cancelUrl = await compileToUrl('../src/components/common/notificationCancel.ts', {
-    '@services/api.service': apiUrl,
-    '@services/apiError': apiErrorUrl,
-    '@contexts/notifications/notificationStatus': await compileToUrl(
-      '../src/contexts/notifications/notificationStatus.ts'
-    ),
-    '@utils/error': errorUrl,
-    '../../i18n': i18nUrl,
-    '@utils/statusVariant': statusVariantUrl,
-    '@contexts/notifications/notificationRegistry': registryUrl,
-    '@utils/constants': constantsUrl
-  });
-
-  const toasts = [];
-  globalThis.window = {
-    dispatchEvent: (event) => {
-      toasts.push({ type: event.type, detail: event.detail });
-    }
-  };
-
-  return {
-    cancel: await import(cancelUrl),
-    api: await import(apiUrl),
-    ApiError: (await import(apiErrorUrl)).ApiError,
-    toasts
-  };
-};
-
-/** A running game detection run card holding the operation the click will cancel. */
-const runningCard = () => ({
-  id: 'n1',
-  type: 'game_detection',
-  status: 'running',
-  message: 'Detecting games',
-  details: { operationId: 'op-1', operationIds: ['op-1'] }
-});
-
-const driveCancel = async (cancel, notifications, card) => {
-  const removed = [];
-  await cancel.handleCancel(
-    card,
-    (id, updates) => applyUpdate(notifications, id, updates),
-    (id) => removed.push(id),
-    () => notifications
-  );
-  return removed;
-};
 
 test('a cancel failure keeps the canceled flag the terminal event already wrote', async () => {
   const { cancel, api, toasts } = await loadCancel('failure');

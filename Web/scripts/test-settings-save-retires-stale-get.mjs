@@ -42,6 +42,8 @@ test('CacheSettings removal mode and slice size saves retire older in-flight GET
       useSectionExpanded: () => [true, () => undefined],
       useAccordionGroupItem: () => undefined,
       getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message,
+      isTimeoutError: () => false,
       formatBytes: (bytes) => `${bytes} B`,
       ApiService: {
         getCacheRemovalMode: () => {

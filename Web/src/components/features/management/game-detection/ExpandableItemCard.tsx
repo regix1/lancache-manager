@@ -13,6 +13,7 @@ import { useAvailableGameImages } from '@hooks/useAvailableGameImages';
 import { bannerImageKey, normalizeBannerService } from '@utils/gameBannerKey';
 import { useCacheRemovalActive } from '@hooks/useCacheRemovalActive';
 import { useDiskObjectCapability } from '@hooks/useDiskObjectCapability';
+import { useMockMode } from '@contexts/useMockMode';
 import { rowToggleHandlers } from '@utils/rowToggle';
 
 export interface ExpandableItemStat {
@@ -83,6 +84,7 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
   children
 }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   // Any running/waiting removal in the game-cache domain disables every per-item
   // Remove button - single removes and Remove All gate together.
   const isCacheRemovalActive = useCacheRemovalActive();
@@ -113,13 +115,15 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
   const imageService = keyedService ?? (isEpic ? 'epicgames' : 'steam');
   const showImage = !!imageId && availableImages.has(imageService, imageId) && !imageError;
   const isUnknownGame = isUnresolvedDepot === true;
-  const actionTooltip = !diskObjectsAvailable
-    ? diskObjectDenialMessage
-    : diskActionBlocked
-      ? t('initialization.permissionsCheck.hasErrors')
-      : !nginxReopenAvailable
-        ? nginxReopenUnavailableMessage
-        : removeTooltip;
+  const actionTooltip = mockMode
+    ? t('management.sections.settings.mockModeActive')
+    : !diskObjectsAvailable
+      ? diskObjectDenialMessage
+      : diskActionBlocked
+        ? t('initialization.permissionsCheck.hasErrors')
+        : !nginxReopenAvailable
+          ? nginxReopenUnavailableMessage
+          : removeTooltip;
 
   return (
     <div>
@@ -195,6 +199,7 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
               loading={isRemoving}
               disabled={
                 !isAdmin ||
+                mockMode ||
                 diskActionBlocked ||
                 !nginxReopenAvailable ||
                 isCacheRemovalActive ||

@@ -29,6 +29,7 @@ public class UserPreferencesController : ControllerBase
     private readonly ISignalRNotificationService _notifications;
     private readonly SessionService _sessionService;
     private readonly StateService _stateService;
+    private readonly IPathResolver _pathResolver;
 
     // Held across a preference store and the start of its push, here, on the session rate route and around a
     // preferences reset's push, so a session's pushes start in the order its rows were stored; otherwise two
@@ -43,13 +44,15 @@ public class UserPreferencesController : ControllerBase
         UserPreferencesService preferencesService,
         ISignalRNotificationService notifications,
         SessionService sessionService,
-        StateService stateService)
+        StateService stateService,
+        IPathResolver pathResolver)
     {
         _logger = logger;
         _preferencesService = preferencesService;
         _notifications = notifications;
         _sessionService = sessionService;
         _stateService = stateService;
+        _pathResolver = pathResolver;
     }
 
     /// <summary>
@@ -104,6 +107,9 @@ public class UserPreferencesController : ControllerBase
         await PreferencesWriteLock.WaitAsync();
         try
         {
+            NotFoundObjectResult? missingTheme = RefuseMissingTheme(preferences.SelectedTheme);
+            if (missingTheme != null) return missingTheme;
+
             var stored = await _preferencesService.SavePreferencesAsync(
                 sessionId,
                 preferences,
@@ -130,7 +136,7 @@ public class UserPreferencesController : ControllerBase
     /// The refresh lock and the allowed time formats stay: the named session's own window applies them
     /// from this event, so leaving them out would put that window back on the defaults after its own save.
     /// </summary>
-    private static void RedactForBroadcast(UserPreferencesDto stored)
+    internal static void RedactForBroadcast(UserPreferencesDto stored)
     {
         stored.SteamMaxThreadCount = null;
         stored.EpicMaxThreadCount = null;
@@ -187,6 +193,12 @@ public class UserPreferencesController : ControllerBase
         await PreferencesWriteLock.WaitAsync();
         try
         {
+            if (preferenceKey == PreferenceKey.SelectedTheme && value.ValueKind == JsonValueKind.String)
+            {
+                NotFoundObjectResult? missingTheme = RefuseMissingTheme(value.GetString());
+                if (missingTheme != null) return missingTheme;
+            }
+
             UserPreferencesDto? preferences;
             try
             {
@@ -312,6 +324,9 @@ public class UserPreferencesController : ControllerBase
         await PreferencesWriteLock.WaitAsync();
         try
         {
+            NotFoundObjectResult? missingTheme = RefuseMissingTheme(preferences.SelectedTheme);
+            if (missingTheme != null) return missingTheme;
+
             var stored = await _preferencesService.SavePreferencesAsync(
                 sessionId,
                 preferences,
@@ -377,6 +392,12 @@ public class UserPreferencesController : ControllerBase
         await PreferencesWriteLock.WaitAsync();
         try
         {
+            if (preferenceKey == PreferenceKey.SelectedTheme && value.ValueKind == JsonValueKind.String)
+            {
+                NotFoundObjectResult? missingTheme = RefuseMissingTheme(value.GetString());
+                if (missingTheme != null) return missingTheme;
+            }
+
             UserPreferencesDto? stored;
             try
             {
@@ -410,6 +431,22 @@ public class UserPreferencesController : ControllerBase
         }
 
         return StatusCode(500, new MessageResponse { Success = false, Message = "Error updating preference" });
+    }
+
+    // Asked under the preferences lock: a delete that lands after it resets the choice stored here.
+    private NotFoundObjectResult? RefuseMissingTheme(string? themeId)
+    {
+        if (string.IsNullOrEmpty(themeId) || ThemeController.ThemeExists(_pathResolver.GetThemesDirectory(), themeId))
+        {
+            return null;
+        }
+
+        return NotFound(new ErrorResponse
+        {
+            Error = $"Theme '{themeId}' not found on server",
+            StageKey = "errors.themes.notFound",
+            Context = new Dictionary<string, object?> { ["id"] = themeId }
+        });
     }
 
     private UserSession? GetSession() => HttpContext.GetUserSession();

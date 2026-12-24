@@ -202,6 +202,7 @@ test('custom theme fetch failures during preview or editor cancel report i18n er
           authService: { authMode: 'authenticated' },
           preferencesService: { setPreference: async () => 'saved' },
           useManagerLoading: make(MANAGER_LOADING, 'useManagerLoading', hooks),
+          useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', hooks),
           useTranslation: () => ({ t: (key) => key }),
           useNotifications: () => ({ addNotification: () => undefined }),
           useErrorHandler: () => ({ notifyError: (...args) => notified.push(args) }),
@@ -211,7 +212,7 @@ test('custom theme fetch failures during preview or editor cancel report i18n er
             setOptimisticPreference: () => undefined
           }),
           useThemePreview: () => activePreview,
-          useSignalR: () => ({ isConnected: true }),
+          useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
           useReconnectRefetch: () => undefined,
           useAccordionGroupItem: () => undefined,
           getErrorMessage: (error) => (error instanceof Error ? error.message : String(error))

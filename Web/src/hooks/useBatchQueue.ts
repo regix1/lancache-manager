@@ -3,6 +3,7 @@ import ApiService from '@services/api.service';
 import { useNotifications } from '@contexts/notifications';
 import i18n from '@/i18n';
 import { useErrorHandler } from './useErrorHandler';
+import { isTimeoutError } from '@utils/error';
 
 /**
  * Shape of the finalize callback invoked once the queue settles. The caller
@@ -19,6 +20,8 @@ interface BatchQueueFinalizeArgs {
   id: string;
   succeeded: number;
   failed: number;
+  /** Items whose request got no answer in time; the server may still remove them. */
+  unanswered: number;
   canceled: boolean;
   /** An item failed after the user pressed X; the batch then ends red with it. */
   failedAfterCancel: boolean;
@@ -273,6 +276,7 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
 
         let succeeded = 0;
         let failed = 0;
+        let unanswered = 0;
         let canceled = false;
         let failedAfterCancel = false;
         let lastError: Error | null = null;
@@ -281,7 +285,8 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
 
         for (let index = 0; index < items.length; index += 1) {
           const item = items[index];
-          if (wasCanceled()) {
+          // Demo Mode refuses every request that changes something, so the rest stays unsent.
+          if (wasCanceled() || ApiService.mockMode) {
             canceled = true;
             break;
           }
@@ -327,14 +332,19 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
               break;
             }
           } catch (err) {
-            failed += 1;
-            lastError = err instanceof Error ? err : new Error(String(err));
-            // Read before the finally clears it: no id means the request failed before the server
-            // answered with one, or the item joined a removal this batch does not own.
-            failedWithoutRun = currentItemOperationIdRef.current === null;
-            // A real failure after X is still a failure: it is counted and the batch ends red with it.
+            if (isTimeoutError(err)) {
+              // The server may still run this item, so it counts neither as removed nor as failed.
+              unanswered += 1;
+            } else {
+              failed += 1;
+              lastError = err instanceof Error ? err : new Error(String(err));
+              // Read before the finally clears it: no id means the request failed before the server
+              // answered with one, or the item joined a removal this batch does not own.
+              failedWithoutRun = currentItemOperationIdRef.current === null;
+              // A real failure after X is still a failure: it is counted and the batch ends red with it.
+              if (wasCanceled()) failedAfterCancel = true;
+            }
             if (wasCanceled()) {
-              failedAfterCancel = true;
               canceled = true;
               break;
             }
@@ -350,7 +360,15 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
         // Finalize hook - callers transition the notification to its terminal
         // state here (see BatchQueueFinalizeArgs docs). The notification store
         // decides when the card leaves.
-        finalize({ id: notifId, succeeded, failed, canceled, failedAfterCancel, total });
+        finalize({
+          id: notifId,
+          succeeded,
+          failed,
+          unanswered,
+          canceled,
+          failedAfterCancel,
+          total
+        });
 
         setState({
           status: lastError && !canceled ? 'error' : 'done',

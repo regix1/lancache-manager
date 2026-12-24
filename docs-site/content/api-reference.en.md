@@ -1,12 +1,12 @@
 # API Reference
 
-The web UI runs entirely on LANCache Manager's own HTTP API, so anything you can click, you can script. There are 283 endpoints across six groups.
+This page is for administrators who script LANCache Manager or connect other tools to it. It shows where to find every endpoint and how a script signs in. The web UI runs entirely on the same HTTP API, so anything you can click, you can script.
 
 ## Download the endpoint list
 
-[Download api-reference.txt](api-reference.txt){ download } (about 88 KB)
+[Download api-reference.txt](api-reference.txt){ download }
 
-Every endpoint with its method, path, auth requirement, purpose, and request and response shapes. It is generated from the running app, so it matches the code rather than an intended design.
+The file lists every endpoint with its method, path, auth requirement, purpose, and request and response shapes. The top of the file gives the number of endpoints, in total and per group. It is generated from the running app, so it matches the code rather than an intended design.
 
 ## Browse it interactively
 
@@ -34,7 +34,7 @@ Scripts sign in once and send the session cookie with every request after that. 
 | Route | How the key is sent |
 |---|---|
 | `GET /scalar` and `GET /openapi/v1.json` | `X-Api-Key` header |
-| `/metrics`, when `Security:RequireAuthForMetrics` is on | `X-Api-Key` header. Prometheus scrapers need no change. |
+| `/metrics`, when it requires the key (`Security__RequireAuthForMetrics=true`, or the setting in the app) | `X-Api-Key` header or `Authorization: Bearer <key>`. Prometheus scrapers need no change. |
 | `POST /api/setup/credentials`, `POST /api/setup/external` | `X-Api-Key` header |
 | `POST /api/account-setup/first-admin`, `POST /api/account-setup/open-main-admin-recovery`, `POST /api/account-setup/recover-main-admin` | `apiKey` field in the request body |
 | Every other route | Not accepted. The route answers `401`. |
@@ -54,11 +54,11 @@ What the sign-in call needs depends on the access mode (see [Access and sign-in]
 
 | Access mode | Body for `POST /api/auth/login` |
 |---|---|
-| Username and password | `username`, `password` |
-| API key, username and password | `apiKey`, `username`, `password` |
-| Unauthenticated | Nothing. No sign-in is needed, and no account exists while sign-in is off. |
-| API key and single sign-on | `apiKey`, `username`, `password` of the primary administrator only |
-| Single sign-on | `username`, `password` of the primary administrator only |
+| **Username and password** | `username`, `password` |
+| **API key, username and password** | `apiKey`, `username`, `password` |
+| **Unauthenticated** | Nothing. No sign-in is needed, and no account exists while sign-in is off. |
+| **API key and single sign-on** | `apiKey`, `username`, `password` of the primary administrator only |
+| **Single sign-on** | `username`, `password` of the primary administrator only |
 
 In the two single sign-on modes, only the primary administrator's local password works. Any other account is refused with `401`.
 
@@ -94,30 +94,73 @@ Reads need only the cookie file. `POST`, `PUT`, `PATCH`, and `DELETE` also need 
 
 The token belongs to one session, and signing in starts a new session. Request a fresh token after you sign in, before the first write.
 
+### Concurrent edits
+
+These write routes accept an optional version field so two administrators do not overwrite each other. Omitting the field skips the check, so existing scripts keep working.
+
+When the stored value changed since the version you sent, the server returns `409 Conflict` with the newer value instead of saving:
+
+| Resource | Route | Version field to send | `409` body |
+|---|---|---|---|
+| Account | `PUT /api/accounts/{id}` | `expectedUpdatedAtUtc` (from `updatedAtUtc`, or `createdAtUtc` when null) | `error: "changed-elsewhere"`, `current` |
+| Event | `PUT /api/events/{id}` | `expectedUpdatedAtUtc` (from `updatedAtUtc`, or `createdAtUtc` when null) | `error: "changed-elsewhere"`, `current` |
+| Client group | `PUT /api/client-groups/{id}`, `PUT /api/client-groups/{id}/members` | `expectedUpdatedAtUtc` (from `updatedAtUtc`, or `createdAtUtc` when null) | `error: "client-group-changed"`, `currentGroup` |
+| Service custom schedule | `PUT /api/system/schedules/{serviceKey}/customSchedule` | `expected` (`intervalHours`, `customSchedule`) | `error: "changed-elsewhere"`, `current` |
+| Scheduled prefill schedule | `PUT /api/system/schedules/scheduledPrefill/services/{platform}/schedules/{scheduleId}` | `expected` (the stored schedule) | `error: "changed-elsewhere"`, `current` |
+| Scheduled prefill timing | `PUT /api/system/schedules/scheduledPrefill/services/{platform}/schedules/{scheduleId}/timing` | `expected` (`intervalHours`, `customSchedule`) | `error: "changed-elsewhere"`, `current` |
+| Theme file (TOML) | `POST /api/themes/upload` | `expectedVersion` form field (from the `X-Theme-Version` header of `GET /api/themes/{id}`, or `version` from an earlier upload) | `error: "changed-elsewhere"`, `current` (`version`, `content`) |
+
+- In the UI, the dialog stays open showing the newer version, with **Put my changes back** to restore what you typed. A nickname under **Management → Clients** has no such button: the app loads the newer name and description, and you enter your changes again.
+- `POST /api/themes/upload` also accepts the `createOnly` form field; when `true`, a theme whose name exists with different content is refused with `409`, and a theme whose ID is taken by another name gets a free ID, returned as `themeId`. With `keepId` also `true`, a taken ID is refused instead. Uploading a TOML file without `createOnly` or `expectedVersion` replaces an existing theme with that ID.
+- `DELETE /api/themes/{id}` deletes one theme. A TOML and a JSON theme can have the same ID: add `?format=toml` or `?format=json` to choose, otherwise the TOML theme is deleted first.
+- The `PUT` and `PATCH` routes under `/api/user-preferences` answer `404` when `selectedTheme` names a theme that does not exist.
+- `PUT /api/accounts/{id}` also returns `409` when the requested username is already taken.
+
+### Error answers that scripts can meet
+
+The downloadable list shows only the answers of successful requests. These routes refuse a request as follows:
+
+| Route | Status | When |
+|---|---|---|
+| Every route under `/api` | `503` | A database upgrade runs at startup (`code: "databaseUpgradeRunning"`) or failed (`code: "databaseUpgradeFailed"`, with the reason in `stageKey`). |
+| `PUT /api/system/schedules/{serviceKey}` | `400` | `intervalHours` is not `-1` (startup only), `0` (disabled), or a positive number up to `8760`. |
+| `PUT /api/depots/rebuild/config/interval`, `PUT /api/epic/game-mappings/schedule/interval` | `400` | The interval is negative or above `8760`. |
+| The same two routes | `404` | The mapping schedule is not running, so the interval was not saved. |
+| `PATCH /api/logs/position`, `PATCH /api/logs/position/{datasourceName}` | `503` | The logs of a datasource cannot be read (`stageKey: "errors.logs.countFailed"`, with the name in `context.datasource`). No position changes. |
+| `POST /api/{platform}-daemon/sessions/{sessionId}/login` | `400` | `loginId` is missing or empty. Send a new GUID for each sign-in. |
+
+A prefill ban has no end date and lasts until you lift it. The ban routes ignore an `expiresAt` field.
+
 ### Getting the key
 
 ```bash
 docker exec lancache-manager cat /data/security/api_key.txt
 ```
 
-- **Regenerate API Key** under **Management → Settings** replaces the key. The old key stops working.
+- **Regenerate** under **Management → Settings** replaces the key. The old key stops working at once.
 - The full key appears in the container log only when it is created or rotated. Later starts print only a hint.
 - If the primary administrator password is lost, run `./data/scripts/reset-main-admin-password.sh` on the host. See [Password Recovery](password-recovery.md).
 
+!!! warning "Regenerating the key also resets access"
+
+    - Every session is ended, including the ones your scripts use.
+    - The saved Steam, Xbox, and Epic sign-ins and the stored Steam Web API key are cleared.
+    - When sign-in is on, every other user account is deleted. The primary administrator keeps its username and password. A script that signs in with its own account needs that account created again.
+
 !!! note "The endpoints that answer without a session"
 
-    Twenty-three of the 283 have to work before a caller has credentials: signing in, guest-mode configuration, first-run setup, password recovery, game artwork, the version banner, and the container health probe. They are marked **public** in the downloadable reference, and the rest are marked **requires a signed-in session**.
+    Some endpoints have to work before a caller has credentials: signing in, guest-mode configuration, first-run setup, password recovery, themes, game artwork, the version banner, and the container health probe. They are marked **public** in the downloadable reference, and the rest are marked **requires a signed-in session**.
 
 ## What is in each group
 
-| Group | Endpoints | What it covers |
-|---|---:|---|
-| Access | 65 | Signing in, sessions, accounts, API keys, guest mode, per-user settings |
-| Cache and Games | 58 | Cached content, game and depot identification, corruption scans, artwork |
-| Clients | 10 | Cache clients, client groups, hostname mappings |
-| Downloads and Reporting | 40 | Download history, dashboard figures, statistics, speeds, events, logs |
-| Prefill | 62 | Steam, Epic, Battle.net, Riot and Xbox prefill daemons and their schedules |
-| System | 48 | Service health, metrics, database maintenance, migrations, background operations |
+| Group | What it covers |
+|---|---|
+| Access | Signing in, sessions, accounts, API keys, guest mode, per-user settings |
+| Cache and Games | Cached content, game and depot identification, corruption scans, artwork |
+| Clients | Cache clients, client groups, hostname mappings |
+| Downloads and Reporting | Download history, dashboard figures, statistics, speeds, events, logs |
+| Prefill | Steam, Epic, Battle.net, Riot and Xbox prefill daemons and their schedules |
+| System | Service health, metrics, database maintenance, migrations, background operations |
 
 ## A few calls to start with
 

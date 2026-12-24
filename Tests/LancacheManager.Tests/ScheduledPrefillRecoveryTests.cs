@@ -680,6 +680,33 @@ public sealed class ScheduledPrefillRecoveryTests
         Assert.Equal(succeeded ? run.CompletedAtUtc : null, ((ScheduleState)(object)state).LastActualRun);
     }
 
+    [Theory]
+    [InlineData("skippedOverlap", "All selected games overlapped another prefill; no work was performed.")]
+    [InlineData(null, "Nothing to download for this selection.")]
+    public async Task ASkippedRunsSentenceNamesAnotherPrefillOnlyWhenOneHeldItsGamesAsync(string? reason, string sentence)
+    {
+        await using var fixture = await RunFixture.CreateAsync(persistent: true);
+        using var services = new ServiceCollection().AddSingleton(fixture.Daemon).BuildServiceProvider();
+        using var scheduler = CreateScheduler(services);
+        var run = await fixture.StartAsync("20");
+        var serviceRun = MakeRun("20") with
+        {
+            OperationId = run.PrefillRunId,
+            OperationIdString = run.PrefillRunId.ToString()
+        };
+        var task = Watch(scheduler, fixture, run, serviceRun);
+        fixture.Client.Set(run, "completed", 0, "skipped");
+        var page = fixture.Client.Pages[run.PrefillRunId];
+        fixture.Client.Pages[run.PrefillRunId] = page with
+        {
+            Operation = page.Operation with { SkippedApps = 1, TotalApps = 1, Reason = reason }
+        };
+        await fixture.RefreshAsync();
+
+        Assert.Equal(ScheduledPrefillServiceRunResult.Skipped, await task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(sentence, serviceRun.State.Snapshot.Message);
+    }
+
     /// <summary>
     /// The daemons call a run in which any game failed "failed" (Battle.net with a reason). It completes
     /// amber naming how many games failed when every game ended with its own result and one landed. A run
@@ -1017,6 +1044,30 @@ public sealed class ScheduledPrefillRecoveryTests
     }
 
     [Fact]
+    public async Task AScheduledSteamRunDuringARetryTriesOnceBeforeRunningAsync()
+    {
+        await using RunFixture fixture = await RunFixture.CreateAsync(persistent: true);
+        using ServiceProvider services = new ServiceCollection().AddSingleton(fixture.Daemon).BuildServiceProvider();
+        using ScheduledPrefillService scheduler = CreateScheduler(services);
+        fixture.Session.AuthState = DaemonAuthState.NotAuthenticated;
+        fixture.Session.SignInAgainAfterDrop = new TaskCompletionSource().Task;
+        fixture.Client.Status = SignedOutStatus(fixture, null);
+        fixture.Client.SignInOnStartLogin = true;
+        ScheduledPrefillServiceRun serviceRun = MakeRun("20");
+
+        using var source = new CancellationTokenSource();
+        Task<ScheduledPrefillServiceRunResult> result = StartGatedRun(scheduler, services, serviceRun, source);
+        await WaitUntilAsync(() => fixture.Client.StartCount == 1);
+        await fixture.RefreshAsync();
+        DaemonRun run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
+
+        Assert.Equal(1, fixture.Client.StartLoginCalls);
+        fixture.Client.Set(run, "completed", 100, "completed");
+        await fixture.RefreshAsync();
+        Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await result.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public async Task AScheduledSteamRunWaitsForASignInAlreadyRunningAsync()
     {
         await using var fixture = await RunFixture.CreateAsync(persistent: true);
@@ -1041,6 +1092,40 @@ public sealed class ScheduledPrefillRecoveryTests
         var run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
 
         Assert.Equal(0, fixture.Client.StartLoginCalls);
+        fixture.Client.Set(run, "completed", 100, "completed");
+        await fixture.RefreshAsync();
+        Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await result.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task AScheduledRunWaitsForTheLogInThatTakesOverTheRetryAsync()
+    {
+        await using RunFixture fixture = await RunFixture.CreateAsync(persistent: true);
+        using ServiceProvider services = new ServiceCollection().AddSingleton(fixture.Daemon).BuildServiceProvider();
+        using ScheduledPrefillService scheduler = CreateScheduler(services);
+        fixture.Session.AuthState = DaemonAuthState.NotAuthenticated;
+        fixture.Client.Status = SignedOutStatus(fixture, "auth-lost");
+        ScheduledPrefillServiceRun serviceRun = MakeRun("20");
+        // Stands for a retry's sign-in holding the lock.
+        await fixture.Session.LoginLock.WaitAsync();
+        fixture.Session.SigningInAutomatically = true;
+        using var source = new CancellationTokenSource();
+        Task<ScheduledPrefillServiceRunResult> result = StartGatedRun(scheduler, services, serviceRun, source);
+
+        // A person's Log in takes the container's change slot, and the retry it stops frees the lock.
+        PersistentPrefillChangeLease change = await fixture.Daemon.PersistentChangeGate.EnterChangeAsync(CancellationToken.None);
+        fixture.Session.SigningInAutomatically = false;
+        fixture.Session.LoginLock.Release();
+        await Task.WhenAny(result, Task.Delay(TimeSpan.FromSeconds(1)));
+        Assert.False(result.IsCompleted);
+        Assert.Equal(0, fixture.Client.StartLoginCalls);
+
+        fixture.Session.AuthState = DaemonAuthState.Authenticated;
+        fixture.Client.Status = null;
+        await change.DisposeAsync();
+        await WaitUntilAsync(() => fixture.Client.StartCount == 1);
+        await fixture.RefreshAsync();
+        DaemonRun run = fixture.Daemon.GetRun(fixture.Session.Id, serviceRun.OperationId)!;
         fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
         Assert.Equal(ScheduledPrefillServiceRunResult.Ran, await result.WaitAsync(TimeSpan.FromSeconds(5)));

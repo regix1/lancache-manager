@@ -74,7 +74,7 @@ public sealed class StoredPlaceholderTitleTests
             async options =>
             {
                 var service = new LancacheMetricsService(
-                    new ServiceCollection().BuildServiceProvider(),
+                    CacheScanGateHarness.MetricsServices(),
                     NullLogger<LancacheMetricsService>.Instance,
                     new ConfigurationBuilder().Build(),
                     Stopwatch.GetTimestamp,

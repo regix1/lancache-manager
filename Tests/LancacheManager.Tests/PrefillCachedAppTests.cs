@@ -531,6 +531,113 @@ public class PrefillCachedAppTests
         Assert.Equal(kept, await context.PrefillCachedDepots.AnyAsync());
     }
 
+    [Theory]
+    [InlineData(true, "\"PrefillCachedApps\"")]
+    [InlineData(false, "\"PrefillCachedApps\"")]
+    [InlineData(false, "\"PrefillCachedDepots\"")]
+    public async Task EvictionScan_PrefillSaveBeforeDelete_KeepsBothRowsAsync(bool targeted, string holdTable)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await using (AppDbContext seed = new(database.Options))
+        {
+            seed.PrefillCachedApps.Add(new PrefillCachedApp
+            {
+                Platform = PrefillPlatform.Steam, AppId = "123", AppName = "Game", CachedAtUtc = RecordedAt
+            });
+            seed.PrefillCachedDepots.Add(new PrefillCachedDepot
+            {
+                AppId = 123, DepotId = 124, ManifestId = 1, CachedAtUtc = RecordedAt
+            });
+            Download download = GameDownload("steam", isEvicted: true, evictedHoursAfterRecord: 1);
+            download.SteamAppId = 123;
+            seed.Downloads.Add(download);
+            await seed.SaveChangesAsync();
+        }
+
+        bool saved = false;
+        PrefillCacheService recordService = DepotOwnerLockTests.NewService(
+            DepotOwnerLockTests.RetryOptions(database, new CleanupCommandGate()));
+        var gate = new CleanupCommandGate
+        {
+            NonQueryStarting = async (command, cancellationToken) =>
+            {
+                if (!saved
+                    && command.CommandText.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
+                    && command.CommandText.Contains(holdTable, StringComparison.Ordinal))
+                {
+                    saved = true;
+                    using CancellationTokenSource saveTimeout =
+                        CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    saveTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    await recordService.RecordSteamCacheAsync(
+                        123, "Game", 10, null, [DepotOwnerLockTests.Depot(124)], saveTimeout.Token);
+                }
+            }
+        };
+
+        await using AppDbContext context = new(DepotOwnerLockTests.RetryOptions(database, gate));
+        CacheRepairTarget? target = targeted ? new CacheRepairTarget { SteamAppId = 123 } : null;
+        await RemoveProvenPrefillAsync(context, target);
+
+        Assert.True(saved, $"eviction scan never reached its {holdTable} delete");
+        await using AppDbContext verify = new(database.Options);
+        Assert.True(await verify.PrefillCachedApps.AnyAsync(app => app.Platform == PrefillPlatform.Steam && app.AppId == "123"));
+        Assert.True(await verify.PrefillCachedDepots.AnyAsync(depot => depot.AppId == 123 && depot.DepotId == 124));
+    }
+
+    [Fact]
+    public async Task ScopedEviction_PrefillSaveBeforeDepotDelete_KeepsBothRowsAsync()
+    {
+        await using CacheScanDetectionPhaseTests.RepairRun harness =
+            await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(("alpha", ["access.log"], false));
+        await using (AppDbContext seed = harness.Database.Factory.CreateDbContext())
+        {
+            seed.PrefillCachedDepots.Add(new PrefillCachedDepot
+            {
+                AppId = 1, DepotId = 10, ManifestId = 1, CachedAtUtc = RecordedAt
+            });
+            Download download = GameDownload("steam", isEvicted: true, evictedHoursAfterRecord: 1);
+            download.SteamAppId = 1;
+            seed.Downloads.Add(download);
+            await seed.SaveChangesAsync();
+        }
+
+        bool saved = false;
+        PrefillCacheService recordService = DepotOwnerLockTests.NewService(
+            DepotOwnerLockTests.RetryOptions(harness.Database, new CleanupCommandGate()));
+        var gate = new CleanupCommandGate
+        {
+            NonQueryStarting = async (command, cancellationToken) =>
+            {
+                if (!saved
+                    && command.CommandText.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
+                    && command.CommandText.Contains("\"PrefillCachedDepots\"", StringComparison.Ordinal))
+                {
+                    saved = true;
+                    using CancellationTokenSource saveTimeout =
+                        CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    saveTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    await recordService.RecordSteamCacheAsync(
+                        1, "Game", 10, null, [DepotOwnerLockTests.Depot(10)], saveTimeout.Token);
+                }
+            }
+        };
+
+        await using AppDbContext context = new(DepotOwnerLockTests.RetryOptions(harness.Database, gate));
+        using CancellationTokenSource cancellationSource = new();
+        Guid operationId = harness.Tracker.RegisterOperation(
+            OperationType.EvictionRemoval, "Evicted Data Removal", cancellationSource);
+        MethodInfo step = typeof(CacheReconciliationService)
+            .GetMethod("RunEvictionLogStepAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await (Task)step.Invoke(harness.Scan,
+            [context, operationId, new EvictionRemovalMetadata { Scope = "steam", Key = "1" }, Array.Empty<OperationRepairSource>(), cancellationSource.Token])!;
+
+        Assert.True(saved, "scoped eviction never reached its PrefillCachedDepots delete");
+        await using AppDbContext verify = new(harness.Database.Options);
+        Assert.True(await verify.PrefillCachedApps.AnyAsync(app => app.Platform == PrefillPlatform.Steam && app.AppId == "1"));
+        Assert.True(await verify.PrefillCachedDepots.AnyAsync(depot => depot.AppId == 1 && depot.DepotId == 10));
+    }
+
     [Fact]
     public async Task ClearApp_AppOnlyRowsAreScopedAndIdempotent()
     {

@@ -92,6 +92,18 @@ public class ErrorResponse
     /// </summary>
     public const string SessionCookieClearedCode = "sessionCookieCleared";
 
+    /// <summary>
+    /// The value <see cref="Code"/> carries on any API or hub request while startup upgrades the
+    /// database. <see cref="Error"/> stays empty so an open browser tab shows its localized text.
+    /// </summary>
+    public const string DatabaseUpgradeRunningCode = "databaseUpgradeRunning";
+
+    /// <summary>
+    /// The value <see cref="Code"/> carries on any API or hub request after the startup database
+    /// upgrade failed. <see cref="StageKey"/> names the localized reason.
+    /// </summary>
+    public const string DatabaseUpgradeFailedCode = "databaseUpgradeFailed";
+
     public string Error { get; set; } = string.Empty;
     public string? Details { get; set; }
     public int? StatusCode { get; set; }

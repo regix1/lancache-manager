@@ -18,7 +18,7 @@ import { Alert } from '@components/ui/Alert';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes } from '@utils/formatters';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 // The manual sizes offered: the powers of two from 1 MiB to 64 MiB that the server also tries.
@@ -155,7 +155,8 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
       await persistRemovalMode('thorough');
     } catch (err: unknown) {
       console.error('Failed to update cache removal mode:', err);
-      onError(t('management.cacheRemovalMode.saveFailed'), err);
+      if (isTimeoutError(err)) onError(t('common.errors.changeNoAnswer'));
+      else onError(t('management.cacheRemovalMode.saveFailed'), err);
     } finally {
       removalModeChangeInProgressRef.current = false;
       setSavingRemovalMode(false);
@@ -174,7 +175,7 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
       setFastConfirmOpen(false);
     } catch (err: unknown) {
       console.error('Failed to update cache removal mode:', err);
-      setFastConfirmError(failedAttempt(getErrorMessage(err)));
+      setFastConfirmError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       removalModeChangeInProgressRef.current = false;
       setSavingRemovalMode(false);
@@ -202,7 +203,8 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
       }
     } catch (err: unknown) {
       console.error('Failed to update cache slice size:', err);
-      onError(t('management.sections.displayPreferences.saveFailed'), err);
+      if (isTimeoutError(err)) onError(t('common.errors.changeNoAnswer'));
+      else onError(t('management.sections.displayPreferences.saveFailed'), err);
     } finally {
       sliceSizeChangeInProgressRef.current = false;
       setSavingSliceSize(false);

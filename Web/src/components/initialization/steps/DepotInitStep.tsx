@@ -15,7 +15,7 @@ import type {
 } from '@contexts/SignalRContext/types';
 import ApiService from '@services/api.service';
 import { ApiError, type OperationConflictBody } from '@services/apiError';
-import { isAbortError, getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isAbortError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { formatCount, formatPercent } from '@utils/formatters';
 import { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } from '@utils/statusVariant';
@@ -63,7 +63,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
       // apiError.ts:169 leaves `cause` unset for a 409 that names no stage key.
       return conflict?.stageKey ? t(conflict.stageKey, conflict.context ?? undefined) : duplicate;
     }
-    return getErrorMessage(err);
+    return getChangeErrorMessage(err);
   };
 
   const selectedMethodRef = useRef<'cloud' | 'generate' | 'continue' | null>(null);
@@ -122,7 +122,13 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
           setInitializing(false);
           setSelectedMethod(null);
           setDownloadStatus(null);
+          setProgress(0);
         }
+      } else if (selectedMethodRef.current === null && !completeTimeoutRef.current) {
+        // The run this step was waiting for has ended. After a finished import the success text
+        // stays until the step moves on.
+        setInitializing(false);
+        setDownloadStatus(null);
       }
     } catch (error) {
       // Background check only - if it fails the "operation in progress" banner just
@@ -132,6 +138,26 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   }, [finishImport, t]);
 
   useReconnectRefetch(signalR.isConnected, checkActiveOperation);
+
+  // A canceled scan keeps the depot lock for a moment after its last event, so a wait for a run
+  // that is not this window's ends on a status read. The next read is armed once the last one
+  // answered, because a newer read drops an older answer.
+  useEffect(() => {
+    if (!initializing || selectedMethod !== null) return;
+    let ended = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const readAgain = () => {
+      timer = setTimeout(async () => {
+        await checkActiveOperation();
+        if (!ended) readAgain();
+      }, 2000);
+    };
+    readAgain();
+    return () => {
+      ended = true;
+      clearTimeout(timer);
+    };
+  }, [initializing, selectedMethod, checkActiveOperation]);
 
   useEffect(() => {
     const handleDepotMappingStarted = (event: DepotMappingStartedEvent) => {
@@ -163,6 +189,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
           setInitializing(false);
           setSelectedMethod(null);
           setDownloadStatus(null);
+          setProgress(0);
         }
       }
     };
@@ -199,6 +226,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
   const handleDownload = async () => {
     setInitializing(true);
     setSelectedMethod('cloud');
+    setProgress(0);
     setDownloadStatus(t('initialization.depotInit.startingDownload'));
 
     importRequestRef.current = true;
@@ -209,6 +237,8 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
       // while the socket was down still ends the step.
       finishImport();
     } catch (err: unknown) {
+      // A status read sent before this answer is older than it.
+      statusRequestRef.current += 1;
       // Don't show error for user-initiated cancellation
       if (!isAbortError(err)) {
         // The server sends the failed completion event before it answers the request, so the
@@ -219,6 +249,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
       setInitializing(false);
       setSelectedMethod(null);
       setDownloadStatus(null);
+      setProgress(0);
     } finally {
       importRequestRef.current = false;
     }
@@ -234,6 +265,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         setError(failedAttempt(t('initialization.depotInit.unableToStart')));
         setInitializing(false);
         setSelectedMethod(null);
+        setDownloadStatus(null);
         return;
       }
       if (!response.started) {
@@ -248,6 +280,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
         );
         setInitializing(false);
         setSelectedMethod(null);
+        setDownloadStatus(null);
         return;
       }
       onGenerateOwn();
@@ -255,6 +288,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
       setError(failedAttempt(describeError(err)));
       setInitializing(false);
       setSelectedMethod(null);
+      setDownloadStatus(null);
     }
   };
 
@@ -386,7 +420,22 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
 
         {/* Error */}
         {error && (
-          <Alert color="error" key={error.attempt}>
+          <Alert
+            color="error"
+            key={error.attempt}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={handleDownload}
+                loading={initializing && selectedMethod === 'cloud'}
+                disabled={initializing && selectedMethod !== 'cloud'}
+              >
+                {t('common.retry')}
+              </Button>
+            }
+          >
             {error.text}
           </Alert>
         )}

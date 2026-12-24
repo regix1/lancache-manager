@@ -20,7 +20,7 @@ public sealed class ScheduledPrefillConfigControllerTests
     {
         using var test = new Harness();
         var id = test.State.GetScheduledPrefillConfig().Steam.Schedules[0].Id;
-        var schedule = new ScheduledPrefillSchedule
+        var schedule = new SetScheduledPrefillScheduleRequest
         {
             Id = id,
             Name = "Default",
@@ -47,7 +47,7 @@ public sealed class ScheduledPrefillConfigControllerTests
     {
         using var test = new Harness();
         var stored = test.State.GetScheduledPrefillConfig().Xbox.Schedules[0];
-        ScheduledPrefillSchedule Top(Guid id, int count) => new()
+        SetScheduledPrefillScheduleRequest Top(Guid id, int count) => new()
         {
             Id = id,
             Name = create ? "Top games" : stored.Name,
@@ -319,7 +319,7 @@ public sealed class ScheduledPrefillConfigControllerTests
     }
 
     [Fact]
-    public async Task KnownDaemonRunsAndRecoveryBlockOnlyRemoval()
+    public async Task KnownDaemonRunsBlockOnlyRemoval()
     {
         await using var fixture = await RunFixture.CreateAsync(persistent: true);
         using var test = new Harness(services => services.AddSingleton(fixture.Daemon));
@@ -330,14 +330,15 @@ public sealed class ScheduledPrefillConfigControllerTests
         await test.Controller.SetSettingsAsync(new() { Mode = PersistenceMode.FullPersistence });
         fixture.Client.Set(run, "completed", 100, "completed");
         await fixture.RefreshAsync();
-        fixture.Session.Recovering = true;
-        await Assert.ThrowsAsync<ConflictException>(() => test.Controller.SetConfigAsync(WithRemoved(test.State.GetScheduledPrefillConfig(), id)));
         await test.Controller.SetEnabledAsync(PrefillPlatform.Steam, id, new() { Enabled = false });
-        fixture.Session.Recovering = false;
+        // The container went down after its run ended, and stays down to the end of the test.
+        fixture.Session.Recovering = true;
         fixture.Session.AdmissionClosed = true;
         await Assert.ThrowsAsync<ConflictException>(() => test.Controller.SetConfigAsync(WithRemoved(test.State.GetScheduledPrefillConfig(), id)));
         fixture.Session.AdmissionClosed = false;
-        await test.Controller.SetConfigAsync(WithRemoved(test.State.GetScheduledPrefillConfig(), id));
+        Exception? refusal = await Record.ExceptionAsync(
+            () => test.Controller.SetConfigAsync(WithRemoved(test.State.GetScheduledPrefillConfig(), id)));
+        Assert.True(refusal is null, $"a container that is down stops the delete: {refusal?.Message}");
         Assert.Empty(test.State.GetScheduledPrefillConfig().Steam.Schedules);
     }
 
@@ -383,7 +384,7 @@ public sealed class ScheduledPrefillConfigControllerTests
         Assert.Equal(0, reservations.GetType().GetProperty("Count")!.GetValue(reservations));
     }
 
-    internal static ScheduledPrefillSchedule Schedule(Guid id, string name) => new()
+    internal static SetScheduledPrefillScheduleRequest Schedule(Guid id, string name) => new()
     {
         Id = id,
         Name = name,

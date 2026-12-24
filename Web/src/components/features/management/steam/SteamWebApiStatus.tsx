@@ -13,12 +13,14 @@ import { usePicsProgress } from '@contexts/usePicsProgress';
 import { useNotifications } from '@contexts/notifications';
 import ApiService from '@services/api.service';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
 import { getIntegrationReasonKey } from '../../../../types';
 
 const SteamWebApiStatus: React.FC = () => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   const { status, loading, error, refresh } = useSteamWebApiStatus();
   const { authenticationEnabled, authMode, accountId, sessionId, isLoading } = useAuth();
   const identity = JSON.stringify([authenticationEnabled, authMode, accountId, sessionId]);
@@ -89,10 +91,13 @@ const SteamWebApiStatus: React.FC = () => {
       scheduleAutoDismiss(cardId);
     } catch (error: unknown) {
       if (identityRef.current !== caller) return;
+      const unanswered = isTimeoutError(error);
       updateNotification(cardId, {
         status: 'failed',
-        message: t('signalr.steamWebApi.keyRemoveFailed'),
-        error: getErrorMessage(error),
+        message: unanswered
+          ? t('common.errors.changeNoAnswer')
+          : t('signalr.steamWebApi.keyRemoveFailed'),
+        ...(unanswered ? {} : { error: getErrorMessage(error) }),
         details: { notificationType: 'error' }
       });
       scheduleAutoDismiss(cardId);
@@ -158,7 +163,13 @@ const SteamWebApiStatus: React.FC = () => {
             message={error}
             retryLabel={t('common.retry')}
             onRetry={() => refresh()}
+            retryDisabled={mockMode}
           />
+        )}
+        {mockMode && (
+          <p className="text-sm text-themed-muted" role="status">
+            {t('management.sections.settings.mockModeActive')}
+          </p>
         )}
         {/* A failed status read already shows its reason in the box above. */}
         {!canManage && error === null && (
@@ -246,7 +257,7 @@ const SteamWebApiStatus: React.FC = () => {
                         if (identityRef.current === caller) setRefreshing(false);
                       }
                     }}
-                    disabled={!hasAccess || loading}
+                    disabled={!hasAccess || loading || mockMode}
                     loading={refreshing}
                   >
                     {t('common.refresh')}
@@ -273,7 +284,7 @@ const SteamWebApiStatus: React.FC = () => {
                     onClick={() => {
                       if (canManage) setShowConfigModal(true);
                     }}
-                    disabled={!canManage || removing}
+                    disabled={!canManage || removing || mockMode}
                   >
                     {status?.hasApiKey
                       ? t('management.steamWebApi.updateApiKey')
@@ -287,7 +298,7 @@ const SteamWebApiStatus: React.FC = () => {
                       onClick={() => {
                         if (canManage) setShowRemoveModal(true);
                       }}
-                      disabled={!canManage || removing || loading}
+                      disabled={!canManage || removing || loading || mockMode}
                     >
                       {t('management.steamWebApi.remove')}
                     </Button>

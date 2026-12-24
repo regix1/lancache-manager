@@ -172,8 +172,18 @@ public class ApiKeysController : ControllerBase
             }
         }
 
-        var steamWasAuthenticated = _stateService.GetSteamAuthMode() == SteamAuthMode.Authenticated;
-        var hadSteamWebApiKey = !string.IsNullOrWhiteSpace(_steamAuthStorage.GetAuthData().SteamApiKey);
+        bool steamWasAuthenticated = false;
+        bool hadSteamWebApiKey = false;
+        try
+        {
+            steamWasAuthenticated = _stateService.GetSteamAuthMode() == SteamAuthMode.Authenticated;
+            hadSteamWebApiKey = !string.IsNullOrWhiteSpace(_steamAuthStorage.GetAuthData().SteamApiKey);
+        }
+        catch (Exception ex) when (ex is ServiceUnavailableException or IOException)
+        {
+            // Only the log line at the end names these two, so a saved Steam login that cannot be read must not keep the old key.
+            _logger.LogWarning(ex, "The saved Steam login could not be read during API key rotation");
+        }
         var hadXbox = _xboxAuthStorage.HasSavedCredentials();
         var hadEpic = _epicAuthStorage.HasSavedCredentials();
 
@@ -325,7 +335,7 @@ public class ApiKeysController : ControllerBase
                 else if (removedAccounts == 0)
                 {
                     response.StageKey = "management.auth.rotatedModal.accountsKept";
-                    response.Message = "API key regenerated, but the other user accounts could not be removed and can still sign in. Delete them on the Users page, or regenerate the key again.";
+                    response.Message = "API key regenerated, but the other user accounts could not be removed and can still sign in, and their saved Steam, Epic and Xbox logins may already be gone. Delete the accounts on the Users page, or regenerate the key again.";
                 }
             }
         }

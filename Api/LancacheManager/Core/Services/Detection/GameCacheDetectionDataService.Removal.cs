@@ -40,10 +40,13 @@ public sealed partial class GameCacheDetectionDataService
     /// under <see cref="DetectionRowWriteLock"/>. When <paramref name="requireNoLoggedUrls"/> is true,
     /// locks <c>LogEntries</c> in <c>SHARE</c> mode on PostgreSQL before checking for logged URLs so
     /// concurrent log inserts cannot commit a first logged URL before the deletes commit.
+    /// When <paramref name="endedBeforeUtc"/> is given, only prefill records and a detection row from
+    /// before it are deleted; an evicted row always goes.
     /// </summary>
     public async Task<(bool DetectionDeleted, bool PrefillChanged)> RemoveServiceFromCacheAsync(
         string serviceName,
         bool requireNoLoggedUrls = false,
+        DateTime? endedBeforeUtc = null,
         CancellationToken cancellationToken = default)
     {
         await DetectionRowWriteLock.WaitAsync(cancellationToken);
@@ -68,6 +71,7 @@ public sealed partial class GameCacheDetectionDataService
                         dbContext,
                         serviceName,
                         requireNoLoggedUrls,
+                        endedBeforeUtc,
                         isRelational: true,
                         transaction,
                         cancellationToken);
@@ -78,6 +82,7 @@ public sealed partial class GameCacheDetectionDataService
                 retryContext,
                 serviceName,
                 requireNoLoggedUrls,
+                endedBeforeUtc,
                 isRelational: false,
                 transaction: null,
                 cancellationToken);
@@ -92,6 +97,7 @@ public sealed partial class GameCacheDetectionDataService
         Infrastructure.Data.AppDbContext dbContext,
         string serviceName,
         bool requireNoLoggedUrls,
+        DateTime? endedBeforeUtc,
         bool isRelational,
         IDbContextTransaction? transaction,
         CancellationToken cancellationToken)
@@ -112,7 +118,9 @@ public sealed partial class GameCacheDetectionDataService
             .FirstOrDefaultAsync(s => s.ServiceName.ToLower() == normalizedServiceName, cancellationToken);
 
         var detectionDeleted = false;
-        if (service != null)
+        // A row a later scan added stays; an evicted one names history that is gone.
+        if (service != null
+            && (endedBeforeUtc == null || service.IsEvicted || service.CreatedAtUtc < endedBeforeUtc))
         {
             dbContext.CachedServiceDetections.Remove(service);
             await dbContext.SaveChangesAsync(cancellationToken);
@@ -124,22 +132,22 @@ public sealed partial class GameCacheDetectionDataService
         var prefillDepotsDeleted = 0;
         if (platform.HasValue)
         {
+            IQueryable<PrefillCachedApp> cachedApps = dbContext.PrefillCachedApps
+                .Where(a => a.Platform == platform.Value
+                    && (endedBeforeUtc == null || a.CachedAtUtc < endedBeforeUtc));
+            IQueryable<PrefillCachedDepot> cachedDepots = dbContext.PrefillCachedDepots
+                .Where(depot => endedBeforeUtc == null || depot.CachedAtUtc < endedBeforeUtc);
             if (isRelational)
             {
-                prefillAppsDeleted = await dbContext.PrefillCachedApps
-                    .Where(a => a.Platform == platform.Value)
-                    .ExecuteDeleteAsync(cancellationToken);
+                prefillAppsDeleted = await cachedApps.ExecuteDeleteAsync(cancellationToken);
                 if (platform == PrefillPlatform.Steam)
                 {
-                    prefillDepotsDeleted = await dbContext.PrefillCachedDepots
-                        .ExecuteDeleteAsync(cancellationToken);
+                    prefillDepotsDeleted = await cachedDepots.ExecuteDeleteAsync(cancellationToken);
                 }
             }
             else
             {
-                var apps = await dbContext.PrefillCachedApps
-                    .Where(a => a.Platform == platform.Value)
-                    .ToListAsync(cancellationToken);
+                List<PrefillCachedApp> apps = await cachedApps.ToListAsync(cancellationToken);
                 prefillAppsDeleted = apps.Count;
                 if (apps.Count > 0)
                 {
@@ -148,7 +156,7 @@ public sealed partial class GameCacheDetectionDataService
 
                 if (platform == PrefillPlatform.Steam)
                 {
-                    var depots = await dbContext.PrefillCachedDepots.ToListAsync(cancellationToken);
+                    List<PrefillCachedDepot> depots = await cachedDepots.ToListAsync(cancellationToken);
                     prefillDepotsDeleted = depots.Count;
                     if (depots.Count > 0)
                     {
@@ -201,6 +209,7 @@ public sealed partial class GameCacheDetectionDataService
     public async Task RemoveNamedGameFromCacheAsync(
         string service,
         string gameKey,
+        DateTime? endedBeforeUtc = null,
         CancellationToken cancellationToken = default)
     {
         await DetectionRowWriteLock.WaitAsync(cancellationToken);
@@ -213,7 +222,8 @@ public sealed partial class GameCacheDetectionDataService
                     && g.EpicAppId == null
                     && g.Service != null
                     && g.Service.ToLower() == normalizedServiceName
-                    && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) == gameKey)
+                    && (g.BattleNetAppId ?? g.RiotAppId ?? g.XboxAppId) == gameKey
+                    && (endedBeforeUtc == null || g.IsEvicted || g.CreatedAtUtc < endedBeforeUtc))
                 .ToListAsync(cancellationToken);
 
             if (rows.Count == 0)
@@ -240,6 +250,7 @@ public sealed partial class GameCacheDetectionDataService
     /// </summary>
     public async Task RemoveEpicGameFromCacheAsync(
         string epicAppId,
+        DateTime? endedBeforeUtc = null,
         CancellationToken cancellationToken = default)
     {
         await DetectionRowWriteLock.WaitAsync(cancellationToken);
@@ -247,7 +258,8 @@ public sealed partial class GameCacheDetectionDataService
         {
             await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
             var rows = await dbContext.CachedGameDetections
-                .Where(g => g.EpicAppId == epicAppId)
+                .Where(g => g.EpicAppId == epicAppId
+                    && (endedBeforeUtc == null || g.IsEvicted || g.CreatedAtUtc < endedBeforeUtc))
                 .ToListAsync(cancellationToken);
 
             if (rows.Count == 0)

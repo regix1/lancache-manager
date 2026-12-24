@@ -64,7 +64,7 @@ public sealed class ChildStartBesideASourceMapRebuildTests
             var rebuilding = new AsyncLocal<bool>();
             int rebuildClockReads = 0;
             var rebuildHoldsItsLock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var clock = new PicsDataServiceCacheTests.MutableTimeProvider(new DateTimeOffset(Now))
+            var clock = new PicsDataServiceCacheTests.SteppedClock(new DateTimeOffset(Now))
             {
                 // A rebuild reads the clock once before it takes its lock and once after, then asks the mounts.
                 BeforeRead = () =>

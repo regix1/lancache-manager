@@ -68,6 +68,9 @@ public partial class SteamKit2Service
         }
         finally
         {
+            // Before the flag frees, so the next run's phase is never overwritten. Not "completed": the setup's crawl step
+            // reads that as a finished crawl.
+            _currentStatus = DepotScanPhase.Idle;
             // Unpublished before it is disposed, so a sign-out never finds a disposed source to cancel.
             ReleaseDepotLock();
             runCts.Dispose();
@@ -109,18 +112,16 @@ public partial class SteamKit2Service
     /// Orphan depots are those present in the Downloads table that no app owns: not in
     /// _depotOwners and carrying no IsOwner mapping row in the database. This handles
     /// delisted/removed games whose depots never appear in Steam's GetAppList API.
+    /// A failure throws so the caller can count it in the run's warning; this pass is an extra on
+    /// top of the ordinary mapping and never fails the crawl.
     /// </summary>
-    /// <returns>
-    /// An empty list when nothing was orphaned. A failure throws so the caller can count it in the
-    /// run's warning; this pass is an extra on top of the ordinary mapping and never fails the crawl.
-    /// </returns>
-    private async Task<List<uint>> ResolveOrphanDepotsAsync(CancellationToken cancellationToken)
+    private async Task ResolveOrphanDepotsAsync(List<uint> askedOrphanDepots, CancellationToken cancellationToken)
     {
         // Deliberately separate from UnknownGameResolutionService: this is PICS-time depot ownership recovery, not runtime cache-detection resolution.
         if (_steamApps == null || !_isLoggedOn)
         {
             _logger.LogDebug("Skipping orphan depot resolution - not connected to Steam");
-            return new List<uint>();
+            return;
         }
 
         using var scopedDb = _scopeFactory.CreateScopedDbContext();
@@ -141,7 +142,7 @@ public partial class SteamKit2Service
         if (downloadDepotIdsLong.Count == 0)
         {
             _logger.LogDebug("No orphan depots to resolve");
-            return new List<uint>();
+            return;
         }
 
         // Filter out depots that are already mapped in memory or database
@@ -159,7 +160,7 @@ public partial class SteamKit2Service
         if (orphanDepotIds.Count == 0)
         {
             _logger.LogDebug("All unmapped depots already have owner mappings");
-            return new List<uint>();
+            return;
         }
 
         _logger.LogInformation("Attempting orphan depot resolution for {Count} unmapped depot(s)", orphanDepotIds.Count);
@@ -172,17 +173,17 @@ public partial class SteamKit2Service
         if (candidates.Count == 0)
         {
             _logger.LogDebug("All candidate parent apps were already scanned");
-            return new List<uint>();
+            return;
         }
 
+        askedOrphanDepots.AddRange(orphanDepotIds);
         _logger.LogInformation("Querying PICS for {Count} candidate parent app(s) for orphan depots", candidates.Count);
 
-        (List<uint> resolvedDepotIds, _) = await QueryPicsDepotsAsync(orphanDepotIds, candidates, cancellationToken);
+        await QueryPicsDepotsAsync(candidates, cancellationToken);
 
+        int resolvedCount = orphanDepotIds.Count(_scanDepotListings.ContainsKey);
         _logger.LogInformation("Orphan depot resolution complete: {Resolved} new depot mapping(s) discovered from {Candidates} candidate(s)",
-            resolvedDepotIds.Count, candidates.Count);
-
-        return resolvedDepotIds;
+            resolvedCount, candidates.Count);
     }
 
     /// <summary>
@@ -206,18 +207,12 @@ public partial class SteamKit2Service
     }
 
     /// <summary>
-    /// Queries PICS for candidate app IDs and discovers depot-to-app mappings.
-    /// Returns the resolved depot IDs (filtered to those in targetDepotIds) and
-    /// corresponding SteamDepotMapping records ready for DB persistence.
+    /// Queries PICS for candidate app IDs and records discovered depot-to-app mappings in memory.
     /// </summary>
-    private async Task<(List<uint> resolvedDepotIds, List<SteamDepotMapping> newMappings)> QueryPicsDepotsAsync(
-        IReadOnlyList<uint> targetDepotIds,
+    private async Task QueryPicsDepotsAsync(
         HashSet<uint> candidateAppIds,
         CancellationToken cancellationToken)
     {
-        var resolvedDepotIds = new List<uint>();
-        var newMappings = new List<SteamDepotMapping>();
-        var targetSet = new HashSet<uint>(targetDepotIds);
         var candidateBatches = candidateAppIds.Chunk(50).ToList();
 
         foreach (var batch in candidateBatches)
@@ -232,30 +227,7 @@ public partial class SteamKit2Service
                 {
                     foreach (var app in cb.Apps.Values)
                     {
-                        var beforeKeys = new HashSet<uint>(_depotOwners.Keys);
                         ProcessAppDepots(app);
-
-                        foreach (var kvp in _depotOwners)
-                        {
-                            if (!beforeKeys.Contains(kvp.Key) && targetSet.Contains(kvp.Key))
-                            {
-                                resolvedDepotIds.Add(kvp.Key);
-
-                                var appName = _appNames.TryGetValue(kvp.Value, out var name) ? name : null;
-                                _depotNames.TryGetValue(kvp.Key, out var depotName);
-
-                                newMappings.Add(new SteamDepotMapping
-                                {
-                                    DepotId = kvp.Key,
-                                    DepotName = depotName,
-                                    AppId = kvp.Value,
-                                    AppName = appName,
-                                    IsOwner = true,
-                                    Source = "orphan-resolved",
-                                    DiscoveredAt = DateTime.UtcNow
-                                });
-                            }
-                        }
                     }
                 }
 
@@ -270,8 +242,6 @@ public partial class SteamKit2Service
                 _failedOrphanBatches++;
             }
         }
-
-        return (resolvedDepotIds, newMappings);
     }
 
     /// <summary>

@@ -122,7 +122,8 @@ test('a visitor with no session still gets the guest settings the install is set
            throw new Error('HTTP ' + response.status);
          }
          return response;
-       };`
+       };
+       export const assertOkOrGone = assertOk;`
     )
   });
   const { default: authService } = await import(authServiceUrl);

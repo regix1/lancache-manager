@@ -162,7 +162,8 @@ public sealed class GuestRateLockRaceTests : IDisposable
                 stateService: null!,
                 signalR: notifications,
                 new ConfigurationBuilder().Build()),
-            state)
+            state,
+            pathResolver: null!)
         {
             RateLockRead = rateLockRead
         };

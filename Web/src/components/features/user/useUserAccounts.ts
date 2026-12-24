@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
+import { assertOkOrGone } from '@services/apiError';
 import { useMockMode } from '@contexts/useMockMode';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
 import { useManagerLoading } from '@hooks/useManagerLoading';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { API_BASE } from '@utils/constants';
+import type { SaveResult } from '@/types';
 import type { AccountEditor, UserAccount } from './types';
 
 // Someone working through several accounts sends one event per row, close together, and
@@ -23,7 +26,7 @@ export interface UserAccountsState {
   loaded: boolean;
   reload: () => Promise<void>;
   /** Creates (editor.account null) or edits an account. Throws the server's refusal. */
-  saveAccount: (editor: AccountEditor) => Promise<void>;
+  saveAccount: (editor: AccountEditor) => Promise<SaveResult<UserAccount, UserAccount>>;
   /** Reports its own failure; a repeat call for an account whose request is out is ignored. */
   setAccountDisabled: (account: UserAccount, disabled: boolean) => void;
   /** Throws the server's refusal. */
@@ -143,18 +146,31 @@ export const useUserAccounts = (): UserAccountsState => {
 
   const reload = useCallback(() => loadAccounts(true), [loadAccounts]);
 
-  const saveAccount = async (open: AccountEditor): Promise<void> => {
+  const saveAccount = async (
+    open: AccountEditor
+  ): Promise<SaveResult<UserAccount, UserAccount>> => {
     const url = open.account ? `${API_BASE}/accounts/${open.account.id}` : `${API_BASE}/accounts`;
     const body = open.account
       ? // An edit that leaves the password blank is a rename: null tells the server to keep the
         // stored password rather than replace it with an empty one.
-        { username: open.username, password: open.password ? open.password : null }
+        {
+          username: open.username,
+          password: open.password ? open.password : null,
+          expectedUpdatedAtUtc: open.account.updatedAtUtc ?? open.account.createdAtUtc
+        }
       : { username: open.username, password: open.password };
 
     const response = await fetch(
       url,
-      ApiService.getJsonFetchOptions(body, { method: open.account ? 'PUT' : 'POST' })
+      ApiService.getJsonFetchOptions(body, {
+        method: open.account ? 'PUT' : 'POST',
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+      })
     );
+    if (open.account && response.status === 409) {
+      const current = await ApiService.readRefusedSave<UserAccount>(response);
+      if (current) return { status: 'stale', current };
+    }
     const saved = await ApiService.handleResponse<UserAccount>(response);
 
     accountsWriteRef.current += 1;
@@ -164,6 +180,7 @@ export const useUserAccounts = (): UserAccountsState => {
         : [...prev.filter((account: UserAccount) => account.id !== saved.id), saved]
       ).sort((a: UserAccount, b: UserAccount) => a.username.localeCompare(b.username))
     );
+    return { status: 'saved', saved };
   };
 
   const setAccountDisabled = async (account: UserAccount, disabled: boolean): Promise<void> => {
@@ -175,7 +192,10 @@ export const useUserAccounts = (): UserAccountsState => {
     try {
       const response = await fetch(
         `${API_BASE}/accounts/${account.id}/disabled`,
-        ApiService.getJsonFetchOptions({ disabled }, { method: 'PUT' })
+        ApiService.getJsonFetchOptions(
+          { disabled },
+          { method: 'PUT', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+        )
       );
       const saved = await ApiService.handleResponse<UserAccount>(response);
       accountsWriteRef.current += 1;
@@ -183,9 +203,13 @@ export const useUserAccounts = (): UserAccountsState => {
         prev.map((existing: UserAccount) => (existing.id === saved.id ? saved : existing))
       );
     } catch (err: unknown) {
-      notifyError(t('user.accounts.errors.disabled'), err, {
-        logLabel: 'Failed to change whether an account is disabled'
-      });
+      if (isTimeoutError(err)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('user.accounts.errors.disabled'), err, {
+          logLabel: 'Failed to change whether an account is disabled'
+        });
+      }
     } finally {
       setDisabledInProgressRef.current.delete(account.id);
       // A click on another account while this one was out owns the busy mark now.
@@ -196,9 +220,12 @@ export const useUserAccounts = (): UserAccountsState => {
   const deleteAccount = async (account: UserAccount): Promise<void> => {
     const response = await fetch(
       `${API_BASE}/accounts/${account.id}`,
-      ApiService.getFetchOptions({ method: 'DELETE' })
+      ApiService.getFetchOptions({
+        method: 'DELETE',
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+      })
     );
-    await ApiService.handleResponse<{ message: string }>(response);
+    await assertOkOrGone(response);
     accountsWriteRef.current += 1;
     setAccounts((prev: UserAccount[]) =>
       prev.filter((existing: UserAccount) => existing.id !== account.id)

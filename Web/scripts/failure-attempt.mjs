@@ -1,11 +1,36 @@
 import { compileTree, declaredValue, moduleUrl } from './transpile-module.mjs';
 
-/** The shipped `ApiError`, so a handler's `instanceof ApiError` and `kind` checks read the real class. */
-export const { ApiError } = await import(
+/** The shipped `ApiError`, `assertOk`, and `assertOkOrGone`, so a handler's `instanceof ApiError`, `kind`, and HTTP failure checks read the real module. */
+export const { ApiError, assertOk, assertOkOrGone } = await import(
   await compileTree('../src/services/apiError.ts', {
     '@/i18n': moduleUrl('export default { t: (key) => key };')
   })
 );
+
+/** The shipped error helpers, sharing the `ApiError` class loaded above. */
+export const { isAbortError, isErrorWithoutReason, isTimeoutError, isUnansweredError } =
+  await import(
+    await compileTree('../src/utils/error.ts', {
+      '@/i18n': moduleUrl('export default { t: (key) => key };')
+    })
+  );
+
+/**
+ * Stand-ins for the upgrade fields read by a lifted `loadConfig`. Returns fresh refs on each call
+ * so repeated runs do not share state that changes.
+ */
+export const upgradeBindings = () => ({
+  setUpgradeState: () => undefined,
+  upgradeStateRef: { current: null },
+  upgradeDeadlineRef: { current: null },
+  scheduleUpgradePoll: () => undefined,
+  DATABASE_UPGRADE_RUNNING_CODE: 'databaseUpgradeRunning',
+  DATABASE_UPGRADE_FAILED_CODE: 'databaseUpgradeFailed',
+  UPGRADE_UNANSWERED_LIMIT_MS: 120_000,
+  ApiError,
+  isAbortError,
+  isErrorWithoutReason
+});
 
 /** The shipped `failedWith`, for a lifted handler that shows a failure of several fields. */
 export const failedWith = declaredValue('src/utils/failureAttempt.ts', 'failedWith');

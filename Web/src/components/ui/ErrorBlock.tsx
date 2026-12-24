@@ -12,6 +12,8 @@ interface ErrorBlockProps {
   onRetry: () => void | Promise<unknown>;
   /** True while a read Retry cannot hand back is still out; Retry shows it as busy. */
   retrying?: boolean;
+  /** The view cannot send its read again now, and says why beside this box. */
+  retryDisabled?: boolean;
   /** The caller's layout class, set on the box itself so its spacing hides with it. */
   className?: string;
 }
@@ -23,6 +25,7 @@ export const ErrorBlock: React.FC<ErrorBlockProps> = ({
   retryLabel,
   onRetry,
   retrying = false,
+  retryDisabled = false,
   className
 }) => {
   const connectionLost = useConnectionLost();
@@ -73,6 +76,7 @@ export const ErrorBlock: React.FC<ErrorBlockProps> = ({
           size="sm"
           className="pointer-target-44"
           loading={retrying || running}
+          disabled={retryDisabled}
           onClick={retry}
         >
           {retryLabel}

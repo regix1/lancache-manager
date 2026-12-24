@@ -48,7 +48,8 @@ const runAll = async ({ response, failure } = {}) => {
     setRunAllConfirmOpen: (value) => confirmations.push(value),
     setRunAllError: (update) => shownErrors.push(shownText(update)),
     failedAttempt,
-    getErrorMessage: (error) => error.message
+    getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message
   });
 
   await handler();
@@ -155,6 +156,7 @@ test('a failed interval change refetches the schedules and raises one titled pop
         setScheduleRunOnStartup: async () => calls.push(['runOnStartup'])
       },
       fetchSchedules: async () => calls.push(['refresh']),
+      isTimeoutError: () => false,
       notifyError: (message, error) => errors.push({ message, error }),
       t: (key, options) => (options ? `${key}(${options.service})` : key)
     }
@@ -162,12 +164,9 @@ test('a failed interval change refetches the schedules and raises one titled pop
 
   await changeInterval('cacheReconciliation', 6);
 
-  // The custom schedule was already cleared on the server, so the row has to be read back.
-  assert.deepEqual(calls, [
-    ['clearCustom', 'cacheReconciliation', null],
-    ['interval'],
-    ['refresh']
-  ]);
+  // The custom schedule stays until the interval is stored. Part of the change may be stored, so the
+  // row has to be read back.
+  assert.deepEqual(calls, [['interval'], ['refresh']]);
   assert.deepEqual(errors, [
     {
       message:

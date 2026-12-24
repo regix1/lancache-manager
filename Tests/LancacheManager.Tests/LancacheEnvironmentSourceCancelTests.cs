@@ -62,6 +62,7 @@ public class LancacheEnvironmentSourceCancelTests
         private readonly WebApplication _app;
         private readonly TaskCompletionSource _firstRequestHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentQueue<string> _received = new();
+        private int _failuresServed;
 
         private FakeDockerEngine(WebApplication app)
         {
@@ -85,8 +86,13 @@ public class LancacheEnvironmentSourceCancelTests
 
         public volatile bool Answer;
 
+        public int FailFirstRequests { get; set; }
+
         public string ContainersListJson { get; set; } =
             """[{"Id":"dns1","Names":["/lancache-dns"],"Image":"lancachenet/lancache-dns:latest","State":"running"}]""";
+
+        public Func<string, string> InspectJson { get; set; } =
+            _ => """{"Id":"dns1","Config":{"Env":["DISABLE_STEAM=true"]}}""";
 
         /// <summary>The path of every request the engine received, for a failure message.</summary>
         public string Received => string.Join(", ", _received);
@@ -112,9 +118,28 @@ public class LancacheEnvironmentSourceCancelTests
                 return;
             }
 
-            var body = Encoding.UTF8.GetBytes(path.EndsWith("/containers/json", StringComparison.Ordinal)
-                ? ContainersListJson
-                : """{"Id":"dns1","Config":{"Env":["DISABLE_STEAM=true"]}}""");
+            if (Interlocked.Increment(ref _failuresServed) <= FailFirstRequests)
+            {
+                byte[] errorBody = Encoding.UTF8.GetBytes("""{"message":"transient docker failure"}""");
+                context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                context.Response.ContentType = "application/json";
+                context.Response.ContentLength = errorBody.Length;
+                await context.Response.Body.WriteAsync(errorBody);
+                return;
+            }
+
+            string responseJson;
+            if (path.EndsWith("/containers/json", StringComparison.Ordinal))
+            {
+                responseJson = ContainersListJson;
+            }
+            else
+            {
+                string[] segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                string containerId = segments.Length >= 2 ? segments[^2] : string.Empty;
+                responseJson = InspectJson(containerId);
+            }
+            byte[] body = Encoding.UTF8.GetBytes(responseJson);
             context.Response.ContentType = "application/json";
             context.Response.ContentLength = body.Length;
             await context.Response.Body.WriteAsync(body);

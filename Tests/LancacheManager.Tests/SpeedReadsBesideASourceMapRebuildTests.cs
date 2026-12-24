@@ -156,7 +156,7 @@ public sealed class SpeedReadsBesideASourceMapRebuildTests
         RustSpeedTrackerService tracker = TrackerWith(
             new DownloadSpeedSnapshot { StreamId = "public-stream", TimestampUtc = Now },
             [],
-            new MutableClock(new DateTimeOffset(Now)),
+            new TestClock(new DateTimeOffset(Now)),
             datasources);
         return (tracker, StartRun(tracker, datasources), datasources);
     }

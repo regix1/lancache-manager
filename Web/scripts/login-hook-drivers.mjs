@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createComponent, reactUrl } from './component-hooks.mjs';
+import { isTimeoutError } from './failure-attempt.mjs';
 import {
   bindLifted,
   compileToUrl,
+  compileTree,
   liftConstArrow,
   moduleUrl,
   transpile,
@@ -11,8 +13,8 @@ import {
 } from './transpile-module.mjs';
 
 // Drivers for the prefill sign-in hooks, shared by the tests that run them: components drawn on
-// `hookStore`, the guest (`usePrefillSteamAuth`) driver on a faked hub, and the
-// persistent-container (`usePersistentPrefillAuth`) driver on a faked API and push socket.
+// `hookStore`, and the driver of the shared sign-in (`usePersistentPrefillAuth`) on a faked API and push socket,
+// for an always-on container and for the sessions of the Prefill page.
 
 const timeoutUrl = await compileToUrl('../src/hooks/loginAttemptTimeout.ts');
 const authStageUrl = await compileToUrl('../src/hooks/authStage.ts');
@@ -26,31 +28,16 @@ const aliases = {
   'react-i18next': moduleUrl(
     'export const useTranslation=()=>({t:globalThis.loginTest.translate});'
   ),
-  '@contexts/notifications': moduleUrl(
-    'const n={addNotification:()=>"card",removeNotification(){}};export const useNotifications=()=>n;'
-  ),
   './useErrorHandler': moduleUrl(
     'const n={notifyError(...args){globalThis.loginTest.notified?.push(args);},notifySuccess(){}};export const useErrorHandler=()=>n;export const useNotifySuccess=()=>n;'
-  ),
-  '@utils/error': moduleUrl('export const getErrorMessage=error=>error.message;'),
-  './loginAttemptTimeout': timeoutUrl,
-  './authStage': authStageUrl,
-  '@components/features/prefill/hooks/prefillConstants': moduleUrl(
-    'export const getEventName=name=>name;'
   )
 };
-const compileGuest = async (source) => {
-  let output = transpile(source);
-  for (const [name, url] of Object.entries(aliases))
-    output = output.split(`from '${name}'`).join(`from '${url}'`);
-  return (await import(moduleUrl(output))).usePrefillSteamAuth;
-};
-const guestPath = process.env.PREFILL_STEAM_AUTH_SOURCE ?? '../src/hooks/usePrefillSteamAuth.ts';
-const useGuest = await compileGuest(readFileSync(new URL(guestPath, import.meta.url), 'utf8'));
-
 const messages = {
   noResult: 'prefill.persistent.errors.noResult',
-  timedOut: 'prefill.persistent.loginTimedOut'
+  timedOut: 'prefill.persistent.loginTimedOut',
+  codeRejected: 'modals.steamAuth.errors.codeRejected',
+  confirmationSendFailed: 'prefill.auth.errors.confirmationSendFailed',
+  approvalTimedOut: 'prefill.auth.approvalTimedOut'
 };
 const storePath =
   process.env.PERSISTENT_LOGIN_STORE_SOURCE ??
@@ -58,7 +45,7 @@ const storePath =
 const hookPath =
   process.env.PERSISTENT_LOGIN_HOOK_SOURCE ?? '../src/hooks/usePersistentPrefillAuth.ts';
 let sequence = 0;
-async function persistent(storage, service = 'Steam', rearm = false) {
+async function persistent(storage, service = 'Steam', rearm = false, errorUrl = undefined) {
   const id = ++sequence;
   const page = new EventTarget();
   const subscriptions = [];
@@ -77,38 +64,43 @@ async function persistent(storage, service = 'Steam', rearm = false) {
   let start = async () => reply;
   let provide = async () => undefined;
   let sessions = async () => [];
-  globalThis.loginTest = {
-    translate: (key) => key,
-    api: {
-      getActivePrefillSessions: async (...args) => {
-        calls.push(['sessions', ...args]);
-        return sessions();
-      },
-      startPersistentLogin: async (...args) => {
-        calls.push(['start', ...args]);
-        return start();
-      },
-      getPersistentChallenge: async (...args) => {
-        calls.push(['poll', ...args]);
-        return poll();
-      },
-      providePersistentCredential: async (...args) => {
-        calls.push(['submit', ...args]);
-        return provide(...args);
-      },
-      cancelPersistentLogin: async (...args) => {
-        calls.push(['cancel', ...args]);
-        return cancel();
-      }
+  globalThis.loginApis ??= new Map();
+  globalThis.loginTest = { translate: (key) => key };
+  // Each driver keeps its own API, so two tabs in one test never answer for each other.
+  globalThis.loginApis.set(id, {
+    getActivePrefillSessions: async (...args) => {
+      calls.push(['sessions', ...args]);
+      return sessions();
+    },
+    startPersistentLogin: async (...args) => {
+      calls.push(['start', ...args]);
+      return start(...args);
+    },
+    getPersistentChallenge: async (...args) => {
+      calls.push(['poll', ...args]);
+      return poll(...args);
+    },
+    providePersistentCredential: async (...args) => {
+      calls.push(['submit', ...args]);
+      return provide(...args);
+    },
+    cancelPersistentLogin: async (...args) => {
+      calls.push(['cancel', ...args]);
+      return cancel(...args);
     }
-  };
+  });
   const apiUrl = moduleUrl(
-    'export default new Proxy({}, {get:(_target,key)=>(...args)=>globalThis.loginTest.api[key](...args)});'
+    `export default new Proxy({}, {get:(_target,key)=>(...args)=>globalThis.loginApis.get(${id})[key](...args)});`
   );
   const storageUrl = `${await compileToUrl('../src/utils/storage.ts')}#${id}`;
+  const constantsUrl = await compileToUrl(
+    '../src/components/features/prefill/persistentPrefillConstants.ts'
+  );
   const storeAliases = {
     react: reactUrl,
     '@services/api.service': apiUrl,
+    '@components/features/prefill/persistentPrefillConstants': constantsUrl,
+    '@hooks/loginAttemptTimeout': timeoutUrl,
     '@utils/storage': storageUrl,
     '@hooks/authStage': authStageUrl,
     './typeGuards': await compileToUrl(
@@ -132,8 +124,8 @@ async function persistent(storage, service = 'Steam', rearm = false) {
       copy = source
         .replaceAll('sessionStore.removeItem(`persistent-login-deadline:${service}`)', 'true')
         .replace(
-          'clockMessages.set(service, messages);',
-          'clockMessages.set(service, messages); sessionStore.setJSON(`persistent-login-deadline:${service}`, admitted);'
+          'clocks.set(service, admitted);\n  clockMessages.set(service, messages);',
+          'clocks.set(service, admitted);\n  clockMessages.set(service, messages); sessionStore.setJSON(`persistent-login-deadline:${service}`, admitted);'
         )
         .replace(
           "window.addEventListener('pagehide', () => {",
@@ -147,12 +139,16 @@ async function persistent(storage, service = 'Steam', rearm = false) {
     storeUrl = `${moduleUrl(output)}#${id}`;
   }
   const store = await import(storeUrl);
+  errorUrl ??= await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  });
   const hooksUrl = await compileToUrl(hookPath, {
     react: reactUrl,
     'react-i18next': aliases['react-i18next'],
     '@services/api.service': apiUrl,
     '@services/apiError': apiErrorUrl,
-    '@utils/error': aliases['@utils/error'],
+    '@components/features/prefill/persistentPrefillConstants': constantsUrl,
+    '@utils/error': errorUrl,
     '@utils/uuid': await compileToUrl('../src/utils/uuid.ts'),
     './loginAttemptTimeout': timeoutUrl,
     './authStage': authStageUrl,
@@ -160,7 +156,7 @@ async function persistent(storage, service = 'Steam', rearm = false) {
   });
   const hooks = await import(hooksUrl);
   const instance = createComponent();
-  const render = () => instance.render(() => hooks.usePersistentPrefillAuth({ service }));
+  const render = () => instance.render(() => hooks.usePersistentPrefillAuth({ loginKey: service }));
   const host = await import(
     await compileToUrl(
       '../src/components/features/management/schedules/scheduled-prefill/login/usePersistentLoginHost.ts',
@@ -185,7 +181,8 @@ async function persistent(storage, service = 'Steam', rearm = false) {
         `export const useSignalR=()=>globalThis.loginTest.signal;`
       ),
       '@services/api.service': apiUrl,
-      '@utils/error': aliases['@utils/error'],
+      '@components/features/prefill/persistentPrefillConstants': constantsUrl,
+      '@utils/error': errorUrl,
       './persistentLoginStore': storeUrl,
       './constants': moduleUrl(
         "export const SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS=['steam','epic','xbox'];"
@@ -218,8 +215,61 @@ async function persistent(storage, service = 'Steam', rearm = false) {
       containersByService: new Map([[service, { sessionId: 'session' }]])
     })
   );
+  const pages = [];
+  const pageKeys = [];
+  // A Prefill page session's sign-in on this driver's store: the platform's own hook under the session's key,
+  // and what the page hands over from its hub.
+  const sessionDriver = async (platform = service, sessionId = 'page') => {
+    const key = sessionId === null ? null : `${platform}:${sessionId}`;
+    if (key !== null) pageKeys.push(key);
+    const hookExport = `usePersistent${platform}Auth`;
+    const { [hookExport]: usePageAuth } = await import(
+      await compileToUrl(`../src/hooks/${hookExport}.ts`, {
+        react: reactUrl,
+        './usePersistentPrefillAuth': hooksUrl,
+        '@components/features/management/schedules/scheduled-prefill/persistentLoginStore': storeUrl
+      })
+    );
+    const page = createComponent();
+    pages.push(page);
+    const draw = () => page.render(() => usePageAuth({ loginKey: key }));
+    const translate = (text) => text;
+    return {
+      key,
+      sessionId,
+      render: () => {
+        draw();
+        return draw();
+      },
+      get entry() {
+        return store.getPersistentLoginState(key);
+      },
+      /** This page's own requests, by name. */
+      sent: (request) => calls.filter(([call, sentKey]) => call === request && sentKey === key),
+      /** Types the account and submits the first form, as the page does it. Epic and Xbox have no field in it. */
+      logIn() {
+        if (platform === 'Steam') {
+          this.render().actions.setUsername('alice');
+          this.render().actions.setPassword('secret');
+        }
+        return this.render().actions.handleAuthenticate();
+      },
+      prompt: (challenge) => signal.handleLoginChallenge(key, { sessionId, challenge }, translate),
+      state: (authState, loginAttempt) =>
+        signal.handleLoginAuthState(key, { sessionId, authState, loginAttempt }),
+      session: (fields) => signal.handleLoginSession(key, { id: sessionId, ...fields }, translate),
+      read: () =>
+        store.reconcilePersistentLoginFromServer(
+          key,
+          sessionId,
+          store.persistentLoginMessages(translate, key),
+          (ending) => ending.stageKey
+        )
+    };
+  };
   return {
     store,
+    sessionDriver,
     storage: (await import(storageUrl)).sessionStore,
     hide: () => page.dispatchEvent(new Event('pagehide')),
     show: () => page.dispatchEvent(new Event('pageshow')),
@@ -228,6 +278,7 @@ async function persistent(storage, service = 'Steam', rearm = false) {
       instance.unmount();
       listener.unmount();
       hostInstance.unmount();
+      pages.forEach((page) => page.unmount());
     },
     render,
     calls,
@@ -309,13 +360,36 @@ async function persistent(storage, service = 'Steam', rearm = false) {
     },
     close() {
       store.resetPersistentLoginState(service);
+      pageKeys.forEach((key) => store.resetPersistentLoginState(key));
       instance.unmount();
+      pages.forEach((page) => page.unmount());
       listener.unmount();
       hostInstance.unmount();
       subscriptions.forEach(([name, handler]) => page.removeEventListener(name, handler));
     }
   };
 }
+
+/** One browser tab, closed when the test ends. */
+const openTabOn = async (t, storage = new MemoryStorage(), service = 'Steam') => {
+  t.mock.method(console, 'error', () => undefined);
+  const flow = await persistent(storage, service);
+  t.after(() => flow.close());
+  return flow;
+};
+
+/** Each step that asks for a typed code: its service, the setter of its box, and the state that shows it. */
+const CODE_STEPS = {
+  '2fa': ['Steam', 'setTwoFactorCode', 'needsTwoFactor'],
+  steamguard: ['Steam', 'setEmailCode', 'needsEmailCode'],
+  'authorization-url': ['Epic', 'setAuthorizationCode', 'needsAuthorizationCode']
+};
+
+/** Types a code into the box of `type` and submits it. `signIn` is a page of `sessionDriver` or the tab itself. */
+const sendCode = (signIn, type) => {
+  signIn.render().actions[CODE_STEPS[type][1]]('12345');
+  return signIn.render().actions.handleAuthenticate();
+};
 
 /** A persistent Steam sign-in at its code step, showing a failure. */
 const persistentCodeStep = async () => {
@@ -339,9 +413,11 @@ const logoutOf = (flow) =>
       getPersistentServiceId: () => 'Steam',
       hasActivePersistentLogin: flow.store.hasActivePersistentLogin,
       endPersistentLogin: flow.store.endPersistentLogin,
+      signedInLogoutsRef: { current: new Set() },
+      isTimeoutError,
       ApiService: {},
       t: (key) => key,
-      login: { current: null },
+      login: { current: new Map() },
       resetPersistentLoginState: flow.store.resetPersistentLoginState,
       setPersistentLoginTarget: () => undefined
     }
@@ -359,6 +435,15 @@ function challenge(id, type = 'device-confirmation', expiry = Date.now() + 86400
     loginAttempt: 7
   };
 }
+
+/** The prompt a session's server hands out; `attempt` also names its operation. */
+const ask = (id, type, { sessionId = 'page', attempt = 8, ...fields } = {}) => ({
+  ...challenge(id, type),
+  operationId: `operation-${sessionId}-${attempt}`,
+  loginAttempt: attempt,
+  sessionId,
+  ...fields
+});
 
 /** A daemon's code challenge sent while the phone approval still waits. */
 function codeDuringPhoneWait(id = 'code') {
@@ -385,103 +470,19 @@ const permissions = (writable) => ({
   })
 });
 
-function guest(useHook = useGuest, serviceId = 'steam', sessionLoginAttempt = 6) {
-  globalThis.loginTest = { translate: (key) => key };
-  const instance = createComponent();
-  const calls = [];
-  const outcomes = { success: 0, errors: [] };
-  let reply = challenge('first', serviceId === 'xbox' ? 'device-code' : 'device-confirmation');
-  let cancel = async () => undefined;
-  let provide = async () => undefined;
-  let waits = [];
-  let refusal = null;
-  const makeSocket = () => {
-    const handlers = new Map();
-    return {
-      handlers,
-      on(name, fn) {
-        handlers.set(name, fn);
-      },
-      off(name) {
-        handlers.delete(name);
-      },
-      async invoke(name, ...args) {
-        calls.push([name, ...args]);
-        if (name === 'BeginLoginAsync')
-          return refusal ?? { challenge: await reply, stageKey: null, context: null };
-        if (name === 'CancelLoginAsync' || name === 'CancelLoginAttemptAsync') return cancel();
-        if (name === 'ProvideCredentialAsync') return provide(...args);
-        if (name === 'WaitForChallengeAsync') return waits.shift() ?? null;
-        return null;
-      }
-    };
-  };
-  let socket = makeSocket();
-  const render = () =>
-    instance.render(() =>
-      useHook({
-        sessionId: 'session',
-        sessionLoginAttempt,
-        hubConnection: socket,
-        serviceId,
-        onSuccess: () => outcomes.success++,
-        onError: (message) => outcomes.errors.push(message)
-      })
-    );
-  return {
-    calls,
-    outcomes,
-    render,
-    get socket() {
-      return socket;
-    },
-    set reply(value) {
-      reply = value;
-    },
-    set refusal(value) {
-      refusal = value;
-    },
-    set cancel(value) {
-      cancel = value;
-    },
-    set provide(value) {
-      provide = value;
-    },
-    wait(...values) {
-      waits.push(...values);
-    },
-    reconnect() {
-      socket = makeSocket();
-      render();
-    },
-    async start() {
-      let result = render();
-      result.actions.setUsername('user');
-      result.actions.setPassword('password');
-      result = render();
-      await result.actions.handleAuthenticate();
-      render();
-      return render();
-    },
-    unmount() {
-      instance.unmount();
-    }
-  };
-}
-
 export {
   ApiError,
+  ask,
   challenge,
+  CODE_STEPS,
   codeDuringPhoneWait,
-  compileGuest,
   deferred,
   getAuthStage,
-  guest,
-  guestPath,
   logoutOf,
   messages,
+  openTabOn,
   permissions,
   persistent,
   persistentCodeStep,
-  useGuest
+  sendCode
 };

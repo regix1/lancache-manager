@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.EpicMapping;
@@ -189,6 +190,87 @@ public sealed class GameImageFetchBannerNotificationTests
             $"The pass ended with {atEnd} GameImagesUpdated instead of the Steam batch's one and its ending's one.");
     }
 
+    [Fact]
+    public async Task SmallSteamHeaderAndCapsuleAreRefusedAndStoreImageIsStoredAsync()
+    {
+        const long appId = 2807960;
+        const string storeImageUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2807960/storehash/header.jpg";
+        const string storeDetailsUrl = "https://store.steampowered.com/api/appdetails?appids=2807960";
+        var requestedUrls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        // Serves undersized CDN header and capsule placeholders for one Steam app, plus a
+        // larger store API header_image whose URL also ends in header.jpg.
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            string url = request.RequestUri!.AbsoluteUri;
+            requestedUrls.Enqueue(url);
+
+            if (string.Equals(url, storeDetailsUrl, StringComparison.Ordinal))
+            {
+                string json = $"{{\"{appId}\":{{\"success\":true,\"data\":{{\"header_image\":\"{storeImageUrl}\"}}}}}}";
+                return Task.FromResult(StubHttpMessageHandler.JsonResponse(json));
+            }
+
+            if (string.Equals(url, storeImageUrl, StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(new byte[6000])
+                });
+            }
+
+            if (url.StartsWith("https://", StringComparison.Ordinal) && url.EndsWith($"/{appId}/header.jpg", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(new byte[1441])
+                });
+            }
+
+            if (url.StartsWith("https://", StringComparison.Ordinal) && url.EndsWith($"/{appId}/capsule_616x353.jpg", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(new byte[1913])
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        SingleHandlerHttpClients httpClients = new SingleHandlerHttpClients(handler);
+        await using ServiceProvider services = BuildProvider(httpClients);
+        using (IServiceScope scope = services.CreateScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Downloads.Add(new Download
+            {
+                Service = "steam",
+                ClientIp = "10.0.0.1",
+                SteamAppId = appId,
+                GameName = "Battlefield 6"
+            });
+            await db.SaveChangesAsync(CancellationToken.None);
+        }
+
+        UnifiedOperationTracker tracker = NewTracker();
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>();
+        GameImageFetchService service = NewService(services, tracker, notifications);
+
+        Assert.NotNull(await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: false, RunTrigger.Scheduled));
+        await WaitForPassesToFinishAsync(tracker);
+
+        using (IServiceScope scope = services.CreateScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            GameImage stored = Assert.Single(await db.GameImages.ToListAsync(CancellationToken.None));
+            Assert.Equal(appId.ToString(), stored.AppId);
+            Assert.Equal(storeImageUrl, stored.SourceUrl);
+            Assert.Equal(6000, stored.ImageData.Length);
+        }
+
+        Assert.Contains($"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appId}/header.jpg", requestedUrls);
+        Assert.Contains($"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appId}/capsule_616x353.jpg", requestedUrls);
+    }
+
     private static async Task SeedQuietStretchAsync(IServiceProvider services, bool withStaleImage)
     {
         using var scope = services.CreateScope();
@@ -222,12 +304,11 @@ public sealed class GameImageFetchBannerNotificationTests
 
     private static async Task AssertEpicLinkRefreshFailureEndsAmberAsync(HttpMessageHandler epicHandler)
     {
-        var httpClients = new SingleHandlerHttpClients(new FailingHandler());
         using var epicHttp = new HttpClient(epicHandler);
         using var epicMapping = new EpicMappingService(
             NullLogger<EpicMappingService>.Instance,
             new EpicApiDirectClient(epicHttp, NullLogger<EpicApiDirectClient>.Instance),
-            null!,
+            (EpicAuthStorageService)RuntimeHelpers.GetUninitializedObject(typeof(EpicAuthStorageService)),
             NullProxy<ISignalRNotificationService>(),
             null!,
             NullProxy<IUnifiedOperationTracker>(),
@@ -243,6 +324,16 @@ public sealed class GameImageFetchBannerNotificationTests
                 RefreshToken = "refresh",
                 ExpiresAt = DateTime.UtcNow.AddHours(1),
             });
+        var run = await RunPassWithEpicLinkRefreshAsync(epicMapping);
+        Assert.Equal("completed", run.Status);
+        var warning = Assert.Single(run.Warnings);
+        Assert.Equal("common.notifications.warnings.epicImageLinksNotRefreshed", warning.StageKey);
+    }
+
+    // The "Refresh game banners" pass over one stale banner, with the Epic link refresh of the given service first.
+    internal static async Task<OperationRun> RunPassWithEpicLinkRefreshAsync(EpicMappingService epicMapping)
+    {
+        var httpClients = new SingleHandlerHttpClients(new FailingHandler());
         await using var imageServices = BuildProvider(httpClients, services => services.AddSingleton(epicMapping));
         using (var scope = imageServices.CreateScope())
         {
@@ -272,10 +363,7 @@ public sealed class GameImageFetchBannerNotificationTests
         Assert.NotNull(operationId);
         await WaitForPassesToFinishAsync(tracker);
 
-        var run = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == operationId);
-        Assert.Equal("completed", run.Status);
-        var warning = Assert.Single(run.Warnings);
-        Assert.Equal("common.notifications.warnings.epicImageLinksNotRefreshed", warning.StageKey);
+        return Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == operationId);
     }
 
     private static ServiceProvider BuildProvider(

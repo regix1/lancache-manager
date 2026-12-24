@@ -135,7 +135,7 @@ export const getScheduledPrefillStatusFact = (
       return {
         tone: VARIANT_BY_STATUS.stopped,
         busy: false,
-        label: t('status.words.canceled')
+        label: t('prefill.persistent.stopped')
       };
     case 'starting':
       return { tone: null, busy: true, label: t('status.words.running') };

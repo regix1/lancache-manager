@@ -10,7 +10,8 @@ import {
   heldFunction,
   importsOf,
   inert,
-  liftConstArrow
+  liftConstArrow,
+  moduleUrl
 } from './transpile-module.mjs';
 
 export { english } from './transpile-module.mjs';
@@ -81,8 +82,16 @@ export const shippedUtils = async (file, aliases = { '@/i18n': englishI18n }) =>
   const values = new Map();
   for (const { local, from, exported } of importsOf(file)) {
     const source = appFile(from, file);
-    if (source?.startsWith('src/utils/') && source.endsWith('.ts'))
-      values.set(local, (await import(await compileTree(`../${source}`, aliases)))[exported]);
+    if (source?.startsWith('src/utils/') && source.endsWith('.ts')) {
+      const moduleAliases =
+        source === 'src/utils/saveQueue.ts'
+          ? {
+              '@services/auth.service': moduleUrl('export default { sessionId: null };'),
+              ...aliases
+            }
+          : aliases;
+      values.set(local, (await import(await compileTree(`../${source}`, moduleAliases)))[exported]);
+    }
   }
   return (local) => values.get(local) ?? inert();
 };
@@ -187,6 +196,7 @@ export const saveHarness = (answer, bindings = {}, unbound = undefined) => {
         }
       },
       authenticationSetupRequired: false,
+      accountMode: 'apiKeyPassword',
       signInModeFromEnvironment: false,
       oidc: false,
       credentialsNeeded: false,
@@ -207,6 +217,7 @@ export const saveHarness = (answer, bindings = {}, unbound = undefined) => {
         calls.closed += 1;
       },
       getErrorMessage: (error) => error.message,
+      ...(unbound ? {} : { getChangeErrorMessage: (error) => error.message }),
       isTimeoutError,
       formValues: values,
       formValuesRef: { current: values },

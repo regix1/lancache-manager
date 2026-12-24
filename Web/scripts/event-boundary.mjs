@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { quietConsole, readsSentBy } from './component-hooks.mjs';
+import { eventRow } from './live-refetch-harness.mjs';
 import { mountEvents } from './reset-readers.mjs';
 import { compileTree, make, ordersOf } from './transpile-module.mjs';
 
@@ -34,15 +35,13 @@ export const refuse = (page, read) =>
   });
 
 /** An event from `startsInMs` to `endsInMs` after the test's start time. */
-export const eventBetween = (id, name, startsInMs, endsInMs) => ({
-  id,
-  name,
-  description: '',
-  startTimeUtc: new Date(NOW_MS + startsInMs).toISOString(),
-  endTimeUtc: new Date(NOW_MS + endsInMs).toISOString(),
-  colorIndex: 1,
-  createdAtUtc: new Date(NOW_MS - DAY_MS).toISOString()
-});
+export const eventBetween = (id, name, startsInMs, endsInMs) =>
+  eventRow(
+    id,
+    name,
+    new Date(NOW_MS + startsInMs).toISOString(),
+    new Date(NOW_MS + endsInMs).toISOString()
+  );
 
 /**
  * The provider for a signed-in admin, or for a guest when `guest` is true, at the test's start

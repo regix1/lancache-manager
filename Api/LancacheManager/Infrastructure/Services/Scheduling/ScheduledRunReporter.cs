@@ -310,7 +310,8 @@ public sealed class ScheduledRunReporter : IAsyncDisposable
 
     /// <summary>
     /// Requests cancellation through the unified tracker after start, or cancels the local linked
-    /// source before start. The actual terminal payload remains owned by <see cref="CompleteAsync"/>.
+    /// source before start. Returns false without throwing if an unstarted run was already disposed.
+    /// The actual terminal payload remains owned by <see cref="CompleteAsync"/>.
     /// </summary>
     public bool RequestCancellation()
     {
@@ -319,8 +320,16 @@ public sealed class ScheduledRunReporter : IAsyncDisposable
             return _tracker.CancelOperation(_operationId) != OperationCancelResult.NotFound;
         }
 
-        _cts.Cancel();
-        return true;
+        try
+        {
+            _cts.Cancel();
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            // The unstarted run has already ended and its source is disposed.
+            return false;
+        }
     }
 
     // The single terminal emit, invoked exactly once by the tracker (CompletedFlag-gated). Success

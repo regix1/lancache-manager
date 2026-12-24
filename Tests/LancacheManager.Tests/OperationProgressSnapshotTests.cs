@@ -8,11 +8,11 @@ public class OperationProgressSnapshotTests
     [Fact]
     public void CreateDefensivelyCopiesContextAndHostEnrichment()
     {
-        var mutable = new Dictionary<string, object?> { ["count"] = 4 };
+        var context = new Dictionary<string, object?> { ["count"] = 4 };
         var host = new Dictionary<string, object?> { ["datasourceName"] = "primary" };
-        var snapshot = OperationProgressSnapshot.Create("stage", 150, mutable, 1, host);
+        var snapshot = OperationProgressSnapshot.Create("stage", 150, context, 1, host);
 
-        mutable["count"] = 99;
+        context["count"] = 99;
         host["datasourceName"] = "changed";
 
         Assert.Equal(100, snapshot.PercentComplete);

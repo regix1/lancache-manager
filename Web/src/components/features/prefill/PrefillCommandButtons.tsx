@@ -9,7 +9,7 @@ import { ActionMenuDangerItem } from '@components/ui/ActionMenu';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes } from '@utils/formatters';
 import { Database } from 'lucide-react';
-import { cachedEstimateText } from './estimateText';
+import { cachedEstimateText, isSizeUnread } from './estimateText';
 import {
   type CommandButton,
   type CommandType,
@@ -136,6 +136,8 @@ export function PrefillCommandButtons({
     if (prefillPrimaryCommand.id !== 'prefill' || !hasSelection || isPrefillActive) return null;
     if (estimatedSize.loading) return t('prefill.commands.calculatingSize');
     if (estimatedSize.error) return estimatedSize.error;
+    if (isSizeUnread(estimatedSize.bytes, estimatedSize.apps))
+      return t('prefill.confirm.sizeFailed');
     const cachedLine = cachedEstimateText(estimatedSize, t);
     if (cachedLine) return cachedLine;
     return t('prefill.commands.estimatedSizeValue', { size: formatBytes(estimatedSize.bytes) });
@@ -190,7 +192,7 @@ export function PrefillCommandButtons({
         )}
         {/* What the next run downloads, one setting per row, each with its own control. */}
         <div className="well-surface flex flex-col gap-3 p-3">
-          <div className="stat-pair">
+          <div className="stat-pair stat-pair--wrap">
             <span className="stat-pair__label">{t('prefill.gameSelection.games')}</span>
             <span className="stat-pair__value flex flex-wrap items-center justify-end gap-x-3 gap-y-2 text-sm">
               {hasSelection ? (
@@ -274,8 +276,16 @@ export function PrefillCommandButtons({
                   value={mode}
                   onChange={onModeChange}
                   options={[
-                    { value: 'full', label: t('prefill.mode.full') },
-                    { value: 'incremental', label: t('prefill.mode.incremental') }
+                    {
+                      value: 'full',
+                      label: t('prefill.mode.full'),
+                      disabled: isGlobalDisabled
+                    },
+                    {
+                      value: 'incremental',
+                      label: t('prefill.mode.incremental'),
+                      disabled: isGlobalDisabled
+                    }
                   ]}
                 />
               </div>

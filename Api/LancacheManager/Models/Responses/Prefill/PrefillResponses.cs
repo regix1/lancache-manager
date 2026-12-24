@@ -242,9 +242,6 @@ public class BannedPrefillUserDto
     public DateTime BannedAtUtc { get; set; }
     public string? BannedBy { get; set; }
 
-    /// <summary>UTC instant the ban expires. Null when the ban never expires.</summary>
-    public DateTime? ExpiresAtUtc { get; set; }
-
     public bool IsLifted { get; set; }
 
     /// <summary>UTC instant the ban was lifted. Null while the ban is still active.</summary>

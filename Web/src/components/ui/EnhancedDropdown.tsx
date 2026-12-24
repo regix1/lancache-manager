@@ -468,8 +468,9 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
 
   const handleSelect = useCallback(
     (optionValue: string) => {
-      onChange(optionValue);
       setIsOpen(false);
+      buttonRef.current?.focus();
+      onChange(optionValue);
     },
     [onChange]
   );

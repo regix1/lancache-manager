@@ -39,6 +39,7 @@ test('the /metrics switch and its Reset are read-only for a user-role account an
         Unlock: inert('Unlock'),
         ApiService: { setMetricsSecurity: async () => undefined },
         useAuth: () => ({ isAdmin: true, sessionType }),
+        useMockMode: () => ({ mockMode: false }),
         useErrorHandler: () => ({ notifyError: () => undefined }),
         useTranslation: () => ({ t: translate })
       }
@@ -396,12 +397,12 @@ test('a user-role account closes a kept card on its own screen without asking th
   }
 });
 
-test('the events page offers a user-role account no new event, no clickable day, no Edit and a read-only dialog', () => {
+test('the events page offers a user-role account, and an admin in demo mode, no live New event, no clickable day, no Edit and a read-only dialog', () => {
   const EventCalendar = inert('EventCalendar');
   const EventList = inert('EventList');
   const EventModal = inert('EventModal');
   const Button = inert('Button');
-  const drawAs = (sessionType, viewMode) => {
+  const drawAs = (sessionType, viewMode, mockMode = false) => {
     const { hooks, draw } = hookStore();
     const EventsTab = make('src/components/features/events/index.tsx', 'EventsTab', {
       React: { ...React, ...hooks },
@@ -412,6 +413,7 @@ test('the events page offers a user-role account no new event, no clickable day,
       EventList,
       EventModal,
       Button,
+      DisabledActionGate: inert('DisabledActionGate'),
       Card: ({ children }) => children,
       ErrorBlock: inert('ErrorBlock'),
       SegmentedControl: inert('SegmentedControl'),
@@ -429,35 +431,35 @@ test('the events page offers a user-role account no new event, no clickable day,
         error: null,
         refreshEvents: () => undefined
       }),
-      useAuth: () => ({ sessionType })
+      useAuth: () => ({ sessionType }),
+      useMockMode: () => ({ mockMode })
     });
     const tree = draw(() => EventsTab({}));
     const one = (type) => elementsIn(tree).filter((element) => element.type === type)[0];
     return {
-      newEvent: elementsIn(tree).filter((element) => element.type === Button).length,
+      newEvent: elementsIn(tree).filter(
+        (element) => element.type === Button && !element.props.disabled
+      ).length,
       calendar: one(EventCalendar),
       list: one(EventList),
       modal: one(EventModal)
     };
   };
 
-  const member = drawAs('user', 'calendar');
-  assert.equal(member.newEvent, 0, 'a user-role account got the New event button');
-  assert.equal(
-    member.calendar.props.onDayClick,
-    undefined,
-    'a user-role account can add an event from a day'
-  );
-  assert.equal(
-    member.modal.props.readOnly,
-    true,
-    "a user-role account's event dialog can be edited"
-  );
-  assert.equal(
-    drawAs('user', 'list').list.props.onEventClick,
-    undefined,
-    'a user-role account got Edit in the list'
-  );
+  for (const [who, sessionType, mockMode] of [
+    ['a user-role account', 'user', false],
+    ['an admin in demo mode', 'admin', true]
+  ]) {
+    const member = drawAs(sessionType, 'calendar', mockMode);
+    assert.equal(member.newEvent, 0, `${who} got a live New event button`);
+    assert.equal(member.calendar.props.onDayClick, undefined, `${who} can add an event from a day`);
+    assert.equal(member.modal.props.readOnly, true, `the event dialog of ${who} can be edited`);
+    assert.equal(
+      drawAs(sessionType, 'list', mockMode).list.props.onEventClick,
+      undefined,
+      `${who} got Edit in the list`
+    );
+  }
 
   const admin = drawAs('admin', 'calendar');
   assert.equal(admin.newEvent, 1, 'an admin lost the New event button');
@@ -510,6 +512,7 @@ test('a read-only event dialog disables every field and draws no Save or Delete'
         deleteEvent: () => assert.fail('a read-only dialog deleted an event')
       }),
       useReaderClock: () => ({}),
+      useRefusedSave: () => ({ refusal: null }),
       useTimeFilter: () => ({
         setTimeRange: () => undefined,
         setSelectedEventIds: () => undefined

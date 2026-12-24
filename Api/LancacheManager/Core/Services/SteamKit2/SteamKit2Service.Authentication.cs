@@ -1,5 +1,7 @@
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using SteamKit2;
 using SteamKit2.Authentication;
@@ -226,6 +228,14 @@ public partial class SteamKit2Service
                 Success = false, Message = "Sign-in was canceled."
             });
         }
+        catch (ServiceUnavailableException ex) when (ex.StageKey == HttpClientExtensions.HostUnreachableStageKey)
+        {
+            _logger.LogWarning(ex, "Steam authentication could not reach Steam");
+            return outcome = await EndLoginAsync(login, OperationStatus.Failed, HttpClientExtensions.HostUnreachableStageKey, new AuthenticationResult
+            {
+                Success = false, Message = ex.Message
+            }, ex.Context);
+        }
         catch (LancacheManager.Middleware.ApiException)
         {
             throw;
@@ -245,6 +255,15 @@ public partial class SteamKit2Service
             {
                 Success = false, Message = ex.Message
             }, new Dictionary<string, object?> { ["result"] = ex.Result });
+        }
+        // Steam refused the sign-in, a wrong password most often, or ended it while it waited for an approval.
+        catch (AuthenticationException ex)
+        {
+            _logger.LogWarning("Steam refused the sign-in: {Result}", ex.Result);
+            return outcome = await EndLoginAsync(login, OperationStatus.Failed, "prefill.auth.signInRefused", new AuthenticationResult
+            {
+                Success = false, Message = "That sign-in did not go through. Check your details and try again."
+            });
         }
         catch (Exception ex)
         {
@@ -429,7 +448,6 @@ public partial class SteamKit2Service
         _pendingLoginUsername = null;
         _pendingLoginPrompt = null;
         _loginAttempt = null;
-        ReportSteamIntegrationAuthenticated();
     }
 
     /// <summary>
@@ -563,7 +581,8 @@ public partial class SteamKit2Service
     {
         _steamAuthRepository.ValidateIntegrationLease(release);
         CancelLogin();
-        if (IsRebuildRunning && _currentRebuildCts is { } rebuild)
+        // An import or a mapping apply holds the depot flag too, but does not use the Steam session.
+        if (_picsCrawlRunning && _currentRebuildCts is { } rebuild)
         {
             try
             {
@@ -575,13 +594,6 @@ public partial class SteamKit2Service
                 // A run that ended between the read and the cancel has nothing left to stop.
             }
             if (_currentBuildTask is { } build) await Task.WhenAny(build, Task.Delay(3000));
-        }
-
-        using (var scope = _scopeFactory.CreateScope())
-        {
-            var daemon = scope.ServiceProvider.GetService<SteamDaemonService>();
-            if (daemon is not null)
-                await daemon.TerminateAllSessionsAsync("Steam PICS authentication logged out", includePersistent: false);
         }
 
         await _sessionGate.WaitAsync(_cancellationTokenSource.Token);
@@ -609,10 +621,13 @@ public partial class SteamKit2Service
                     _sessionCredential = null;
                     _isLoggedOn = false;
                 }
-                ReportSteamIntegrationAuthenticated();
             }
         }
-        finally { _sessionGate.Release(); }
+        finally
+        {
+            _sessionGate.Release();
+            await _notifications.NotifyAdminAsync(SignalREvents.SteamAuthStatusChanged);
+        }
     }
 
     internal sealed class CredentialsAuthPollOutcome
@@ -632,23 +647,27 @@ public partial class SteamKit2Service
         bool allowMobileConfirmation,
         CancellationToken cancellationToken)
     {
-        // Connect if not already connected
-        if (_steamClient?.IsConnected != true)
-        {
-            _connectedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _steamClient!.Connect();
-            await WaitWithTimeoutAsync(_connectedTcs, TimeSpan.FromSeconds(30), cancellationToken);
-        }
+        await ConnectToSteamAsync(TimeSpan.FromSeconds(30), cancellationToken);
 
         var authenticator = new WebAuthenticator(twoFactorCode, emailCode, allowMobileConfirmation);
 
-        var authSession = await _steamClient.Authentication.BeginAuthSessionViaCredentialsAsync(new AuthSessionDetails
+        CredentialsAuthSession authSession;
+        try
         {
-            Username = username,
-            Password = password,
-            IsPersistentSession = true,
-            Authenticator = authenticator
-        });
+            authSession = await _steamClient!.Authentication.BeginAuthSessionViaCredentialsAsync(new AuthSessionDetails
+            {
+                Username = username,
+                Password = password,
+                IsPersistentSession = true,
+                Authenticator = authenticator
+            });
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // SteamKit2 cancels the pending job when the connection drops or does not answer locally;
+            // map it so the retry and sign-in ending treat it as a busy-server connection loss.
+            throw new SteamConnectionLostException("Steam connection dropped during sign-in");
+        }
 
         global::SteamKit2.Authentication.AuthPollResult pollResponse;
         // While Steam waits for the phone approval it also takes a Steam Guard code into the same session; the next poll
@@ -668,7 +687,8 @@ public partial class SteamKit2Service
             // CM-rotation retry treats it like any other transient connection loss.
             throw new SteamConnectionLostException("Steam connection dropped during sign-in");
         }
-        catch (AuthenticationException authEx) when (authEx.Result == EResult.Expired)
+        catch (AuthenticationException authEx) when (authEx.Result == EResult.Expired
+            && !authenticator.NeedsTwoFactor && !authenticator.NeedsEmailCode)
         {
             _logger.LogWarning("Authentication session expired - user did not confirm in time");
             return new CredentialsAuthPollOutcome
@@ -683,8 +703,10 @@ public partial class SteamKit2Service
                 }
             };
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or AuthenticationException { Result: EResult.Expired })
         {
+            // Expired here answers a typed code, so that code is refused like a wrong one.
+            bool codeRefused = authenticator.CodeWasRejected || ex is AuthenticationException;
             if (authenticator.NeedsMobileConfirmation)
             {
                 return new CredentialsAuthPollOutcome
@@ -709,10 +731,10 @@ public partial class SteamKit2Service
                     {
                         Success = false,
                         RequiresTwoFactor = true,
-                        Message = authenticator.CodeWasRejected
+                        Message = codeRefused
                             ? "Steam did not accept that two-factor code. Codes expire quickly and each one works once, so open your authenticator and enter the current code."
                             : "Two-factor authentication code required",
-                        StageKey = authenticator.CodeWasRejected ? "modals.steamAuth.errors.codeRejected" : null
+                        StageKey = codeRefused ? "modals.steamAuth.errors.codeRejected" : null
                     }
                 };
             }
@@ -726,9 +748,10 @@ public partial class SteamKit2Service
                     {
                         Success = false,
                         RequiresEmailCode = true,
-                        Message = authenticator.CodeWasRejected
+                        Message = codeRefused
                             ? "Steam did not accept that email code. Check the latest message from Steam and enter the code it contains."
-                            : "Email verification code required"
+                            : "Email verification code required",
+                        StageKey = codeRefused ? "modals.steamAuth.errors.emailCodeRejected" : null
                     }
                 };
             }

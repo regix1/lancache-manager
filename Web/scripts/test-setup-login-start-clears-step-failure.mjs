@@ -98,6 +98,21 @@ const cases = [
   }
 ];
 
+test('Epic: the code screen opens without the failure of an earlier Retry', async () => {
+  const state = { authorizationCode: '' };
+  const view = mountStep(EPIC_STEP, 'EpicAuthStep', 'useEpicMappingAuth', state);
+  view.fail('The sign-in service did not answer');
+  // A Retry starts the sign-in inside the hook, so the step learns of its success from this state.
+  state.needsAuthorizationCode = true;
+  await view.settle();
+  assert.deepEqual(view.shown(), []);
+
+  view.fail('The code was refused');
+  await view.settle();
+  assert.deepEqual(view.shown(), ['The code was refused'], 'a failure of the open step stays');
+  view.unmount();
+});
+
 for (const { step, mount, label, request } of cases) {
   test(`${step}: a request the server accepts takes the earlier failure away`, async () => {
     const view = mount();

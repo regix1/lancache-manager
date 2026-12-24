@@ -320,7 +320,7 @@ public class ScheduledServiceStartupTests
         tracker);
 
     // The scoped services' protected tick: opens a scope and runs the service's work in it.
-    private static Task InvokeScopedWorkAsync(ScopedScheduledBackgroundService service) =>
+    internal static Task InvokeScopedWorkAsync(ScopedScheduledBackgroundService service) =>
         ((Task)typeof(ScopedScheduledBackgroundService)
             .GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic, [typeof(CancellationToken)])!
             .Invoke(service, [CancellationToken.None])!)

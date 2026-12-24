@@ -211,20 +211,19 @@ const standInHub = () => {
     onclose: () => undefined,
     start: async () => undefined,
     stop: async () => undefined,
-    invoke: (method, ...values) => {
+    invoke: (method) => {
       if (method === 'GetMySessions') return Promise.resolve([hubSession()]);
-      if (method === 'GetPrefillRuns')
-        return new Promise((resolve, reject) => runReads.push({ resolve, reject }));
-      if (method === 'EndReconnectingRunAsync')
-        return new Promise((resolve, reject) => ends.push({ values, resolve, reject }));
       return Promise.resolve(undefined);
-    }
+    },
+    read: () => new Promise((resolve, reject) => runReads.push({ resolve, reject })),
+    end: (...values) => new Promise((resolve, reject) => ends.push({ values, resolve, reject }))
   };
 };
 /** The hook adopting a running session whose first run-list read failed, so its run is reconnecting. */
-const reconnectingPage = async () => {
+const reconnectingPage = async (t) => {
   const hub = standInHub();
-  const page = await mountPage({ build: () => hub });
+  t.mock.method(globalThis, 'fetch', hub.read);
+  const page = await mountPage({ build: () => hub, endRun: hub.end });
   assert.equal(hub.runReads.length, 1, 'the page never read the run list');
   hub.runReads[0].reject(new Error('The run list read timed out.'));
   await page.settle();
@@ -236,13 +235,13 @@ const reconnectingPage = async () => {
   return { hub, page };
 };
 
-test('two End clicks in one tick send one end, and the run shows busy until it answers', async () => {
-  const { hub, page } = await reconnectingPage();
+test('two End clicks in one tick send one end, and the run shows busy until it answers', async (context) => {
+  const { hub, page } = await reconnectingPage(context);
   const first = page.shown.endReconnectingRun('run-1');
   const second = page.shown.endReconnectingRun('run-1');
   await page.settle();
   assert.equal(hub.ends.length, 1, 'a repeat click sent a second end');
-  assert.deepEqual(hub.ends[0].values, [SESSION_ID, 'run-1']);
+  assert.deepEqual(hub.ends[0].values.slice(0, 2), [SESSION_ID, 'run-1']);
   assert.deepEqual(page.shown.endingRunIds, ['run-1']);
 
   hub.ends[0].resolve(undefined);
@@ -254,8 +253,8 @@ test('two End clicks in one tick send one end, and the run shows busy until it a
   assert.deepEqual(page.shown.endingRunIds, []);
 });
 
-test('a refused End shows its own error and leaves the run list alone', async () => {
-  const { hub, page } = await reconnectingPage();
+test('a refused End shows its own error and leaves the run list alone', async (context) => {
+  const { hub, page } = await reconnectingPage(context);
   const runsBefore = page.shown.runs;
   const ending = page.shown.endReconnectingRun('run-1');
   await page.settle();
@@ -267,14 +266,21 @@ test('a refused End shows its own error and leaves the run list alone', async ()
   assert.deepEqual(page.shown.endingRunIds, []);
 });
 
-test('a session change empties the ending runs', async () => {
-  const { page } = await reconnectingPage();
+test('a session change empties the ending runs', async (context) => {
+  const { page } = await reconnectingPage(context);
   void page.shown.endReconnectingRun('run-1');
   await page.settle();
   assert.deepEqual(page.shown.endingRunIds, ['run-1']);
   page.shown.setSession(null);
   await page.settle();
   assert.deepEqual(page.shown.endingRunIds, []);
+});
+
+test('unmounting the page drops sessionRef so a late answer cannot end the next session', async (context) => {
+  const { page } = await reconnectingPage(context);
+  assert.equal(page.shown.sessionRef.current?.id, SESSION_ID);
+  page.unmount();
+  assert.equal(page.shown.sessionRef.current, null);
 });
 
 // (iii) The schedule activity window's running row, lifted from the modal's run list the way the card

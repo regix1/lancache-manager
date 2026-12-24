@@ -55,8 +55,7 @@ public sealed class FullLogsDiskTests
         {
             // The count child reads the logs and answers one service, so the row is a counted one.
             var child = Path.Combine(root, "log_service_manager");
-            File.WriteAllText(child, "#!/bin/sh\nprintf '%s' '{\"service_counts\":{\"steam\":3}}' > \"$3\"\nexit 0\n");
-            File.SetUnixFileMode(child, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(child, "#!/bin/sh\nprintf '%s' '{\"service_counts\":{\"steam\":3}}' > \"$3\"\nexit 0\n");
             var paths = new CountingPaths(root, cache, logs, child);
             Directory.CreateDirectory(paths.GetOperationsDirectory());
             var configuration = new ConfigurationBuilder()

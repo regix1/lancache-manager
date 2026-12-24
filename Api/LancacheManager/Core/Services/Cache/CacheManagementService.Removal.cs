@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
@@ -68,20 +69,39 @@ public partial class CacheManagementService
         // A log step that started is finished (the dispatch already reset its positions); a crash
         // or failure after a cache step rolls its log step forward, a cancel leaves the history.
         var redoneAny = false;
+        Exception? firstFailure = null;
         foreach (var source in repair.Sources.Where(source => OperationStateService.NeedsLogStepRedo(repair, source)))
         {
-            await RunRemovalLogStepAsync(
-                repair.Id,
-                _datasourceService.GetDatasource(source.Datasource)!,
-                selection with
-                {
-                    DatasourceNames = [source.Datasource],
-                    NewestLogEntryIdBefore = source.NewestLogEntryIdBefore
-                },
-                [],
-                onProgress: null,
-                cancellationToken);
-            redoneAny = true;
+            try
+            {
+                await RunRemovalLogStepAsync(
+                    repair.Id,
+                    _datasourceService.GetDatasource(source.Datasource)!,
+                    selection with
+                    {
+                        DatasourceNames = [source.Datasource],
+                        NewestLogEntryIdBefore = source.NewestLogEntryIdBefore
+                    },
+                    [],
+                    onProgress: null,
+                    cancellationToken);
+                redoneAny = true;
+            }
+            catch (Exception failure) when (failure is not OperationCanceledException)
+            {
+                _logger.LogError(
+                    failure,
+                    "{LogTag} The repair's log step failed for datasource '{Datasource}'",
+                    repair.Type == OperationType.ServiceRemoval ? "[ServiceRemoval]" : "[GameRemoval]",
+                    source.Datasource);
+                firstFailure ??= failure;
+            }
+        }
+
+        // The other datasources are done; the repair still counts as failed, so Retry stays.
+        if (firstFailure is not null)
+        {
+            ExceptionDispatchInfo.Throw(firstFailure);
         }
 
         // Once every datasource's cache step deleted its files and every log step finished, drop
@@ -94,7 +114,7 @@ public partial class CacheManagementService
             {
                 if (redoneAny || repair.Outcome != OperationStatus.Completed)
                 {
-                    await DeleteRemovalTargetDetectionAsync(repair.Type, target);
+                    await DeleteRemovalTargetDetectionAsync(repair);
                 }
                 else
                 {
@@ -102,36 +122,37 @@ public partial class CacheManagementService
                     // in the run is finished here, and a fault now is logged rather than holding the repair.
                     await DeleteDetectionAfterRemovalAsync(
                         repair.Type == OperationType.ServiceRemoval ? "[ServiceRemoval]" : "[GameRemoval]",
-                        () => DeleteRemovalTargetDetectionAsync(repair.Type, target));
+                        () => DeleteRemovalTargetDetectionAsync(repair));
                 }
             }
         }
     }
 
-    private Task DeleteRemovalTargetDetectionAsync(
-        OperationType operationType,
-        CacheRepairTarget target)
+    // A prefill or a scan can run between the removal and a Retry of its repair, so only what was
+    // recorded before the run ended is deleted.
+    private Task DeleteRemovalTargetDetectionAsync(OperationRepair repair)
     {
-        if (operationType == OperationType.ServiceRemoval)
+        CacheRepairTarget target = repair.Target!;
+        if (repair.Type == OperationType.ServiceRemoval)
         {
-            return DeleteServiceDetectionAsync(target.Service!);
+            return DeleteServiceDetectionAsync(target.Service!, endedBeforeUtc: repair.RunEndedAt);
         }
 
         if (target.SteamAppId is { } steamAppId)
         {
-            return DeleteSteamGameDetectionAsync(steamAppId);
+            return DeleteSteamGameDetectionAsync(steamAppId, repair.RunEndedAt);
         }
 
         if (target.EpicGame is not null && !string.IsNullOrWhiteSpace(target.GameKey))
         {
-            return DeleteEpicGameDetectionAsync(target.GameKey);
+            return DeleteEpicGameDetectionAsync(target.GameKey, endedBeforeUtc: repair.RunEndedAt);
         }
 
         if (target.GameName is not null
             && !string.IsNullOrWhiteSpace(target.Service)
             && !string.IsNullOrWhiteSpace(target.GameKey))
         {
-            return DeleteNamedGameDetectionAsync(target.Service, target.GameKey);
+            return DeleteNamedGameDetectionAsync(target.Service, target.GameKey, endedBeforeUtc: repair.RunEndedAt);
         }
 
         return Task.CompletedTask;
@@ -153,8 +174,8 @@ public partial class CacheManagementService
         var target = repair.Target!;
         // A failure is worded by its key with the values its run kept (the error text as errorDetail), and sends no
         // error, which the browser would show ahead of the key. A saved refusal or restart key is the ending itself, as
-        // on the live run; only the unkeyed failure takes the removal's own key, whose sentence names the text. Read
-        // here, inside the completion, before the run can be reaped.
+        // on the live run; only the unkeyed failure takes the removal's own key, whose sentence names the server log,
+        // and the text goes along as errorDetail. Read here, inside the completion, before the run can be reaped.
         var failureValues = terminal.Success || terminal.Canceled
             ? null
             : _operationTracker.GetOperation(repair.Id)?.FailureReason?.Context;

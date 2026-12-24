@@ -130,8 +130,6 @@ public sealed partial class PrefillContainerOrchestrationTests
     // ends it, and a later login command answers with a new device-code prompt once the test lets it.
     private class XboxDaemonStillSigningIn : DispatchProxy
     {
-        private int _logins;
-
         public ScriptedLoginDaemonClient Inner { get; set; } = null!;
         public bool Dropped { get; set; }
         public bool Reconnected { get; set; }
@@ -143,8 +141,9 @@ public sealed partial class PrefillContainerOrchestrationTests
         {
             switch (targetMethod?.Name)
             {
-                case nameof(IDaemonClient.StartLoginAsync) when Interlocked.Increment(ref _logins) > 1:
-                    return TypedLoginAsync((CancellationToken)args![1]!);
+                case nameof(IDaemonClient.StartLoginWithDispatchAsync):
+                    ((Action)args![1]!)();
+                    return TypedLoginAsync((CancellationToken)args[2]!);
                 case nameof(IDaemonClient.CancelLoginAsync):
                 case nameof(IDaemonClient.CancelLoginWithOutcomeAsync):
                     // A cancel-login ends the sign-in still running, which then pushes no failure.
@@ -167,7 +166,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             TypedLoginSent.TrySetResult();
             // TaskCompletionSource.Task takes no token
             await ReleaseTypedLogin.Task.WaitAsync(cancellationToken);
-            return UsernameChallenge("typed-login");
+            return PersistentLoginSessionPinningTests.NewChallenge("typed-login", "username");
         }
     }
 }

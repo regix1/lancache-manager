@@ -2,6 +2,8 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@components/ui/Button';
 import { HelpPopover } from '@components/ui/HelpPopover';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
+import { useMockMode } from '@contexts/useMockMode';
 import { formatRelativeTime } from '@utils/formatters';
 import type { StatusCheckDomainsSource } from '@services/api.service';
 import { formatRepoShortName } from './helpers';
@@ -22,6 +24,7 @@ const DomainSourceFooter: React.FC<DomainSourceFooterProps> = ({
   reloadError
 }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   const keys = 'management.sections.statusCheck';
 
   const parts = source
@@ -69,29 +72,37 @@ const DomainSourceFooter: React.FC<DomainSourceFooterProps> = ({
             </HelpPopover>
           )}
         </p>
-        <Button
-          variant="subtle"
-          size="xs"
-          className="flex-shrink-0"
-          loading={refreshing}
-          onClick={onRefresh}
+        <DisabledActionGate
+          disabled={mockMode}
+          reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+          label={t(`${keys}.refreshList`)}
+          className="block flex-shrink-0"
         >
-          {t(`${keys}.refreshList`)}
-        </Button>
+          <Button
+            variant="subtle"
+            size="xs"
+            fullWidth
+            loading={refreshing}
+            disabled={mockMode}
+            onClick={onRefresh}
+          >
+            {t(`${keys}.refreshList`)}
+          </Button>
+        </DisabledActionGate>
       </div>
       {refreshError && (
-        <p className="text-xs text-themed-warning mt-1">
+        <p className="text-xs text-themed-warning mt-1" role="alert">
           {t(`${keys}.refreshFailed`, { error: refreshError })}
         </p>
       )}
       {reloadError && (
-        <p className="text-xs text-themed-warning mt-1">
+        <p className="text-xs text-themed-warning mt-1" role="alert">
           {t(`${keys}.reloadFailed`, { error: reloadError })}
         </p>
       )}
-      {!refreshError && source?.error && (
-        <p className="text-xs text-themed-warning mt-1">
-          {t(`${keys}.footerError`, { error: source.error })}
+      {!refreshError && source?.stageKey && (
+        <p className="text-xs text-themed-warning mt-1" role="alert">
+          {t(`${keys}.footerError`, { error: t(source.stageKey, source.context ?? {}) })}
         </p>
       )}
     </div>

@@ -3,12 +3,14 @@ import test from 'node:test';
 import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { turn as settle } from './component-hooks.mjs';
 import {
   bindLifted,
   findSoleNode,
   liftConstArrow,
   liftHookCallback,
-  parseSource
+  parseSource,
+  stripNulls
 } from './transpile-module.mjs';
 
 /**
@@ -270,6 +272,7 @@ test('a refused refresh-rate save puts the control back on the saved value', asy
       return response;
     },
     notifyError: (message) => reported.push(message),
+    isTimeoutError: () => false,
     t: (key) => key
   });
 
@@ -424,6 +427,7 @@ const renderSteamWebApiStatus = (webApi) =>
     useEffect: React.useEffect,
     useSteamWebApiStatus: () => ({ refresh: async () => undefined, ...webApi }),
     useAuth: () => ({ authenticationEnabled: false, isLoading: false }),
+    useMockMode: () => ({ mockMode: false }),
     usePicsProgress: () => ({ updateProgress: () => undefined }),
     useNotifications: () => ({}),
     useFormattedDateTime: () => 'checked',
@@ -636,7 +640,6 @@ const liftSteamSignIn = (fetch, open = {}) => {
       access: { canSignIn: true },
       refresh: async () => undefined
     },
-    canceledAttemptRef: { current: null },
     attemptRef,
     uncertainEndingRef: { current: false },
     errorAccessRef: { current: null },
@@ -658,6 +661,7 @@ const liftSteamSignIn = (fetch, open = {}) => {
       getFetchOptions: () => ({}),
       handleResponse: async (response) => response.json()
     },
+    SAVE_TIMEOUT_MS: 30000,
     t: (key) => key,
     resetAuthForm: () => undefined,
     onSuccess: (message) => state.successes.push(message),
@@ -691,13 +695,7 @@ const liftSteamSignIn = (fetch, open = {}) => {
 };
 
 /** What GET /api/steam-auth/status answers: the caller's running attempt and the asked attempt's ending, nulls omitted. */
-const steamStatus = (body) => ({
-  ok: true,
-  json: async () =>
-    Object.fromEntries(
-      Object.entries(body).filter(([, value]) => value !== null && value !== undefined)
-    )
-});
+const steamStatus = (body) => ({ ok: true, json: async () => stripNulls(body) });
 
 /** A fetch that answers the status read from a queue of reads and every other URL with `login`. */
 const steamFetch = (login, statusReads) => {
@@ -716,8 +714,6 @@ const abortsOnSignal = (_url, options) =>
       reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
     );
   });
-
-const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 /** A saved sign-in as GET /api/steam-auth/status answers it: the account is signed in and the caller manages it. */
 const completedEnding = {
@@ -1008,7 +1004,6 @@ test('resetting the Steam sign-in form ends its countdown', () => {
   const noop = () => undefined;
   const resetAuthForm = bindLifted(liftConstArrow(STEAM_LOGIN_FLOW, 'resetAuthForm'), {
     attemptRef: { current: null },
-    canceledAttemptRef: { current: null },
     uncertainEndingRef: { current: false },
     clearUncertainRefreshTimer: noop,
     errorAccessRef: { current: null },

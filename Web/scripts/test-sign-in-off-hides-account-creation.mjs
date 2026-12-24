@@ -51,6 +51,8 @@ const renderListFoot = (authenticationEnabled) => {
       React,
       authenticationEnabled,
       sessionType: 'admin',
+      mockMode: false,
+      DisabledActionGate: ({ children }) => children,
       Button,
       t: (key) => key,
       setEditor: () => undefined

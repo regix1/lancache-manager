@@ -1,6 +1,7 @@
 //! A throwaway PostgreSQL schema with the tables `log_processor` writes, and one `log_processor`
 //! run over a log file into it, shared by the ingest integration tests.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -136,6 +137,37 @@ impl IngestSchema {
             .env("TZ", "UTC")
             .output()
             .unwrap()
+    }
+
+    /// One import pass over `logs` with `environment` added, and the progress it wrote. The positions and
+    /// resume files stay in `state`, so a second call goes on where the first one stopped.
+    #[allow(dead_code)] // each test binary compiles this module; only tests of a log folder that changes import it more than once
+    pub fn import(
+        &self,
+        logs: &Path,
+        state: &Path,
+        source_positions: &serde_json::Value,
+        environment: &[(&str, &OsStr)],
+    ) -> serde_json::Value {
+        let positions = state.join("positions.json");
+        fs::write(
+            &positions,
+            serde_json::json!({ "schema_version": 1, "sources": source_positions }).to_string(),
+        )
+        .unwrap();
+        let progress = state.join("progress.json");
+        Command::new(env!("CARGO_BIN_EXE_log_processor"))
+            .arg(logs)
+            .arg(&progress)
+            .arg("0")
+            .arg("default")
+            .arg(&positions)
+            .env("DATABASE_URL", self.scoped_database_url())
+            .env("TZ", "UTC")
+            .envs(environment.iter().copied())
+            .output()
+            .unwrap();
+        serde_json::from_str(&fs::read_to_string(&progress).unwrap()).unwrap()
     }
 
     pub async fn drop(self) {

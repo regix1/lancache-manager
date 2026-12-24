@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openUsers, showList } from './tab-page.mjs';
+import { openUsers, pickFilter, showList } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
@@ -244,15 +244,6 @@ const heldServer = (holds) => {
   return { state, route, letGo };
 };
 
-/** Chooses the list filter labeled by `filterKey`. */
-const pickFilter = async (page, filterKey) => {
-  await page
-    .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
-    .first()
-    .click();
-  await page.evaluate(settle);
-};
-
 /** The list row button of `row`: a named row by its title, a guest by its place among guests. */
 const rowButton = (page, row) =>
   page
@@ -384,8 +375,7 @@ test(
           await page.evaluate(installWatch);
           for (const { name, filterKey, from, to } of switches) {
             const where = `${name} at ${width} wide`;
-            await showList(page, translate);
-            await pickFilter(page, filterKey);
+            await pickFilter(page, translate, filterKey);
             await rowButton(page, from).click();
             await page.evaluate(settle);
             if (width === 1440) {
@@ -504,7 +494,7 @@ test(
           route: held.route
         });
         try {
-          await pickFilter(page, 'user.panes.list.filters.signedIn');
+          await pickFilter(page, translate, 'user.panes.list.filters.signedIn');
           await rowButton(page, guestRow(0)).click();
           await page.evaluate(settle);
           held.state.holding = true;

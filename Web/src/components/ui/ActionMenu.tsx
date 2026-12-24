@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useId, useRef, type ReactNode } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  type ReactNode
+} from 'react';
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
 import { useAnchoredPanel } from '@hooks/useAnchoredPanel';
@@ -51,6 +59,8 @@ interface ActionMenuDangerItemProps {
   disabled?: boolean;
 }
 
+const ActionMenuFocusContext = createContext<(() => void) | null>(null);
+
 export const ActionMenu: React.FC<ActionMenuProps> = ({
   isOpen,
   onClose,
@@ -71,21 +81,22 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
     [width]
   );
 
-  const { present, closing, position, anchorWidth } = useAnchoredPanel({
-    open: isOpen,
-    anchorRef: triggerRef,
-    panelRef: dropdownRef,
-    onClose,
-    gutter: MENU_GUTTER_PX,
-    align,
-    initialWidth
-  });
-
   const focusTrigger = useCallback((): void => {
     const trigger = triggerRef.current;
     if (!trigger) return;
     getFocusable(trigger)[0]?.focus();
   }, []);
+
+  const { present, closing, position, anchorWidth } = useAnchoredPanel({
+    open: isOpen,
+    anchorRef: triggerRef,
+    panelRef: dropdownRef,
+    onClose,
+    onEscape: focusTrigger,
+    gutter: MENU_GUTTER_PX,
+    align,
+    initialWidth
+  });
 
   const focusNextAfterTrigger = useCallback((): void => {
     const trigger = triggerRef.current;
@@ -144,24 +155,6 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
       focusNextAfterTrigger();
     }
   };
-
-  // Menus are portalled, but their trigger can remain focused inside a parent modal. Catch
-  // Escape before React bubbles it through that modal, then restore focus to the trigger.
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleEscape = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      onClose();
-      requestAnimationFrame(() => {
-        focusTrigger();
-      });
-    };
-
-    document.addEventListener('keydown', handleEscape, true);
-    return () => document.removeEventListener('keydown', handleEscape, true);
-  }, [isOpen, onClose, focusTrigger]);
 
   // Click-outside stays here: which element counts as the trigger differs panel by
   // panel, so the shared hook deliberately owns neither this nor the scroll story.
@@ -225,7 +218,9 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
             }}
             onKeyDown={handleMenuKeyDown}
           >
-            {children}
+            <ActionMenuFocusContext.Provider value={focusTrigger}>
+              {children}
+            </ActionMenuFocusContext.Provider>
           </div>,
           document.body
         )}
@@ -265,11 +260,15 @@ export const ActionMenuItem: React.FC<ActionMenuItemProps> = ({
   disabled = false,
   selected
 }) => {
+  const focusTrigger = useContext(ActionMenuFocusContext);
   // The chosen item wears the same selected tint and trailing check as a dropdown's chosen option.
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={() => {
+        focusTrigger?.();
+        onClick();
+      }}
       disabled={disabled}
       aria-pressed={selected}
       className={`w-full px-3 py-2 text-left text-sm whitespace-nowrap ${selected ? 'ed-option-selected text-[var(--theme-selected-text)]' : ''} flex items-center gap-2 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed`}
@@ -297,10 +296,14 @@ export const ActionMenuDangerItem: React.FC<ActionMenuDangerItemProps> = ({
   children,
   disabled = false
 }) => {
+  const focusTrigger = useContext(ActionMenuFocusContext);
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={() => {
+        focusTrigger?.();
+        onClick();
+      }}
       disabled={disabled}
       className="w-full px-3 py-2 text-left text-sm whitespace-nowrap flex items-center gap-2 transition-colors duration-150 text-themed-error bg-transparent hover:bg-[var(--theme-error-bg)] disabled:opacity-50 disabled:cursor-not-allowed"
     >

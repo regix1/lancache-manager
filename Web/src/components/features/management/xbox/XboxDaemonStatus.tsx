@@ -16,6 +16,7 @@ import XboxMappingLoginModal from './XboxMappingLoginModal';
 import { useXboxMappingAuth } from '@hooks/useXboxMappingAuth';
 import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { parseUtcDate } from '@utils/timezone';
+import { isTimeoutError } from '@utils/error';
 
 // Xbox mapping is login-required (Microsoft account device-code). An admin signs in HERE — on the
 // mapping admin card — to discover their library and populate the shared mapping table WITHOUT
@@ -123,7 +124,8 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
     } catch (err) {
       if (identityRef.current !== caller) return;
       console.error('Logout failed:', err);
-      onError?.(t('management.sections.integrations.xboxDaemonStatus.logoutFailed'), err);
+      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      else onError?.(t('management.sections.integrations.xboxDaemonStatus.logoutFailed'), err);
     } finally {
       if (identityRef.current === caller) setLoggingOut(false);
     }
@@ -186,7 +188,7 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
         headline={
           !isAuthenticated
             ? t('management.sections.integrations.xboxDaemonStatus.notConnected')
-            : authStatus?.displayName
+            : !mockMode && authStatus?.displayName
               ? t('management.sections.integrations.xboxDaemonStatus.connectedAs', {
                   name: authStatus.displayName
                 })

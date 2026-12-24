@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { quietConsole, turns } from './component-hooks.mjs';
+import { quietConsole, stubTimeout, turns } from './component-hooks.mjs';
 import { DISPLAY, DISPLAY_EVENTS, SERVER_ROW } from './display-preferences-card.mjs';
 import { english, handlerCalls, shippedUtils } from './lifted-handlers.mjs';
 import { reply } from './sign-out-auth-service.mjs';
 import { customTheme, themePage, withBrowserGlobals } from './theme-page.mjs';
 import {
   bindLifted,
+  englishI18n,
   liftConstArrow,
   loadApi,
   moduleUrl,
@@ -14,7 +15,7 @@ import {
 } from './transpile-module.mjs';
 
 /**
- * A settings save (a display switch, the theme, a prefill setting, the clock) gets 10 s to answer,
+ * A settings save (a display switch, the theme, a prefill setting, the clock) gets 30 s to answer,
  * and a save nothing answered in that time may still be stored by the server. The page then must
  * not tell the person the save failed, as it does for a save the server refused: the clock picker
  * already says there was no answer. Each shipped handler that saves a setting is run twice, once
@@ -23,7 +24,7 @@ import {
  */
 
 /** The deadline every one of these saves is given. */
-const SAVE_DEADLINE_MS = 10000;
+const SAVE_DEADLINE_MS = 30000;
 
 const MANAGER = 'src/components/features/management/theme/ThemeManager.tsx';
 const PANEL = 'src/components/features/prefill/PrefillPanel.tsx';
@@ -42,15 +43,7 @@ const SAVES = {
   ApiService: ['updatePrefillDefaults']
 };
 
-const preferencesUrl = await preferencesServiceUrl({
-  './api.service': moduleUrl(
-    `export default class ApiService {
-       static getJsonFetchOptions(body, options = {}) {
-         return { ...options, body: JSON.stringify(body) };
-       }
-     }`
-  )
-});
+const preferencesUrl = await preferencesServiceUrl();
 const { default: preferencesService } = await import(preferencesUrl);
 
 /** The display switches as the card holds them before the click: every one off. */
@@ -208,7 +201,9 @@ const noticeAfter = async (t, deadlines, site, refused) => {
     page.themeService.currentTheme = customTheme('dark-default');
 
     globalThis.fetch = (url, options = {}) => {
-      if ((options.method ?? 'GET') === 'GET') return Promise.resolve(reply(200, SERVER_ROW));
+      // A server that stopped answering answers no read either.
+      if (refused && (options.method ?? 'GET') === 'GET')
+        return Promise.resolve(reply(200, SERVER_ROW));
       if (refused) return Promise.resolve(reply(500, { error: 'The database is unavailable' }));
       return new Promise((_, reject) => {
         options.signal?.addEventListener('abort', () => reject(options.signal.reason));
@@ -219,7 +214,10 @@ const noticeAfter = async (t, deadlines, site, refused) => {
     const env = {
       themeService: page.themeService,
       api: await loadApi(site),
-      utils: await shippedUtils(site.split('#')[0]),
+      utils: await shippedUtils(site.split('#')[0], {
+        '@/i18n': englishI18n,
+        '@services/auth.service': moduleUrl('export default { sessionId: null };')
+      }),
       notifyError: (message) => notices.push(message),
       addNotification: ({ message }) => notices.push(message)
     };
@@ -240,12 +238,7 @@ const noticeAfter = async (t, deadlines, site, refused) => {
 
 test('a settings save with no answer is not reported as refused, at every handler that saves a setting', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const deadlines = [];
-  t.mock.method(AbortSignal, 'timeout', () => {
-    const deadline = new AbortController();
-    deadlines.push(deadline);
-    return deadline.signal;
-  });
+  const { controllers: deadlines } = stubTimeout(t);
   const sites = [...new Set(handlerCalls(SAVES).map(({ file, handler }) => `${file}#${handler}`))];
   assert.ok(sites.length > 0, 'no handler that saves a setting was found');
 
@@ -262,10 +255,10 @@ test('a settings save with no answer is not reported as refused, at every handle
     else if (withoutAnswer === 'still running')
       failures.push(`${site}: a save nothing answered was still running after its deadline`);
     else if (withoutAnswer === null)
-      failures.push(`${site}: a save nothing answered in 10 s showed no notice at all`);
+      failures.push(`${site}: a save nothing answered in 30 s showed no notice at all`);
     else if (withoutAnswer === whenRefused)
       failures.push(
-        `${site}: a save nothing answered in 10 s says "${withoutAnswer}", the same as a save the server refused, while the server may still store it`
+        `${site}: a save nothing answered in 30 s says "${withoutAnswer}", the same as a save the server refused, while the server may still store it`
       );
   }
   assert.deepEqual(failures, [], failures.join('\n'));

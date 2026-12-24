@@ -486,13 +486,6 @@
   }
 }
 
-/* At 320px detailed rows sit 20px above the well bottom border (19px padding + 1px border). */
-@media (max-width: 359.98px) {
-  .recent-downloads-skeleton > .rdl-row:has(.rdl-row-detail):last-child {
-    padding-bottom: calc(var(--list-row-inset) + 0.4375rem);
-  }
-}
-
 /* On a narrow card the first line keeps a short bar without its percent, and the gaps tighten, so
    the name keeps room to read. The percent takes the second line's figure column. */
 @container (max-width: 419.98px) {

@@ -9,7 +9,7 @@ import { PostgresConnectionFields } from '@components/ui/PostgresConnectionField
 import type { PostgresConnectionField } from '@components/ui/PostgresConnectionFields.types';
 import { StepHeader } from '@components/initialization/StepHeader';
 import ApiService from '@services/api.service';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface ExternalDatabaseSetupStepProps {
@@ -107,7 +107,7 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
     setIsSubmitting(true);
 
     try {
-      // A refusal throws and carries its i18n key to getErrorMessage below.
+      // A refusal throws and carries its i18n key to getChangeErrorMessage below.
       await ApiService.setExternalDbCredentials(
         {
           host: form.host.trim(),
@@ -122,7 +122,7 @@ export const ExternalDatabaseSetupStep: React.FC<ExternalDatabaseSetupStepProps>
       setSetupSuccess(true);
       onSetupComplete();
     } catch (err) {
-      setSubmitError(failedAttempt(getErrorMessage(err)));
+      setSubmitError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       setIsSubmitting(false);
     }

@@ -405,8 +405,10 @@ public sealed class ProcessKillAfterDisposeTests
     }
 
     /// <summary>
-    /// A copy of the log-processing helper under a unique name, so no other run of the helper matches
-    /// it. The name stays within the 15 characters Linux keeps of a process name, so a lookup by name
+    /// The log-processing helper under a unique name, so no other run of the helper matches it. On
+    /// Linux the name is a link: a copy has to be written, and a process that another test starts
+    /// during the write inherits the open file, so Linux refuses to start the copy with "Text file
+    /// busy". Windows has no such refusal, and a link there needs a privilege. The name stays within the 15 characters Linux keeps of a process name, so a lookup by name
     /// finds it on both systems. Its control file names a pipe this class holds open and never
     /// answers, so the child connects and then waits 30 s for a command, printing nothing and using
     /// no CPU time. A pipe nobody serves would not do: on Linux the child retries that connect in a
@@ -425,7 +427,9 @@ public sealed class ProcessKillAfterDisposeTests
             Name = $"silent{Guid.NewGuid().ToString("N")[..8]}";
             _copy = Path.Combine(folder, Name + extension);
             _work = Directory.CreateTempSubdirectory("silent-child-");
-            File.Copy(Path.Combine(folder, "LogProcess" + extension), _copy);
+            string helper = Path.Combine(folder, "LogProcess" + extension);
+            if (OperatingSystem.IsWindows()) File.Copy(helper, _copy);
+            else File.CreateSymbolicLink(_copy, helper);
             var pipeName = $"silent-{Guid.NewGuid():N}";
             _pipe = new NamedPipeServerStream(
                 pipeName,

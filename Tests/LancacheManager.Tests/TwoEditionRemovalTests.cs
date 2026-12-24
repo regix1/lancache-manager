@@ -101,7 +101,7 @@ public sealed class TwoEditionRemovalTests
 
         var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)pathResolver).Root = root;
-        File.WriteAllText(
+        ExecutableFile.Write(
             pathResolver.GetRustNamedGameRemoverPath(Service),
             "#!/bin/bash\n"
             + "values=(); count=0; key=''; keyless=0\n"

@@ -17,6 +17,8 @@ export const SIGNALR_BASE = import.meta.env.VITE_API_URL
   ? `${import.meta.env.VITE_API_URL}/hubs`
   : '/hubs';
 
+export const MANAGER_REPO_URL = 'https://github.com/regix1/lancache-manager';
+
 // ============================================================================
 // Window event names - the app's event-bus vocabulary
 // ============================================================================

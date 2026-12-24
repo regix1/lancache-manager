@@ -1,5 +1,5 @@
 import { turns } from './component-hooks.mjs';
-import { ApiError } from './failure-attempt.mjs';
+import { ApiError, isTimeoutError } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { bindLifted, liftHookCallback } from './transpile-module.mjs';
 
@@ -17,10 +17,20 @@ export const flush = () => turns(10);
 
 /**
  * Opens the section on sweep `run-a` running. `page` holds whether Cancel is busy, whether a sweep
- * runs, every cancel sent, every error the section shows and how often it read the outcome again.
+ * runs, the current status and run error, every cancel sent, every error the section showed and how
+ * often it read the outcome again. Pass `getStatusCheck` (and optionally `getCacheDomains`) to
+ * lift the shipped `loadAll` instead of the no-op read stub.
  */
-export const openPage = () => {
-  const page = { canceling: false, isRunning: true, cancels: [], runErrors: [], reads: 0 };
+export const openPage = ({ getStatusCheck, getCacheDomains } = {}) => {
+  const page = {
+    canceling: false,
+    isRunning: true,
+    status: null,
+    runError: null,
+    cancels: [],
+    runErrors: [],
+    reads: 0
+  };
   const replies = [];
   const handlers = new Map();
   const refs = {
@@ -28,9 +38,18 @@ export const openPage = () => {
     canceledOperationRef: { current: null },
     lastFinishedOperationRef: { current: null },
     finishedOperationIdsRef: { current: new Set() },
-    statusVersionRef: { current: 0 }
+    statusVersionRef: { current: 0 },
+    domainsRequestRef: { current: 0 },
+    domainsShownRef: { current: 0 }
   };
   const ignore = () => undefined;
+  const setStatus = (value) => {
+    page.status = typeof value === 'function' ? value(page.status) : value;
+  };
+  const setRunError = (value) => {
+    page.runError = value;
+    page.runErrors.push(value);
+  };
   const setIsRunning = (value) => {
     const wasRunning = page.isRunning;
     page.isRunning = value;
@@ -44,7 +63,16 @@ export const openPage = () => {
       replies.push(reply);
       return reply.promise;
     },
-    runStatusCheck: () => Promise.resolve({ operationId: 'run-b' })
+    runStatusCheck: () => Promise.resolve({ operationId: 'run-b' }),
+    ...(getStatusCheck
+      ? {
+          getStatusCheck: (...args) => {
+            page.reads += 1;
+            return getStatusCheck(...args);
+          },
+          getCacheDomains: getCacheDomains ?? (() => Promise.resolve({ services: [] }))
+        }
+      : {})
   };
 
   const clearCancel = bindLifted(
@@ -56,23 +84,43 @@ export const openPage = () => {
       }
     }
   );
+  let loadAll;
+  if (getStatusCheck) {
+    loadAll = bindLifted(liftHookCallback(SECTION, 'useCallback', 'getCacheDomains(signal)'), {
+      ...refs,
+      mockMode: false,
+      ApiService,
+      loadAll: (signal) => loadAll(signal),
+      setStatus,
+      setIsRunning,
+      setRunError,
+      setStatusError: ignore,
+      setDomainGroups: ignore,
+      setReloadError: ignore,
+      setIsLoading: ignore,
+      clearCancel,
+      isAbortError: () => false,
+      getErrorMessage: (error) => error.message
+    });
+  } else {
+    loadAll = () => {
+      page.reads += 1;
+      return Promise.resolve();
+    };
+  }
   const handleCancel = bindLifted(
     liftHookCallback(SECTION, 'useCallback', 'cancelOperation(operationId)'),
     {
       ...refs,
       ApiService,
       ApiError,
+      isTimeoutError,
       clearCancel,
-      loadAll: () => {
-        page.reads += 1;
-        return Promise.resolve();
-      },
+      loadAll,
       setCanceling: (value) => {
         page.canceling = value;
       },
-      setRunError: (value) => {
-        page.runErrors.push(value);
-      }
+      setRunError
     }
   );
   const handleRun = bindLifted(liftHookCallback(SECTION, 'useCallback', 'runStatusCheck()'), {
@@ -98,5 +146,5 @@ export const openPage = () => {
     clearCancel
   })();
 
-  return { page, replies, handlers, handleCancel, handleRun };
+  return { page, replies, handlers, handleCancel, handleRun, loadAll };
 };

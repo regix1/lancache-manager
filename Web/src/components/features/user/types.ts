@@ -82,6 +82,8 @@ export interface UserAccount {
   createdAtUtc: string;
   /** Left out until the account signs in for the first time: the server omits null fields (JsonIgnoreCondition.WhenWritingNull in Program.cs). */
   lastLoginAtUtc?: string | null;
+  /** Left out until the account is edited or its password is changed. Kept as exact server text, never parsed to Date. */
+  updatedAtUtc?: string | null;
 }
 
 /** The account waiting for deletion confirmation. */

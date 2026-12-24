@@ -348,7 +348,7 @@ export const PREFILL_SERVICES: readonly PrefillServiceConfig[] = [
 /**
  * Seeds a per-service lookup from the table so state declarations never re-list the
  * service ids. Takes a factory rather than a value so each service gets its own object
- * and callers cannot accidentally share one mutable seed across every key.
+ * and callers cannot accidentally share one seed that can be changed across every key.
  */
 export function prefillServiceRecord<TValue>(
   createValue: (service: PrefillServiceConfig) => TValue

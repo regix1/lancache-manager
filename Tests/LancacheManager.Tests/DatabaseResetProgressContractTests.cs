@@ -69,7 +69,8 @@ public class DatabaseResetProgressContractTests
         Assert.Equal(operationId, terminal.OperationId);
         Assert.False(terminal.Success);
         Assert.Equal("signalr.dbReset.failed", terminal.Error);
-        Assert.False(service.IsResetOperationRunning);
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() =>
+            !service.IsResetOperationRunning && DatabaseService.CurrentResetProgress is null);
         Assert.Null(DatabaseService.CurrentResetOperationId);
         Assert.Null(DatabaseService.CurrentResetProgress);
 

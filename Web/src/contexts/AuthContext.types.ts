@@ -1,5 +1,11 @@
 import { createContext } from 'react';
-import type { AccountMode, AuthMode, SessionType, SignInResult } from '@services/auth.service';
+import type {
+  AccountMode,
+  AuthMode,
+  AuthStatusResponse,
+  SessionType,
+  SignInResult
+} from '@services/auth.service';
 import type { LoginKind, LoginService } from '@utils/loginService';
 
 /** Wire names of `loginServices[].environmentFields`: settings a `Security__*` variable supplies. */
@@ -48,7 +54,8 @@ interface AuthContextType {
   login: (apiKey: string, username: string, password: string) => Promise<SignInResult>;
   startGuestSession: () => Promise<SignInResult>;
   logout: () => Promise<boolean>;
-  refreshAuth: () => Promise<void>;
+  /** Reads the status and returns it; null when no answer came or it named a session that ended. */
+  refreshAuth: () => Promise<AuthStatusResponse | null>;
   setAuthMode: (mode: AuthMode) => void;
   prefillEnabled: boolean;
   steamPrefillEnabled: boolean;

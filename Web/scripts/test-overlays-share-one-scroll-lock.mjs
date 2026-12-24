@@ -34,6 +34,7 @@ const fakeDocument = () => {
           }
         : null,
     documentElement: {
+      clientWidth: 1440,
       classList: {
         add: (name) => classes.add(name),
         remove: (name) => classes.delete(name),
@@ -81,6 +82,7 @@ const shared = {
   createPortal: (node) => node,
   useTranslation: () => ({ t: (key) => key }),
   MODAL_EXIT_MS,
+  useDialogFocus: () => undefined,
   useExitPresence: make('src/hooks/useExitPresence.ts', 'useExitPresence', hooks)
 };
 const components = {
@@ -131,7 +133,9 @@ const pairs = [
 
 test('the page behind stays scroll-locked while any overlay is up, in every order two of them open and close', () => {
   const shippedDocument = globalThis.document;
+  const shippedWindow = globalThis.window;
   const shippedElement = globalThis.HTMLElement;
+  globalThis.window = { innerWidth: 1440 };
   globalThis.HTMLElement = class {};
   const wrong = [];
   let orders = 0;
@@ -180,6 +184,7 @@ test('the page behind stays scroll-locked while any overlay is up, in every orde
     }
   } finally {
     globalThis.document = shippedDocument;
+    globalThis.window = shippedWindow;
     globalThis.HTMLElement = shippedElement;
   }
 

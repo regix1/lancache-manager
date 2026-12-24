@@ -71,7 +71,8 @@ test('an older guest status answer cannot overwrite a newer account status', asy
     ),
     './apiError': moduleUrl(
       `export class ApiError extends Error {}
-      export const assertOk = async (value) => value;`
+      export const assertOk = async (value) => value;
+      export const assertOkOrGone = assertOk;`
     )
   });
   const { default: authService } = await import(authServiceUrl);

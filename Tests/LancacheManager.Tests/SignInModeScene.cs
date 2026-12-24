@@ -181,9 +181,9 @@ internal sealed class SignInModeScene : IAsyncDisposable
             .StartAsync(CancellationToken.None);
 
     /// <summary>A controller answering a request made on <paramref name="caller"/>.</summary>
-    public T Controller<T>(UserSession? caller) where T : ControllerBase
+    public T Controller<T>(UserSession? caller, params object[] parts) where T : ControllerBase
     {
-        var controller = ActivatorUtilities.CreateInstance<T>(App);
+        var controller = ActivatorUtilities.CreateInstance<T>(App, parts);
         var request = new DefaultHttpContext { RequestServices = App };
         if (caller is not null)
             request.Items["Session"] = caller;
@@ -305,13 +305,21 @@ internal sealed class SignedOutProcesses : IDisposable
     private readonly IntegrationFixture _logins = new();
     // Its scopes resolve no prefill daemon, so the Steam sign-out ends no prefill session.
     private readonly ServiceProvider _services = new ServiceCollection().BuildServiceProvider();
-    private readonly HttpClient _http = new();
+    private readonly HttpClient _http;
+    private readonly ISignalRNotificationService _notifications;
     private readonly IDbContextFactory<AppDbContext> _database;
     private readonly List<IDisposable> _built = [];
 
-    public SignedOutProcesses(IDbContextFactory<AppDbContext> database)
+    /// <param name="servers">Answers the requests to Epic and Xbox. Left null a request reaches the real servers.</param>
+    /// <param name="notifications">Receives what the Epic and Xbox processes announce. Left null nothing is recorded.</param>
+    public SignedOutProcesses(
+        IDbContextFactory<AppDbContext> database,
+        HttpMessageHandler? servers = null,
+        ISignalRNotificationService? notifications = null)
     {
         _database = database;
+        _http = servers is null ? new HttpClient() : new HttpClient(servers);
+        _notifications = notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
         // Only the sign-out runs, and on an empty store it reaches none of the crawl services left null here.
         Steam = Keep(new SteamKit2Service(
             NullLogger<SteamKit2Service>.Instance,
@@ -338,7 +346,7 @@ internal sealed class SignedOutProcesses : IDisposable
         NullLogger<EpicMappingService>.Instance,
         new EpicApiDirectClient(_http, NullLogger<EpicApiDirectClient>.Instance),
         storage,
-        DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+        _notifications,
         _database,
         DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
         _services.GetRequiredService<IServiceScopeFactory>(),
@@ -355,7 +363,7 @@ internal sealed class SignedOutProcesses : IDisposable
             NullLogger<XboxMappingService>.Instance),
         new XboxAuthClient(_http, NullLogger<XboxAuthClient>.Instance),
         storage,
-        DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+        _notifications,
         DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
         DispatchProxy.Create<IStateService, NullReturningProxy>()));
 

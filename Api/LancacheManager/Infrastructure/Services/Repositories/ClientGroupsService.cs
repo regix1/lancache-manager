@@ -39,29 +39,18 @@ public class ClientGroupsService : IClientGroupsService
 
     public async Task<ClientGroup?> GetByNicknameAsync(string nickname, CancellationToken cancellationToken = default)
     {
+        // Nicknames are stored trimmed.
+        string trimmed = nickname.Trim();
         return (await _context.ClientGroups
             .AsNoTracking()
             .Include(g => g.Members)
-            .FirstOrDefaultAsync(g => g.Nickname == nickname, cancellationToken))
+            .FirstOrDefaultAsync(g => g.Nickname == trimmed, cancellationToken))
             ?.WithUtcMarking();
-    }
-
-    /// <summary>
-    /// The current instant at the resolution the timestamp column keeps. PostgreSQL stores a
-    /// timestamp to the microsecond, while <see cref="DateTime.UtcNow"/> carries ticks a hundred
-    /// times finer, so a stamp taken straight from the clock is handed back to the caller in a form
-    /// the database will never return. The version precondition compares exact instants, so a
-    /// caller sending that stamp back would be turned down against the very write that produced it.
-    /// </summary>
-    private static DateTime StoredNow()
-    {
-        var ticks = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMicrosecond * TimeSpan.TicksPerMicrosecond;
-        return new DateTime(ticks, DateTimeKind.Utc);
     }
 
     public async Task<ClientGroup> CreateAsync(ClientGroup group, CancellationToken cancellationToken = default)
     {
-        group.CreatedAtUtc = StoredNow();
+        group.CreatedAtUtc = DateTimeExtensions.StoredNow();
 
         // Stamped from birth so every group a caller can hold a copy of carries one. A group whose
         // stamp is missing cannot be saved against a precondition, which would leave exactly the
@@ -93,7 +82,7 @@ public class ClientGroupsService : IClientGroupsService
         existing.Nickname = group.Nickname;
         existing.Description = group.Description;
         existing.SeparateMemberRows = group.SeparateMemberRows;
-        existing.UpdatedAtUtc = StoredNow();
+        existing.UpdatedAtUtc = DateTimeExtensions.StoredNow();
 
         await _context.SaveChangesAsync(cancellationToken);
 
@@ -168,7 +157,7 @@ public class ClientGroupsService : IClientGroupsService
         // Membership is part of what a caller reads when it takes a copy of the group, so the stamp
         // has to move here too - otherwise two editors both hold a stamp that still looks current and
         // the second one silently replaces the first one's addresses.
-        group.UpdatedAtUtc = StoredNow();
+        group.UpdatedAtUtc = DateTimeExtensions.StoredNow();
 
         // One save, so the removals and the insertions land together: EF Core wraps a single
         // SaveChanges in a transaction, and a half-applied membership would leave the group showing

@@ -17,6 +17,7 @@ import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { Alert } from '@components/ui/Alert';
 import { LoadingState } from '@components/ui/ManagerCard';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import type { SaveResult } from '@/types';
 import ApiService, { type IncrementalViabilityCheck } from '@services/api.service';
 import { useNotifications, type UnifiedNotification } from '@contexts/notifications';
 import { usePicsProgress } from '@contexts/usePicsProgress';
@@ -45,7 +46,7 @@ import {
 } from './types';
 import { APP_EVENTS } from '@utils/constants';
 import { formatCount } from '@utils/formatters';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
@@ -55,10 +56,11 @@ import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useScheduleDisplayModes } from '@hooks/useScheduleDisplayModes';
 import { useSteamWebApiStatus } from '@contexts/useSteamWebApiStatus';
 import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { useActivityStatus } from '@contexts/ActivityContext/useActivityStatus';
 import StatusDot from '@components/common/StatusDot';
 import { ScheduledPrefillScheduleDetail } from './scheduled-prefill/ScheduledPrefillScheduleDetail';
-import type { ScheduledPrefillServiceId } from './scheduled-prefill/types';
+import type { ScheduledPrefillServiceId, StoredTiming } from './scheduled-prefill/types';
 import { SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY } from './scheduled-prefill/constants';
 import { ScheduleHistory } from './ScheduleHistory';
 
@@ -529,18 +531,15 @@ const DepotIncrementalCheck = memo(function DepotIncrementalCheck({
         <div className="well-surface incremental-check-result">
           <div className="incremental-check-verdict">
             <div className="incremental-check-verdict-text">
-              <p className="incremental-check-line">{t(INCREMENTAL_CHECK_MESSAGE_KEYS[outcome])}</p>
-              {/* Steam's own words for why it could not answer. Kept because it names the actual
-                  failure (a timeout reads differently from a refused connection) and the line
-                  above deliberately does not guess at one. */}
-              {outcome === 'unreachable' && check.error && (
-                <p className="incremental-check-error">
-                  {translateStageKeyMessage(
-                    check.stageKey ?? check.error,
-                    check.context ?? undefined
-                  )}
-                </p>
-              )}
+              {/* One line for a failed check: the fixed unreachable sentence when Steam could not
+                  be reached, and the server's keyed reason alone for every other failure. */}
+              <p className="incremental-check-line">
+                {outcome === 'unreachable' &&
+                check.stageKey &&
+                check.stageKey !== 'errors.http.hostUnreachable'
+                  ? translateStageKeyMessage(check.stageKey, check.context ?? undefined)
+                  : t(INCREMENTAL_CHECK_MESSAGE_KEYS[outcome])}
+              </p>
             </div>
             {dismissButton}
           </div>
@@ -605,7 +604,11 @@ interface ScheduleRowProps {
   service: ServiceScheduleInfo;
   isAdmin: boolean;
   onIntervalChange: (key: string, intervalHours: number) => Promise<void>;
-  onCustomScheduleChange: (key: string, schedule: CustomSchedule) => Promise<void>;
+  onCustomScheduleChange: (
+    key: string,
+    schedule: CustomSchedule,
+    expected: StoredTiming
+  ) => Promise<SaveResult<void, StoredTiming>>;
   onRunOnStartupChange: (key: string, runOnStartup: boolean) => Promise<void>;
   depotScheduledMode: DepotScheduledScanMode;
   depotScanModeAvailability: DepotScanModeAvailability;
@@ -714,9 +717,8 @@ const ScheduleRow = memo(function ScheduleRow({
   );
 
   const handleCustomScheduleChange = useCallback(
-    (schedule: CustomSchedule) => {
-      onCustomScheduleChange(service.key, schedule);
-    },
+    (schedule: CustomSchedule, expected: StoredTiming) =>
+      onCustomScheduleChange(service.key, schedule, expected),
     [service.key, onCustomScheduleChange]
   );
 
@@ -1565,14 +1567,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       try {
         const current = schedulesRef.current.find((s) => s.key === key);
 
-        // A saved schedule runs in preference to the interval, so it has to be cleared first -
-        // otherwise it would swallow the interval the user just picked and nothing would change.
-        if (current?.customSchedule) {
-          await ApiService.setScheduleCustomSchedule(key, null);
-        }
-
-        await ApiService.updateSchedule(key, intervalHours);
-
+        // Any of these requests can fail or lose its answer, so what makes the service run now is
+        // replaced only after its replacement is stored.
         // If the user selects "Startup only" (-1), force runOnStartup=true on the backend.
         // Otherwise the service would never run at all: interval=-1 means "no scheduled
         // runs" in the base class loop, so the ONLY way work can happen is via the
@@ -1581,36 +1577,68 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
           await ApiService.setScheduleRunOnStartup(key, true);
         }
 
+        await ApiService.updateSchedule(key, intervalHours);
+
+        // A saved schedule runs in preference to the interval, so it is cleared last: until then the
+        // service keeps running by it.
+        if (current?.customSchedule) {
+          await ApiService.setScheduleCustomSchedule(key, null);
+        }
+
         await fetchSchedules();
       } catch (err) {
-        // The custom schedule may already be cleared on the server, so the row is read back.
-        await fetchSchedules();
-        notifyError(t('management.schedules.intervalFailed', { service: displayName }), err);
+        if (isTimeoutError(err)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+        } else {
+          notifyError(t('management.schedules.intervalFailed', { service: displayName }), err);
+        }
+        // Part of the change may already be stored on the server, so the row is read back.
+        void fetchSchedules();
       }
     },
     [fetchSchedules, notifyError, t]
   );
 
   const handleCustomScheduleChange = useCallback(
-    async (key: string, schedule: CustomSchedule) => {
-      const displayName = t(`management.schedules.services.${key}.displayName`);
+    async (
+      key: string,
+      schedule: CustomSchedule,
+      expected?: StoredTiming
+    ): Promise<SaveResult<void, StoredTiming>> => {
       // Optimistic so the trigger reads as the custom schedule immediately
       dropScheduleReads();
       setSchedules((prev) =>
         prev.map((s) => (s.key === key ? { ...s, customSchedule: schedule } : s))
       );
       try {
-        await ApiService.setScheduleCustomSchedule(key, schedule);
+        const result = await ApiService.setScheduleCustomSchedule(key, schedule, expected);
+        if (result.status === 'stale') {
+          dropScheduleReads();
+          setSchedules((prev) =>
+            prev.map((s) =>
+              s.key === key
+                ? {
+                    ...s,
+                    intervalHours: result.current.intervalHours,
+                    customSchedule: result.current.customSchedule ?? null
+                  }
+                : s
+            )
+          );
+          void fetchSchedules();
+          return result;
+        }
         dropScheduleReads();
-        await fetchSchedules();
+        void fetchSchedules();
+        return { status: 'saved', saved: undefined };
       } catch (err) {
         dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
-        await fetchSchedules();
-        notifyError(t('management.schedules.customScheduleFailed', { service: displayName }), err);
+        void fetchSchedules();
+        throw err;
       }
     },
-    [dropScheduleReads, fetchSchedules, notifyError, t]
+    [dropScheduleReads, fetchSchedules]
   );
 
   const handleRunOnStartupChange = useCallback(
@@ -1624,10 +1652,14 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        if (isTimeoutError(err)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+        } else {
+          notifyError(t('management.schedules.runOnStartupFailed', { service: displayName }), err);
+        }
         dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
-        await fetchSchedules();
-        notifyError(t('management.schedules.runOnStartupFailed', { service: displayName }), err);
+        void fetchSchedules();
       }
     },
     [dropScheduleReads, fetchSchedules, notifyError, t]
@@ -1646,13 +1678,17 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        if (isTimeoutError(err)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+        } else {
+          notifyError(
+            t('management.schedules.notificationModeFailed', { service: displayName }),
+            err
+          );
+        }
         dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
-        await fetchSchedules();
-        notifyError(
-          t('management.schedules.notificationModeFailed', { service: displayName }),
-          err
-        );
+        void fetchSchedules();
       }
     },
     [dropScheduleReads, fetchSchedules, notifyError, t]
@@ -1683,13 +1719,17 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        if (isTimeoutError(err)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+        } else {
+          notifyError(
+            t('management.schedules.notificationStyleFailed', { service: displayName }),
+            err
+          );
+        }
         dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
-        await fetchSchedules();
-        notifyError(
-          t('management.schedules.notificationStyleFailed', { service: displayName }),
-          err
-        );
+        void fetchSchedules();
       }
     },
     [defaultMode, dropScheduleReads, fetchSchedules, notifyError, t]
@@ -1702,7 +1742,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await ApiService.setGlobalNotificationDisplayMode(value);
         await fetchSchedules();
       } catch (err) {
-        notifyError(t('management.schedules.defaultNotificationStyleFailed'), err);
+        if (isTimeoutError(err)) notifyError(t('common.errors.changeNoAnswer'));
+        else notifyError(t('management.schedules.defaultNotificationStyleFailed'), err);
       }
     },
     [fetchSchedules, notifyError, t]
@@ -1719,13 +1760,19 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
+        if (isTimeoutError(err)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+        } else {
+          notifyError(
+            t('management.schedules.services.gameDetection.scanModeFailed', {
+              service: displayName
+            }),
+            err
+          );
+        }
         dropScheduleReads();
         // Revert optimistic update by refetching authoritative state
-        await fetchSchedules();
-        notifyError(
-          t('management.schedules.services.gameDetection.scanModeFailed', { service: displayName }),
-          err
-        );
+        void fetchSchedules();
       }
     },
     [dropScheduleReads, fetchSchedules, notifyError, t]
@@ -1771,11 +1818,15 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
               }
             : prev
         );
+        if (isTimeoutError(error)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+        } else {
+          const scanModeFailed = t('management.schedules.services.depotMapping.scanModeFailed', {
+            service: t('management.schedules.services.depotMapping.displayName')
+          });
+          notifyError(scanModeFailed, error);
+        }
         await refreshProgress();
-        const scanModeFailed = t('management.schedules.services.depotMapping.scanModeFailed', {
-          service: t('management.schedules.services.depotMapping.displayName')
-        });
-        notifyError(scanModeFailed, error);
       }
     },
     [depotScanModeAvailability, updateProgress, refreshProgress, addNotification, notifyError, t]
@@ -1794,14 +1845,15 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
     setResetting(true);
     try {
       await ApiService.resetSchedules();
-      await fetchSchedules();
+      // The dialog stays locked until this ends, so it does not wait for the list read.
+      void fetchSchedules();
 
       notifySuccess(t('management.schedules.resetComplete'));
 
       flashAll();
       setResetConfirmOpen(false);
     } catch (err) {
-      setResetError(failedAttempt(getErrorMessage(err)));
+      setResetError(failedAttempt(getChangeErrorMessage(err)));
       notifyError(t('management.schedules.resetFailed'), err, { silent: true });
     } finally {
       setResetting(false);
@@ -1812,7 +1864,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
     setRunningAll(true);
     try {
       const result = await ApiService.runAllSchedules();
-      await fetchSchedules();
+      // The dialog stays locked until this ends, so it does not wait for the list read.
+      void fetchSchedules();
 
       flashAll();
       const activeCount = result.alreadyRunningCount ?? 0;
@@ -1826,7 +1879,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       }
       setRunAllConfirmOpen(false);
     } catch (err: unknown) {
-      setRunAllError(failedAttempt(getErrorMessage(err)));
+      setRunAllError(failedAttempt(getChangeErrorMessage(err)));
       notifyError(t('management.schedules.runAllFailed'), err, { silent: true });
     } finally {
       setRunningAll(false);
@@ -1871,13 +1924,16 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         }
       } catch (err: unknown) {
         clearPending(key);
+        const unanswered = isTimeoutError(err);
         addNotification({
           type: 'generic',
           status: 'failed',
-          message: t('management.schedules.runNowFailed', {
-            service: t(`management.schedules.services.${key}.displayName`)
-          }),
-          error: getErrorMessage(err),
+          message: unanswered
+            ? t('common.errors.changeNoAnswer')
+            : t('management.schedules.runNowFailed', {
+                service: t(`management.schedules.services.${key}.displayName`)
+              }),
+          ...(unanswered ? {} : { error: getErrorMessage(err) }),
           details: { notificationType: 'error', serviceKey: key }
         });
       }
@@ -1901,6 +1957,10 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await request;
       } catch (err: unknown) {
         clearPending(pendingKey);
+        if (isTimeoutError(err)) {
+          notifyError(t('common.errors.changeNoAnswer'));
+          return;
+        }
         notifyError(
           t('management.schedules.runNowFailed', {
             service: t(
@@ -1950,7 +2010,11 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         <div className="schedules-section-actions">
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-sm:flex-col max-sm:items-stretch">
             <Tooltip
-              content={`${t('management.schedules.defaultNotificationStyle')}: ${t('management.schedules.defaultNotificationStyleHelp')}`}
+              content={
+                mockMode
+                  ? t('management.sections.settings.mockModeActive')
+                  : `${t('management.schedules.defaultNotificationStyle')}: ${t('management.schedules.defaultNotificationStyleHelp')}`
+              }
               position="bottom"
               className="schedule-default-style-control"
             >
@@ -1958,7 +2022,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
                 options={getNotificationStyleOptions(t)}
                 value={defaultMode}
                 onChange={handleDefaultNotificationDisplayModeChange}
-                disabled={!isAdmin}
+                disabled={!isAdmin || mockMode}
                 variant="button"
                 size="md"
                 className="w-full"
@@ -1966,31 +2030,47 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
               />
             </Tooltip>
           </div>
-          <Button
-            variant="default"
-            size="md"
-            onClick={() => {
-              setResetError(null);
-              setResetConfirmOpen(true);
-            }}
-            disabled={!isAdmin || runningAll}
-            loading={resetting}
+          <DisabledActionGate
+            disabled={mockMode}
+            reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+            label={t('management.schedules.resetToDefaults')}
+            className="block"
           >
-            {t('management.schedules.resetToDefaults')}
-          </Button>
-          <Button
-            variant="filled"
-            color="run"
-            size="md"
-            onClick={() => {
-              setRunAllError(null);
-              setRunAllConfirmOpen(true);
-            }}
-            disabled={!isAdmin || resetting}
-            loading={runningAll}
+            <Button
+              variant="default"
+              size="md"
+              fullWidth
+              onClick={() => {
+                setResetError(null);
+                setResetConfirmOpen(true);
+              }}
+              disabled={!isAdmin || runningAll || mockMode}
+              loading={resetting}
+            >
+              {t('management.schedules.resetToDefaults')}
+            </Button>
+          </DisabledActionGate>
+          <DisabledActionGate
+            disabled={mockMode}
+            reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+            label={t('management.schedules.runAll')}
+            className="block"
           >
-            {t('management.schedules.runAll')}
-          </Button>
+            <Button
+              variant="filled"
+              color="run"
+              size="md"
+              fullWidth
+              onClick={() => {
+                setRunAllError(null);
+                setRunAllConfirmOpen(true);
+              }}
+              disabled={!isAdmin || resetting || mockMode}
+              loading={runningAll}
+            >
+              {t('management.schedules.runAll')}
+            </Button>
+          </DisabledActionGate>
         </div>
       </div>
 

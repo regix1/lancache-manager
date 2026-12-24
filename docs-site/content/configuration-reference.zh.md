@@ -1,17 +1,19 @@
 # 配置参考 { #configuration }
 
-本节是一份查询表。浏览标题，按需深入。真正涉及决策的两项设置各有专门的说明：[数据库模式](choosing-an-image-and-database-mode.md#image-variants)和[预填充网络](prefill.md#prefill-network)。
+本页用于查询 LANCache Manager 的数据卷、环境变量、默认值和缓存切片设置，供需要修改 Compose 文件的管理员使用。有两项设置需要先做决定，各有专门的页面：[数据库模式](choosing-an-image-and-database-mode.md#image-variants)和[预填充网络](prefill.md#prefill-network)。
 
-如果是常规安装，从代码仓库中的 [`docker-compose.yml`](https://github.com/regix1/lancache-manager/blob/main/docker-compose.yml) 开始即可。想一次看到全部支持的变量，跳转到本节末尾的[完整带注释 Compose 示例](#complete-compose)。
+如果是常规安装，从代码仓库中的 [`docker-compose.yml`](https://github.com/regix1/lancache-manager/blob/main/docker-compose.yml) 开始即可。要在一个文件中查看全部支持的变量，请参见本页接近末尾处的[完整带注释的 Compose 示例](#complete-compose)。
 
 ### 数据卷 { #volumes }
 
 | 数据卷 | 用途 | 说明 |
 |--------|------|------|
 | `/data` | PostgreSQL 数据库、安全信息、状态与配置、主题、已缓存的图片 | 必需 |
-| `/logs` | LANCache 访问日志 | 添加 `:ro` 可设为只读 |
-| `/cache` | LANCache 缓存文件 | 添加 `:ro` 可只监控而不修改文件 |
+| `/logs` | LANCache 访问日志 | 添加 `:ro` 可设为只读。删除日志需要可写权限。 |
+| `/cache` | LANCache 缓存文件 | 添加 `:ro` 可只监控而不修改文件。清除缓存需要可写权限。 |
 | `/var/run/docker.sock` | Docker API 访问 | 可选。nginx 日志轮转以及 Steam/Epic/Battle.net/Riot/Xbox 预填充需要它 |
+
+有些移除操作会删除缓存文件并重写日志，因此 `/logs` 和 `/cache` 都不能带 `:ro`：移除游戏或服务、移除已淘汰的数据，以及移除重复未命中扫描发现的文件。
 
 ### 必需设置 { #required-settings }
 
@@ -23,7 +25,7 @@
 | `LanCache__LogPath` | - | 容器内 LANCache 访问日志的路径。 |
 | `LanCache__CachePath` | - | 容器内 LANCache 缓存目录的路径。 |
 
-**该用哪个 PUID/PGID？** 与你的缓存和日志文件所有者保持一致——用 `ls -n /path/to/cache` 就能看到。随附的 Compose 文件使用 `33:33`（www-data），适合大多数标准的 lancache 安装。Unraid 使用 `99:100`。如果运行原始镜像时没有设置 `PUID` 或 `PGID`，入口脚本会把缺少的那一个回退为 `1000`。请把它当作兜底值，而不是推荐值。
+**该用哪个 PUID/PGID？** 与你的缓存和日志文件所有者保持一致（用 `ls -n /path/to/cache` 查看）。随附的 Compose 文件使用 `33:33`（`www-data`），适合大多数标准的 LANCache 安装。Unraid 使用 `99:100`。如果运行原始镜像时没有设置 `PUID` 或 `PGID`，入口脚本会把缺少的那一个回退为 `1000`。请把它当作兜底值，而不是推荐值。
 
 ### PostgreSQL { #postgresql }
 
@@ -44,29 +46,29 @@
 |----------|---------|-------------|
 | `Security__EnableAuthentication` | `true` | 只在尚未保存登录模式时生效。`true` 选择**API 密钥、用户名和密码**。`false` 选择**无需身份验证**。已保存的模式不会被这个变量替换。 |
 | `Security__GuestSessionDurationHours` | `6` | 默认访客会话时长（也可在 UI 中配置）。 |
-| `Security__RequireAuthForMetrics` | `false` | `/metrics` 端点是否需要 API 密钥。管理 → 集成中的**端点访问**，或用户 → 登录中的 **Prometheus 指标**，在设置后会覆盖此值。 |
+| `Security__RequireAuthForMetrics` | `false` | `/metrics` 端点是否需要 API 密钥。**管理 → 集成**中的**端点访问**，或**用户 → 登录**中的 **Prometheus 指标**，在设置后会覆盖此值。 |
 | `Security__AllowedOrigins` | （空） | 逗号分隔的 CORS 允许列表。为空表示仅允许同源访问（安全的默认值）。`*` 允许任意来源但不携带凭据；显式列表则允许所列来源并携带凭据。 |
 | `Security__ApiKeyPath` | `/data/security/api_key.txt` | 覆盖实例 API 密钥的读写文件路径。当你从 `/data` 之外绑定挂载密钥时很有用。 |
-| `Security__KnownProxyNetworks` | （空） | 用于 `X-Forwarded-For` 的可信代理网络 CIDR 列表，逗号分隔（例如 `172.16.0.0/12,10.0.0.0/8`）。当 nginx、Traefik 或其他反向代理位于管理器前面时设置此项，客户端 IP 才能被正确报告。回环地址始终受信任。如果代理位于另一台主机或另一个容器上而此项留空，登录限流会把所有客户端都算在代理的地址上，此时一个人反复输错密码就会把其他所有人锁在门外一分钟。 |
+| `Security__KnownProxyNetworks` | （空） | 用于 `X-Forwarded-For` 和 `X-Forwarded-Proto` 的可信代理网络 CIDR 列表，逗号分隔（例如 `172.16.0.0/12,10.0.0.0/8`）。当 nginx、Traefik 或其他反向代理位于 LANCache Manager 前面时设置此项，客户端 IP 才能被正确报告。回环地址始终受信任。如果代理位于另一台主机或另一个容器上而此项留空，登录速率限制会把所有客户端都算在代理的地址上，此时一个用户反复输错密码，就会使所有其他用户在一分钟内无法登录。 |
 | `Security__TrustAllProxies` | `false` | 无条件信任每一个上游代理。方便本地开发使用。**切勿在暴露于公网的主机上启用**——任何人都能伪造客户端 IP。 |
-| `Security__ForceSecureCookies` | `false` | 告知管理器 TLS 在你的反向代理处终止。启用后，应用设置的每个 Cookie 都会带上 `Secure` 标志，并且应用会将该连接视为 HTTPS，这样 CSRF 防护的 Cookie 策略就不会再拒绝那些在它看来是通过纯 HTTP 到达的请求。请仅在应用前面的 HTTPS 确实可用之后再开启：若前面没有 TLS，浏览器将不再回传会话 Cookie，任何人都无法登录。同时设置 `Security__KnownProxyNetworks` 仍然值得，这样客户端 IP 和登录速率限制才会准确。 |
+| `Security__ForceSecureCookies` | `false` | 仅当所有用户都通过 HTTPS 打开 LANCache Manager 时，才设为 `true`。此时每个 Cookie 都标记为 `Secure`，每个请求都被视为 HTTPS，即使代理不在 `Security__KnownProxyNetworks` 中也是如此。浏览器不会保留来自纯 HTTP 地址的 `Secure` Cookie，因此打开该地址的用户将无法登录。请同时设置 `Security__KnownProxyNetworks`，这样客户端 IP 和登录速率限制才会准确。见[反向代理](reverse-proxy.md#before-you-start)。 |
 
-并非每项 `/metrics` 设置都有对应的环境变量。指标更新间隔、示例配置中使用的 Prometheus 抓取间隔，以及按游戏统计序列导出的游戏数量，都在管理 → 集成中设置。参见 [Prometheus 指标](prometheus-metrics.md#grafana--prometheus)。
+并非每项 `/metrics` 设置都有对应的环境变量。指标更新间隔、示例配置中使用的 Prometheus 抓取间隔，以及按游戏统计序列导出的游戏数量，都在**管理 → 集成**中设置。参见 [Prometheus 指标](prometheus-metrics.md#grafana--prometheus)。
 
 #### 访问级别
 
 | 级别 | 可执行的操作 | 示例 |
 |-------|----------------|----------|
-| **主要** | 拥有此安装。唯一可以清空全部账户或重新生成 API 密钥的账户。对其他所有账户隐藏，包括其会话。 | 清空账户、重新生成密钥 |
-| **账户** | 登录后使用应用。可以看到其他普通账户，但只能更改自己的设置。不能看到主要账户及其会话。全局设置仅限管理员。 | 浏览下载、更改自己的设置 |
-| **访客** | 通过访客会话查看。预填充是单独授予的：主要账户按平台授予，可以授予所有新访客，也可以只授予某一个会话。 | 浏览下载、统计、事件、客户端数据 |
+| **主管理员** | 拥有此安装。唯一可以清空全部账户或重新生成 API 密钥的账户。对其他所有账户隐藏，包括其会话。 | 清空账户、重新生成密钥 |
+| **用户** | 登录后使用应用。可以看到其他普通账户，但只能更改自己的设置。不能看到主管理员账户及其会话。全局设置仅限管理员。 | 浏览下载、更改自己的设置 |
+| **访客** | 通过访客会话查看。预填充是单独授予的：主管理员账户按平台授予，可以授予所有新访客，也可以只授予某一个会话。 | 浏览下载、统计、事件、客户端数据 |
 
 要在不分享账户的情况下让其他用户进入：
 
 1. 在**用户**页面打开**访客访问**，并开启**新访客可以登录**。
-2. 访客在登录界面点击**以访客身份继续**。
+2. 访客在登录界面点击**继续作为访客**。
 
-会话时长，以及新访客是否获得预填充，都在**用户**页面的**访客访问**中设置。
+此后，访客在会话结束前拥有查看权限。会话时长，以及新访客是否获得**预填充**，都在**用户**页面的**访客访问**中设置。
 
 每个页面和每项操作都需要已登录账户或一个访客会话。例外情况：
 
@@ -88,7 +90,7 @@
 | `ApiKeyPassword` | API 密钥、用户名和密码 |
 | `ApiKeyOidc` | API 密钥和单点登录（别名 `ApiKeyAndSso`） |
 | `Oidc` | 单点登录（别名 `Sso`） |
-| `Unauthenticated` | 免认证访问。每次启动都会删除所有账户，包括环境变量中的登录所允许的账户。 |
+| `Unauthenticated` | 无需身份验证。每次启动都会删除所有账户，包括环境变量中的登录所允许的账户。 |
 
 每个单点登录使用相同的字段。服务商有自定义 OpenID Connect（`Oidc`）、`Google`、`GitHub`、`Microsoft` 和 `Apple`。
 
@@ -100,13 +102,13 @@
 | `Security__Oidc__DisplayName`<br>`Security__Google__DisplayName`<br>`Security__GitHub__DisplayName`<br>`Security__Microsoft__DisplayName`<br>`Security__Apple__DisplayName` | 登录按钮上显示的名称。 | （未设置） |
 | `Security__Oidc__AllowedSubjects`<br>`Security__Google__AllowedSubjects`<br>`Security__GitHub__AllowedSubjects`<br>`Security__Microsoft__AllowedSubjects`<br>`Security__Apple__AllowedSubjects` | 允许登录的服务商账户 ID，逗号分隔。见[允许其他用户登录](sign-in.md#allowing-other-users)。 | （未设置） |
 | `Security__Oidc__OwnerSubject`<br>`Security__Google__OwnerSubject`<br>`Security__GitHub__OwnerSubject`<br>`Security__Microsoft__OwnerSubject`<br>`Security__Apple__OwnerSubject` | 所有者的服务商账户 ID，所有者以主管理员身份登录。 | （未设置） |
-| `Security__Oidc__OwnerIssuer`<br>`Security__Google__OwnerIssuer`<br>`Security__GitHub__OwnerIssuer`<br>`Security__Microsoft__OwnerIssuer`<br>`Security__Apple__OwnerIssuer` | 与 `OwnerSubject` 配套的颁发者。 | 服务商经过验证的授权地址。GitHub 为 `https://github.com`。 |
+| `Security__Oidc__OwnerIssuer`<br>`Security__Google__OwnerIssuer`<br>`Security__GitHub__OwnerIssuer`<br>`Security__Microsoft__OwnerIssuer`<br>`Security__Apple__OwnerIssuer` | 与 `OwnerSubject` 配套的签发者。 | 服务商经过验证的授权地址。GitHub 为 `https://github.com`。 |
 
 部分服务商还需要额外字段。
 
 | 变量 | 含义 | 默认值 |
 |----------|---------|---------|
-| `Security__Oidc__Authority` | 自定义 OpenID Connect 服务商的 HTTP 或 HTTPS 颁发者 URL。服务商使用自签名或私有证书时，请把其 CA 证书（PEM 格式，`.crt`）放入 `/data/certs/` 并重启。 | （未设置） |
+| `Security__Oidc__Authority` | 自定义 OpenID Connect 服务商的 HTTP 或 HTTPS 签发者 URL。服务商使用自签名或私有证书时，请把其 CA 证书（PEM 格式，`.crt`）放入 `/data/certs/` 并重启。 | （未设置） |
 | `Security__Microsoft__Tenant` | 目录（租户）GUID，个人账户填 `consumers`。 | （未设置） |
 | `Security__Apple__TeamId` | Apple Team ID。 | （未设置） |
 | `Security__Apple__KeyId` | Apple Key ID。 | （未设置） |
@@ -127,7 +129,7 @@
 | 使用 `Password` 或 `ApiKeyPassword` 的首次运行设置 | 跳过访问步骤。数据库步骤和第一个账户步骤仍然会运行。 |
 | 使用 `Unauthenticated` 的首次运行设置 | 跳过访问步骤。每次启动都会删除所有账户，包括环境变量中的登录所允许的账户。不会创建第一个账户。 |
 | 使用 `Oidc` 或 `ApiKeyOidc` 的首次运行设置 | 访问步骤仍会显示，但为只读。所有者在此处通过环境变量中的登录进行登录。 |
-| 之后你删除这些变量 | 访问步骤会重新出现。已保存的登录若失去了环境变量字段，且没有环境变量来补全，就不再列出。 |
+| 之后你删除这些变量 | 如果曾在界面中保存过模式，该模式会重新生效。如果没有保存过模式，或者已保存的模式是 `Unauthenticated` 且存在账户，访问步骤会重新出现。已保存的登录若失去了环境变量字段，且没有环境变量来补全，就不再列出。 |
 
 登录开启时，环境变量中的登录所允许的账户（通过 `OwnerSubject` 或 `AllowedSubjects`）无法被移除：
 
@@ -143,11 +145,11 @@
 
 ### 预填充设置 { #prefill-config }
 
-预填充会为本表中几乎所有内容自动检测出合适的值。使用前需要了解三点：
+预填充会为本表中几乎所有内容自动检测出合适的值。修改任何值之前，请注意：
 
-- **把 `Prefill__LancacheIp` 设置为你缓存服务器的 IP，预填充就不再依赖 DNS。** 这一点对 Battle.net 尤为重要，它的 CDN 域名经常不在 lancache DNS 中，可能导致预填充挂起。
-- 不设置的话，管理器会自动检测你的缓存。它会对几个候选地址做一次快速的健康检查，只会使用真正像 lancache 一样应答的地址。
-- 只有在自动检测出错时才需要用到其他变量。决策表见[网络设置](prefill.md#prefill-network)。
+- **把 `Prefill__LancacheIp` 设置为你缓存服务器的 IP，预填充就不再依赖 DNS。** 这一点对 Battle.net 尤为重要，它的 CDN 域名经常不在 LANCache DNS 中，可能导致预填充挂起。
+- 不设置时，LANCache Manager 会自动检测你的缓存。它会对几个候选地址做一次快速的健康检查，只使用像 LANCache 服务器一样应答的地址。
+- 只有在自动检测出错时才需要设置其他变量。决策表见[网络设置](prefill.md#prefill-network)。
 
 | 变量 | 默认值 | 描述 |
 |----------|---------|-------------|
@@ -178,6 +180,7 @@
 |----------|---------|-------------|
 | `LanCache__EnvFilePath` | （自动） | lancache `.env` 文件的路径（用于读取 `CACHE_DISK_SIZE`）。未设置时会在常见位置搜索。 |
 | `LanCache__AutoDiscoverDatasources` | `false` | 从 `/cache` 和 `/logs` 下匹配的子目录自动检测数据源，最多向下三层。 |
+| `LanCache__DataSources__<n>__SchemeOverride` | `auto` | 单个数据源的缓存键方案：`auto`、`monolithic` 或 `bare_metal`。仅当自定义日志文件名使自动检测失效，导致该数据源的磁盘操作保持只读时才需要设置。也可以在 UI 中按数据源设置。 |
 
 如果你运行多个缓存实例，或者把不同服务分散在多个驱动器上，请参见[多数据源](multiple-datasources.md)。
 
@@ -185,7 +188,7 @@
 
 | 变量 | 默认值 | 描述 |
 |----------|---------|-------------|
-| `NginxLogRotation__Enabled` | `true` | 通知 nginx 在应用轮转日志后重新打开日志文件。需要 Docker 套接字。 |
+| `NginxLogRotation__Enabled` | `true` | 在应用重写日志后，通知 nginx 重新打开日志文件。容器化的 nginx 使用 Docker 套接字；直接在宿主机上运行的 nginx 使用宿主机 PID 命名空间，并需要足够的信号权限。 |
 | `NginxLogRotation__ContainerName` | （空 = 自动检测） | LANCache 容器名称。留空（或设为 `auto`）时，应用会查找名称中包含 "lancache" 的容器。 |
 | `NginxLogRotation__ScheduleHours` | `24` | 检查是否需要轮转的频率。 |
 
@@ -199,11 +202,11 @@
 | `ConnectionStrings__DefaultConnection` | （自动） | 完整的 PostgreSQL 连接字符串覆盖项。面向单个 `POSTGRES_*` 变量无法满足的复杂配置的高级用户。 |
 | `CacheSnapshots__RetentionDays` | `90` | 缓存快照的保留时长。更早的快照会被自动删除。 |
 | `CacheSnapshots__IntervalMinutes` | `60` | 高级设置。记录一次缓存大小快照的频率。 |
-| `GitHubMappings__HttpsProxy` | （未设置） | 仅用于 GitHub depot 映射下载的代理。只对访问 `github.com` 和 `*.githubusercontent.com` 的 443 端口 HTTPS 请求（包括重定向）生效；其他主机一律直连。必须是绝对 HTTP 或 HTTPS URL，例如 `http://proxy:3128`；`http://user:pass@proxy:3128` 会使用该用户名和密码登录代理。未设置时，下载与应用其他部分一样使用 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`。 |
+| `GitHubMappings__HttpsProxy` | （未设置） | 仅用于 LANCache Manager 的 GitHub 请求（depot 映射下载、状态检查域名列表及其提交历史，以及更新检查）的代理。只对访问 `github.com`、`api.github.com`、`codeload.github.com` 和 `*.githubusercontent.com` 的 443 端口 HTTPS 请求（包括重定向）生效；其他主机一律直连。必须是绝对 HTTP 或 HTTPS URL，例如 `http://proxy:3128`；`http://user:pass@proxy:3128` 会使用该用户名和密码登录代理。未设置时，这些请求与应用其他部分一样使用 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`。 |
 
 ### 缓存切片大小 { #cache-slice-size }
 
-**缓存切片大小**设置位于管理页面，在**缓存操作**顶部的**缓存设置**卡片中。它告诉应用你的缓存中切片有多大，该值由 LANCache 的 `CACHE_SLICE_SIZE` 决定。应用用它来找到一个缓存文件的所有切片。
+**缓存切片大小**设置位于**管理 → 日志与缓存**，在**缓存操作**部分顶部的**缓存设置**卡片中。它告诉应用你的缓存中切片有多大，该值由 LANCache 的 `CACHE_SLICE_SIZE` 决定。应用用它来找到一个缓存文件的所有切片。
 
 | 取值 | 含义 |
 |-------|---------|
@@ -214,8 +217,8 @@
 - 应用先尝试手动大小，再尝试抽样得到的大小，然后是 1 MiB。都不匹配时，它会尝试从 1 MiB 到 64 MiB 的每一个 2 的幂。
 - 不是 2 的幂的大小（例如 `CACHE_SLICE_SIZE=10m`）不在页面的选项中。请用 `PATCH /api/system/cache-slice-size` 设置，`sliceSizeBytes` 填 `10485760`。否则应用只能通过抽样文件来匹配它。保存后，页面会列出该大小并显示为已选中。
 - 文件都使用同一种大小的游戏会显示大小标记，例如 **8 MB 切片**。有多种大小的游戏显示**混合切片**。检测尚未扫描的游戏不显示标记。
-- 当抽样文件因“未找到”以外的原因无法读取时，移除模式的驱逐、游戏和服务移除以及损坏修复会在删除任何内容之前报错并停止。
-- 当切片大小为**自动**、缓存路径下有文件、但抽样找不到可用的 `KEY:` 范围时，移除模式的驱逐也会停止。要让它运行，请设置与 `CACHE_SLICE_SIZE` 一致的手动切片大小。
+- 当抽样文件因“未找到”以外的原因无法读取时，移除模式的淘汰、游戏和服务移除以及损坏修复会在删除任何内容之前报错并停止。
+- 当切片大小为**自动**、缓存路径下有文件、但抽样找不到可用的 `KEY:` 范围时，移除模式的淘汰也会停止。要让它运行，请设置与 `CACHE_SLICE_SIZE` 一致的手动切片大小。
 
 | 请求 | 请求体 | 说明 |
 |---------|------|-------|
@@ -241,9 +244,9 @@ services:
       - "8080:80"
     volumes:
       - ./data:/data                                # 数据库、API 密钥、主题、预填充状态
-      - /mnt/lancache/logs:/logs:ro                 # LANCache 访问日志
-      - /mnt/lancache/cache:/cache:ro               # 去掉 :ro 可允许清除缓存和移除游戏
-      - /var/run/docker.sock:/var/run/docker.sock   # 可选：预填充和 nginx 日志轮转需要
+      - /mnt/lancache/logs:/logs:ro                 # LANCache 访问日志；去掉 :ro 可允许删除日志
+      - /mnt/lancache/cache:/cache:ro               # 去掉 :ro 可允许清除缓存；移除游戏需要两者都不带 :ro
+      - /var/run/docker.sock:/var/run/docker.sock   # 可选：预填充和容器化 nginx 的日志轮转需要
     environment:
       # --- 必需（与快速开始相同） ---
       - PUID=33                                 # 应用运行所用的用户 ID；33 = 随附 Compose 文件的值（www-data）。Unraid：99
@@ -268,10 +271,10 @@ services:
       # - Security__Google__ClientSecretFile=/run/secrets/google_client_secret   # 文件中去掉首尾空白的文本就是密钥
       # - Security__Google__OwnerSubject=         # 所有者的服务商账户 ID
       # - Security__Google__AllowedSubjects=      # 允许登录的服务商账户 ID，逗号分隔
-      # - Security__RequireAuthForMetrics=false   # true = /metrics 需要 Bearer 令牌
+      # - Security__RequireAuthForMetrics=false   # true = /metrics 需要 API 密钥（X-Api-Key 或 Authorization: Bearer）
       # - Security__GuestSessionDurationHours=6
       # - Security__AllowedOrigins=               # CORS 来源列表，逗号分隔；为空 = 仅同源，* = 任意来源（不携带凭据）
-      # - Security__ForceSecureCookies=false      # 在 TLS 终止型代理之后运行时设为 true
+      # - Security__ForceSecureCookies=false      # 仅当所有用户都通过 HTTPS 打开应用时设为 true；会阻止通过纯 HTTP 登录
       # - Security__KnownProxyNetworks=           # 可信代理的 CIDR 列表，逗号分隔，例如 172.16.0.0/12
       # - Security__TrustAllProxies=false         # 暴露于公网的主机上永远不要设为 true
       # - Security__ApiKeyPath=/data/security/api_key.txt
@@ -295,7 +298,7 @@ services:
       # - Prefill__HostTcpPort=                   # 仅 TCP 模式；留空会随机选择一个空闲端口
       # - Prefill__TcpHost=127.0.0.1              # 仅 TCP 模式
 
-      # --- Nginx 日志轮转（需要挂载 docker.sock） ---
+      # --- Nginx 日志轮转（容器化 nginx 用 docker.sock；宿主机 nginx 用 pid: host） ---
       # - NginxLogRotation__Enabled=true
       # - NginxLogRotation__ContainerName=        # 留空或设为 "auto" 会查找 "lancache" 容器
       # - NginxLogRotation__ScheduleHours=24
@@ -328,7 +331,9 @@ services:
 
 </details>
 
-**从 1.10.3 升级？** 现有的 Compose 文件可以照常使用；没有变量被重命名或移除。新增了四个可选变量：
+### 自 1.10.3 以来的变化
+
+现有的 Compose 文件可以照常使用。没有变量被重命名或移除。新增了四个可选变量：
 
 | 变量 | 用途 |
 |---|---|
@@ -338,5 +343,3 @@ services:
 | `LanCache__DataSources__<n>__SchemeOverride` | 日志文件名让自动检测失效的裸机安装 |
 
 可以删除 `Security__MaxAdminDevices`，当前版本不会读取它。
-
------

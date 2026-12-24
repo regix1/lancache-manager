@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createComponent, turn } from './component-hooks.mjs';
-import { challenge, codeDuringPhoneWait, guest, persistent } from './login-hook-drivers.mjs';
+import { challenge, codeDuringPhoneWait, persistent } from './login-hook-drivers.mjs';
 import { MemoryStorage } from './transpile-module.mjs';
 
 /**
@@ -62,15 +62,14 @@ const persistentWindow = async () => {
 
 /** The prefill window, opened again after the code ask arrived: its sign-in resumes the pending challenge. */
 const prefillWindow = async () => {
-  const flow = guest();
+  const flow = await persistent(new MemoryStorage(), SERVICE);
   try {
-    flow.reply = reread();
-    await flow.start();
-    await turn();
-    const view = flow.render();
-    return { shown: seen(view, view.loginDeadline), expectedDeadline: null };
+    flow.startReply = async () => ({ ...reread(), sessionId: 'page' });
+    const page = await flow.sessionDriver();
+    await page.logIn();
+    return { shown: seen(page.render(), page.entry.loginDeadline), expectedDeadline: null };
   } finally {
-    flow.unmount();
+    flow.close();
   }
 };
 

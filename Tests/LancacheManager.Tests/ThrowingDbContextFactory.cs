@@ -5,9 +5,19 @@ namespace LancacheManager.Tests;
 
 internal sealed class ThrowingDbContextFactory : IDbContextFactory<AppDbContext>
 {
-    public AppDbContext CreateDbContext() =>
-        throw new InvalidOperationException("context creation failed");
+    private int _calls;
 
-    public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
-        Task.FromException<AppDbContext>(new InvalidOperationException("context creation failed"));
+    public int Calls => Volatile.Read(ref _calls);
+
+    public AppDbContext CreateDbContext()
+    {
+        Interlocked.Increment(ref _calls);
+        throw new InvalidOperationException("context creation failed");
+    }
+
+    public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _calls);
+        return Task.FromException<AppDbContext>(new InvalidOperationException("context creation failed"));
+    }
 }

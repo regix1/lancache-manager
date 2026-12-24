@@ -66,11 +66,11 @@ public sealed class ClientGroupConcurrentSaveTests
         await using var secondContext = new AppDbContext(options);
         var editors = new[]
         {
-            new Editor(firstContext, "Workshop", "10.0.0.2"),
-            new Editor(secondContext, "Studio", "10.0.0.3")
+            new GroupEditor(firstContext, "Workshop", "10.0.0.2"),
+            new GroupEditor(secondContext, "Studio", "10.0.0.3")
         };
 
-        Task<IActionResult> Save(Editor editor) => save == "members"
+        Task<IActionResult> Save(GroupEditor editor) => save == "members"
             ? editor.Controller.SetMembersAsync(groupId, new SetMembersRequest
             {
                 ClientIps = new List<string> { editor.Address },
@@ -83,41 +83,16 @@ public sealed class ClientGroupConcurrentSaveTests
                 ExpectedUpdatedAtUtc = StampBothEditorsRead
             });
 
-        var starting = editors[starter];
-        var other = editors[1 - starter];
-
-        // The first editor reads the group and stops at its write.
-        starting.Save = Save(starting);
-        await Task.WhenAny(starting.AtWrite.Task, starting.Save);
-
-        // The other editor starts while the first is held. Its read runs at once only when nothing
-        // keeps it out while the first editor is between its read and its write.
-        other.Save = Save(other);
-        var bothRead = other.Read.Task.IsCompleted;
-        if (bothRead)
-        {
-            await Task.WhenAny(other.AtWrite.Task, other.Save);
-        }
-
-        var (writesFirst, writesSecond) = starterWritesFirst || !bothRead
-            ? (starting, other)
-            : (other, starting);
-
-        writesFirst.MayWrite.TrySetResult();
-        var firstAnswer = await writesFirst.Save;
-        writesSecond.MayWrite.TrySetResult();
-        var secondAnswer = await writesSecond.Save;
-
-        var answers = new[] { (writesFirst, firstAnswer), (writesSecond, secondAnswer) };
-        var accepted = answers.Where(a => a.Item2 is OkObjectResult).Select(a => a.Item1).ToList();
-        var turnedDown = answers
-            .Where(a => a.Item2 is ConflictObjectResult { Value: ClientGroupChangedResponse })
-            .Select(a => a.Item1)
+        (GroupEditor Editor, IActionResult Answer)[] answers = await Editor.SaveBothAsync(editors[starter], editors[1 - starter], starterWritesFirst, Save);
+        List<GroupEditor> accepted = answers.Where(a => a.Answer is OkObjectResult).Select(a => a.Editor).ToList();
+        List<GroupEditor> turnedDown = answers
+            .Where(a => a.Answer is ConflictObjectResult { Value: ClientGroupChangedResponse })
+            .Select(a => a.Editor)
             .ToList();
 
         Assert.True(
             accepted.Count == 1 && turnedDown.Count == 1,
-            $"Two {save} saves from the same stamp answered {Describe(firstAnswer)} and {Describe(secondAnswer)}; "
+            $"Two {save} saves from the same stamp answered {Editor.Describe(answers[0].Answer)} and {Editor.Describe(answers[1].Answer)}; "
             + "expected one 200 and one 409, so the editor that saved second is told the group moved on "
             + "instead of overwriting the first editor's change.");
 
@@ -137,16 +112,13 @@ public sealed class ClientGroupConcurrentSaveTests
         }
     }
 
-    private static string Describe(IActionResult answer)
-        => answer is ObjectResult { StatusCode: { } status } ? status.ToString() : answer.GetType().Name;
-
     /// <summary>
     /// One editor's request: its own context, and the group service with each write held until the
-    /// test opens <see cref="MayWrite"/>.
+    /// test opens <see cref="Editor.MayWrite"/>.
     /// </summary>
-    private sealed class Editor
+    internal sealed class GroupEditor : Editor
     {
-        public Editor(AppDbContext context, string nickname, string address)
+        public GroupEditor(AppDbContext context, string nickname, string address)
         {
             Nickname = nickname;
             Address = address;
@@ -172,26 +144,5 @@ public sealed class ClientGroupConcurrentSaveTests
         public string Address { get; }
 
         public ClientGroupsController Controller { get; }
-
-        public TaskCompletionSource Read { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public TaskCompletionSource AtWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public TaskCompletionSource MayWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public Task<IActionResult> Save { get; set; } = Task.FromResult<IActionResult>(new EmptyResult());
-
-        private object? Reading(MethodInfo method, ClientGroupsService service, object?[]? args)
-        {
-            Read.TrySetResult();
-            return method.Invoke(service, args);
-        }
-
-        private async Task<T> HeldAsync<T>(Func<Task<T>> write)
-        {
-            AtWrite.TrySetResult();
-            await MayWrite.Task;
-            return await write();
-        }
     }
 }

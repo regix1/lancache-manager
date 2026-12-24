@@ -70,6 +70,10 @@ public class OperationInfo
     [System.Text.Json.Serialization.JsonIgnore]
     public string? BlockedByTargetKind { get; set; }
 
+    /// <summary>The datasource the blocker works in when it is a log removal; null otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? BlockedByDatasource { get; set; }
+
     /// <summary>True when the blocker is a full cache repair, which shares the cache clearing type.</summary>
     public bool BlockedByFullRepair { get; set; }
 
@@ -149,6 +153,10 @@ public class OperationInfo
     [System.Text.Json.Serialization.JsonIgnore]
     public string? RepairError { get; set; }
 
+    /// <summary>The failed repair's key and the values its sentence names; null when the failure carries no key values.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RunWarning? RepairFailureReason { get; set; }
+
     /// <summary>The error text behind a failed run whose message is a locale key; the run row's error.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? ErrorDetail { get; set; }
@@ -214,7 +222,7 @@ public class OperationInfo
     public object? Metadata { get; set; }
 
     /// <summary>Invoked exactly once when the operation reaches a terminal state, so the owning
-    /// service can reset its local mutable state (e.g. null _currentOperationId / _cts) regardless
+    /// service can reset its local state (e.g. null _currentOperationId / _cts) regardless
     /// of which path completed the op (worker finally vs universal force-kill).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public Action? OnTerminalCleanup { get; set; }

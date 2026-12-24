@@ -53,15 +53,6 @@
   font-size: var(--font-size-base);
 }
 
-/* A long name wraps to two lines, then cuts. */
-.clients-split .list-rows--items .mgmt-row__title {
-  display: -webkit-box;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
 /* The row checkbox: the 16px box in a 24px hit area; .pointer-target-44 widens it on a phone. */
 .clients-check {
   display: flex;

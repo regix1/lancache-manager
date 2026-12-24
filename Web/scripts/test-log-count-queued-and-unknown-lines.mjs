@@ -163,3 +163,32 @@ test('DatasourcesInfo shows Unknown and keeps Process enabled when totalLinesUnk
     section.unmount();
   }
 });
+
+test('DatasourcesInfo turns Process off while the server runs a log position reset', async () => {
+  const Button = inert('Button');
+  for (const running of [true, false]) {
+    const section = mountSection(true, {
+      Button,
+      fetch: async () => ({ ok: true, json: async () => ({ running }) })
+    });
+    try {
+      await section.settle();
+      section.reads[0].resolve([
+        {
+          datasource: 'default',
+          position: 1,
+          totalLines: 5,
+          logPath: '/logs',
+          enabled: true,
+          sourceCount: 1
+        }
+      ]);
+      await section.settle();
+      const processButton = buttonLabeled(section.drawOnce(), 'common.process');
+      assert.ok(processButton, 'Process button not found');
+      assert.equal(processButton.props.disabled, running);
+    } finally {
+      section.unmount();
+    }
+  }
+});

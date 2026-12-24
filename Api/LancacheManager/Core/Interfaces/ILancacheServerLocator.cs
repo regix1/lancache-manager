@@ -36,7 +36,7 @@ public interface ILancacheServerLocator
     /// candidate stays heartbeat-verified (<c>X-LanCache-Processed-By</c>) and loopback is never a
     /// candidate. <paramref name="includeHostSideCandidates"/> <c>false</c> is byte-identical to
     /// <see cref="LocateAsync(CancellationToken)"/> (the frozen Status Check contract); prefill passes
-    /// <c>true</c>.</summary>
+    /// <c>true</c>. With <c>true</c> Docker is asked even right after a read that timed out.</summary>
     Task<LancacheServerLocation> LocateAsync(bool includeHostSideCandidates, CancellationToken cancellationToken);
 
     /// <summary>Detects the on-host lancache DNS server's IP without requiring the user to set

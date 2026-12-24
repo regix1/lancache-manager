@@ -4,6 +4,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -248,7 +249,19 @@ public partial class OperationStateService
 
     public Task MarkLogRewriteStartedAsync(Guid operationId, string datasource)
     {
-        return SaveRepairSourceAsync(operationId, datasource, source => source.LogRewriteStarted = true);
+        // A step on a datasource with no start position yet has none to lower. Saved now, because the first-start
+        // seed can store one after a restart and before the repair runs.
+        // A step begun again after the seed has one, so it asks for the reset again: each caller's source asked for
+        // one when it was stored. An eviction removal's redo also marks its finished sources, which keep their answer.
+        bool startUnset = _stateService.IsLogStartUnset(datasource);
+        return SaveRepairSourceAsync(operationId, datasource, source =>
+        {
+            if (!source.LogPositionsKept)
+            {
+                source.ResetLogPositions = !startUnset && (source.ResetLogPositions || source.LogRewriteStarted);
+            }
+            source.LogRewriteStarted = true;
+        });
     }
 
     public Task MarkLogPositionsKeptAsync(Guid operationId, string datasource)
@@ -740,7 +753,7 @@ public partial class OperationStateService
     public async Task<bool> RetryRepairAsync(Guid operationId)
     {
         var stoppingToken = _applicationLifetime.ApplicationStopping;
-        // A prefill Start checks for a clear's repair and adds its run under the wait queue's gate, so the check below
+        // A prefill Start checks for a repair like this one and adds its run under the wait queue's gate, so the check below
         // and BeginRepair run under it too. That gate comes before the admission gate, the order a detection start
         // takes, so a Retry never waits for it while holding the admission gate.
         await using var scope = _scopes.CreateAsyncScope();
@@ -764,7 +777,7 @@ public partial class OperationStateService
                     return false;
                 }
 
-                if (PrefillRunsBesideClear(repair, scope.ServiceProvider))
+                if (PrefillRunsBeside(repair, scope.ServiceProvider))
                     throw new ConflictException("Another operation is touching the same cache files. Wait for it to finish.")
                     {
                         StageKey = OverlapRefusalKey
@@ -784,12 +797,16 @@ public partial class OperationStateService
 
     private const string OverlapRefusalKey = "errors.conflict.overlappingEntity";
 
-    // A clear's repair deletes every prefill cached record, so a run going now would record games afterwards whose
-    // files the clear deleted. Once begun, the repair holds back new prefill starts itself. Read under the wait
-    // queue's gate, where a prefill Start checks for the repair and adds its run.
-    private static bool PrefillRunsBesideClear(OperationRepair repair, IServiceProvider services) =>
+    // A clear's repair deletes every prefill cached record, and a service or game removal's repair those of its
+    // platform, so a run going now would lose the records of games it saved, or record games afterwards whose files
+    // were deleted. Once begun, the repair holds back new prefill starts itself. Read under the wait queue's gate,
+    // where a prefill Start checks for the repair and adds its run.
+    private static bool PrefillRunsBeside(OperationRepair repair, IServiceProvider services) =>
         repair.Type == OperationType.CacheClearing
-        && PrefillDaemonServiceBase.ResolveAllDaemons(services).Any(daemon => daemon.HasActiveRun());
+            ? PrefillDaemonServiceBase.ResolveAllDaemons(services).Any(daemon => daemon.HasActiveRun())
+            : repair.Removal is { } removal
+                && PrefillDaemonServiceBase.RemovedPlatform(repair.Type, removal) is { } platform
+                && PrefillDaemonServiceBase.ResolveDaemon(services, platform)?.HasActiveRun() == true;
 
     // The user-chosen limit: with one wait of _repairRetryDelay between attempts, a failing repair
     // holds the queue for about two minutes before it fails out.
@@ -1184,6 +1201,7 @@ public partial class OperationStateService
     {
         var completed = false;
         string? failure = null;
+        RunWarning? failureReason = null;
         try
         {
             if (recovery)
@@ -1193,7 +1211,8 @@ public partial class OperationStateService
                 // The restored card ends at once and shows the repair while it runs.
                 var refused = false;
                 var restored = GetRequiredRepair(operationId);
-                if (restored.Phase != OperationRepairPhase.Completed && restored.Type == OperationType.CacheClearing)
+                if (restored.Phase != OperationRepairPhase.Completed
+                    && restored.Type is OperationType.CacheClearing or OperationType.ServiceRemoval or OperationType.GameRemoval)
                 {
                     // Checked and begun under the gate a prefill Start takes, as a Retry is. A refused repair is
                     // still begun, so its card shows the refusal with a Retry.
@@ -1201,7 +1220,7 @@ public partial class OperationStateService
                     refused = await scope.ServiceProvider.GetRequiredService<IOperationWaitlist>().RunLockedAsync(() =>
                     {
                         _operationTracker.BeginRepair(operationId);
-                        return Task.FromResult(PrefillRunsBesideClear(restored, scope.ServiceProvider));
+                        return Task.FromResult(PrefillRunsBeside(restored, scope.ServiceProvider));
                     }, cancellationToken);
                 }
                 else if (restored.Phase != OperationRepairPhase.Completed)
@@ -1281,9 +1300,10 @@ public partial class OperationStateService
                         _logger.LogError(
                             "Repair for operation {OperationId} failed out and waits for a retry",
                             operationId);
-                        // A refusal's key reaches the card, which shows it in the reader's language; any
-                        // other failure's own text is in the log above, and the card names only that.
-                        failure = ex is ApiException { StageKey: { } refusalKey } ? refusalKey : "errors.operations.repairFailed";
+                        // A refusal's key and values reach the card, which shows them in the reader's language;
+                        // any other failure's own text is in the log above, and the card names only that.
+                        failureReason = ScheduledServiceBase.RefusalReason(ex);
+                        failure = failureReason is { } refusal ? refusal.StageKey : "errors.operations.repairFailed";
                         // An attempt can change rows or log positions before it fails, so the download and
                         // datasource views read again, as at a repair's finished end.
                         await using var scope = _scopes.CreateAsyncScope();
@@ -1329,7 +1349,7 @@ public partial class OperationStateService
                 }
                 else if (failure is not null)
                 {
-                    _operationTracker.EndRepair(operationId, failure);
+                    _operationTracker.EndRepair(operationId, failure, failureReason);
                 }
             }
             finally
@@ -1463,7 +1483,25 @@ public partial class OperationStateService
         var cleanupAccepted = true;
         foreach (var source in repair.Sources.Where(source => source.ReceiptPath is not null))
         {
-            cleanupAccepted &= CleanupCompletedRepairReceipt(repair.Id, source);
+            string receiptPath = source.ReceiptPath!;
+            string receiptDirectory = Path.GetDirectoryName(receiptPath)!;
+            try
+            {
+                cleanupAccepted &= LogMount.Ask(
+                    () => CleanupCompletedRepairReceipt(repair.Id, source),
+                    receiptDirectory,
+                    MountKind.Cache);
+            }
+            catch (ServiceUnavailableException exception)
+            {
+                // A cache folder that does not answer is kept for the next cleanup, the same as one that is missing.
+                _logger.LogWarning(
+                    exception,
+                    "Kept root receipt cleanup pending for completed operation {OperationId} because {ReceiptPath} is unavailable",
+                    repair.Id,
+                    receiptPath);
+                cleanupAccepted = false;
+            }
         }
         return cleanupAccepted;
     }
@@ -2053,7 +2091,8 @@ public partial class OperationStateService
             && string.Equals(left.LogRoot, right.LogRoot, StringComparison.Ordinal)
             && string.Equals(left.CacheRoot, right.CacheRoot, StringComparison.Ordinal)
             && string.Equals(left.KeyScheme, right.KeyScheme, StringComparison.Ordinal)
-            && left.ResetLogPositions == right.ResetLogPositions
+            && (left.ResetLogPositions == right.ResetLogPositions
+                || right.LogRewriteStarted && !left.LogPositionsKept)
             && (left.RefreshDownloads == right.RefreshDownloads
                 || operationType == OperationType.LogProcessing
                     && left.RefreshDownloads
@@ -2301,7 +2340,8 @@ public partial class OperationStateService
                     applied.Sources.Remove(source);
                     removedOrChanged.Add(source.Datasource);
                 }
-                else if (source.KeyScheme is not null)
+                else if (source.KeyScheme is not null
+                    || (applied.Type == OperationType.CacheClearing && !source.NativeCompletionAccepted))
                 {
                     sourcesToVerify.Add((source, current));
                 }
@@ -2314,9 +2354,17 @@ public partial class OperationStateService
                 for (int index = 0; index < sourcesToVerify.Count; index++)
                 {
                     OperationRepairSource source = sourcesToVerify[index].Source;
-                    if (!string.Equals(
+                    DatasourceCapabilities currentCapabilities = capabilities[index];
+                    if (source.KeyScheme is null)
+                    {
+                        if (currentCapabilities.CanMapLogicalObjects)
+                        {
+                            source.KeyScheme = DatasourceCapabilityService.GetSchemeWireValue(currentCapabilities);
+                        }
+                    }
+                    else if (!string.Equals(
                         source.KeyScheme,
-                        DatasourceCapabilityService.GetSchemeWireValue(capabilities[index]),
+                        DatasourceCapabilityService.GetSchemeWireValue(currentCapabilities),
                         StringComparison.Ordinal))
                     {
                         // Its log files no longer prove the key recipe it launched with (mixed or unknown
@@ -2450,7 +2498,7 @@ public partial class OperationStateService
         {
             // Also after a failed attempt: a redo that rewrote one datasource's log before another
             // failed changed the counts the Log Removal panel shows.
-            if (launchedSources.Any(source => source.ResetLogPositions))
+            if (launchedSources.Any(source => source.ResetLogPositions || source.LogRewriteStarted))
             {
                 // The count program recounts once a log file is newer than its saved counts, so failing
                 // to clear them must not replace the repair's own error.

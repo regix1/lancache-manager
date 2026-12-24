@@ -131,11 +131,14 @@ export const ImprovedColorPicker: React.FC<ImprovedColorPickerProps> = ({
     };
   }, []);
 
+  const focusSwatch = useCallback((): void => buttonRef.current?.focus(), []);
+
   const { present, closing, position } = useAnchoredPanel({
     open: showPicker,
     anchorRef: buttonRef,
     panelRef: popupRef,
     onClose: closePicker,
+    onEscape: focusSwatch,
     gutter: MENU_GUTTER_PX,
     place
   });
@@ -159,24 +162,6 @@ export const ImprovedColorPicker: React.FC<ImprovedColorPickerProps> = ({
 
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [showPicker, closePicker]);
-
-  // One Escape closes the picker and only the picker. The dialog around it handles Escape
-  // through React, which delegates from the portal container the dialog is mounted in, so
-  // a keypress that is left to bubble reaches the dialog first and takes the whole form
-  // down with the popover. Listening in the capture phase on the document puts this ahead
-  // of both that delegation and the shared panel hook's own Escape.
-  useEffect(() => {
-    if (!showPicker) return;
-
-    const handleEscape = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      closePicker();
-    };
-
-    document.addEventListener('keydown', handleEscape, true);
-    return () => document.removeEventListener('keydown', handleEscape, true);
   }, [showPicker, closePicker]);
 
   const handleHexChange = (newHex: string) => {
@@ -249,6 +234,7 @@ export const ImprovedColorPicker: React.FC<ImprovedColorPickerProps> = ({
             createPortal(
               <div
                 ref={popupRef}
+                data-closing={closing ? '' : undefined}
                 className={`theme-color-popup absolute z-[100001] p-3 rounded-lg shadow-2xl overflow-hidden bg-themed-primary border border-themed-primary isolate motion-reduce:animate-none ${
                   closing
                     ? 'animate-[dropdownSlideOutDown_0.14s_ease-in_forwards]'
@@ -275,7 +261,10 @@ export const ImprovedColorPicker: React.FC<ImprovedColorPickerProps> = ({
                     type="button"
                     variant="subtle"
                     size="sm"
-                    onClick={closePicker}
+                    onClick={() => {
+                      closePicker();
+                      focusSwatch();
+                    }}
                     aria-label={t('common.close')}
                     className="btn-icon-square btn-icon-square--sm pointer-target-44 themed-border-radius-sm"
                   >

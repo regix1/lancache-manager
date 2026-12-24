@@ -16,6 +16,10 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+concurrency:
+  # A manual run can build another branch than the one it was started on
+  group: docker-build-branch-${{ inputs.branch || github.ref_name }}
+
 jobs:
   lint:
     name: Lint

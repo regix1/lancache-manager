@@ -63,7 +63,8 @@ public class SignalRNotificationService : ISignalRNotificationService
             || eventName.EndsWith("Complete", StringComparison.Ordinal)
             || eventName.EndsWith("Completed", StringComparison.Ordinal)
             || eventName.EndsWith("PrefillHistoryUpdated", StringComparison.Ordinal)
-            || eventName is SignalREvents.SchedulesUpdated or SignalREvents.AutomaticScanSkipped)
+            || eventName is SignalREvents.SchedulesUpdated or SignalREvents.AutomaticScanSkipped
+                or SignalREvents.SteamWebApiKeyChanged)
             ? _downloadHubContext.Clients.Group(DownloadHub.AdminGroup)
             : _downloadHubContext.Clients.All;
 
@@ -149,6 +150,12 @@ public class SignalRNotificationService : ISignalRNotificationService
             }
             // The one-time merge deleted rows every range may still hold in a cached batch.
             else if (eventName == SignalREvents.DownloadHistoryMergeComplete)
+            {
+                _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
+            }
+            // A depot mapping renames downloads of any age, and a run can fail or be canceled after its names
+            // were saved, so every ending expires every range.
+            else if (eventName == SignalREvents.DepotMappingComplete)
             {
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
             }

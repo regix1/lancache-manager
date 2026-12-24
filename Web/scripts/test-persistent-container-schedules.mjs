@@ -39,7 +39,7 @@ const schedule = (id, name, overrides = {}) => ({
 });
 
 const configWith = (schedulesByKey) => ({
-  version: 6,
+  version: 7,
   steam: { serviceId: 'Steam', schedules: schedulesByKey.steam ?? [] },
   epic: { serviceId: 'Epic', schedules: schedulesByKey.epic ?? [] },
   xbox: { serviceId: 'Xbox', schedules: schedulesByKey.xbox ?? [] },

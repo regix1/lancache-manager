@@ -72,6 +72,11 @@
   column-gap: 0.75rem;
 }
 
+/* For a value that can wrap: the label keeps its full width and the value takes the rest. */
+.stat-pair--wrap {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
 .stat-pair__value {
   justify-self: end;
   color: var(--theme-text-primary);

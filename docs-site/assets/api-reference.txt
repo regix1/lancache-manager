@@ -1,6 +1,6 @@
 # LANCache Manager API Reference
 
-Every HTTP endpoint LANCache Manager serves: 342 operations across 6 groups, generated from the OpenAPI document of `LancacheManager | v1` version `1.0.0`.
+Every HTTP endpoint LANCache Manager serves: 372 operations across 6 groups, generated from the OpenAPI document of `LancacheManager | v1` version `1.0.0`.
 
 This is a flattened summary meant to be read by a person or pasted into a chat with an AI assistant. It is not the OpenAPI document itself. A running instance serves the interactive reference at `/scalar` and the full machine-readable document at `/openapi/v1.json`, both of which take an admin session or the API key.
 
@@ -19,7 +19,7 @@ This is a flattened summary meant to be read by a person or pasted into a chat w
 - **Cache and Games** (72 endpoints) - Cached content, game and depot identification, and game artwork.
 - **Clients** (11 endpoints) - Cache clients, their groups, and their hostname mappings.
 - **Downloads and Reporting** (44 endpoints) - Download history, dashboard figures, statistics, speeds, events, and logs.
-- **Prefill** (90 endpoints) - Platform prefill daemons, their schedules, and their administration.
+- **Prefill** (120 endpoints) - Platform prefill daemons, their schedules, and their administration.
 - **System** (51 endpoints) - Service health, metrics, database maintenance, migrations, and background operations.
 
 ## Access
@@ -43,7 +43,7 @@ Reads one account, through the same query the list is built from. An account the
 not see answers as one that does not exist.
 
 Parameters: `id` (path): string
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`
 
 ### GET /api/api-keys/status
 
@@ -415,7 +415,7 @@ Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 Access: public
 
 Body (`AccessSetupRequest`): `mode: AccountMode`, `apiKey?: string`, `recovery?: boolean`, `acknowledgeUnauthenticated?: boolean`, `confirmedAccountCount?: integer?`, `login?: object`, `oidc?: object`
-Response 200 (`AccessSetupResponse`): `success?: boolean`, `requiresOidcTest?: boolean`, `requiresLoginTest?: boolean`, `pendingLoginId?: string?`, `callbackUrls?: string[]`
+Response 200 (`AccessSetupResponse`): `success?: boolean`, `requiresOidcTest?: boolean`, `requiresLoginTest?: boolean`, `pendingLoginId?: string?`, `callbackUrls?: string[]`, `stageKey?: string?`
 
 ### POST /api/sessions/bulk/reset-to-defaults
 
@@ -502,8 +502,8 @@ Access: requires a signed-in session
 
 Uploads a custom TOML or JSON theme (max 1MB).
 
-Body (inline object): `file?: IFormFile`
-Response 200 (`ThemeUploadResponse`): `success?: boolean`, `themeId?: string`, `message?: string`
+Body (inline object): `file?: IFormFile`, `expectedVersion?: string?`, `createOnly?: boolean`, `keepId?: boolean`
+Response 200 (`ThemeUploadResponse`): `success?: boolean`, `themeId?: string`, `message?: string`, `version?: string`
 
 ### PUT /api/accounts/{id}
 
@@ -512,8 +512,8 @@ Access: requires a signed-in session
 Renames an account and, when the request carries one, sets a new password on it.
 
 Parameters: `id` (path): string
-Body (`EditAccountRequest`): `username?: string`, `password?: string?`
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`
+Body (`EditAccountRequest`): `username?: string`, `password?: string?`, `expectedUpdatedAtUtc?: string?`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`
 
 ### PUT /api/accounts/{id}/disabled
 
@@ -523,7 +523,7 @@ Turns an account off, or back on.
 
 Parameters: `id` (path): string
 Body (`SetAccountDisabledRequest`): `disabled: boolean`
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`
 
 ### PUT /api/steam-auth/mode
 
@@ -669,9 +669,9 @@ Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 
 Access: requires a signed-in session
 
-Deletes a custom theme's TOML and/or JSON file.
+Deletes one custom theme's file.
 
-Parameters: `id` (path): string
+Parameters: `id` (path): string, `format`? (query): string
 Response 200 (`ThemeDeleteResponse`): `success?: boolean`, `message?: string`, `filesDeleted?: string[]`, `errors?: string[]`
 
 ## Cache and Games
@@ -684,7 +684,7 @@ Access: requires a signed-in session
 
 Returns the cache root path, disk usage, and delete-mode configuration.
 
-Response 200 (`CacheInfo`): `totalCacheSize?: integer`, `configuredCacheSize?: integer`, `driveCapacity?: integer`, `usedCacheSize?: integer`, `freeCacheSize?: integer`, `usagePercent?: number`, `totalFiles?: integer`, `serviceSizes?: object`, `hasCacheScan?: boolean`, `cacheScanTimestampUtc?: string?`, `cacheScanTotalBytes?: integer`, `scanStale?: boolean`
+Response 200 (`CacheInfo`): `totalCacheSize?: integer`, `configuredCacheSize?: integer`, `driveCapacity?: integer`, `usedCacheSize?: integer`, `freeCacheSize?: integer`, `datasourcesNotAnswering?: string[]`, `usagePercent?: number`, `totalFiles?: integer`, `serviceSizes?: object`, `hasCacheScan?: boolean`, `cacheScanTimestampUtc?: string?`, `cacheScanTotalBytes?: integer`, `scanStale?: boolean`
 
 ### GET /api/cache/corruption/cached
 
@@ -752,7 +752,7 @@ Access: requires a signed-in session
 
 Returns all active removal operations.
 
-Response 200 (`AllActiveRemovalsResponse`): `isProcessing?: boolean`, `gameRemovals?: array?`, `serviceRemovals?: array?`, `corruptionRemovals?: array?`, `evictionRemovals?: array?`
+Response 200 (`AllActiveRemovalsResponse`): `isProcessing?: boolean`, `gameRemovals?: array?`, `serviceRemovals?: array?`, `corruptionRemovals?: array?`, `evictionRemovals?: array?`, `unmappedFileRemovals?: array?`
 
 ### GET /api/cache/services/{service}/corruption
 
@@ -1118,7 +1118,7 @@ Access: requires a signed-in session
 Sets the automatic depot crawl interval.
 
 Body (inline object): (no fields)
-Response 200 (`CrawlIntervalResponse`): `message?: string`, `intervalHours?: integer`
+Response 200 (`CrawlIntervalResponse`): `message?: string`, `intervalHours?: number`
 
 ### PUT /api/depots/rebuild/config/mode
 
@@ -1721,7 +1721,7 @@ Access: requires a signed-in session
 Update an existing event
 
 Parameters: `id` (path): integer
-Body (`UpdateEventRequest`): `name?: string`, `description?: string?`, `startTime?: integer`, `endTime?: integer`, `colorIndex?: integer?`
+Body (`UpdateEventRequest`): `name?: string`, `description?: string?`, `startTime?: integer`, `endTime?: integer`, `colorIndex?: integer?`, `expectedUpdatedAtUtc?: string?`
 Response 200 (`Event`): `id?: integer`, `name?: string`, `description?: string?`, `startTimeUtc?: string`, `endTimeUtc?: string`, `colorIndex?: integer`, `createdAtUtc?: string`, `updatedAtUtc?: string?`
 
 ### PUT /api/stats/eviction
@@ -1791,6 +1791,15 @@ Response 202 (`LogRemovalStartResponse`): `message?: string`, `service?: string`
 
 Platform prefill daemons, their schedules, and their administration.
 
+### GET /api/battlenet-daemon/sessions/{sessionId}/challenge
+
+Access: requires a signed-in session
+
+Reads the current credential challenge or login state, without waiting.
+
+Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+
 ### GET /api/battlenet-daemon/sessions/{sessionId}/games
 
 Access: requires a signed-in session
@@ -1814,6 +1823,15 @@ Access: requires a signed-in session
 Gets Battle.net daemon service status.
 
 Response 200 (`DaemonStatusResponse`): `dockerAvailable?: boolean`, `activeSessions?: integer`, `authenticatedSessions?: integer`, `maxSessionsPerUser?: integer`, `sessionTimeoutMinutes?: integer`
+
+### GET /api/epic-daemon/sessions/{sessionId}/challenge
+
+Access: requires a signed-in session
+
+Reads the current credential challenge or login state, without waiting.
+
+Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/epic-daemon/sessions/{sessionId}/games
 
@@ -1878,6 +1896,15 @@ started.
 
 Response 200 (inline object): (no fields)
 
+### GET /api/riot-daemon/sessions/{sessionId}/challenge
+
+Access: requires a signed-in session
+
+Reads the current credential challenge or login state, without waiting.
+
+Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+
 ### GET /api/riot-daemon/sessions/{sessionId}/games
 
 Access: requires a signed-in session
@@ -1901,6 +1928,15 @@ Access: requires a signed-in session
 Gets Riot daemon service status.
 
 Response 200 (`DaemonStatusResponse`): `dockerAvailable?: boolean`, `activeSessions?: integer`, `authenticatedSessions?: integer`, `maxSessionsPerUser?: integer`, `sessionTimeoutMinutes?: integer`
+
+### GET /api/steam-daemon/sessions/{sessionId}/challenge
+
+Access: requires a signed-in session
+
+Reads the current credential challenge or login state, without waiting.
+
+Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/steam-daemon/sessions/{sessionId}/games
 
@@ -2040,6 +2076,15 @@ Returns the independent per-service schedule view.
 
 Response 200 (inline object): (no fields)
 
+### GET /api/xbox-daemon/sessions/{sessionId}/challenge
+
+Access: requires a signed-in session
+
+Reads the current credential challenge or login state, without waiting.
+
+Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+
 ### GET /api/xbox-daemon/sessions/{sessionId}/games
 
 Access: requires a signed-in session
@@ -2066,6 +2111,36 @@ Parameters: `sessionId` (path): string
 Body (`PrefillCacheStatusRequest`): `appIds?: array?`, `operatingSystems?: array?`
 Response 200 (`PrefillCacheStatusResponse`): `apps?: AppCacheStatus[]`, `upToDateAppIds?: string[]`, `outdatedAppIds?: string[]`, `unknownAppIds?: string[]`, `message?: string?`
 
+### POST /api/battlenet-daemon/sessions/{sessionId}/cancel-login
+
+Access: requires a signed-in session
+
+Cancels a pending interactive login and resets auth state.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCancelLoginRequest`): `loginAttempt?: integer?`, `loginId?: string?`, `stopReason?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/battlenet-daemon/sessions/{sessionId}/credential
+
+Access: requires a signed-in session
+
+Provides an encrypted credential in response to a login challenge.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCredentialRequest`): `challenge?: object`, `credential?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/battlenet-daemon/sessions/{sessionId}/login
+
+Access: requires a signed-in session
+
+Starts or resumes the interactive login flow for the session.
+
+Parameters: `sessionId` (path): string
+Body (`SessionLoginRequest`): `loginId?: string?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+
 ### POST /api/battlenet-daemon/sessions/{sessionId}/prefill
 
 Access: requires a signed-in session
@@ -2079,6 +2154,15 @@ Response 200 (`PrefillResult`): `daemonInstanceId?: string?`, `state?: string?`,
 ### POST /api/battlenet-daemon/sessions/{sessionId}/runs/{runId}/cancel
 
 Access: requires a signed-in session
+
+Parameters: `sessionId` (path): string, `runId` (path): string
+Response 200: no body
+
+### POST /api/battlenet-daemon/sessions/{sessionId}/runs/{runId}/end-reconnecting
+
+Access: requires a signed-in session
+
+Ends a reconnecting prefill run on the session.
 
 Parameters: `sessionId` (path): string, `runId` (path): string
 Response 200: no body
@@ -2103,6 +2187,36 @@ Parameters: `sessionId` (path): string
 Body (`PrefillCacheStatusRequest`): `appIds?: array?`, `operatingSystems?: array?`
 Response 200 (`PrefillCacheStatusResponse`): `apps?: AppCacheStatus[]`, `upToDateAppIds?: string[]`, `outdatedAppIds?: string[]`, `unknownAppIds?: string[]`, `message?: string?`
 
+### POST /api/epic-daemon/sessions/{sessionId}/cancel-login
+
+Access: requires a signed-in session
+
+Cancels a pending interactive login and resets auth state.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCancelLoginRequest`): `loginAttempt?: integer?`, `loginId?: string?`, `stopReason?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/epic-daemon/sessions/{sessionId}/credential
+
+Access: requires a signed-in session
+
+Provides an encrypted credential in response to a login challenge.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCredentialRequest`): `challenge?: object`, `credential?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/epic-daemon/sessions/{sessionId}/login
+
+Access: requires a signed-in session
+
+Starts or resumes the interactive login flow for the session.
+
+Parameters: `sessionId` (path): string
+Body (`SessionLoginRequest`): `loginId?: string?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+
 ### POST /api/epic-daemon/sessions/{sessionId}/prefill
 
 Access: requires a signed-in session
@@ -2116,6 +2230,15 @@ Response 200 (`PrefillResult`): `daemonInstanceId?: string?`, `state?: string?`,
 ### POST /api/epic-daemon/sessions/{sessionId}/runs/{runId}/cancel
 
 Access: requires a signed-in session
+
+Parameters: `sessionId` (path): string, `runId` (path): string
+Response 200: no body
+
+### POST /api/epic-daemon/sessions/{sessionId}/runs/{runId}/end-reconnecting
+
+Access: requires a signed-in session
+
+Ends a reconnecting prefill run on the session.
 
 Parameters: `sessionId` (path): string, `runId` (path): string
 Response 200: no body
@@ -2136,8 +2259,8 @@ Access: requires a signed-in session
 
 Bans a prefill user by username.
 
-Body (`BanByUsernameRequest`): `username?: string`, `reason?: string?`, `sessionId?: string?`, `expiresAt?: string?`
-Response 200 (`BannedPrefillUserDto`): `id?: integer`, `username?: string?`, `banReason?: string?`, `bannedBySessionId?: string?`, `bannedAtUtc?: string`, `bannedBy?: string?`, `expiresAtUtc?: string?`, `isLifted?: boolean`, `liftedAtUtc?: string?`, `liftedBy?: string?`, `isActive?: boolean`
+Body (`BanByUsernameRequest`): `username?: string`, `reason?: string?`, `sessionId?: string?`
+Response 200 (`BannedPrefillUserDto`): `id?: integer`, `username?: string?`, `banReason?: string?`, `bannedBySessionId?: string?`, `bannedAtUtc?: string`, `bannedBy?: string?`, `isLifted?: boolean`, `liftedAtUtc?: string?`, `liftedBy?: string?`, `isActive?: boolean`
 
 ### POST /api/prefill-admin/bans/{banId}/lift
 
@@ -2155,8 +2278,8 @@ Access: requires a signed-in session
 Bans a prefill user by session ID.
 
 Parameters: `sessionId` (path): string
-Body (`BanRequest`): `reason?: string?`, `expiresAt?: string?`
-Response 200 (`BannedPrefillUserDto`): `id?: integer`, `username?: string?`, `banReason?: string?`, `bannedBySessionId?: string?`, `bannedAtUtc?: string`, `bannedBy?: string?`, `expiresAtUtc?: string?`, `isLifted?: boolean`, `liftedAtUtc?: string?`, `liftedBy?: string?`, `isActive?: boolean`
+Body (`BanRequest`): `reason?: string?`
+Response 200 (`BannedPrefillUserDto`): `id?: integer`, `username?: string?`, `banReason?: string?`, `bannedBySessionId?: string?`, `bannedAtUtc?: string`, `bannedBy?: string?`, `isLifted?: boolean`, `liftedAtUtc?: string?`, `liftedBy?: string?`, `isActive?: boolean`
 
 ### POST /api/prefill-admin/sessions/{sessionId}/terminate
 
@@ -2187,6 +2310,36 @@ Parameters: `sessionId` (path): string
 Body (`PrefillCacheStatusRequest`): `appIds?: array?`, `operatingSystems?: array?`
 Response 200 (`PrefillCacheStatusResponse`): `apps?: AppCacheStatus[]`, `upToDateAppIds?: string[]`, `outdatedAppIds?: string[]`, `unknownAppIds?: string[]`, `message?: string?`
 
+### POST /api/riot-daemon/sessions/{sessionId}/cancel-login
+
+Access: requires a signed-in session
+
+Cancels a pending interactive login and resets auth state.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCancelLoginRequest`): `loginAttempt?: integer?`, `loginId?: string?`, `stopReason?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/riot-daemon/sessions/{sessionId}/credential
+
+Access: requires a signed-in session
+
+Provides an encrypted credential in response to a login challenge.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCredentialRequest`): `challenge?: object`, `credential?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/riot-daemon/sessions/{sessionId}/login
+
+Access: requires a signed-in session
+
+Starts or resumes the interactive login flow for the session.
+
+Parameters: `sessionId` (path): string
+Body (`SessionLoginRequest`): `loginId?: string?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+
 ### POST /api/riot-daemon/sessions/{sessionId}/prefill
 
 Access: requires a signed-in session
@@ -2200,6 +2353,15 @@ Response 200 (`PrefillResult`): `daemonInstanceId?: string?`, `state?: string?`,
 ### POST /api/riot-daemon/sessions/{sessionId}/runs/{runId}/cancel
 
 Access: requires a signed-in session
+
+Parameters: `sessionId` (path): string, `runId` (path): string
+Response 200: no body
+
+### POST /api/riot-daemon/sessions/{sessionId}/runs/{runId}/end-reconnecting
+
+Access: requires a signed-in session
+
+Ends a reconnecting prefill run on the session.
 
 Parameters: `sessionId` (path): string, `runId` (path): string
 Response 200: no body
@@ -2224,6 +2386,36 @@ Parameters: `sessionId` (path): string
 Body (`PrefillCacheStatusRequest`): `appIds?: array?`, `operatingSystems?: array?`
 Response 200 (`PrefillCacheStatusResponse`): `apps?: AppCacheStatus[]`, `upToDateAppIds?: string[]`, `outdatedAppIds?: string[]`, `unknownAppIds?: string[]`, `message?: string?`
 
+### POST /api/steam-daemon/sessions/{sessionId}/cancel-login
+
+Access: requires a signed-in session
+
+Cancels a pending interactive login and resets auth state.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCancelLoginRequest`): `loginAttempt?: integer?`, `loginId?: string?`, `stopReason?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/steam-daemon/sessions/{sessionId}/credential
+
+Access: requires a signed-in session
+
+Provides an encrypted credential in response to a login challenge.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCredentialRequest`): `challenge?: object`, `credential?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/steam-daemon/sessions/{sessionId}/login
+
+Access: requires a signed-in session
+
+Starts or resumes the interactive login flow for the session.
+
+Parameters: `sessionId` (path): string
+Body (`SessionLoginRequest`): `loginId?: string?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+
 ### POST /api/steam-daemon/sessions/{sessionId}/prefill
 
 Access: requires a signed-in session
@@ -2237,6 +2429,15 @@ Response 200 (`PrefillResult`): `daemonInstanceId?: string?`, `state?: string?`,
 ### POST /api/steam-daemon/sessions/{sessionId}/runs/{runId}/cancel
 
 Access: requires a signed-in session
+
+Parameters: `sessionId` (path): string, `runId` (path): string
+Response 200: no body
+
+### POST /api/steam-daemon/sessions/{sessionId}/runs/{runId}/end-reconnecting
+
+Access: requires a signed-in session
+
+Ends a reconnecting prefill run on the session.
 
 Parameters: `sessionId` (path): string, `runId` (path): string
 Response 200: no body
@@ -2392,6 +2593,36 @@ Parameters: `sessionId` (path): string
 Body (`PrefillCacheStatusRequest`): `appIds?: array?`, `operatingSystems?: array?`
 Response 200 (`PrefillCacheStatusResponse`): `apps?: AppCacheStatus[]`, `upToDateAppIds?: string[]`, `outdatedAppIds?: string[]`, `unknownAppIds?: string[]`, `message?: string?`
 
+### POST /api/xbox-daemon/sessions/{sessionId}/cancel-login
+
+Access: requires a signed-in session
+
+Cancels a pending interactive login and resets auth state.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCancelLoginRequest`): `loginAttempt?: integer?`, `loginId?: string?`, `stopReason?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/xbox-daemon/sessions/{sessionId}/credential
+
+Access: requires a signed-in session
+
+Provides an encrypted credential in response to a login challenge.
+
+Parameters: `sessionId` (path): string
+Body (`SessionCredentialRequest`): `challenge?: object`, `credential?: string?`
+Response 200 (`MessageOnlyResponse`): `message?: string`
+
+### POST /api/xbox-daemon/sessions/{sessionId}/login
+
+Access: requires a signed-in session
+
+Starts or resumes the interactive login flow for the session.
+
+Parameters: `sessionId` (path): string
+Body (`SessionLoginRequest`): `loginId?: string?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+
 ### POST /api/xbox-daemon/sessions/{sessionId}/prefill
 
 Access: requires a signed-in session
@@ -2405,6 +2636,15 @@ Response 200 (`PrefillResult`): `daemonInstanceId?: string?`, `state?: string?`,
 ### POST /api/xbox-daemon/sessions/{sessionId}/runs/{runId}/cancel
 
 Access: requires a signed-in session
+
+Parameters: `sessionId` (path): string, `runId` (path): string
+Response 200: no body
+
+### POST /api/xbox-daemon/sessions/{sessionId}/runs/{runId}/end-reconnecting
+
+Access: requires a signed-in session
+
+Ends a reconnecting prefill run on the session.
 
 Parameters: `sessionId` (path): string, `runId` (path): string
 Response 200: no body
@@ -2445,7 +2685,7 @@ Access: requires a signed-in session
 Sets the custom schedule that decides when the service runs.
 
 Parameters: `serviceKey` (path): string
-Body (`UpdateScheduleCustomScheduleRequest`): `customSchedule?: object`
+Body (`UpdateScheduleCustomScheduleRequest`): `customSchedule?: object`, `expected?: object`
 Response 200: no body
 
 ### PUT /api/system/schedules/{serviceKey}/notificationDisplayMode
@@ -2518,7 +2758,7 @@ Response 200 (`ScheduledPrefillConfigDto`): `version: integer`, `maxServiceRunti
 Access: requires a signed-in session
 
 Parameters: `platform` (path): PrefillPlatform, `scheduleId` (path): string
-Body (`ScheduledPrefillSchedule`): `id?: string`, `name?: string`, `enabled?: boolean`, `intervalHours?: number`, `customSchedule?: object`, `preset?: ScheduledPrefillPreset`, `topCount?: integer?`, `selectedAppIds?: string[]`, `operatingSystems?: ScheduledPrefillOperatingSystem[]`, `force?: boolean`, `maxConcurrency?: ScheduledPrefillMaxConcurrencyDto`, `notificationMode?: NotificationMode`, `notificationDisplayMode?: NotificationDisplayMode`
+Body (`SetScheduledPrefillScheduleRequest`): `id?: string`, `name?: string`, `enabled?: boolean`, `intervalHours?: number`, `customSchedule?: object`, `preset?: ScheduledPrefillPreset`, `topCount?: integer?`, `selectedAppIds?: string[]`, `operatingSystems?: ScheduledPrefillOperatingSystem[]`, `force?: boolean`, `maxConcurrency?: ScheduledPrefillMaxConcurrencyDto`, `notificationMode?: NotificationMode`, `notificationDisplayMode?: NotificationDisplayMode`, `expected?: object`
 Response 200 (`ScheduledPrefillConfigDto`): `version: integer`, `maxServiceRuntime: string`, `stallTimeout: string`, `steam: ScheduledPrefillServiceConfigDto`, `epic: ScheduledPrefillServiceConfigDto`, `xbox: ScheduledPrefillServiceConfigDto`, `battleNet: ScheduledPrefillServiceConfigDto`, `riot: ScheduledPrefillServiceConfigDto`, `persistenceMode?: object`
 
 ### PUT /api/system/schedules/scheduledPrefill/services/{platform}/schedules/{scheduleId}/enabled
@@ -2534,7 +2774,7 @@ Response 200 (`ScheduledPrefillConfigDto`): `version: integer`, `maxServiceRunti
 Access: requires a signed-in session
 
 Parameters: `platform` (path): PrefillPlatform, `scheduleId` (path): string
-Body (`ScheduledPrefillTimingRequest`): `intervalHours: number`, `customSchedule: object`
+Body (`ScheduledPrefillTimingRequest`): `intervalHours: number`, `customSchedule: object`, `expected?: object`
 Response 200 (`ScheduledPrefillConfigDto`): `version: integer`, `maxServiceRuntime: string`, `stallTimeout: string`, `steam: ScheduledPrefillServiceConfigDto`, `epic: ScheduledPrefillServiceConfigDto`, `xbox: ScheduledPrefillServiceConfigDto`, `battleNet: ScheduledPrefillServiceConfigDto`, `riot: ScheduledPrefillServiceConfigDto`, `persistenceMode?: object`
 
 ### PUT /api/system/schedules/scheduledPrefill/settings
@@ -2543,6 +2783,24 @@ Access: requires a signed-in session
 
 Body (`ScheduledPrefillPersistenceRequest`): `mode: PersistenceMode`
 Response 200 (`ScheduledPrefillConfigDto`): `version: integer`, `maxServiceRuntime: string`, `stallTimeout: string`, `steam: ScheduledPrefillServiceConfigDto`, `epic: ScheduledPrefillServiceConfigDto`, `xbox: ScheduledPrefillServiceConfigDto`, `battleNet: ScheduledPrefillServiceConfigDto`, `riot: ScheduledPrefillServiceConfigDto`, `persistenceMode?: object`
+
+### DELETE /api/battlenet-daemon/sessions/{sessionId}
+
+Access: requires a signed-in session
+
+Ends the session at once and removes its container.
+
+Parameters: `sessionId` (path): string
+Response 200: no body
+
+### DELETE /api/epic-daemon/sessions/{sessionId}
+
+Access: requires a signed-in session
+
+Ends the session at once and removes its container.
+
+Parameters: `sessionId` (path): string
+Response 200: no body
 
 ### DELETE /api/prefill-admin/cache
 
@@ -2562,6 +2820,24 @@ Clears the prefill cache for a single app so its next prefill downloads it again
 Parameters: `appId` (path): string, `service`? (query): PrefillPlatform
 Response 200 (`PrefillCacheRemovalResponse`): `message?: string`, `removedDepots?: integer`, `removedApps?: integer`
 
+### DELETE /api/riot-daemon/sessions/{sessionId}
+
+Access: requires a signed-in session
+
+Ends the session at once and removes its container.
+
+Parameters: `sessionId` (path): string
+Response 200: no body
+
+### DELETE /api/steam-daemon/sessions/{sessionId}
+
+Access: requires a signed-in session
+
+Ends the session at once and removes its container.
+
+Parameters: `sessionId` (path): string
+Response 200: no body
+
 ### DELETE /api/system/schedules/{serviceKey}/notificationDisplayMode
 
 Access: requires a signed-in session
@@ -2577,6 +2853,15 @@ Access: requires a signed-in session
 
 Parameters: `platform` (path): PrefillPlatform, `scheduleId` (path): string
 Response 200 (`ScheduledPrefillConfigDto`): `version: integer`, `maxServiceRuntime: string`, `stallTimeout: string`, `steam: ScheduledPrefillServiceConfigDto`, `epic: ScheduledPrefillServiceConfigDto`, `xbox: ScheduledPrefillServiceConfigDto`, `battleNet: ScheduledPrefillServiceConfigDto`, `riot: ScheduledPrefillServiceConfigDto`, `persistenceMode?: object`
+
+### DELETE /api/xbox-daemon/sessions/{sessionId}
+
+Access: requires a signed-in session
+
+Ends the session at once and removes its container.
+
+Parameters: `sessionId` (path): string
+Response 200: no body
 
 ## System
 
@@ -2646,7 +2931,7 @@ Access: requires a signed-in session
 Gets the status of a single tracked operation.
 
 Parameters: `id` (path): string
-Response 200 (`OperationStatusResponse`): `id?: string`, `active?: boolean`, `percentComplete?: number`, `message?: string?`, `status?: object`, `startedAt?: string?`, `parentOperationId?: string?`, `nextOperationId?: string?`, `nextStatus?: object`, `error?: string?`, `failedDatasource?: string?`, `databaseError?: string?`
+Response 200 (`OperationStatusResponse`): `id?: string`, `active?: boolean`, `percentComplete?: number`, `message?: string?`, `status?: object`, `startedAt?: string?`, `parentOperationId?: string?`, `nextOperationId?: string?`, `nextStatus?: object`, `error?: string?`, `failedDatasource?: string?`, `databaseError?: string?`, `context?: object?`
 
 ### GET /api/operations/runs
 
@@ -2678,7 +2963,7 @@ Access: requires a signed-in session
 
 Gets the cache-domains list backing the test-a-domain dropdown.
 
-Response 200 (`GetDomainsResponse`): `services?: CacheDomainService[]`
+Response 200 (`GetDomainsResponse`): `services?: CacheDomainService[]`, `domainsSource?: DomainsSource`
 
 ### GET /api/system/cache-removal-mode
 

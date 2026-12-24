@@ -9,7 +9,13 @@ import {
   mountPane,
   storedRow
 } from './session-preferences-pane.mjs';
-import { ordersOf } from './transpile-module.mjs';
+import {
+  authModule,
+  compileToUrl,
+  compileTree,
+  englishI18n,
+  ordersOf
+} from './transpile-module.mjs';
 
 /**
  * The rows of a session's "Preferences for this session" pane save together with one Save button,
@@ -125,11 +131,18 @@ test("a session's preference rows wait for one Save, keep a pushed change, and o
  * The shipped refresh-rate provider for one signed-in role, fed the session preferences given.
  * Settings reads answer at once; a pick's save stays open until the test answers it.
  */
+const { isTimeoutError } = await import(
+  await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
+);
 const mountRefreshRates = async (auth, currentPreferences, hub = eventHub()) => {
   const { hooks, draw } = hookStore();
   const ContextValue = inert('ContextValue');
   const requests = [];
   const preferences = { current: currentPreferences };
+  const { url: authUrl } = await authModule(auth.sessionId);
+  const { saveInTurn, SAVE_TIMEOUT_MS } = await import(
+    await compileToUrl('../src/utils/saveQueue.ts', { '@services/auth.service': authUrl })
+  );
   globalThis.window = { dispatchEvent: () => true };
   const { Root: RefreshRates } = await featureTree(
     'src/contexts/RefreshRateContext.tsx',
@@ -147,6 +160,9 @@ const mountRefreshRates = async (auth, currentPreferences, hub = eventHub()) => 
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
       getErrorMessage: (error) => error.message,
+      isTimeoutError,
+      saveInTurn,
+      SAVE_TIMEOUT_MS,
       useSignalR: () => hub,
       useReconnectRefetch: () => undefined,
       useAuth: () => auth,

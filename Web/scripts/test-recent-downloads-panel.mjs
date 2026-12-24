@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { bindLifted, compileToUrl, compileTree, liftHookCallback } from './transpile-module.mjs';
+import ts from 'typescript';
+import {
+  bindLifted,
+  collectNodes,
+  compileToUrl,
+  compileTree,
+  findSoleNode,
+  liftHookCallback,
+  parseSource
+} from './transpile-module.mjs';
 
 /**
  * Five claims the Recent Downloads panel makes, driven through the code that ships.
@@ -203,4 +212,50 @@ test('dashboard adjacent controls share the compact gap without changing Downloa
     analytics,
     /\.service-analytics-controls\s*\{[^}]*gap:\s*var\(--control-gap-compact\);[^}]*\}/s
   );
+});
+
+test('an empty list blames the range only when no service, client or event narrows it', () => {
+  const source = parseSource(PANEL, ts.ScriptKind.TSX);
+  const empty = findSoleNode(
+    source,
+    'empty state of the Recent list',
+    (node) =>
+      ts.isJsxSelfClosingElement(node) &&
+      node.tagName.getText(source) === 'EmptyState' &&
+      node.getText(source).includes('noDownloadsInPeriod')
+  );
+  const prop = (name) =>
+    empty.attributes.properties
+      .find((attribute) => attribute.name?.getText(source) === name)
+      .initializer.expression.getText(source);
+  const [narrowing] = collectNodes(
+    source,
+    (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === 'hasNarrowingFilter'
+  );
+  const says = (picked) => {
+    const bindings = {
+      selectedService: 'all',
+      selectedClient: 'all',
+      selectedEventIds: [],
+      timeRange: '24h',
+      getTimeRangeLabel: 'Last 24 Hours',
+      t: (key) => key.split('.').at(-1),
+      ...picked
+    };
+    const hasNarrowingFilter =
+      narrowing && bindLifted(`() => (${narrowing.initializer.getText(source)})`, bindings)();
+    return bindLifted(`() => [${prop('title')}, ${prop('subtitle')}]`, {
+      ...bindings,
+      hasNarrowingFilter
+    })();
+  };
+
+  assert.deepEqual(says({}), ['noDownloads', 'noDownloadsInPeriod']);
+  assert.deepEqual(says({ timeRange: 'live' }), ['noDownloads', 'noDownloadsToShow']);
+  for (const picked of [
+    { selectedService: 'steam' },
+    { selectedClient: '10.0.0.7' },
+    { selectedEventIds: [3] }
+  ])
+    assert.deepEqual(says(picked), ['noMatches', undefined], JSON.stringify(picked));
 });

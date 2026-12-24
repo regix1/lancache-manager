@@ -3,6 +3,7 @@ using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
@@ -70,13 +71,10 @@ public class RustLogProcessorService
     {
         public string? Datasource { get; init; }
         public string? DatabaseError { get; init; }
+        public RunWarning? FailureReason { get; init; }
     }
 
-    // A pass sets the run flag; reset-to-end holds the reservation. They are separate fields so no run
-    // writer can clear a reservation and releasing a reservation cannot clear a running pass's flag.
-    private bool _isProcessingRun;
-    private Guid? _processingGateReservation;
-    public bool IsProcessing { get => _isProcessingRun || _processingGateReservation is not null; private set => _isProcessingRun = value; }
+    public bool IsProcessing { get; private set; }
     public Guid? CurrentOperationId => _currentOperationId;
 
     public Task<Guid?> StartAllInBackgroundAsync()
@@ -129,8 +127,10 @@ public class RustLogProcessorService
         return info =>
         {
             var operationId = getOperationId();
-            var metrics = operationId.HasValue
-                && _operationTracker.GetOperation(operationId.Value)?.Metadata is LogProcessingTerminalMetrics current
+            OperationInfo? operation = operationId.HasValue
+                ? _operationTracker.GetOperation(operationId.Value)
+                : null;
+            LogProcessingTerminalMetrics metrics = operation?.Metadata is LogProcessingTerminalMetrics current
                 ? current : default;
 
             if (info.Canceled)
@@ -166,6 +166,7 @@ public class RustLogProcessorService
                         StageKey: metrics.StageKey));
             }
 
+            RunWarning? failureReason = operation?.FailureReason;
             return _notifications.NotifyAllAsync(
                 SignalREvents.LogProcessingComplete,
                 new LogProcessingComplete(
@@ -180,6 +181,7 @@ public class RustLogProcessorService
                     LinesProcessed: metrics.LinesProcessed,
                     Elapsed: metrics.Elapsed,
                     StageKey: metrics.StageKey,
+                    Context: failureReason is null ? null : new Dictionary<string, object?>(failureReason.Context),
                     Datasource: metrics.Datasource,
                     DatabaseError: metrics.DatabaseError));
         };
@@ -283,6 +285,7 @@ public class RustLogProcessorService
         if (batch.FailedDatasourceName is { } failedDatasourceName && !(batchFinished && EndedPartly(batch)))
         {
             var message = DatasourceFailureKey(batch);
+            RunWarning? failureReason = batch.DatabaseError is null ? batch.FailureReason : null;
             var metrics = new LogProcessingTerminalMetrics(
                 entriesProcessed,
                 linesProcessed,
@@ -291,7 +294,8 @@ public class RustLogProcessorService
                 null)
             {
                 Datasource = failedDatasourceName,
-                DatabaseError = batch.DatabaseError
+                DatabaseError = batch.DatabaseError,
+                FailureReason = failureReason
             };
             _operationTracker.CompleteOperation(
                 operationId,
@@ -302,6 +306,7 @@ public class RustLogProcessorService
                     operation.Metadata = metrics;
                     operation.FailedDatasource = failedDatasourceName;
                     operation.DatabaseError = batch.DatabaseError;
+                    operation.FailureReason = failureReason;
                 });
             return;
         }
@@ -587,23 +592,20 @@ public class RustLogProcessorService
     public async Task ResetLogPosition(CancellationToken cancellationToken = default)
     {
         var datasources = _datasourceService.GetDatasources();
-        // Every series is listed before anything is reset, so a log mount that does not answer leaves
-        // every datasource as it was.
+        // Every series is listed before anything is reset, so a log mount that does not answer or cannot
+        // be read leaves every datasource as it was.
+        var listed = new List<(ResolvedDatasource Datasource, IReadOnlyList<string> Stems)>();
         foreach (var ds in datasources)
         {
-            await LogMount.AskAsync(() =>
-            {
-                ds.RefreshLogSources();
-                return true;
-            }, ds.LogPath, cancellationToken);
+            listed.Add((ds, await ListLogSourcesAsync(ds, cancellationToken)));
         }
         // Reset every per-source-stem checkpoint of the series on disk; a stale offset left behind
         // would resurrect it via the positions file.
-        foreach (var ds in datasources)
+        foreach (var (ds, stems) in listed)
         {
             ClearResume(ds.Name);
             _stateService.SetLogSourcePositions(
-                ds.Name, PositionsAfterReset(_stateService.GetLogSourcePositions(ds.Name), ds.LogSourceStems));
+                ds.Name, PositionsAfterReset(_stateService.GetLogSourcePositions(ds.Name), stems));
             _stateService.SetLogPosition(ds.Name, 0);
         }
         // Also reset legacy position for backward compatibility
@@ -621,23 +623,31 @@ public class RustLogProcessorService
     public async Task ResetLogPosition(string datasourceName, CancellationToken cancellationToken = default)
     {
         var datasource = _datasourceService.GetDatasource(datasourceName)!;
-        // Listed before anything is reset, so a log mount that does not answer leaves the datasource as it was.
-        await LogMount.AskAsync(() =>
-        {
-            datasource.RefreshLogSources();
-            return true;
-        }, datasource.LogPath, cancellationToken);
+        // A repair passes the name stored before the restart; the saved lines are under the name in use now.
+        datasourceName = datasource.Name;
+        // Listed before anything is reset, so a log mount that does not answer or cannot be read leaves the
+        // datasource as it was.
+        IReadOnlyList<string> stems = await ListLogSourcesAsync(datasource, cancellationToken);
         ClearResume(datasourceName);
         _stateService.SetLogSourcePositions(
             datasourceName,
-            PositionsAfterReset(_stateService.GetLogSourcePositions(datasourceName), datasource.LogSourceStems));
+            PositionsAfterReset(_stateService.GetLogSourcePositions(datasourceName), stems));
         _stateService.SetLogPosition(datasourceName, 0);
-        _stateService.SetLogTotalLines(datasourceName, 0);
         // Reprocessed logs can bring back rows of runs that ended long ago, so the next marking
         // pass reads the whole window.
         _serviceProvider.GetRequiredService<PrefillSessionService>().ResetMarkingPass(_stateService);
         _logger.LogInformation("Log position reset to 0 for datasource '{DatasourceName}'", datasourceName);
     }
+
+    /// <summary>
+    /// Lists the log series of a datasource for a position reset. A log folder that cannot be read is refused: its
+    /// series would keep their old positions while the reset reports that it moved them.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>> ListLogSourcesAsync(
+        ResolvedDatasource datasource,
+        CancellationToken cancellationToken) =>
+        await LogMount.AskAsync(datasource.RefreshLogSources, datasource.LogPath, cancellationToken)
+            ?? throw CacheManagementService.LogCountFailed(datasource.Name);
 
     /// <summary>The importer's byte-offset resume record for a datasource.</summary>
     public static string ResumePath(IPathResolver pathResolver, string datasourceName) => Path.Combine(
@@ -952,8 +962,10 @@ public class RustLogProcessorService
                     metrics.StageKey)
                 {
                     Datasource = metrics.Datasource,
-                    DatabaseError = metrics.DatabaseError
+                    DatabaseError = metrics.DatabaseError,
+                    FailureReason = metrics.FailureReason
                 };
+                repair.FailureReason = metrics.FailureReason;
                 repair.LogProcessing = new LogProcessingRepair
                 {
                     EntriesProcessed = confirmed.EntriesProcessed,
@@ -981,10 +993,16 @@ public class RustLogProcessorService
         _currentBatch = null;
     }
 
-    private static string DatasourceFailureKey(LogProcessingBatchState batch) =>
-        batch.DatabaseError is null
-            ? "signalr.logProcessing.failedForDatasource"
-            : "signalr.logProcessing.failedForDatasourceWithError";
+    private static string DatasourceFailureKey(LogProcessingBatchState batch)
+    {
+        if (batch.DatabaseError is not null)
+        {
+            return "signalr.logProcessing.failedForDatasourceWithError";
+        }
+        return batch.FailureReason is { } reason
+            ? reason.StageKey
+            : "signalr.logProcessing.failedForDatasource";
+    }
 
     private static (
         LogProcessingTerminalMetrics Metrics,
@@ -1012,6 +1030,7 @@ public class RustLogProcessorService
         if (batch.FailedDatasourceName is { } failedDatasourceName && !(batchFinished && EndedPartly(batch)))
         {
             var message = DatasourceFailureKey(batch);
+            RunWarning? failureReason = batch.DatabaseError is null ? batch.FailureReason : null;
             return (
                 new LogProcessingTerminalMetrics(
                     batch.EntriesProcessed,
@@ -1021,7 +1040,8 @@ public class RustLogProcessorService
                     null)
                 {
                     Datasource = failedDatasourceName,
-                    DatabaseError = batch.DatabaseError
+                    DatabaseError = batch.DatabaseError,
+                    FailureReason = failureReason
                 },
                 false,
                 false,
@@ -1145,6 +1165,13 @@ public class RustLogProcessorService
     {
         while (true)
         {
+            // The first-start seed has not set where this log starts: a pass would import the lines from before
+            // the install, so the log counts as not read until the live monitor has seeded it.
+            if (_stateService.IsLogStartUnset(datasource.Name))
+            {
+                return false;
+            }
+
             // A start refused while another pass runs logs a warning, so the wait does not ask for one.
             if (IsProcessing)
             {
@@ -1331,7 +1358,11 @@ public class RustLogProcessorService
 
             // Determine if logFilePath is a directory or file path
             // If it's already a directory, use it directly; otherwise extract directory from file path
-            var logDirectory = Directory.Exists(logFilePath)
+            string logDirectory = await LogMount.AskAsync(
+                () => Directory.Exists(logFilePath),
+                logFilePath,
+                MountKind.Logs,
+                processingToken)
                 ? logFilePath  // It's already a directory
                 : (Path.GetDirectoryName(logFilePath) ?? _pathResolver.GetLogsDirectory());  // Extract from file path
 
@@ -2167,16 +2198,26 @@ public class RustLogProcessorService
             }
             _logger.LogError(ex, "Error starting Rust log processor");
 
+            RunWarning? failureReason = ScheduledServiceBase.RefusalReason(ex);
+            if (batch is not null && batch.FailedDatasourceName is null)
+            {
+                batch.FailureReason = failureReason;
+            }
+
             // Snapshot error metrics for the onTerminalEmit closure, then complete the op
             // (CompleteOperation fires the single terminal LogProcessingComplete event).
             if (ownerOperationId.HasValue && shouldFinalizeOperation)
             {
+                string message = failureReason is null ? "signalr.logProcessing.failed" : failureReason.StageKey;
                 terminalMetrics = new LogProcessingTerminalMetrics(
                     EntriesProcessed: 0,
                     LinesProcessed: 0,
                     Elapsed: null,
-                    Message: "signalr.logProcessing.failed",
-                    StageKey: null);
+                    Message: message,
+                    StageKey: null)
+                {
+                    FailureReason = failureReason
+                };
                 if (repairPrepared && !repairFinished)
                 {
                     terminalMetrics = await FinishProcessingRepairAsync(
@@ -2185,10 +2226,18 @@ public class RustLogProcessorService
                         terminalMetrics,
                         success: false,
                         canceled: false,
-                        error: "signalr.logProcessing.failed");
+                        error: message);
                     repairFinished = true;
                 }
-                _operationTracker.CompleteOperation(ownerOperationId.Value, false, "signalr.logProcessing.failed", onCompleting: operation => operation.Metadata = terminalMetrics);
+                _operationTracker.CompleteOperation(
+                    ownerOperationId.Value,
+                    false,
+                    message,
+                    onCompleting: operation =>
+                    {
+                        operation.Metadata = terminalMetrics;
+                        operation.FailureReason = failureReason;
+                    });
             }
 
             return false;
@@ -2237,54 +2286,21 @@ public class RustLogProcessorService
     }
 
     /// <summary>
-    /// Holds the processing gate for reset-to-end while it counts the logs and writes the end
-    /// positions. Returns null when a pass is running. Registers a hidden tracked LogProcessing
-    /// operation, so every path that asks the conflict checker sees the count.
+    /// Registers a hidden LogProcessing run while reset-to-end counts the logs under the Rows lock,
+    /// so every path that asks the conflict checker sees the count.
     /// </summary>
-    internal async Task<Guid?> TryReserveProcessingGateAsync()
-    {
-        await _startLock.WaitAsync();
-        try
-        {
-            if (IsProcessing)
-            {
-                return null;
-            }
-
-            var reservationId = _operationTracker.RegisterOperation(
-                OperationType.LogProcessing,
-                "Reset log position to end",
-                new CancellationTokenSource(),
-                notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual));
-            _processingGateReservation = reservationId;
-            return reservationId;
-        }
-        finally
-        {
-            _startLock.Release();
-        }
-    }
+    internal Guid BeginResetToEndRun() =>
+        _operationTracker.RegisterOperation(
+            OperationType.LogProcessing,
+            "Reset log position to end",
+            new CancellationTokenSource(),
+            notice: new RunNotice(NotificationMode.Hidden, RunTrigger.Manual));
 
     /// <summary>
-    /// Completes the reservation's operation and reopens the gate if this reservation still holds it.
+    /// Completes the hidden LogProcessing run registered by <see cref="BeginResetToEndRun"/>.
     /// </summary>
-    internal void ReleaseProcessingGate(Guid reservationId)
-    {
-        _startLock.Wait();
-        try
-        {
-            if (_processingGateReservation == reservationId)
-            {
-                _processingGateReservation = null;
-            }
-        }
-        finally
-        {
-            _startLock.Release();
-        }
-
-        _operationTracker.CompleteOperation(reservationId, success: true);
-    }
+    internal void EndResetToEndRun(Guid runId) =>
+        _operationTracker.CompleteOperation(runId, success: true);
 
     private Task MonitorProgressAsync(
         string progressPath,

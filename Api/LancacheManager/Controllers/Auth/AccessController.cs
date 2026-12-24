@@ -1,4 +1,6 @@
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Hubs;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -345,6 +347,8 @@ public sealed class AccessController : ControllerBase
         }
 
         ClearOptions();
+        await HttpContext.RequestServices.GetRequiredService<ISignalRNotificationService>()
+            .NotifyAllAsync(SignalREvents.SignInConnectionsChanged);
         return NoContent();
     }
 

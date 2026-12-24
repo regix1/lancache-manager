@@ -111,7 +111,8 @@ test(
   { skip: !process.env.PLAYWRIGHT_PATH },
   () =>
     withBrowser(async (browser) => {
-      // Measured on the build before the phone rule; page coordinates [left, top, width, height].
+      // Measured on the build before the phone rule, the two phone pages again since their failed
+      // load keeps the height of a loaded card and the toolbar; page coordinates [left, top, width, height].
       const kept = [
         {
           name: 'Clients Prefill traffic at 1440x900',
@@ -173,25 +174,25 @@ test(
         {
           name: 'Dashboard at 390x844',
           shape: { open: openOn('dashboard', 'main'), width: 390, height: 844 },
-          main: [0, 114, 380, 4841],
-          content: [16, 138, 348, 4793],
-          footer: [0, 4955, 380, 53],
-          scrollHeight: 5008
+          main: [0, 114, 390, 4865],
+          content: [16, 138, 358, 4817],
+          footer: [0, 4979, 390, 53],
+          scrollHeight: 5032
         },
         {
           name: 'Downloads at 390x844',
           shape: { open: openOn('downloads', '.downloads-header'), width: 390, height: 844 },
-          main: [0, 114, 380, 677],
-          content: [16, 138, 348, 377],
-          footer: [0, 791, 380, 53],
+          main: [0, 114, 390, 677],
+          content: [16, 138, 358, 623],
+          footer: [0, 791, 390, 53],
           scrollHeight: 844
         },
         {
           name: 'Prefill at 390x844',
           shape: { open: openOn('prefill', 'main .container'), width: 390, height: 844 },
-          main: [0, 114, 380, 677],
-          content: [16, 138, 348, 142],
-          footer: [0, 791, 380, 53],
+          main: [0, 114, 390, 677],
+          content: [16, 138, 358, 121],
+          footer: [0, 791, 390, 53],
           scrollHeight: 844
         }
       ];

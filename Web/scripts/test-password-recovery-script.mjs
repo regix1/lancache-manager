@@ -9,9 +9,9 @@ import {
   writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { executable, runScript } from './shell-script.mjs';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const sourceScript = join(repositoryRoot, 'scripts/reset-main-admin-password.sh');
@@ -25,32 +25,6 @@ const chineseGuide = readFileSync(
   join(repositoryRoot, 'docs-site/content/password-recovery.zh.md'),
   'utf8'
 );
-const bash =
-  process.platform === 'win32' ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : 'bash';
-
-const bashPath = (path) => {
-  const normalized = path.replaceAll('\\', '/');
-  const drivePath = /^([A-Za-z]):\/(.*)$/.exec(normalized);
-  return drivePath ? `/${drivePath[1].toLowerCase()}/${drivePath[2]}` : normalized;
-};
-
-const shimmedPath = (bin) => `${bin}${delimiter}${process.env.PATH ?? ''}`;
-
-const runScript = (script, args, { bin, input, env = {} } = {}) => {
-  const command = [bashPath(script), ...args];
-  const bashArgs =
-    process.platform === 'win32' && bin
-      ? ['-c', 'PATH="$1:$PATH"; shift; exec "$@"', 'test-shell', bashPath(bin), ...command]
-      : command;
-  const childEnv = { ...process.env, ...env };
-  if (bin && process.platform !== 'win32') childEnv.PATH = shimmedPath(bin);
-  return spawnSync(bash, bashArgs, { encoding: 'utf8', input, env: childEnv });
-};
-
-const executable = (path, contents) => {
-  writeFileSync(path, contents);
-  chmodSync(path, 0o755);
-};
 
 const localLayout = (curlBody) => {
   const root = mkdtempSync(join(tmpdir(), 'lcm-password-recovery-local-'));
@@ -228,4 +202,90 @@ test('both guides send omitted credentials to the browser', () => {
 
   assert.match(englishGuide, /setup screen/);
   assert.match(chineseGuide, /设置屏幕/);
+});
+
+const statusJqShim = `#!/bin/sh
+body="$(cat)"
+case "$*" in
+  *".status"*)
+    printf '%s' "$body" | sed -n 's/.*"status":"\\([^"]*\\)".*/\\1/p'
+    ;;
+  *)
+    printf '{}\\n'
+    ;;
+esac
+`;
+
+test('local recovery waits while the database upgrade is running without spending retry rounds', () => {
+  const { root, script, bin } = localLayout(
+    `#!/bin/sh
+case "$*" in
+  *"/health"*)
+    count=0
+    if [ -f "$HEALTH_COUNT" ]; then count="$(cat "$HEALTH_COUNT")"; fi
+    count=$((count + 1))
+    printf '%s' "$count" > "$HEALTH_COUNT"
+    if [ "$count" -le 61 ]; then
+      printf '{"status":"running"}\\n'
+    else
+      printf '{"status":"healthy"}\\n'
+    fi
+    ;;
+  *"/open-main-admin-recovery"*)
+    cat >/dev/null
+    count=0
+    if [ -f "$HEALTH_COUNT" ]; then count="$(cat "$HEALTH_COUNT")"; fi
+    if [ "$count" -le 61 ]; then
+      printf '{"code":"databaseUpgradeRunning"}\\n' >&2
+      exit 22
+    fi
+    printf '{"success":true}\\n'
+    ;;
+  *)
+    echo unexpected >&2
+    exit 1
+    ;;
+esac
+`
+  );
+  executable(join(bin, 'jq'), statusJqShim);
+  executable(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
+  const healthCount = join(root, 'health.count');
+
+  try {
+    const run = runScript(script, ['--local', '--url', 'http://127.0.0.1:8080'], {
+      bin,
+      env: { HEALTH_COUNT: healthCount }
+    });
+
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(readFileSync(healthCount, 'utf8'), '62');
+    assert.match(run.stdout, /The recovery window is open for one hour\./);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('local recovery stops with one sentence when the database upgrade failed', () => {
+  const { root, script, bin } = localLayout(
+    `#!/bin/sh
+case "$*" in
+  *"/health"*) printf '{"status":"failed"}\\n' ;;
+  *"/open-main-admin-recovery"*) echo unexpected >&2; exit 1 ;;
+  *) echo unexpected >&2; exit 1 ;;
+esac
+`
+  );
+  executable(join(bin, 'jq'), statusJqShim);
+
+  try {
+    const run = runScript(script, ['--local', '--url', 'http://127.0.0.1:8080'], { bin });
+
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /database upgrade failed/i);
+    assert.doesNotMatch(run.stderr, /unexpected/);
+    assert.doesNotMatch(run.stdout, /The recovery window is open/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

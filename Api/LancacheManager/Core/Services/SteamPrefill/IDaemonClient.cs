@@ -222,9 +222,9 @@ public interface IDaemonClient : IDisposable
     Task<List<OwnedGame>> GetOwnedGamesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get CDN URL patterns for games (Epic only).
+    /// Get CDN URL patterns for games (Epic and Xbox only), and how many games could not be read.
     /// </summary>
-    Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default);
+    Task<CdnInfoResult> GetCdnInfoAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Set selected apps for prefill.

@@ -1121,6 +1121,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
                     ? new List<ClientExclusionRule> { CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide) }
                     : new List<ClientExclusionRule>(),
                 nameof(IStateService.GetTopGameCount) => 10,
+                nameof(IStateService.GetMetricsUpdateInterval) => 15,
                 _ => throw new NotSupportedException(method.Name)
             });
             using var services = new ServiceCollection()

@@ -194,7 +194,7 @@ public static class SignalRNotifications
     ) : IOperationComplete
     {
         // No dedicated Error field: on failure the reason rides in Message as a locale key, and the values
-        // the key's text names ride in Datasource and DatabaseError.
+        // the key's text names ride in Context, and in Datasource and DatabaseError too.
         string? IOperationComplete.Error => Success ? null : Message;
     }
 

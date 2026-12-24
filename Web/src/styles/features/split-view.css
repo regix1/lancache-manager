@@ -269,6 +269,15 @@ li:has(> .list-row-check) {
   min-width: 0;
 }
 
+/* A long name wraps to two lines, then cuts. */
+.list-row .mgmt-row__title {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .list-row__title--quiet {
   font-size: var(--font-size-base);
   font-weight: 500;

@@ -438,7 +438,8 @@ public sealed class MainAdminSessionProtectionTests
             new UserPreferencesService(NullLogger<UserPreferencesService>.Instance, database.Factory),
             DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             NewSessionService(database),
-            stateService: null!);
+            stateService: null!,
+            pathResolver: null!);
 
         var httpContext = new DefaultHttpContext();
         httpContext.Items["Session"] = caller;

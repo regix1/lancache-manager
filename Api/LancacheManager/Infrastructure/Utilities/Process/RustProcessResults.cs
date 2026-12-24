@@ -111,6 +111,13 @@ public sealed record LogLineCountResult(
     /// <summary>Per stem with an importer resume record: its saved position and the read records in
     /// it whose files logrotate removed since. Empty unless the count was given the resume record.</summary>
     public Dictionary<string, StaleReadRecords> StaleReadRecords { get; init; } = new();
+
+    /// <summary>Complete records at or after the requested UTC time, per logical source stem.
+    /// Empty unless the count was given a starting time.</summary>
+    public Dictionary<string, long> SourceLinesSince { get; init; } = new();
+
+    /// <summary>Sources whose current file could not be read, so their count is no position to start from.</summary>
+    public List<string> UnreadableSources { get; init; } = [];
 }
 
 /// <summary>Read records a saved position still counts although logrotate removed their files.</summary>

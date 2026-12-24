@@ -17,7 +17,7 @@ public interface IUnifiedOperationTracker
     /// the caller still owns that CTS and must dispose it itself.
     /// </remarks>
     /// <param name="onTerminalCleanup">Optional synchronous callback invoked exactly once when the
-    /// operation reaches a terminal state, letting the owning service reset its local mutable state
+    /// operation reaches a terminal state, letting the owning service reset its local state
     /// (e.g. null out its <c>_currentOperationId</c>/<c>_cts</c>) regardless of which path completed
     /// the op (worker <c>finally</c> vs universal force-kill). Must not throw or block.</param>
     /// <param name="onTerminalEmit">Optional callback invoked EXACTLY ONCE inside
@@ -29,7 +29,7 @@ public interface IUnifiedOperationTracker
     /// <see cref="OperationStatus.Running"/>; the operation wait-queue registers parked ops as
     /// <see cref="OperationStatus.Queued"/> (excluded from <see cref="GetActiveOperations"/>).</param>
     /// <param name="blockedBy">The operation a waiting registration is parked behind; its run row carries the
-    /// blocker's name, type, target and target kind. Null when unknown.</param>
+    /// blocker's name, type, target, target kind and datasource. Null when unknown.</param>
     /// <param name="notice">The run's notice, the only input to how its row is drawn; null draws a
     /// full card.</param>
     /// <param name="liveIngest">True for a live log ingest pass: no row until it ends with a kept
@@ -49,7 +49,7 @@ public interface IUnifiedOperationTracker
     /// incremental one; null for every other type.</param>
     /// <param name="waitingForDownload">True when a waiting registration is held back by a download writing to
     /// the cache, so the browser names the downloads as what it waits for.</param>
-    /// <param name="datasource">The datasource a log removal request works in; null for every other type.</param>
+    /// <param name="datasource">The datasource a log removal or a request for one works in; null for every other type.</param>
     /// <param name="requestedScope">The scope a waiting request names its target by, which its row sends until it
     /// leaves the queue; null for a request that names no target.</param>
     Guid RegisterOperation(OperationType type, string name, CancellationTokenSource cts,
@@ -78,12 +78,15 @@ public interface IUnifiedOperationTracker
     /// <param name="onTerminalEmit">See <see cref="RegisterOperation"/>.</param>
     /// <param name="notice">See <see cref="RegisterOperation"/>.</param>
     /// <param name="liveIngest">See <see cref="RegisterOperation"/>.</param>
+    /// <param name="target">See <see cref="RegisterOperation"/>.</param>
+    /// <param name="datasource">See <see cref="RegisterOperation"/>.</param>
     bool TryRestoreOperation(Guid operationId, OperationType type, string name, CancellationTokenSource cts,
                              object? metadata = null, Action? onTerminalCleanup = null,
                              Func<OperationTerminalInfo, Task>? onTerminalEmit = null,
                              Guid? parentOperationId = null, DateTime? startedAt = null,
                              RunNotice? notice = null, bool ownerCompletes = false,
-                             bool liveIngest = false, DetectionScanType? detectionScanType = null);
+                             bool liveIngest = false, DetectionScanType? detectionScanType = null,
+                             string? target = null, string? datasource = null);
 
     /// <summary>
     /// Aggressively cancels an operation: terminates any associated process tree immediately,
@@ -252,10 +255,11 @@ public interface IUnifiedOperationTracker
     /// <summary>
     /// Ends the repair <see cref="BeginRepair"/> started and sends the row: a null
     /// <paramref name="error"/> lets an ended, not-kept run be reaped as usual, a non-null one keeps
-    /// the row until someone closes it. Always raises <see cref="BlockerCleared"/>, also for an
+    /// the row until someone closes it. <paramref name="reason"/> carries the failure's key and values
+    /// when a refusal ended the repair. Always raises <see cref="BlockerCleared"/>, also for an
     /// unknown operation, because the queue may be parked on that repair.
     /// </summary>
-    void EndRepair(Guid operationId, string? error);
+    void EndRepair(Guid operationId, string? error, RunWarning? reason = null);
 
     /// <summary>
     /// Records what the run left undone and sends its row. A completed or canceled run that carries a

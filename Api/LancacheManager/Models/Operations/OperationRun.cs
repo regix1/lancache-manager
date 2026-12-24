@@ -31,6 +31,7 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 /// <param name="BlockedByTarget">The target that blocker works on; null when it has none.</param>
 /// <param name="BlockedByTargetKind">The scope kind of <paramref name="BlockedByTarget"/>, the same values as
 /// <paramref name="TargetKind"/>; null when the blocker's scope is bulk.</param>
+/// <param name="BlockedByDatasource">The datasource that blocker works in when it is a log removal; null otherwise.</param>
 /// <param name="PreviousOperationId">The waiting operation this run took over from, set on its first row.</param>
 /// <param name="NextOperationId">The final operation doing this run's work after it handed it on (the end
 /// of the handoff chain), the same meaning as <see cref="OperationStatusResponse.NextOperationId"/>; null
@@ -42,6 +43,7 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 /// <param name="Repairing">True while a repair the run owes is running; the row stays until it ends.</param>
 /// <param name="RepairError">Why the run's repair failed out, which keeps the row until it is closed;
 /// null when no repair failed.</param>
+/// <param name="RepairFailureReason">The failed repair's key and the values its sentence names; null when no repair failed with key values.</param>
 /// <param name="FullRepair">True when the run is the one full repair per datasource that a set-aside
 /// repair file starts.</param>
 /// <param name="LiveIngest">True for a live log ingest pass; the browser keeps only its kept failure.</param>
@@ -73,9 +75,9 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 public sealed record OperationRun(
     Guid OperationId, string OperationType, string Name, string? Target, string? ScheduleKey, string Status,
     RunVisibility Visibility, double PercentComplete, string Message, string? Error, string? BlockedByName,
-    string? BlockedByOperationType, string? BlockedByTarget, string? BlockedByTargetKind,
+    string? BlockedByOperationType, string? BlockedByTarget, string? BlockedByTargetKind, string? BlockedByDatasource,
     Guid? PreviousOperationId, Guid? ParentOperationId, Guid? NextOperationId, IReadOnlyList<RunWarning> Warnings,
-    bool Retained, bool Closed, bool Repairing, string? RepairError, bool FullRepair, int ConsecutiveFailures,
+    bool Retained, bool Closed, bool Repairing, string? RepairError, RunWarning? RepairFailureReason, bool FullRepair, int ConsecutiveFailures,
     bool LatestRunSucceeded, Guid? ScheduleId,
     PrefillPlatform? ServiceId, bool LiveIngest, bool IntegrationLogin, Guid? OwnerSessionId,
     long? CompletedRevision, DateTime StartedAt, long Revision, string? ScanMode, bool BlockedByFullRepair,
@@ -93,4 +95,7 @@ public sealed record OperationRunsSnapshot(IReadOnlyList<OperationRun> Runs, lon
 /// One thing a run left undone, as the browser words it: a locale key and the values its text
 /// names (a folder, a file count, a list of datasources). It also carries a failed run's reason.
 /// </summary>
-public sealed record RunWarning(string StageKey, IReadOnlyDictionary<string, object?> Context);
+public sealed record RunWarning(string StageKey, IReadOnlyDictionary<string, object?> Context)
+{
+    public static RunWarning FromKey(string stageKey) => new(stageKey, new Dictionary<string, object?>());
+}

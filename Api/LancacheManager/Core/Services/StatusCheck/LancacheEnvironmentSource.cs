@@ -27,6 +27,7 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
     private readonly SemaphoreSlim _cacheLock = new(1, 1);
     private Dictionary<string, string>? _cachedDockerEnv;
     private DateTime _cachedDockerEnvExpiresAtUtc = DateTime.MinValue;
+    private bool _lastDockerEnvReadFailed;
 
     public LancacheEnvironmentSource(
         ILogger<LancacheEnvironmentSource> logger,
@@ -48,9 +49,12 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
         }
     }
 
-    public async Task<EnvValueResult> GetValueAsync(string key, CancellationToken cancellationToken)
+    public Task<EnvValueResult> GetValueAsync(string key, CancellationToken cancellationToken)
+        => GetValueAsync(key, rereadAfterFailure: false, cancellationToken);
+
+    public async Task<EnvValueResult> GetValueAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken)
     {
-        var dockerValue = await TryGetFromDockerAsync(key, cancellationToken);
+        string? dockerValue = await TryGetFromDockerAsync(key, rereadAfterFailure, cancellationToken);
         if (dockerValue != null)
         {
             return new EnvValueResult { Value = dockerValue, Source = EnvValueSource.DockerInspect };
@@ -59,28 +63,30 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
         return new EnvValueResult { Value = _envReader.TryGetValue(key), Source = EnvValueSource.EnvFile };
     }
 
-    private async Task<string?> TryGetFromDockerAsync(string key, CancellationToken cancellationToken)
+    private async Task<string?> TryGetFromDockerAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken)
     {
         if (_dockerClient == null)
         {
             return null;
         }
 
-        Dictionary<string, string> env = await GetMergedDockerEnvAsync(cancellationToken);
+        Dictionary<string, string> env = await GetMergedDockerEnvAsync(rereadAfterFailure, cancellationToken);
         return env.TryGetValue(key, out var value) ? value : null;
     }
 
-    private async Task<Dictionary<string, string>> GetMergedDockerEnvAsync(CancellationToken cancellationToken)
+    private async Task<Dictionary<string, string>> GetMergedDockerEnvAsync(bool rereadAfterFailure, CancellationToken cancellationToken)
     {
         await _cacheLock.WaitAsync(cancellationToken);
         try
         {
-            if (_cachedDockerEnv != null && DateTime.UtcNow < _cachedDockerEnvExpiresAtUtc)
+            if (_cachedDockerEnv != null && DateTime.UtcNow < _cachedDockerEnvExpiresAtUtc
+                && !(rereadAfterFailure && _lastDockerEnvReadFailed))
             {
                 return _cachedDockerEnv;
             }
 
             var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            bool anyContainerFailed = false;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(DockerContainerMatching.DockerReadLimit);
             try
@@ -94,15 +100,15 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
                     !DockerContainerMatching.IsManagerContainer(c.Names ?? new List<string>(), c.Image ?? string.Empty) &&
                     !DockerContainerMatching.IsDnsContainer(c.Names ?? new List<string>()) &&
                     DockerContainerMatching.IsLancacheCacheContainer(c.Image ?? string.Empty, c.Names ?? new List<string>()));
-                if (cacheContainer != null)
+                if (cacheContainer != null && !await MergeContainerEnvAsync(merged, cacheContainer.ID, limit.Token))
                 {
-                    await MergeContainerEnvAsync(merged, cacheContainer.ID, limit.Token);
+                    anyContainerFailed = true;
                 }
 
                 var dnsContainer = containers.FirstOrDefault(c => DockerContainerMatching.IsDnsContainer(c.Names ?? new List<string>()));
-                if (dnsContainer != null)
+                if (dnsContainer != null && !await MergeContainerEnvAsync(merged, dnsContainer.ID, limit.Token))
                 {
-                    await MergeContainerEnvAsync(merged, dnsContainer.ID, limit.Token);
+                    anyContainerFailed = true;
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -117,11 +123,13 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
                 _logger.LogDebug(ex, "Status Check: failed to read Docker container env for tiered env lookup");
                 _cachedDockerEnv = merged;
                 _cachedDockerEnvExpiresAtUtc = DateTime.UtcNow + _failedDockerEnvCacheTtl;
+                _lastDockerEnvReadFailed = true;
                 return merged;
             }
 
             _cachedDockerEnv = merged;
-            _cachedDockerEnvExpiresAtUtc = DateTime.UtcNow + _dockerEnvCacheTtl;
+            _cachedDockerEnvExpiresAtUtc = DateTime.UtcNow + (anyContainerFailed ? _failedDockerEnvCacheTtl : _dockerEnvCacheTtl);
+            _lastDockerEnvReadFailed = anyContainerFailed;
             return merged;
         }
         finally
@@ -130,16 +138,30 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
         }
     }
 
-    // A failed inspect ends the whole read in GetMergedDockerEnvAsync, so a partial env is kept only for the short
-    // failure window.
-    private async Task MergeContainerEnvAsync(Dictionary<string, string> merged, string containerId, CancellationToken cancellationToken)
+    // Returns false when inspecting this container fails while the read's time limit is still open, so the other
+    // container's env is still merged and the caller keeps the partial result only for the short failure window.
+    private async Task<bool> MergeContainerEnvAsync(Dictionary<string, string> merged, string containerId, CancellationToken cancellationToken)
     {
-        // InspectContainerAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
-        ContainerInspectResponse inspect = await _dockerClient!.Containers.InspectContainerAsync(containerId, cancellationToken).WaitAsync(cancellationToken);
+        ContainerInspectResponse inspect;
+        try
+        {
+            // InspectContainerAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
+            inspect = await _dockerClient!.Containers.InspectContainerAsync(containerId, cancellationToken).WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Status Check: failed to inspect Docker container {ContainerId} for tiered env lookup", containerId);
+            return false;
+        }
+
         IList<string>? envList = inspect.Config?.Env;
         if (envList == null)
         {
-            return;
+            return true;
         }
 
         foreach (string entry in envList)
@@ -152,5 +174,7 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
 
             merged[entry[..separatorIndex]] = entry[(separatorIndex + 1)..];
         }
+
+        return true;
     }
 }

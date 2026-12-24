@@ -13,10 +13,10 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Proves
 /// <c>PrefillDaemonServiceBase.TerminateAllSessionsAsync</c> - reachable from
-/// <c>SteamKit2Service.Authentication.LogoutAsync</c> on a Steam PICS credential logout, not just
+/// <c>SteamKit2Service.ClearAllSteamAuthAsync</c> when a new API key or a reset signs everyone out, not just
 /// service shutdown - never tears down a persistent (system-owned) session unless a caller explicitly
 /// opts in via <c>includePersistent: true</c>. Mirrors the harness in
-/// <c>PersistentLoginFailFastTests.CreateSessionWithClient</c> (TestableSteamDaemonService +
+/// <c>TestableSteamDaemonService.CreateSessionWithClient</c> (TestableSteamDaemonService +
 /// InMemoryDbContextFactory + DispatchProxy null fakes).
 /// </summary>
 public class PrefillTerminateAllSessionsPersistentGuardTests
@@ -103,6 +103,6 @@ public class PrefillTerminateAllSessionsPersistentGuardTests
     }
 
     // Test-only seam: _sessions is `protected` on PrefillDaemonServiceBase so production code never
-    // exposes a way to inject a session without going through real Docker container creation. Mirrors
-    // TestableSteamDaemonService in PersistentLoginFailFastTests.cs.
+    // exposes a way to inject a session without going through real Docker container creation. See
+    // TestableSteamDaemonService.InjectSession in TestableSteamDaemonService.cs.
 }

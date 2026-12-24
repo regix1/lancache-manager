@@ -30,7 +30,8 @@ const mountGroups = () => {
     isLoading: false,
     beginLoad: () => undefined,
     markLoaded: () => undefined,
-    markFailed: () => undefined
+    markFailed: () => undefined,
+    clearLoaded: () => undefined
   };
   const Groups = make(
     GROUPS,

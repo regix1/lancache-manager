@@ -292,7 +292,7 @@
 }
 
 /* Sentence left, the close control on the right of the same line. Aligned to the top so the
-   glyph stays beside the first line when Steam's error text wraps underneath it. */
+   glyph stays beside the first line when the sentence wraps. */
 .incremental-check-verdict {
   display: flex;
   align-items: flex-start;
@@ -340,19 +340,12 @@
   color: var(--theme-text-primary);
 }
 
+/* Long error codes need wrapping inside the box. */
 .incremental-check-line {
   margin: 0;
   font-size: var(--font-size-sm);
   color: var(--theme-text-secondary);
   line-height: 1.45;
-}
-
-/* Steam's own failure text, sitting under the line it explains. Long enough to need
-   wrapping on its own hostnames and timeouts. */
-.incremental-check-error {
-  margin: 0.375rem 0 0;
-  font-size: var(--font-size-xs);
-  color: var(--theme-text-muted);
   overflow-wrap: anywhere;
 }
 
@@ -1000,6 +993,14 @@
     order: 1;
     flex: 0 0 auto;
     margin-left: 2.625rem;
+    max-width: calc(100% - 2.625rem);
+  }
+
+  /* When a Start error pushes the account cell onto its own line, align it with the container label. */
+  .scheduled-prefill-schedule-table--services
+    .scheduled-prefill-schedule-table__row:has(.scheduled-prefill-services__error)
+    > .scheduled-prefill-schedule-table__cell--account {
+    margin-left: 2.625rem;
   }
 
   .scheduled-prefill-schedule-table__cell--account {
@@ -1020,6 +1021,13 @@
 
   /* The facts line gives up its indent so both facts keep one line at 320px. */
   .scheduled-prefill-schedule-table__cell--container {
+    margin-left: 0;
+    max-width: 100%;
+  }
+
+  .scheduled-prefill-schedule-table--services
+    .scheduled-prefill-schedule-table__row:has(.scheduled-prefill-services__error)
+    > .scheduled-prefill-schedule-table__cell--account {
     margin-left: 0;
   }
 }
@@ -1043,6 +1051,7 @@
 
 .scheduled-prefill-services__error {
   font-size: var(--font-size-base);
+  overflow-wrap: anywhere;
 }
 
 .scheduled-prefill-config-modal {
@@ -1704,8 +1713,7 @@
     min-height: 2.75rem;
   }
 
-  .scheduled-prefill-focused-dialog
-    :is(.themed-input, .ed-trigger, .schedule-interval-picker-input),
+  .scheduled-prefill-focused-dialog :is(.themed-input, .ed-trigger),
   .scheduled-prefill-shared-settings__list .themed-input,
   .scheduled-prefill-platforms__identity-field--enabled button {
     min-height: 2.75rem;
@@ -1958,6 +1966,7 @@
   flex-direction: column;
   gap: 0.125rem;
   min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .schedule-history-name {

@@ -4,7 +4,7 @@ import { useAuth } from '@contexts/useAuth';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
 import { API_BASE } from '@utils/constants';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { SetupStatusContext, type SetupStatus } from './SetupStatusContext.types';
 
@@ -175,7 +175,8 @@ export const SetupStatusProvider: React.FC<SetupStatusProviderProps> = ({ childr
         );
         return true;
       } catch (error) {
-        const isLastAttempt = attempt === maxAttempts;
+        // A server that did not answer in time is not asked twice more, so the step waits once.
+        const isLastAttempt = attempt === maxAttempts || isTimeoutError(error);
         if (isLastAttempt) {
           console.error(
             '[SetupStatus] Failed to update wizard state after retries:',

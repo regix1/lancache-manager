@@ -8,10 +8,24 @@ public sealed class ScheduledPrefillEnabledRequest
     public required bool Enabled { get; init; }
 }
 
+public sealed class SetScheduledPrefillScheduleRequest : ScheduledPrefillSchedule
+{
+    /// <summary>
+    /// The record the caller last read; null saves without checking for concurrent changes.
+    /// </summary>
+    public ScheduledPrefillSchedule? Expected { get; init; }
+}
+
 public sealed class ScheduledPrefillTimingRequest
 {
     public required double IntervalHours { get; init; }
     public required CustomSchedule? CustomSchedule { get; init; }
+
+    /// <summary>
+    /// The interval and custom schedule the caller last read; null saves without checking for
+    /// concurrent changes.
+    /// </summary>
+    public StoredTiming? Expected { get; init; }
 }
 
 public sealed class ScheduledPrefillPersistenceRequest

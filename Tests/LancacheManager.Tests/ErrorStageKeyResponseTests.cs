@@ -160,7 +160,7 @@ public class ErrorStageKeyResponseTests
     /// Runs one request through <see cref="GlobalExceptionMiddleware"/> whose inner delegate throws
     /// <paramref name="thrown"/>, and reads back what the caller receives.
     /// </summary>
-    private static async Task<Refusal> RunMiddlewareAsync(
+    internal static async Task<Refusal> RunMiddlewareAsync(
         Exception thrown,
         string environmentName = "Production")
     {
@@ -189,7 +189,7 @@ public class ErrorStageKeyResponseTests
     }
 
     /// <summary>The parts of the middleware's reply this file asserts on, plus the raw body.</summary>
-    private sealed record Refusal(
+    internal sealed record Refusal(
         int StatusCode,
         string Error,
         string? StageKey,

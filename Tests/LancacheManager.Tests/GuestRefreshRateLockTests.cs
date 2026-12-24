@@ -54,6 +54,7 @@ public sealed class GuestRefreshRateLockTests : IDisposable
         await using var app = new ServiceCollection()
             .AddLogging()
             .AddSingleton<IConfiguration>(configuration)
+            .AddSingleton(DispatchProxy.Create<IPathResolver, NullReturningProxy>())
             .AddSingleton(state)
             .AddSingleton(notifications)
             .AddSingleton(new UserPreferencesService(NullLogger<UserPreferencesService>.Instance, database.Factory))

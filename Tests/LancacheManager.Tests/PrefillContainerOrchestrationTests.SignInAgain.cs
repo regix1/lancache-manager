@@ -108,6 +108,56 @@ public sealed partial class PrefillContainerOrchestrationTests
     }
 
     [Fact]
+    public async Task StartAsync_StartupSignInRefusedWithLoginFailed_SignsInAgainAsync()
+    {
+        var client = new ScriptedLoginDaemonClient { HoldStartLogin = true, NeverAuthenticates = true };
+        using var s = new SignInScenario(client);
+        client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(new DaemonStatus
+        {
+            Type = "status",
+            Status = s.SteamAnswers && client.StartLoginCallCount > 1 ? "logged-in" : "awaiting-login",
+            DaemonInstanceId = s.Instance,
+            Timestamp = DateTime.UtcNow
+        });
+
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string sessionId = await SeedActivePersistentRowAsync(sessionService, expiresAt: DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        gateway.AddContainer(RunningPersistentContainer(sessionId)).Env.Add("PREFILL_MAX_REQUESTS=128");
+        s.Daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true), cacheStatusClock: s.Clock),
+            gateway,
+            () => client);
+
+        await s.Daemon.StartAsync(CancellationToken.None);
+        s.Session = SessionsOf(s.Daemon).Values.Single(session => session.IsPersistent);
+        await client.StartLoginEntered.Task.WaitAsync(TestTimeout);
+        await client.RaiseStatusAsync(new DaemonStatus
+        {
+            Status = "awaiting-login",
+            Message = "Login failed: stored token unreadable",
+            ErrorCode = "login-failed"
+        });
+        client.ReleaseStartLogin.SetResult();
+        await s.Daemon.LastHeadlessSelfAuthAttempt!.WaitAsync(TestTimeout);
+
+        Task? retry = s.Session.SignInAgainAfterDrop;
+        Assert.NotNull(retry);
+        Assert.Equal(1, client.StartLoginCallCount);
+
+        s.SteamAnswers = true;
+        client.NeverAuthenticates = false;
+        client.HoldStartLogin = false;
+        await s.Clock.WaitForActiveTimersAsync(1);
+        s.Clock.Advance(SignInAgainFirstWait);
+        await retry!.WaitAsync(TestTimeout);
+
+        Assert.Equal(DaemonAuthState.Authenticated, s.Session.AuthState);
+        Assert.Equal(2, client.StartLoginCallCount);
+    }
+
+    [Fact]
     public async Task ASignOutWithoutTheDropCodeStartsNoSignInAsync()
     {
         using var s = await StartSignedInSteamAsync(new ScriptedLoginDaemonClient());
@@ -461,8 +511,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task AnAuthStatePushCarriesItsErrorCode()
     {
-        using var client = new SocketDaemonClient("/nonexistent.sock", "secret", null)
-        { SignInLostStageKey = "errors.steam.signInLost" };
+        using SocketDaemonClient client = DaemonTestMethods.NewSocketClient();
         var received = new TaskCompletionSource<DaemonStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
         client.OnStatusUpdate += status =>
         {
@@ -706,7 +755,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task APersonsSignInStopsTheRetryThatIsWaitingAsync()
     {
-        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: UsernameChallenge("takeover-waiting"));
+        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("takeover-waiting", "username"));
         var logger = new CapturingLogger<SteamDaemonService>();
         using var s = await StartSignedInSteamAsync(client, logger);
         var timers = s.Clock.ActiveTimerCount;
@@ -730,7 +779,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task APersonsSignInTakesOverFromARetryThatIsSigningInAsync()
     {
-        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: UsernameChallenge("takeover-in-flight"));
+        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("takeover-in-flight", "username"));
         var logger = new CapturingLogger<SteamDaemonService>();
         using var s = await StartSignedInSteamAsync(client, logger);
         client.HoldStartLogin = true;
@@ -825,7 +874,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task APersonsLogInAfterTheRetryStoppedOnAChallengeLeavesRoomForANewRetryAsync()
     {
-        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: UsernameChallenge("after-challenge-stop"));
+        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("after-challenge-stop", "username"));
         using var s = await StartSignedInSteamAsync(client);
         var timers = s.Clock.ActiveTimerCount;
 
@@ -1385,7 +1434,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var client = new ScriptedLoginDaemonClient();
         using var s = await StartSignedInSteamAsync(client);
         // Set by hand: a cached prompt on a settled session.
-        s.Session.PendingLoginChallenge = UsernameChallenge("prompt-1");
+        s.Session.PendingLoginChallenge = PersistentLoginSessionPinningTests.NewChallenge("prompt-1", "username");
         Assert.True(s.Session.LoginSettled);
 
         Assert.Null(await s.Daemon.AttemptHeadlessPersistentSelfAuthAsync(s.Session));
@@ -2602,7 +2651,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     {
         // The container starts signed in from its preflight read, so the person's first Log in is the first login the
         // daemon gets, and the daemon asks it for a username.
-        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: UsernameChallenge("earlier-sign-in"));
+        var client = new ScriptedLoginDaemonClient(alreadyLoggedIn: true, challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("earlier-sign-in", "username"));
         using var s = await StartSignedInSteamAsync(client);
         await s.Client.RaiseStatusAsync(LogOffStatus(s.Instance));
         client.StatusHandler = _ =>
@@ -2901,7 +2950,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var gateway = new RecordingContainerGateway();
         gateway.AddContainer(container);
         var instance = Guid.NewGuid().ToString();
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: UsernameChallenge("challenge-1"));
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("challenge-1", "username"));
         var daemon = new TestSteamDaemon(
             MakeDeps(database, sessions, Config(mode, steamEnabled: true), validityDays: 30, notifications), gateway, () => client);
         UseOperationTracker(daemon);
@@ -2958,7 +3007,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var gateway = new RecordingContainerGateway();
         gateway.AddContainer(RunningPersistentContainer(sessionId));
         var instance = Guid.NewGuid().ToString();
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: UsernameChallenge("challenge-1"));
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("challenge-1", "username"));
         using var daemon = new TestSteamDaemon(
             MakeDeps(database, sessions, Config(mode, steamEnabled: true), validityDays: 30), gateway, () => client);
         UseOperationTracker(daemon);
@@ -3424,14 +3473,6 @@ public sealed partial class PrefillContainerOrchestrationTests
         client.ReleaseStartLogin.SetResult();
         await Record.ExceptionAsync(() => personsLogin);
     }
-
-    private static CredentialChallenge UsernameChallenge(string challengeId) => new()
-    {
-        ChallengeId = challengeId,
-        CredentialType = "username",
-        CreatedAt = DateTime.UtcNow,
-        ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-    };
 
     private static DaemonStatus SteamStatus(string instanceId, bool signedIn)
     {

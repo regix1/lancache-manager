@@ -95,12 +95,12 @@ public class ActivityRegistryTests
     {
         var registry = CreateRegistry(out _);
 
-        await registry.ReportAsync(ActivityDomains.Integration, "steam", ActivityAspects.Authenticated, true);
+        await registry.ReportAsync(ActivityDomains.Integration, "steam", ActivityAspects.Connected, true);
 
         var snapshot = await registry.GetSnapshotAsync();
         Assert.Contains(
             snapshot.Activities,
-            a => a.Domain == ActivityDomains.Integration && a.Key == "steam" && a.Aspect == ActivityAspects.Authenticated);
+            a => a.Domain == ActivityDomains.Integration && a.Key == "steam" && a.Aspect == ActivityAspects.Connected);
     }
 
     [Fact]

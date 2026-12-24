@@ -17,7 +17,8 @@ public abstract partial class PrefillDaemonServiceBase
     private DateTime _nextImageCheckAtUtc = DateTime.MinValue;
     private string? _desiredImageName;
     private string? _desiredImageId;
-    private string? _startupImageId;
+    private bool _recreateOwed;
+    private bool _firstImageCheckOwed;
     private PersistentImageChange? _pendingImageChange;
 
     internal bool HasPersistentImageWork
@@ -26,8 +27,30 @@ public abstract partial class PrefillDaemonServiceBase
         {
             lock (_imageStateLock)
             {
-                return _pendingImageChange is not null || GetActivePersistentSession() is not null;
+                return _firstImageCheckOwed
+                    || _recreateOwed
+                    || _pendingImageChange is not null
+                    || GetActivePersistentSession() is not null;
             }
+        }
+    }
+
+    internal bool RecreateAwaitsFirstImageCheck
+    {
+        get
+        {
+            lock (_imageStateLock)
+            {
+                return _recreateOwed && _firstImageCheckOwed;
+            }
+        }
+    }
+
+    private void SetRecreateOwed(bool owed)
+    {
+        lock (_imageStateLock)
+        {
+            _recreateOwed = owed;
         }
     }
 
@@ -67,10 +90,35 @@ public abstract partial class PrefillDaemonServiceBase
                 }
             }
 
+            Task<ImageInspectResponse?>? localImageLookup = null;
+            if (!pullDue)
+            {
+                ImageInspectResponse? localImage = await FindLocalImageAsync(imageName, cancellationToken);
+                if (localImage is not null)
+                {
+                    if (string.IsNullOrWhiteSpace(localImage.ID))
+                    {
+                        throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
+                    }
+
+                    StoreDesiredImage(imageName, localImage.ID);
+                    _logger.LogInformation("Image ready: {ImageName} (ID: {ImageId})", imageName, ShortContainerId(localImage.ID));
+                    return localImage.ID;
+                }
+
+                // A missing local image makes the pull due even within the check interval.
+                pullDue = true;
+                localImageLookup = Task.FromResult<ImageInspectResponse?>(null);
+                lock (_imageStateLock)
+                {
+                    _nextImageCheckAtUtc = nowUtc.Add(_imageCheckInterval);
+                }
+            }
+
             if (pullDue)
             {
                 _logger.LogInformation("Checking prefill daemon image: {ImageName}", imageName);
-                var localImageLookup = FindLocalImageAsync(imageName, cancellationToken);
+                localImageLookup ??= FindLocalImageAsync(imageName, cancellationToken);
                 try
                 {
                     var localImage = await localImageLookup;
@@ -158,12 +206,21 @@ public abstract partial class PrefillDaemonServiceBase
                             "Failed to pull image {ImageName} and no cached version is available ({Reason}). The {ServiceName} Prefill feature requires this image.",
                             imageName, ex.Message, ServiceName);
                         lock (_imageStateLock) _nextImageCheckAtUtc = nowUtc;
-                        throw;
+                        throw ImageDownloadFailed(imageName, ex);
                     }
                 }
             }
 
-            var image = await _containerGateway.InspectImageAsync(imageName, cancellationToken);
+            ImageInspectResponse image;
+            try
+            {
+                image = await _containerGateway.InspectImageAsync(imageName, cancellationToken);
+            }
+            catch (DockerImageNotFoundException ex)
+            {
+                lock (_imageStateLock) _nextImageCheckAtUtc = nowUtc;
+                throw ImageDownloadFailed(imageName, ex);
+            }
             if (string.IsNullOrWhiteSpace(image.ID))
             {
                 throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
@@ -177,6 +234,28 @@ public abstract partial class PrefillDaemonServiceBase
         {
             _imagePullLock.Release();
         }
+    }
+
+    private static ServiceUnavailableException ImageDownloadFailed(string imageName, Exception innerException)
+    {
+        int firstSlash = imageName.IndexOf('/');
+        string firstSegment = firstSlash >= 0 ? imageName[..firstSlash] : string.Empty;
+        string imageHost = firstSegment.Contains('.', StringComparison.Ordinal)
+            || firstSegment.Contains(':', StringComparison.Ordinal)
+            || string.Equals(firstSegment, "localhost", StringComparison.OrdinalIgnoreCase)
+            ? firstSegment
+            : "docker.io";
+        return new ServiceUnavailableException(
+            $"The prefill image {imageName} could not be downloaded from {imageHost}.",
+            innerException)
+        {
+            StageKey = "errors.prefill.imageDownloadFailed",
+            Context = new()
+            {
+                ["image"] = imageName,
+                ["registry"] = imageHost
+            }
+        };
     }
 
     private async Task<ImageInspectResponse?> FindLocalImageAsync(string imageName, CancellationToken cancellationToken)
@@ -207,37 +286,59 @@ public abstract partial class PrefillDaemonServiceBase
             return;
         }
 
-        string? desiredImageId;
         try
         {
-            desiredImageId = await EnsureImageExistsAsync(cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex,
-                "Persistent {ServiceName} image check failed; the current container remains available",
-                ServiceName);
-            return;
-        }
+            string? desiredImageId;
+            try
+            {
+                desiredImageId = await EnsureImageExistsAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (GetActivePersistentSession() is not null)
+                {
+                    _logger.LogWarning(ex,
+                        "Persistent {ServiceName} image check failed; the current container remains available",
+                        ServiceName);
+                }
+                else
+                {
+                    _logger.LogWarning(ex,
+                        "Persistent {ServiceName} image check failed; the next image check will try again",
+                        ServiceName);
+                }
+                return;
+            }
 
-        if (string.IsNullOrWhiteSpace(desiredImageId))
-        {
-            return;
-        }
-
-        lock (_imageStateLock)
-        {
-            if (!string.Equals(_desiredImageId, desiredImageId, StringComparison.Ordinal))
+            if (string.IsNullOrWhiteSpace(desiredImageId))
             {
                 return;
             }
-        }
 
-        await ReconcilePersistentImageAsync(ResolveImageName(), desiredImageId, cancellationToken);
+            lock (_imageStateLock)
+            {
+                if (!string.Equals(_desiredImageId, desiredImageId, StringComparison.Ordinal))
+                {
+                    return;
+                }
+            }
+
+            await ReconcilePersistentImageAsync(ResolveImageName(), desiredImageId, cancellationToken);
+        }
+        finally
+        {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                lock (_imageStateLock)
+                {
+                    _firstImageCheckOwed = false;
+                }
+            }
+        }
     }
 
     private async Task ReconcilePersistentImageAsync(
@@ -248,7 +349,38 @@ public abstract partial class PrefillDaemonServiceBase
         await _persistentStartLock.WaitAsync(cancellationToken);
         try
         {
-            await ReconcilePersistentImageUnderStartLockAsync(configuredImage, desiredImageId, cancellationToken);
+            if (GetPendingImageChange() is not null)
+            {
+                await ReconcilePersistentImageUnderStartLockAsync(configuredImage, desiredImageId, cancellationToken);
+                return;
+            }
+
+            if (GetActivePersistentSession() is not null)
+            {
+                SetRecreateOwed(false);
+                await ReconcilePersistentImageUnderStartLockAsync(configuredImage, desiredImageId, cancellationToken);
+                return;
+            }
+
+            bool recreateOwed;
+            lock (_imageStateLock)
+            {
+                recreateOwed = _recreateOwed;
+            }
+            if (!recreateOwed)
+            {
+                return;
+            }
+
+            PrefillSession? latestRow = await _sessionService.GetLatestPersistentSessionAsync(Platform);
+            if (!ShouldRecreatePersistentContainer(latestRow))
+            {
+                SetRecreateOwed(false);
+                return;
+            }
+
+            await RecreatePersistentContainerUnderStartLockAsync(latestRow, targetToRemove: null, desiredImageId, cancellationToken);
+            SetRecreateOwed(false);
         }
         finally
         {

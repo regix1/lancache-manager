@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
 
-import { bindLifted, findSoleNode, parseSource } from './transpile-module.mjs';
+import { assertOkOrGone } from './failure-attempt.mjs';
+import { bindLifted, declaredValue, findSoleNode, parseSource } from './transpile-module.mjs';
 
 const SERVICE_PATH = 'src/services/api.service.ts';
+const SAVE_TIMEOUT_MS = declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS');
 const source = parseSource(SERVICE_PATH);
 
 test('narrow writes send only their own scope and return the committed configuration', async () => {
@@ -16,7 +18,7 @@ test('narrow writes send only their own scope and return the committed configura
     (node) => ts.isClassDeclaration(node) && node.name?.text === 'ApiService'
   );
   const saved = {
-    version: 6,
+    version: 7,
     steam: {
       serviceId: 'Steam',
       schedules: [
@@ -46,10 +48,10 @@ test('narrow writes send only their own scope and return the committed configura
     ],
     [
       'updateScheduledPrefillSchedule',
-      ['Steam', schedule],
+      ['Steam', schedule, schedule],
       'services/Steam/schedules/' + schedule.id,
       'PUT',
-      schedule
+      { ...schedule, expected: schedule }
     ],
     [
       'setScheduledPrefillScheduleEnabled',
@@ -60,10 +62,14 @@ test('narrow writes send only their own scope and return the committed configura
     ],
     [
       'setScheduledPrefillScheduleTiming',
-      ['Steam', schedule.id, 6, null],
+      ['Steam', schedule.id, 6, null, { intervalHours: 24, customSchedule: null }],
       'services/Steam/schedules/' + schedule.id + '/timing',
       'PUT',
-      { intervalHours: 6, customSchedule: null }
+      {
+        intervalHours: 6,
+        customSchedule: null,
+        expected: { intervalHours: 24, customSchedule: null }
+      }
     ],
     [
       'deleteScheduledPrefillSchedule',
@@ -97,9 +103,11 @@ test('narrow writes send only their own scope and return the committed configura
       '(' + method.getText(source).replace(/^static\s+async\s+\w+\(/, 'async function(') + ')',
       {
         API_BASE: '/api',
+        SAVE_TIMEOUT_MS,
+        assertOkOrGone,
         fetch: async (...args) => {
           calls.push(args);
-          return saved;
+          return Response.json(saved);
         }
       }
     );
@@ -107,11 +115,19 @@ test('narrow writes send only their own scope and return the committed configura
       {
         getFetchOptions: (value) => value,
         getJsonFetchOptions: (value, options) => ({ ...options, body: JSON.stringify(value) }),
-        handleResponse: async (value) => value
+        readRefusedSave: async () => null,
+        handleResponse: async (response) => response.json()
       },
       ...args
     );
-    assert.equal(result, saved);
+    if (name === 'updateScheduledPrefillSchedule' || name === 'setScheduledPrefillScheduleTiming') {
+      assert.deepEqual(result, { status: 'saved', saved });
+    } else if (name === 'deleteScheduledPrefillSchedule') {
+      // A schedule that is gone already (404) counts as deleted, and that answer has no configuration.
+      assert.equal(result, undefined);
+    } else {
+      assert.deepEqual(result, saved);
+    }
     assert.equal(calls.length, 1);
     assert.equal(calls[0][0], '/api/system/schedules/scheduledPrefill/' + route);
     assert.equal(calls[0][1].method, verb);
@@ -166,5 +182,57 @@ test('immediate runs send the saved schedule identity to the server-owned run co
       '/api/system/schedules/scheduledPrefill/services/Steam/schedules/schedule-a/run'
     );
     assert.deepEqual(options, { method: 'POST' });
+  }
+});
+
+test('refused record and timing saves return stale with the newer value', async () => {
+  const apiService = findSoleNode(
+    source,
+    'ApiService',
+    (node) => ts.isClassDeclaration(node) && node.name?.text === 'ApiService'
+  );
+  const schedule = {
+    id: '00000000-0000-4000-8000-000000000001',
+    name: 'Evening',
+    enabled: true,
+    intervalHours: 24,
+    customSchedule: null,
+    preset: 'All',
+    selectedAppIds: [],
+    operatingSystems: ['Windows'],
+    force: false,
+    maxConcurrency: { mode: 'Auto' }
+  };
+  const newerRecord = { ...schedule, name: 'Weekend', intervalHours: 6 };
+  const newerTiming = { intervalHours: 6, customSchedule: null };
+  for (const [name, args, current] of [
+    ['updateScheduledPrefillSchedule', ['Steam', schedule, schedule], newerRecord],
+    [
+      'setScheduledPrefillScheduleTiming',
+      ['Steam', schedule.id, 12, null, { intervalHours: 24, customSchedule: null }],
+      newerTiming
+    ]
+  ]) {
+    const method = apiService.members.find(
+      (node) => ts.isMethodDeclaration(node) && node.name.getText(source) === name
+    );
+    assert.ok(method, name);
+    const callable = bindLifted(
+      '(' + method.getText(source).replace(/^static\s+async\s+\w+\(/, 'async function(') + ')',
+      {
+        API_BASE: '/api',
+        SAVE_TIMEOUT_MS,
+        fetch: async () => ({ status: 409 })
+      }
+    );
+    const result = await callable.call(
+      {
+        getJsonFetchOptions: (value, options) => ({ ...options, body: JSON.stringify(value) }),
+        readRefusedSave: async () => current,
+        handleResponse: async () => assert.fail('handleResponse must not run on a stale refusal')
+      },
+      ...args
+    );
+    assert.deepEqual(result, { status: 'stale', current });
   }
 });

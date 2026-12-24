@@ -5,7 +5,9 @@ import { Button } from '@components/ui/Button';
 import { ToggleSwitch } from '@components/ui/ToggleSwitch';
 import ApiService from '@services/api.service';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
+import { isTimeoutError } from '@utils/error';
 import type { MetricsSecurityResponse } from './GrafanaEndpoints.types';
 
 interface MetricsAccessSwitchProps {
@@ -32,6 +34,7 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
   const { isAdmin, sessionType } = useAuth();
   // The rule answers everyone, so a user-role account, which changes only itself, sees it read-only.
   const mayChange = isAdmin && sessionType !== 'user';
+  const { mockMode } = useMockMode();
   const { notifyError } = useErrorHandler();
   const [isToggling, setIsToggling] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
@@ -49,7 +52,8 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
       setSecurity((prev) => (prev === optimistic ? saved : prev));
     } catch (error: unknown) {
       setSecurity((prev) => (prev === optimistic ? security : prev));
-      notifyError(t('management.grafana.metricsToggle.error'), error);
+      if (isTimeoutError(error)) notifyError(t('common.errors.changeNoAnswer'));
+      else notifyError(t('management.grafana.metricsToggle.error'), error);
     } finally {
       setIsToggling(false);
     }
@@ -62,7 +66,8 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
       const saved = await ApiService.setMetricsSecurity(null);
       setSecurity((prev) => (prev === security ? saved : prev));
     } catch (error: unknown) {
-      notifyError(t('management.grafana.metricsToggle.error'), error);
+      if (isTimeoutError(error)) notifyError(t('common.errors.changeNoAnswer'));
+      else notifyError(t('management.grafana.metricsToggle.error'), error);
     } finally {
       setIsResetting(false);
     }
@@ -88,14 +93,16 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
         ]}
         value={security.requiresAuthentication ? 'secured' : 'public'}
         onChange={handleToggleAuth}
-        disabled={!mayChange}
+        disabled={!mayChange || mockMode}
         loading={isToggling}
         title={
-          !mayChange
-            ? t('management.grafana.metricsToggle.adminRequired')
-            : security.requiresAuthentication
-              ? t('management.grafana.securedTooltip')
-              : t('management.grafana.publicTooltip')
+          mockMode
+            ? t('management.sections.settings.mockModeActive')
+            : !mayChange
+              ? t('management.grafana.metricsToggle.adminRequired')
+              : security.requiresAuthentication
+                ? t('management.grafana.securedTooltip')
+                : t('management.grafana.publicTooltip')
         }
       />
       {mayChange && (
@@ -103,7 +110,7 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
           variant="filled"
           color="secondary"
           size={size}
-          disabled={security.source !== 'ui'}
+          disabled={security.source !== 'ui' || mockMode}
           loading={isResetting}
           onClick={handleResetToDefault}
           className="metrics-reset-button"

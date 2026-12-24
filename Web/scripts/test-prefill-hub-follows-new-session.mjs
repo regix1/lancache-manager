@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import typescript from 'typescript';
+import { signInPushes, signInStore } from './prefill-page.mjs';
 import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
 import { reply } from './sign-out-auth-service.mjs';
 import { moduleUrl } from './transpile-module.mjs';
@@ -71,8 +72,12 @@ const sourceStubs = (windowId) => ({
     `export const useNotifications = () => ({ addNotification: () => undefined });`
   ),
   'components/features/prefill/hooks/prefillServiceConfig': moduleUrl(
-    `export const prefillServiceConfig = () => ({ serviceNameKey: 'prefill.services.steam' });`
-  )
+    `export const prefillServiceConfig = () =>
+      ({ serviceNameKey: 'prefill.services.steam', requiresLogin: true });`
+  ),
+  'components/features/management/schedules/scheduled-prefill/usePersistentLoginChallengeSignalR':
+    signInPushes,
+  'components/features/management/schedules/scheduled-prefill/persistentLoginStore': signInStore
 });
 
 /** The hub client of one window: every connection it builds is a fake the browser model drives. */

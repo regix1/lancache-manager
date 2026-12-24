@@ -44,6 +44,7 @@ public sealed class PreferenceSaveBesideAStalledPushTests : IDisposable
             state.SetGuestRefreshRateLocked(false);
             var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
             var held = (HeldNotifications)(object)notifier;
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
             held.HoldsEverySend = true;
             var preferences = new UserPreferencesService(NullLogger<UserPreferencesService>.Instance, database.Factory);
             await using var app = new ServiceCollection().AddSingleton(preferences).BuildServiceProvider();
@@ -124,7 +125,8 @@ public sealed class PreferenceSaveBesideAStalledPushTests : IDisposable
             notifier,
             new SessionService(database.Factory, apiKeyService: null!, NullLogger<SessionService>.Instance, state,
                 notifier, new ConfigurationBuilder().Build()),
-            state)
+            state,
+            pathResolver: null!)
         {
             ControllerContext = InstallSettingPushOrderTests.Caller(caller, services: null)
         };

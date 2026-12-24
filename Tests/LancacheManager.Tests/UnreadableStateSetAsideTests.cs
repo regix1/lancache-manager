@@ -1,10 +1,6 @@
-using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -136,7 +132,6 @@ public sealed class UnreadableStateSetAsideTests : IDisposable
             Id = firstId,
             Type = OperationType.LogProcessing,
             Status = OperationStatus.Completed,
-            Message = "done",
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         }));
@@ -152,7 +147,6 @@ public sealed class UnreadableStateSetAsideTests : IDisposable
                 Id = secondId,
                 Type = OperationType.LogProcessing,
                 Status = OperationStatus.Completed,
-                Message = "done-2",
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             })),
@@ -214,15 +208,8 @@ public sealed class UnreadableStateSetAsideTests : IDisposable
     private static (StateService Service, CapturingLogger<StateService> Logger, string StateDir, string OperationsDir) CreateService(string root)
     {
         Directory.CreateDirectory(root);
-        var configuration = new ConfigurationBuilder().Build();
-        var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
-        ((PathResolverProxy)(object)pathResolver).Root = root;
-
-        var keyRing = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "dp-keys")));
-        var apiKeyService = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver);
-        var encryption = new SecureStateEncryptionService(
-            keyRing, apiKeyService, NullLogger<SecureStateEncryptionService>.Instance);
-        var steamAuth = new SteamAuthStorageService(NullLogger<SteamAuthStorageService>.Instance, pathResolver, encryption);
+        (IPathResolver pathResolver, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuth) =
+            OperationRepairTests.StateParts(root);
         var logger = new CapturingLogger<StateService>();
         var service = new StateService(logger, pathResolver, encryption, steamAuth);
         return (service, logger, pathResolver.GetStateDirectory(), pathResolver.GetOperationsDirectory());

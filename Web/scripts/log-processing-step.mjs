@@ -3,6 +3,7 @@ import React from 'react';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
+import { isTimeoutError } from './failure-attempt.mjs';
 import { bindLifted, compileToUrl, findSoleNode, make, parseSource } from './transpile-module.mjs';
 
 const { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } = await import(
@@ -204,13 +205,15 @@ export async function startWizard(overrides) {
     // Marks a translated key the way the real helper sends a known key through i18n; a sentence with no key
     // reads as the fallback key it is given.
     // The datasource texts name a value, so the real helper falls back when none is passed.
-    translateRecoveryStage: (message, context, fallbackKey) =>
-      (message.startsWith('signalr.') || message.startsWith('errors.')) &&
-      !(message.includes('failedForDatasource') && !context)
-        ? `translated ${message}${context ? ` ${JSON.stringify(context)}` : ''}`
-        : fallbackKey,
-    datasourceFailureValues: (datasource, databaseError) =>
-      datasource ? { datasource, databaseError } : undefined,
+    translateRecoveryStage: (message, context, fallbackKey) => {
+      const stageKey = message;
+      const values = context && Object.keys(context).length > 0 ? context : undefined;
+      return (stageKey.startsWith('signalr.') || stageKey.startsWith('errors.')) &&
+        !(stageKey.includes('failedForDatasource') && !values)
+        ? `translated ${stageKey}${values ? ` ${JSON.stringify(values)}` : ''}`
+        : fallbackKey;
+    },
+    datasourceFailureValues: (datasource) => (datasource ? { datasource } : undefined),
     ApiError,
     ApiService: {
       getProcessingStatus: () => {
@@ -253,12 +256,22 @@ export async function startWizard(overrides) {
                 ? { error: 'error' in run ? run.error : 'Database unavailable' }
                 : {}),
               ...(run.failedDatasource ? { failedDatasource: run.failedDatasource } : {}),
-              ...(run.databaseError ? { databaseError: run.databaseError } : {})
+              ...(run.databaseError ? { databaseError: run.databaseError } : {}),
+              ...(run.context ? { context: run.context } : {})
             };
         return runGate ? runGate.then(() => body) : Promise.resolve(body);
       },
       forceKillOperation: (id) => {
         server.killed.push(id);
+        if (server.forceKillError) {
+          server.processing = false;
+          const status = server.endingOnForceStop;
+          server.runs.set(server.operationId, {
+            status,
+            endedAt: status === 'completed' || status === 'canceled' ? ref.runner.now : 0
+          });
+          return Promise.reject(server.forceKillError);
+        }
         if (server.runGone) {
           return Promise.reject(new ApiError(404, 'Operation not found or already completed'));
         }
@@ -278,6 +291,7 @@ export async function startWizard(overrides) {
       getLogPositions: () => Promise.resolve([])
     },
     getErrorMessage: (error) => error.message,
+    isTimeoutError,
     formatCount: String,
     Button: 'Button',
     ProgressBar: 'ProgressBar',

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Configuration;
@@ -13,7 +12,9 @@ using LancacheManager.Infrastructure.Utilities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace LancacheManager.Controllers;
 
@@ -30,7 +31,8 @@ public class StatsController : ControllerBase
     // cannot both store.
     private static readonly SemaphoreSlim _exclusionsWriteLock = new(1, 1);
 
-    // Held across an eviction-mode store and its two pushes, so the last mode pushed is the mode stored.
+    // Held across an eviction-mode store, its two pushes and the removal it queues or cancels, so the last mode pushed
+    // is the mode stored and no removal of an older Remove save is queued after a newer mode.
     private static readonly SemaphoreSlim _evictionSettingsWriteLock = new(1, 1);
 
     private readonly AppDbContext _context;
@@ -351,17 +353,10 @@ public class StatsController : ControllerBase
                     .OrderBy(platform => platform)
                     .ToList(),
                 LastRunBeforeAddressesUtc = lastRunBeforeAddresses,
-                Version = ExclusionsVersion(rules)
+                Version = StoredVersion.Of(rules)
             });
         }, cancellationToken);
     }
-
-    /// <summary>
-    /// The version of the stored exclusion rules: the lowercase hex SHA-256 of the rules as JSON, so the same
-    /// rules always answer the same version.
-    /// </summary>
-    private static string ExclusionsVersion(List<ClientExclusionRule> rules) =>
-        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(rules))).ToLowerInvariant();
 
     /// <summary>
     /// Replaces the stats exclusion rules.
@@ -381,7 +376,7 @@ public class StatsController : ControllerBase
         {
             // A save over rules another save replaced since it read them is refused. A save with no version is
             // checked against nothing, so older clients keep working.
-            if (request.Version is not null && request.Version != ExclusionsVersion(_stateRepository.GetExcludedClientRules()))
+            if (request.Version is not null && request.Version != StoredVersion.Of(_stateRepository.GetExcludedClientRules()))
             {
                 return Conflict(new OperationConflictResponse { StageKey = "errors.conflict.exclusionsChanged" });
             }
@@ -450,7 +445,7 @@ public class StatsController : ControllerBase
         {
             Ips = _stateRepository.GetStatsExcludedOnlyClientIps(),
             Rules = rules,
-            Version = ExclusionsVersion(rules)
+            Version = StoredVersion.Of(rules)
         });
     }
 
@@ -519,7 +514,7 @@ public class StatsController : ControllerBase
     [HttpPut("eviction")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(EvictionSettingsResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<EvictionSettingsResponse>> UpdateEvictionSettingsAsync([FromBody] UpdateEvictionSettingsRequest request, CancellationToken cancellationToken = default)
+    public async Task<ActionResult<EvictionSettingsResponse>> UpdateEvictionSettingsAsync([FromBody] UpdateEvictionSettingsRequest request)
     {
         // EvictedDataMode is optional: the Schedules page saves only the toggles and
         // must not touch (or have to know) the current display mode.
@@ -539,19 +534,31 @@ public class StatsController : ControllerBase
         // reject it up front when any datasource's cache keys cannot be computed.
         if (request.EvictedDataMode == EvictedDataMode.Remove.ToWireString())
         {
-            var capabilityDenial = await CacheRouteGuards.DenyIfKeyDependentUnavailable(_capabilityService, cancellationToken);
+            var capabilityDenial = await CacheRouteGuards.DenyIfKeyDependentUnavailable(_capabilityService, CancellationToken.None);
             if (capabilityDenial != null)
             {
                 return capabilityDenial;
             }
         }
 
-        await _evictionSettingsWriteLock.WaitAsync(cancellationToken);
+        OperationStartResponse? removal = null;
+        await _evictionSettingsWriteLock.WaitAsync(CancellationToken.None);
         try
         {
             if (!string.IsNullOrEmpty(request.EvictedDataMode))
             {
                 _stateRepository.SetEvictedDataMode(request.EvictedDataMode);
+
+                if (request.EvictedDataMode != EvictedDataMode.Remove.ToWireString())
+                {
+                    // The removal a Remove save left waiting would delete the records this mode keeps. A removal a
+                    // person asked for waits under the plain key and stays.
+                    foreach (OperationInfo waiting in _operationTracker.GetWaitingOperations()
+                        .Where(operation => operation.RequestKey is RemoveModeRequestKey))
+                    {
+                        _operationTracker.CancelOperation(waiting.Id);
+                    }
+                }
             }
             // Notify clients to refresh downloads/stats since eviction mode affects all tabs
             await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new
@@ -564,28 +571,32 @@ public class StatsController : ControllerBase
             {
                 evictedDataMode = _stateRepository.GetEvictedDataMode()
             });
+
+            if (request.EvictedDataMode == EvictedDataMode.Remove.ToWireString())
+            {
+                // Wait-queue model: a conflicting bulk eviction removal is parked, never 409'd. The
+                // queue checks and starts under one lock, so two saves at once start one removal.
+                // CancellationToken.None in the closure: at promotion the HTTP request is gone.
+                async Task<Guid?> StartBulkRemovalAsync() =>
+                    await _reconciliationService.StartBulkEvictionRemovalAsync(CancellationToken.None);
+
+                removal = await _operationQueue.EnqueueAsync(
+                    OperationType.EvictionRemoval, ConflictScope.Bulk(), "Evicted Data Removal (all)",
+                    StartBulkRemovalAsync, new RemoveModeRequestKey(), reportRefusal: false, notice: null, target: null, CancellationToken.None);
+            }
         }
         finally
         {
             _evictionSettingsWriteLock.Release();
         }
 
-        if (request.EvictedDataMode == EvictedDataMode.Remove.ToWireString())
+        if (removal is not null)
         {
-            // Wait-queue model: a conflicting bulk eviction removal is parked, never 409'd. The
-            // queue checks and starts under one lock, so two saves at once start one removal.
-            // CancellationToken.None in the closure: at promotion the HTTP request is gone.
-            async Task<Guid?> StartBulkRemovalAsync() =>
-                await _reconciliationService.StartBulkEvictionRemovalAsync(CancellationToken.None);
-
-            var outcome = await _operationQueue.EnqueueAsync(
-                OperationType.EvictionRemoval, ConflictScope.Bulk(), "Evicted Data Removal (all)",
-                StartBulkRemovalAsync, OperationRequestKey.Plain, reportRefusal: false, notice: null, target: null, cancellationToken);
             return Accepted(new
             {
                 evictedDataMode = _stateRepository.GetEvictedDataMode(),
-                operationId = (Guid?)outcome.OperationId,
-                status = outcome.Status
+                operationId = (Guid?)removal.OperationId,
+                status = removal.Status
             });
         }
 
@@ -648,20 +659,58 @@ public class StatsController : ControllerBase
         // Clearing the flags while an eviction step reads them, or before a repair rewrites them,
         // leaves rows and log lines that disagree.
         await _operationStateService.WaitForRecoveryOwnershipAsync(CancellationToken.None);
-        if (_operationStateService.GetBlockingRepair() is not null
-            || _operationTracker.GetActiveOperations(null).Any(operation =>
-                operation.Type is OperationType.EvictionScan or OperationType.EvictionRemoval))
+        int? resetCount = await _operationQueue.RunLockedAsync(async () =>
+        {
+            if (_operationStateService.GetBlockingRepair() is not null
+                || _operationTracker.GetActiveOperations(null).Any(operation =>
+                    operation.Type is OperationType.EvictionScan
+                        or OperationType.EvictionRemoval
+                        or OperationType.GameRemoval
+                        or OperationType.ServiceRemoval
+                        or OperationType.CorruptionRemoval
+                        or OperationType.CacheClearing
+                        or OperationType.DatabaseReset
+                        or OperationType.DownloadHistoryUpgrade))
+            {
+                return (int?)null;
+            }
+
+            IExecutionStrategy retryPolicy = _context.Database.CreateExecutionStrategy();
+            try
+            {
+                return await retryPolicy.ExecuteAsync(async () =>
+                {
+                    await using IDbContextTransaction transaction = await _context.Database.BeginTransactionAsync();
+                    try
+                    {
+                        await _context.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '2s'");
+                        int count = await _context.Downloads
+                            .Where(d => d.IsEvicted)
+                            .ExecuteUpdateAsync(s => s.SetProperty(d => d.IsEvicted, false));
+                        await transaction.CommitAsync();
+                        return count;
+                    }
+                    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+                    {
+                        // Leave the retrying strategy on lock timeout instead of waiting through its retries.
+                        throw new LockBusyException(ex);
+                    }
+                });
+            }
+            catch (LockBusyException)
+            {
+                return null;
+            }
+        }, CancellationToken.None);
+
+        if (resetCount is null)
         {
             return Conflict(new OperationConflictResponse { StageKey = "errors.conflict.evictionResetBusy" });
         }
 
-        var resetCount = await _context.Downloads
-            .Where(d => d.IsEvicted)
-            .ExecuteUpdateAsync(s => s.SetProperty(d => d.IsEvicted, false));
-
         await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
         await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
-        return Ok(new EvictionResetResponse { Reset = resetCount });
+        return Ok(new EvictionResetResponse { Reset = resetCount.Value });
     }
 
     /// <summary>

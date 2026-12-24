@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createComponent, turn as settle } from './component-hooks.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import {
+  appTranslator,
   bindLifted,
   builtStyles,
   compileToUrl,
@@ -64,6 +65,8 @@ const renderBindings = {
   EpicIcon: () => null,
   XboxIcon: () => null,
   noAutofill: {},
+  useMockMode: () => ({ mockMode: false }),
+  DisabledActionGate: passthrough,
   useSignalR: () => ({ on: noop, off: noop }),
   useCopyFeedback: () => [false, noop],
   copyText: noop,
@@ -1175,6 +1178,7 @@ const savedLoginAction = ({
       counters.loads += 1;
     },
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
     failedAttempt
   });
   const login = bindLifted(persistentLoginSource, {
@@ -1595,12 +1599,11 @@ test('every ownership reason has matching copy and Steam actions retain one-line
 
 test(
   'rendered integration controls and session rows retain geometry and native disabled behavior',
-  { skip: !process.env.INTEGRATION_UI_BROWSER },
+  { skip: !process.env.PLAYWRIGHT_PATH },
   async () => {
     const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_PATH).href);
     const output = process.env.INTEGRATION_UI_OUTPUT;
-    assert.ok(output);
-    mkdirSync(output, { recursive: true });
+    if (output) mkdirSync(output, { recursive: true });
     const noop = () => undefined;
     const h = React.createElement;
     const icon = (props) =>
@@ -1624,14 +1627,6 @@ test(
       React,
       Tooltip: passthrough
     });
-    const locales = Object.fromEntries(
-      ['en', 'zh'].map((locale) => [
-        locale,
-        JSON.parse(
-          readFileSync(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8')
-        )
-      ])
-    );
     const schema = await import(await compileToUrl('../src/services/themeSchema.ts'));
     const themeSource = parseSource('src/services/theme.service.ts');
     const computed = collectNodes(
@@ -1726,6 +1721,8 @@ test(
       ApiService: {},
       ApiError,
       noAutofill: {},
+      useMockMode: () => ({ mockMode: false }),
+      DisabledActionGate: passthrough,
       useSignalR: () => ({ on: noop, off: noop }),
       useCopyFeedback: () => [false, noop],
       copyText: async () => true,
@@ -1761,10 +1758,7 @@ test(
           for (const theme of ['light', 'dark'])
             for (const zoom of [1, 2]) {
               const t = (key, values = {}) => {
-                const text = Object.entries(values).reduce(
-                  (text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)),
-                  key.split('.').reduce((value, part) => value?.[part], locales[locale]) ?? key
-                );
+                const text = appTranslator.getFixedT(locale)(key, values);
                 return [
                   'management.steamAuth.signInAgain',
                   'management.steamAuth.logout',
@@ -1814,14 +1808,14 @@ test(
                   }),
                   useSteamAuth: () => ({
                     access,
+                    error: null,
                     steamAuthMode:
                       state === 'owner' || state === 'shared' ? 'authenticated' : 'anonymous',
                     username:
                       locale === 'en'
                         ? 'An exceptionally long integration account name'
                         : '一个非常长的集成账户显示名称',
-                    refreshSteamAuth: noop,
-                    clearAutoLogoutMessage: noop
+                    refreshSteamAuth: noop
                   }),
                   useSteamAuthentication: () => ({
                     state: { canAuthenticate: admitted },
@@ -1963,7 +1957,7 @@ test(
                     for (const button of pair.buttons) assert.ok(button.height >= 44 * zoom);
                   assert.ok(result.single.height >= 44 * zoom);
                 }
-                if (state === 'other' && zoom === 1)
+                if (output && state === 'other' && zoom === 1)
                   await page.screenshot({
                     path: `${output}/integration-${viewport.width}-${viewport.height}-${locale}-${theme}.png`,
                     fullPage: true
@@ -2026,8 +2020,147 @@ test(
             }
       }
     } finally {
-      writeFileSync(`${output}/geometry.json`, JSON.stringify(measurements, null, 2));
+      if (output) writeFileSync(`${output}/geometry.json`, JSON.stringify(measurements, null, 2));
       await browser.close();
     }
   }
 );
+
+test('Web API save survives cancelWebApiCard and unmount, reports timeout as changeNoAnswer, and retires on identity change', async () => {
+  // 1. cancelWebApiCard during save: card settles as keySaved, never canceled, refreshes once, no onSaveSuccess.
+  {
+    const f = setup();
+    let saveSuccessCalls = 0;
+    const pending = deferred();
+    f.api.saveSteamApiKey = () => pending.promise;
+    const view = await mount(() =>
+      useSteamApiKey({
+        statusNotifications: true,
+        onSaveSuccess: () => {
+          saveSuccessCalls += 1;
+        }
+      })
+    );
+    view.read().setApiKey('secret');
+    view.render();
+    const saving = view.read().handleSave('empty');
+    view.render();
+    view.read().cancelWebApiCard();
+    view.render();
+    pending.resolve();
+    await saving;
+    assert.equal(view.render().saving, false);
+    assert.equal(saveSuccessCalls, 0);
+    assert.equal(f.keyRefreshes, 1);
+    assert.equal(
+      f.notificationUpdates.some((entry) => entry.patch.details?.canceled === true),
+      false
+    );
+    assert.equal(f.notificationUpdates.at(-1)?.patch.message, 'signalr.steamWebApi.keySaved');
+    view.unmount();
+  }
+
+  // 2. cancelWebApiCard during save followed by refusal: card settles as keySaveFailed, testResult stays null.
+  {
+    const f = setup();
+    const pending = deferred();
+    f.api.saveSteamApiKey = () => pending.promise;
+    const view = await mount(() => useSteamApiKey({ statusNotifications: true }));
+    view.read().setApiKey('secret');
+    view.render();
+    const saving = view.read().handleSave('empty');
+    view.render();
+    view.read().cancelWebApiCard();
+    view.render();
+    pending.reject(new Error('bad key'));
+    await saving;
+    assert.equal(view.render().testResult, null);
+    assert.equal(f.keyRefreshes, 1);
+    assert.equal(f.notificationUpdates.at(-1)?.patch.message, 'signalr.steamWebApi.keySaveFailed');
+    view.unmount();
+  }
+
+  // 3. Timeout during save reports common.errors.changeNoAnswer without title or duplicate error.
+  {
+    const f = setup();
+    f.api.saveSteamApiKey = async () => {
+      throw new DOMException('timed out', 'TimeoutError');
+    };
+    const view = await mount(() => useSteamApiKey({ statusNotifications: true }));
+    view.read().setApiKey('secret');
+    view.render();
+    await view.read().handleSave('empty');
+    assert.deepEqual(view.render().testResult, {
+      valid: false,
+      title: undefined,
+      message: 'common.errors.changeNoAnswer'
+    });
+    assert.equal(f.notificationUpdates.at(-1)?.patch.message, 'common.errors.changeNoAnswer');
+    assert.equal(f.notificationUpdates.at(-1)?.patch.error, undefined);
+    assert.equal(f.keyRefreshes, 1);
+    view.unmount();
+  }
+
+  // 4. unmount during save still settles the card and refreshes status.
+  {
+    const f = setup();
+    const pending = deferred();
+    f.api.saveSteamApiKey = () => pending.promise;
+    const view = await mount(() => useSteamApiKey({ statusNotifications: true }));
+    view.read().setApiKey('secret');
+    view.render();
+    const saving = view.read().handleSave('empty');
+    view.unmount();
+    pending.resolve();
+    await saving;
+    assert.equal(f.notificationUpdates.at(-1)?.patch.message, 'signalr.steamWebApi.keySaved');
+    assert.equal(f.keyRefreshes, 1);
+  }
+
+  // 5. identity change during save retires it: no card update, no refresh, no onSaveSuccess.
+  {
+    const f = setup();
+    let saveSuccessCalls = 0;
+    const pending = deferred();
+    f.api.saveSteamApiKey = () => pending.promise;
+    const view = await mount(() =>
+      useSteamApiKey({
+        statusNotifications: true,
+        onSaveSuccess: () => {
+          saveSuccessCalls += 1;
+        }
+      })
+    );
+    view.read().setApiKey('secret');
+    view.render();
+    const saving = view.read().handleSave('empty');
+    const updatesBefore = (f.notificationUpdates ?? []).length;
+    f.auth = { ...f.auth, accountId: 'other', sessionId: 'other' };
+    view.render();
+    pending.resolve();
+    await saving;
+    assert.equal((f.notificationUpdates ?? []).length, updatesBefore);
+    assert.equal(f.keyRefreshes ?? 0, 0);
+    assert.equal(saveSuccessCalls, 0);
+    view.unmount();
+  }
+
+  // 6. cancelWebApiCard during a Test still ends it as canceled.
+  {
+    const f = setup();
+    const pending = deferred();
+    f.api.testSteamApiKey = () => pending.promise;
+    const view = await mount(() => useSteamApiKey({ statusNotifications: true }));
+    view.read().setApiKey('secret');
+    view.render();
+    const testing = view.read().handleTest('empty');
+    view.render();
+    view.read().cancelWebApiCard();
+    view.render();
+    pending.resolve({ valid: true });
+    await testing;
+    assert.equal(f.notificationUpdates.at(-1)?.patch.details?.canceled, true);
+    assert.equal(f.notificationUpdates.at(-1)?.patch.message, 'signalr.steamWebApi.canceled');
+    view.unmount();
+  }
+});

@@ -6,8 +6,9 @@ using Microsoft.Extensions.Configuration;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// The depot-map download sends only HTTPS traffic for GitHub hosts through the configured proxy and
-/// leaves every other host, and every redirect to another host, on a direct connection. The probes
+/// GitHub requests (the depot-map download, the Status Check domain list and its commit history,
+/// and update checks) send only HTTPS traffic for GitHub hosts through the configured proxy and
+/// leave every other host, and every redirect to another host, on a direct connection. The probes
 /// record which endpoint the handler dials and never open a socket.
 /// </summary>
 public sealed class GitHubMappingHttpClientTests
@@ -35,6 +36,8 @@ public sealed class GitHubMappingHttpClientTests
 
     [Theory]
     [InlineData("github.com")]
+    [InlineData("api.github.com")]
+    [InlineData("codeload.github.com")]
     [InlineData("raw.githubusercontent.com")]
     [InlineData("objects.githubusercontent.com")]
     [InlineData("release-assets.githubusercontent.com")]
@@ -49,8 +52,6 @@ public sealed class GitHubMappingHttpClientTests
     }
 
     [Theory]
-    [InlineData("api.github.com")]
-    [InlineData("codeload.github.com")]
     [InlineData("xz.pphimalayanrt.com")]
     [InlineData("st.dl.eccdnx.com")]
     [InlineData("dl.steam.clngaa.com")]

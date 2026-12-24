@@ -171,7 +171,7 @@ public class XboxPrefillDaemonService : PrefillDaemonServiceBase
     /// not just prefilled titles). The method lives here because it needs the protected session set.
     /// Best-effort: a failure here never affects the prefill session. Returns the total number of CDN
     /// patterns newly persisted across all authenticated sessions as <see cref="WorkCount.Done"/>, and
-    /// how many sessions failed to give their catalog as <see cref="WorkCount.Failed"/>.
+    /// how many sessions failed to give their whole catalog as <see cref="WorkCount.Failed"/>.
     /// </summary>
     public async Task<WorkCount> RefreshCatalogFromActiveSessionsAsync(CancellationToken cancellationToken = default)
     {
@@ -188,18 +188,28 @@ public class XboxPrefillDaemonService : PrefillDaemonServiceBase
                     "Collecting Xbox CDN patterns from session {SessionId}",
                     session.Id);
 
-                List<CdnInfo> cdnInfos = await session.Client.GetCdnInfoAsync(cancellationToken);
-                if (cdnInfos.Count == 0)
+                CdnInfoResult catalog = await session.Client.GetCdnInfoAsync(cancellationToken);
+                if (catalog.Apps.Count == 0)
                 {
                     _logger.LogInformation("No Xbox CDN info returned from session {SessionId}", session.Id);
-                    continue;
+                }
+                else
+                {
+                    int newPatterns = await _mappingService.MergeDaemonCatalogAsync(catalog.Apps, cancellationToken);
+                    totalNewPatterns += newPatterns;
+                    _logger.LogInformation(
+                        "Xbox catalog collected from session {SessionId}: {Apps} apps, {NewPatterns} new CDN patterns",
+                        session.Id, catalog.Apps.Count, newPatterns);
                 }
 
-                int newPatterns = await _mappingService.MergeDaemonCatalogAsync(cdnInfos, cancellationToken);
-                totalNewPatterns += newPatterns;
-                _logger.LogInformation(
-                    "Xbox catalog collected from session {SessionId}: {Apps} apps, {NewPatterns} new CDN patterns",
-                    session.Id, cdnInfos.Count, newPatterns);
+                // After the merge, so a session whose merge throws counts once.
+                if (catalog.FailedApps > 0)
+                {
+                    failedSessions++;
+                    _logger.LogWarning(
+                        "Xbox session {SessionId} could not read {FailedApps} game(s) of its catalog",
+                        session.Id, catalog.FailedApps);
+                }
             }
             // A cancel of the catalog run ends the run; it is no session's failure.
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)

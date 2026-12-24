@@ -11,9 +11,10 @@ import { TextInput } from '@components/ui/TextInput';
 import { ToggleSwitch } from '@components/ui/ToggleSwitch';
 import { getOnOffOptions } from '@components/features/user/onOffOptions';
 import { useClientHostnames } from '@contexts/useClientHostnames';
+import { useSaveFailure } from '@hooks/useSaveFailure';
 import { noAutofill } from '@utils/autofill';
 import { getClientHostnameReasonKey } from '@utils/clientHostnameReason';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, isTimeoutError } from '@utils/error';
 import { failedWith } from '@utils/failureAttempt';
 
 // Everything in the pane is written by its one Save button, so the controls hold their own state
@@ -65,11 +66,15 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
   const [savingHostnames, setSavingHostnames] = useState(false);
   const savingHostnamesRef = useRef(false);
   // The i18n key of the part the last save did not write, or null.
-  const [saveFailure, setSaveFailure] = useState<{
+  const [saveFailure, setSaveFailure] = useSaveFailure<{
     key: string;
     detail: string | null;
+    unanswered: boolean;
     attempt: number;
-  } | null>(null);
+  }>((failed: { key: string; detail: string | null }) => ({
+    title: t(failed.key),
+    reason: failed.detail
+  }));
   const [hostnameForm, setHostnameForm] = useState<HostnameForm>({
     enabled: false,
     guestAccess: false,
@@ -114,6 +119,9 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
     hostnameForm.dockerLookup !== hostnameSettings.dockerLookup ||
     hostnameForm.resolver.trim() !== (hostnameSettings.resolver ?? '');
 
+  // The server's push showed the change as stored, so the failure has nothing left to say.
+  if (saveFailure?.unanswered && !hostnamesChanged) setSaveFailure(null);
+
   // Written on demand rather than on every keystroke: the address is only usable once it is whole,
   // and each save clears every remembered name and re-asks the network.
   const handleHostnamesSave = useCallback(async () => {
@@ -144,12 +152,17 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
         setSaveFailure(
           failedWith({
             key: 'management.sections.clients.hostnames.switchNotSaved',
-            detail: null
+            detail: null,
+            unanswered: false
           })
         );
       } else {
         setSaveFailure(
-          failedWith({ key: 'management.sections.clients.hostnames.saveFailed', detail: null })
+          failedWith({
+            key: 'management.sections.clients.hostnames.saveFailed',
+            detail: null,
+            unanswered: false
+          })
         );
       }
     } catch (err: unknown) {
@@ -158,7 +171,8 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
           key: settingsWritten
             ? 'management.sections.clients.hostnames.switchNotSaved'
             : 'management.sections.clients.hostnames.saveFailed',
-          detail: getErrorMessage(err)
+          detail: getChangeErrorMessage(err),
+          unanswered: isTimeoutError(err)
         })
       );
     } finally {
@@ -169,6 +183,7 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
     mockMode,
     setHostnameSettings,
     setHostnamesEnabled,
+    setSaveFailure,
     hostnameForm,
     hostnamesEnabled,
     onSuccess,

@@ -7,7 +7,7 @@ namespace LancacheManager.Tests;
 /// A full PICS rebuild has to start from an empty catalog. The crawl repopulates depot owners and
 /// depot names with TryAdd, which keeps whatever value is already under the key, so anything the
 /// rebuild branch leaves behind survives the rebuild and is written back out into the mappings JSON
-/// and from there into the database. Two of these four clears were once missing, and a depot whose
+/// and from there into the database. Some of these clears were once missing, and a depot whose
 /// owner app or name changed in Steam kept the value loaded at startup for the life of the process.
 ///
 /// The reset sits inside a private async method that opens a scoped database context and awaits the
@@ -22,6 +22,7 @@ public class PicsRebuildCatalogResetTests
     [InlineData("_appNames")]
     [InlineData("_depotOwners")]
     [InlineData("_depotNames")]
+    [InlineData("_appTypes")]
     public void TheFullRebuildBranchEmptiesEveryCatalogDictionary(string dictionary)
     {
         Assert.True(
@@ -29,6 +30,27 @@ public class PicsRebuildCatalogResetTests
             $"A full PICS rebuild no longer clears {dictionary} before the crawl. The crawl adds "
                 + "entries with TryAdd, which does not replace, so a value left in this dictionary "
                 + "is written straight back into the rebuilt mappings.");
+    }
+
+    [Fact]
+    public void TryStartRebuildClearsPerScanDepotListingsBeforeEveryScan()
+    {
+        var source = ReadRepoFile(
+            "Api",
+            "LancacheManager",
+            "Core",
+            "Services",
+            "SteamKit2",
+            "SteamKit2Service.Pics.cs");
+
+        int method = source.IndexOf("TryStartRebuild(", StringComparison.Ordinal);
+        Assert.True(method >= 0, "SteamKit2Service.Pics.cs no longer declares TryStartRebuild.");
+        int nextMethod = source.IndexOf("private bool TryTakeDepotLock()", method, StringComparison.Ordinal);
+        Assert.True(nextMethod > method, "Could not locate end of TryStartRebuild.");
+
+        Assert.True(
+            Regex.IsMatch(source[method..nextMethod], @"_scanDepotListings\s*\.\s*Clear\s*\(\s*\)\s*;"),
+            "TryStartRebuild no longer clears _scanDepotListings before every scan.");
     }
 
     /// <summary>

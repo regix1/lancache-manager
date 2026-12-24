@@ -6,9 +6,10 @@ import SaveBar from '@components/common/SaveBar';
 import { Alert } from '@components/ui/Alert';
 import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
+import { useSaveFailure } from '@hooks/useSaveFailure';
 import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
 import {
   MODE_LABEL_KEYS,
@@ -67,7 +68,10 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
   const [draft, setDraft] = useState<RuleRowDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
-  const [failure, setFailure] = useState<FailureAttempt | null>(null);
+  const [failure, setFailure] = useSaveFailure<FailureAttempt>((failed: FailureAttempt) => ({
+    title: t('management.sections.clients.errors.failedToUpdateExcluded'),
+    reason: failed.text
+  }));
 
   const setting: RuleRowEntry = {
     key: identityKey(SETTING),
@@ -109,7 +113,7 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
         );
       }
     } catch (err: unknown) {
-      setFailure(failedAttempt(getErrorMessage(err)));
+      setFailure(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       savingRef.current = false;
       setSaving(false);

@@ -208,6 +208,17 @@ public class SystemController : ControllerBase
             }
         }
 
+        SteamAuthMode steamAuthMode = SteamAuthMode.Anonymous;
+        try
+        {
+            steamAuthMode = _stateService.GetSteamAuthMode() ?? SteamAuthMode.Anonymous;
+        }
+        catch (Exception ex) when (ex is ServiceUnavailableException or IOException)
+        {
+            // Every page loads with this answer, so a saved Steam login that cannot be read must not refuse it.
+            _logger.LogWarning(ex, "The saved Steam login could not be read; the settings answer says anonymous");
+        }
+
         return Ok(new SystemConfigResponse
         {
             // Use first datasource paths for backward compatibility, or fall back to PathResolver
@@ -215,7 +226,7 @@ public class SystemController : ControllerBase
             LogsPath = isAccountHolder ? (defaultDatasource?.LogPath ?? _pathResolver.GetLogsDirectory()) : string.Empty,
             DataPath = isAccountHolder ? _pathResolver.GetDataDirectory() : string.Empty,
             CacheDeleteMode = _cacheClearingService.GetDeleteMode(),
-            SteamAuthMode = _stateService.GetSteamAuthMode() ?? SteamAuthMode.Anonymous,
+            SteamAuthMode = steamAuthMode,
             TimeZone = ServerTimeZone.IanaId(_configuration),
             // Use cached permission flags maintained by DirectoryPermissionMonitor.
             CacheWritable = cacheWritable,
@@ -628,6 +639,9 @@ public class SystemController : ControllerBase
     {
         _cacheClearingService.SetDeleteMode(request.DeleteMode);
         _logger.LogInformation("Cache delete mode updated to: {Mode}", request.DeleteMode.ToWireString());
+
+        // Other open admin pages still show the mode they loaded until they hear of the save.
+        PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.CacheDeleteModeChanged));
 
         return Ok(new CacheDeleteModeResponse
         {

@@ -125,6 +125,18 @@ public static class DownloadQueryExtensions
     }
 
     /// <summary>
+    /// The downloads that belong to a service and to no game, for every service: no Steam or Epic id
+    /// and no game name. The service's evicted card counts these rows; a named game's downloads have
+    /// a card of their own.
+    /// </summary>
+    public static IQueryable<Download> WhereServiceWithoutGame(this IQueryable<Download> downloads)
+    {
+        return downloads.Where(d => d.SteamAppId == null
+            && d.EpicAppId == null
+            && d.GameName == null);
+    }
+
+    /// <summary>
     /// The log rows whose URL no download outside <paramref name="downloadIds"/> of the same service
     /// in <paramref name="datasource"/> also requested. A log purge matches lines by URL alone, and
     /// World of Warcraft products share one CDN path and request the same archive files, so purging a

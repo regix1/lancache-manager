@@ -8,6 +8,7 @@ import {
   getPersistentLoginStartPromise,
   getPersistentLoginState,
   isPersistentLoginIntegrationReuse,
+  persistentLoginMessages,
   usePersistentLoginRequestNonce
 } from '../persistentLoginStore';
 
@@ -113,10 +114,7 @@ export function usePersistentLoginHost({
       // Reveal the admitted challenge, or its admission error and explicit Cancel action.
       // Reopening never starts another attempt or reconstructs its deadline.
       if (current.pendingChallenge !== null) {
-        ensurePersistentLoginTimeout(service, {
-          noResult: t('prefill.persistent.errors.noResult'),
-          timedOut: t('prefill.persistent.loginTimedOut')
-        });
+        ensurePersistentLoginTimeout(service, persistentLoginMessages(t));
       }
       resumeModal();
       return;

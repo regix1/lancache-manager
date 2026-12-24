@@ -2,6 +2,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services.Base;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -217,10 +218,6 @@ public class GameDetectionService : ScheduledBackgroundService
         {
             _logger.LogInformation("[GameDetection] Startup detection held for a download: {Reason}", ex.Message);
         }
-        catch (Exception ex) when (CurrentRunNotice.Trigger != RunTrigger.Manual)
-        {
-            _logger.LogError(ex, "[GameDetection] Error during startup game detection scan");
-        }
     }
 
     protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
@@ -241,13 +238,9 @@ public class GameDetectionService : ScheduledBackgroundService
         {
             throw;
         }
-        // A Run Now the detection refuses before it registers goes on to the schedule's failure
-        // handling, which shows it as a red card. An automatic refusal is only logged: a failed run
-        // retries after a minute and the refusal (a datasource whose cache-key scheme is unknown)
-        // repeats each time.
-        catch (Exception ex) when (CurrentRunNotice.Trigger != RunTrigger.Manual)
-        {
-            _logger.LogError(ex, "[GameDetection] Error during scheduled game detection scan");
-        }
     }
+
+    // A refusal keyed by an ApiException (an unknown key scheme, no enabled datasource, or a mount
+    // that did not answer) repeats the same a minute later, so wait for the next scheduled run.
+    protected override bool ShouldRetryFailure(Exception error) => error is not ApiException;
 }

@@ -36,6 +36,7 @@ internal static class HistoryImportSource
         await sourceConnection.OpenAsync();
         await using (var create = new NpgsqlCommand("""
             CREATE TABLE public."Downloads" (
+                "Id" bigserial PRIMARY KEY,
                 "Service" text NOT NULL,
                 "ClientIp" text NOT NULL,
                 "StartTimeUtc" timestamptz NOT NULL,

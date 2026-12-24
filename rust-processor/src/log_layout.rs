@@ -1,7 +1,11 @@
-use crate::log_discovery::{discover_log_files, LogFile};
+use crate::log_discovery::{discover_log_files, is_listed_file, LogFile};
+use crate::log_purge::{file_identity, FileIdentity};
+use crate::log_reader::open_file_shared_read;
 use crate::models::{LogEntry, PrefillProbeHit};
-use anyhow::Result;
-use std::collections::BTreeSet;
+use anyhow::{Context, Result};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// The monolithic lancache log stem. A directory containing this stem (or its rotations)
@@ -52,6 +56,8 @@ pub struct SourceSet {
     #[allow(dead_code)] // used by log_processor; other binaries share this module
     pub dir: PathBuf,
     pub sources: Vec<LogSource>,
+    /// The logs left out of `sources` because their status could not be read, each with the error.
+    pub unreadable: BTreeMap<PathBuf, io::Error>,
 }
 
 impl SourceSet {
@@ -123,7 +129,7 @@ pub fn service_for_prefix(prefix: &str) -> String {
 /// Derive the logical stem for a file name, stripping compression and rotation suffixes.
 /// Returns None when the name is not an access-log series member.
 /// `access.log`, `access.log.2.gz` -> `access.log`; `steam-access.log.1` -> `steam-access.log`.
-pub(crate) fn logical_stem(file_name: &str) -> Option<String> {
+pub fn logical_stem(file_name: &str) -> Option<String> {
     let (without_compression, is_compressed) = if let Some(name) = file_name
         .strip_suffix(".gz")
         .or_else(|| file_name.strip_suffix(".zst"))
@@ -183,23 +189,22 @@ pub fn kind_for_stem(stem: &str) -> SourceKind {
 }
 
 /// Enumerate the access-log stems present in one directory (no descent).
-fn stems_in(dir: &Path) -> Result<BTreeSet<String>> {
+fn stems_in(dir: &Path, unreadable: &mut BTreeMap<PathBuf, io::Error>) -> Result<BTreeSet<String>> {
     let mut stems = BTreeSet::new();
     if !dir.exists() {
         return Ok(stems);
     }
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        if !entry.path().is_file() {
-            continue;
-        }
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if name.ends_with(".bak") || name.contains(".tmp") {
             continue;
         }
         if let Some(stem) = logical_stem(name) {
-            stems.insert(stem);
+            if is_listed_file(&entry.path(), unreadable) {
+                stems.insert(stem);
+            }
         }
     }
     Ok(stems)
@@ -214,12 +219,17 @@ fn stems_in(dir: &Path) -> Result<BTreeSet<String>> {
 pub fn discover_log_sources<P: AsRef<Path>>(dir: P) -> Result<SourceSet> {
     let dir = dir.as_ref();
     let mut resolved_dir = dir.to_path_buf();
-    let mut stems = stems_in(dir)?;
+    let mut unreadable = BTreeMap::new();
+    let mut stems = stems_in(dir, &mut unreadable)?;
 
     if stems.is_empty() {
         let http_dir = dir.join("http");
-        if http_dir.is_dir() {
-            let http_stems = stems_in(&http_dir)?;
+        // An error here is a folder this user may not enter; its logs are not "no logs".
+        let http_exists = http_dir
+            .try_exists()
+            .with_context(|| format!("Failed to check log directory: {}", http_dir.display()))?;
+        if http_exists && http_dir.is_dir() {
+            let http_stems = stems_in(&http_dir, &mut unreadable)?;
             let has_per_service = http_stems
                 .iter()
                 .any(|stem| matches!(kind_for_stem(stem), SourceKind::Service(_)));
@@ -232,7 +242,7 @@ pub fn discover_log_sources<P: AsRef<Path>>(dir: P) -> Result<SourceSet> {
 
     let mut sources = Vec::with_capacity(stems.len());
     for stem in stems {
-        let files = discover_log_files(&resolved_dir, &stem)?;
+        let files = discover_log_files(&resolved_dir, &stem, &mut unreadable)?;
         if files.is_empty() {
             continue;
         }
@@ -246,7 +256,55 @@ pub fn discover_log_sources<P: AsRef<Path>>(dir: P) -> Result<SourceSet> {
     Ok(SourceSet {
         dir: resolved_dir,
         sources,
+        unreadable,
     })
+}
+
+/// Each log file of `sources` with the file its path names now. Two lists differ once logrotate
+/// moved, compressed or deleted a log in between.
+pub fn log_identities(sources: &[LogSource]) -> Vec<(PathBuf, Option<FileIdentity>)> {
+    sources
+        .iter()
+        .flat_map(|source| &source.files)
+        .map(|log_file| (log_file.path.clone(), file_identity(&log_file.path).ok()))
+        .collect()
+}
+
+/// A log file opened when its series was listed. logrotate renames and compresses the files while
+/// a long pass reads them, and the handle still reads the file that was listed.
+pub struct ListedFile {
+    pub identity: Option<FileIdentity>,
+    pub opened: Result<File>,
+}
+
+pub fn open_listed_files(files: &[LogFile]) -> Vec<ListedFile> {
+    files
+        .iter()
+        .map(|log_file| ListedFile {
+            identity: file_identity(&log_file.path).ok(),
+            opened: open_file_shared_read(&log_file.path),
+        })
+        .collect()
+}
+
+/// Discovers every log source and opens its files, one list per source in the order of its files.
+pub fn open_log_sources(dir: &Path) -> Result<(SourceSet, Vec<Vec<ListedFile>>)> {
+    // Some network mounts give a file a new number each time, so no two listings agree there.
+    let mut relists_left = 2;
+    loop {
+        let source_set = discover_log_sources(dir)?;
+        let identities = log_identities(&source_set.sources);
+        let listed = source_set
+            .sources
+            .iter()
+            .map(|source| open_listed_files(&source.files))
+            .collect();
+        // A rotation between the listing and the last open leaves a log out, so list again.
+        if relists_left == 0 || log_identities(&discover_log_sources(dir)?.sources) == identities {
+            return Ok((source_set, listed));
+        }
+        relists_left -= 1;
+    }
 }
 
 /// Why a recognized record was deliberately not ingested.
@@ -280,7 +338,7 @@ pub enum ParseOutcome {
     /// Final record of a file with no trailing newline. Never counted toward positions:
     /// the writer is mid-line, and the completed line must ingest exactly once later.
     Incomplete,
-    /// The record contains invalid UTF-8 and no recognizer accepts its lossy form.
+    /// The record contains a zero byte, or invalid UTF-8 whose lossy form no recognizer accepts.
     InvalidEncoding,
     Unrecognized,
 }

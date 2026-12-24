@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openUsers, showList } from './tab-page.mjs';
-import { server, settle, translator, withBrowser } from './transpile-module.mjs';
+import { openPane, openUsers } from './tab-page.mjs';
+import { server, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
 // in as the primary admin on the Users page with sign-in on and one tested sign-in connection. A
@@ -200,26 +200,6 @@ const answers = () => {
     '/api/auth/guest/riot-prefill/config': { enabledByDefault: false, durationHours: 2 },
     '/api/auth/guest/xbox-prefill/config': { enabledByDefault: false, durationHours: 2 }
   };
-};
-
-/**
- * Picks the list row whose title is `title`, after choosing the list filter labeled `filterKey`
- * when one is given; on a phone it first goes back from the pane that covers the list.
- */
-const openPane = async (page, translate, title, filterKey) => {
-  await showList(page, translate);
-  if (filterKey !== null) {
-    await page
-      .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
-      .first()
-      .click();
-    await page.evaluate(settle);
-  }
-  await page
-    .locator('.split-view li > button', { has: page.getByText(title, { exact: true }) })
-    .first()
-    .click();
-  await page.evaluate(settle);
 };
 
 /**

@@ -12,7 +12,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -154,20 +153,6 @@ public class ServiceUnavailableResponseTests
 
     /// <summary>The parts of the middleware's reply this file asserts on.</summary>
     private sealed record ErrorResponse(int StatusCode, string Error, string? StageKey);
-
-    private sealed class StaticOptionsMonitor<T> : IOptionsMonitor<T>
-    {
-        public StaticOptionsMonitor(T value)
-        {
-            CurrentValue = value;
-        }
-
-        public T CurrentValue { get; }
-
-        public T Get(string? name) => CurrentValue;
-
-        public IDisposable? OnChange(Action<T, string?> listener) => null;
-    }
 
     private sealed class TestHostEnvironment : IHostEnvironment
     {

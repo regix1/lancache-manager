@@ -44,8 +44,8 @@ public class AppState
     // User-selected DNS resolver mode for Status Check ("auto" | "bridge" | "host"). Default "auto".
     public string StatusCheckResolverMode { get; set; } = "auto";
     public DateTime? EpicMappingLastCollection { get; set; } // Last time the Epic catalog/CDN patterns were collected
-    public double CrawlIntervalHours { get; set; } = 1.0; // Default to 1 hour
     public int TopGameCount { get; set; } = 50; // How many games /metrics reports per per-game gauge
+    public int MetricsUpdateIntervalSeconds { get; set; } = 15; // How often the /metrics figures are collected
     // Values are true (incremental), false (full) or "github". A fresh install starts on "github"
     // because it is the only mode that can succeed there: incremental has no depot baseline to diff
     // against, and full cannot enumerate app ids without a working Steam Web API. Installs that
@@ -56,7 +56,8 @@ public class AppState
     public bool HasProcessedLogs { get; set; } = false; // Track if logs have been processed at least once
     public int? GuestSessionDurationHours { get; set; } // null = no UI override; merged via SessionService.GetGuestDurationHours()
     public bool GuestModeLocked { get; set; } = false; // When true, guest mode login is disabled
-    public string? DefaultGuestTheme { get; set; } = "dark-default"; // Default theme for guest users
+    public const string DefaultThemeId = "dark-default";
+    public string? DefaultGuestTheme { get; set; } = DefaultThemeId; // Default theme for guest users
     [JsonConverter(typeof(RefreshRateWireConverter))]
     public RefreshRate RefreshRate { get; set; } = RefreshRate.Standard; // Default to 10 seconds (LIVE, ULTRA, REALTIME, STANDARD, RELAXED, SLOW)
     [JsonConverter(typeof(RefreshRateWireConverter))]
@@ -180,6 +181,9 @@ public class AppState
 
     // How game and service removals locate cache slices on disk. Defaults to Thorough.
     public CacheRemovalMode CacheRemovalMode { get; set; } = CacheRemovalMode.Thorough;
+
+    // How a cache clear deletes the files. Defaults to Preserve.
+    public CacheDeleteMode CacheDeleteMode { get; set; } = CacheDeleteMode.Preserve;
 
     // The DNS server an admin named for those lookups, asked ahead of any that were discovered.
     // Null means work one out from the host's network configuration and Docker.
@@ -342,11 +346,20 @@ public class LogProcessingState
     /// </summary>
     public Dictionary<string, Dictionary<string, long>> DatasourceSourcePositions { get; set; } = new();
 
-    // Datasources the install's first start still has to seed to the end of their logs. Null until the
+    // Datasources the install's first start still has to seed from SeedPendingSinceUtc onward. Null until the
     // first start lists them, so no later start lists them again. A datasource leaves the set when any of
     // its positions is written or when a start reaches it without seeding it. Kept across restarts so a
-    // stop during seeding does not import the backlog of the ones left.
+    // stop during seeding keeps the first-start cutoff and does not import the backlog of the ones left.
     public HashSet<string>? SeedPendingDatasources { get; set; }
+
+    // Every datasource listed so far on an install whose first start searched the folders for them. A folder that
+    // could not be read, or a cache still empty, hides a datasource from that search, so a later start adds the
+    // names it finds. Null: the list above is final.
+    public HashSet<string>? SeedListedDatasources { get; set; }
+
+    // UTC time when the install's first start first tried to seed logs; used by every pending datasource
+    // so lines written while a log mount stalls are imported once it answers.
+    public DateTime? SeedPendingSinceUtc { get; set; }
 
     /// <summary>
     /// Per-datasource ingestion diagnostics from the most recent run that examined
@@ -436,7 +449,6 @@ public class OperationState
     public Guid Id { get; set; }
     public OperationType Type { get; set; }
     public OperationStatus Status { get; set; } = OperationStatus.Running;
-    public string Message { get; set; } = string.Empty;
     public object? Data { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

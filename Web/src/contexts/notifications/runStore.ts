@@ -31,7 +31,12 @@ import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { sessionStore } from '@utils/storage';
 import type { RemoveJumpKind } from '@utils/removeJump';
 import type { OperationStatus } from '../../types/operations';
-import type { OperationRun, OperationRunsSnapshot, RunVisibility } from '../SignalRContext/types';
+import type {
+  OperationRun,
+  OperationRunsSnapshot,
+  RunVisibility,
+  RunWarning
+} from '../SignalRContext/types';
 import type {
   NotificationProgressMode,
   NotificationTerminal,
@@ -54,7 +59,7 @@ import {
   scheduleTitleKey
 } from './notificationTitleKeys';
 import { waitingCardMessage } from './handlers';
-import { labelService } from './detailMessageFormatters';
+import { labelService, serviceRemovalContext } from './detailMessageFormatters';
 
 /** The text, detail line and percent that per-type events or detail recovery supplied for a run. */
 export interface RunDetail {
@@ -185,6 +190,8 @@ const hiddenRepairingRuns = (): string[] =>
 const isNonEmptyString = (value: unknown): boolean => typeof value === 'string' && value.length > 0;
 const isOptionalText = (value: unknown): boolean =>
   value === undefined || value === null || typeof value === 'string';
+const isRunWarning = (value: unknown): boolean =>
+  isPlainRecord(value) && isNonEmptyString(value.stageKey) && isPlainRecord(value.context);
 const isOptionalId = (value: unknown): boolean =>
   value === undefined || value === null || isNonEmptyString(value);
 const isOptionalFlag = (value: unknown): boolean =>
@@ -218,6 +225,7 @@ export function readOperationRun(value: unknown): OperationRun | null {
     isOptionalText(value.blockedByOperationType) &&
     isOptionalText(value.blockedByTarget) &&
     isOptionalText(value.blockedByTargetKind) &&
+    isOptionalText(value.blockedByDatasource) &&
     isOptionalText(value.datasource) &&
     isOptionalFlag(value.blockedByFullRepair) &&
     isOptionalFlag(value.waitingForDownload) &&
@@ -237,18 +245,10 @@ export function readOperationRun(value: unknown): OperationRun | null {
       value.scanMode === 'incremental') &&
     (value.warnings === undefined ||
       value.warnings === null ||
-      (Array.isArray(value.warnings) &&
-        value.warnings.every(
-          (warning) =>
-            isPlainRecord(warning) &&
-            isNonEmptyString(warning.stageKey) &&
-            isPlainRecord(warning.context)
-        ))) &&
+      (Array.isArray(value.warnings) && value.warnings.every(isRunWarning))) &&
     (value.failureReason === undefined ||
       value.failureReason === null ||
-      (isPlainRecord(value.failureReason) &&
-        isNonEmptyString(value.failureReason.stageKey) &&
-        isPlainRecord(value.failureReason.context))) &&
+      isRunWarning(value.failureReason)) &&
     isOptionalId(value.previousOperationId) &&
     isOptionalId(value.parentOperationId) &&
     isOptionalId(value.nextOperationId) &&
@@ -263,6 +263,9 @@ export function readOperationRun(value: unknown): OperationRun | null {
     isOptionalFlag(value.repairing) &&
     isOptionalFlag(value.fullRepair) &&
     isOptionalText(value.repairError) &&
+    (value.repairFailureReason === undefined ||
+      value.repairFailureReason === null ||
+      isRunWarning(value.repairFailureReason)) &&
     isOptionalNonNegativeInteger(value.consecutiveFailures) &&
     (value.completedRevision === undefined ||
       value.completedRevision === null ||
@@ -327,6 +330,18 @@ const belongsToSession = (run: OperationRun, sessionId: string | null): boolean 
 const cardType = (run: OperationRun): NotificationType =>
   OPERATION_WIRE_TYPE_TO_NOTIFICATION_TYPE[run.operationType];
 
+/**
+ * The values a run's kept reason names. A log or service removal's `service`, and a service removal's `name`, are
+ * service keys and read as the service's label. Every other run's values stay as sent: `name` is a game or a theme
+ * there, and the prefill reasons look their platform's name up by `service`.
+ */
+const reasonContext = (run: OperationRun, { context }: RunWarning) => {
+  const type = cardType(run);
+  if (type === 'service_removal' && typeof context.name === 'string')
+    return serviceRemovalContext({ serviceName: context.name, context });
+  return type === 'service_removal' || type === 'log_removal' ? labelService(context) : context;
+};
+
 /** A run's name in the reader's language: its card title, with the target it works on when it sent one. */
 const titledName = (titleKey: string, target: string | null | undefined): string =>
   target
@@ -341,6 +356,12 @@ const shownTarget = (
   target: string | null | undefined,
   isServiceKey: boolean
 ): string | null | undefined => (target && isServiceKey ? formatServiceLabel(target) : target);
+
+const serviceOnDatasource = (service: string, datasource: string): string =>
+  i18n.t('common.notifications.runQualifiers.serviceOnDatasource', {
+    service: formatServiceLabel(service),
+    datasource
+  });
 
 /**
  * A blocker's name, from the blocker's operation type. A blocker whose type has no card title is
@@ -360,10 +381,12 @@ const blockerName = (run: OperationRun): string | null | undefined => {
   if (titleKey)
     return titledName(
       titleKey,
-      shownTarget(
-        run.blockedByTarget,
-        run.blockedByTargetKind === 'service' || blockerType === 'unmapped_file_removal'
-      )
+      blockerType === 'log_removal' && run.blockedByTarget && run.blockedByDatasource
+        ? serviceOnDatasource(run.blockedByTarget, run.blockedByDatasource)
+        : shownTarget(
+            run.blockedByTarget,
+            run.blockedByTargetKind === 'service' || blockerType === 'unmapped_file_removal'
+          )
     );
   if (!run.blockedByName && run.waitingForDownload === true)
     return i18n.t('common.notifications.blockerDownloads');
@@ -384,8 +407,8 @@ const runWaitingMessage = (run: OperationRun, includeTitle = false): string => {
   // The parenthesis comes from typed fields, never from the name: the run's target, a structural
   // scan's mode, or "all" for a waiting clear or removal sent with no target (every request of those
   // kinds names one target or none, and none means all of them). A running job held at its log
-  // step draws this line too, and one restored after a restart has lost its target, so "all" is
-  // only said of a run still waiting in the queue.
+  // step draws this line too, and a restored run other than a log removal has lost its target, so
+  // "all" is only said of a run still waiting in the queue.
   const isWaiting = run.status === 'queued';
   // Cache file count and unmapped removal cards already print run.target on their detail line, so
   // omitting it from the waiting sentence avoids repeating it and keeps card height steady on start.
@@ -395,10 +418,7 @@ const runWaitingMessage = (run: OperationRun, includeTitle = false): string => {
   // sends its key with the service kind.
   const target =
     type === 'log_removal' && run.target && run.datasource
-      ? i18n.t('common.notifications.runQualifiers.serviceOnDatasource', {
-          service: formatServiceLabel(run.target),
-          datasource: run.datasource
-        })
+      ? serviceOnDatasource(run.target, run.datasource)
       : run.targetKind === 'service'
         ? shownTarget(run.targetKey, true)
         : shownTarget(run.target, type === 'unmapped_file_removal');
@@ -1264,8 +1284,8 @@ function drawRun(entry: RunEntry): UnifiedNotification {
   const live = !isTerminalNotificationStatus(run.status);
   // A sign-in waits on a person, so its card names the platform and shows no percentage.
   const signIn = live && cardType(run) === 'prefill_login';
-  // A sign-in card names its platform the way the sign-in dialogs do, live and failed alike; the
-  // server's reason stays the error line.
+  // A sign-in card names its platform the way the sign-in dialogs do, live and failed alike; a
+  // keyed failure reason stays translated on the error line, and raw text falls back to the log.
   const failedSignIn = run.status === 'failed' && cardType(run) === 'prefill_login';
   const platform =
     signIn || failedSignIn
@@ -1295,7 +1315,10 @@ function drawRun(entry: RunEntry): UnifiedNotification {
           .join(' ')
       : undefined;
   const amber = warningLine !== undefined && run.status !== 'failed';
-  const countTarget = cardType(run) === 'cache_file_count' && run.target ? run.target : undefined;
+  const countTarget =
+    cardType(run) === 'cache_file_count' && run.target
+      ? shownTarget(run.target, run.targetKind === 'service')
+      : undefined;
   const unmappedService =
     cardType(run) === 'unmapped_file_removal' && run.target
       ? (labelService({ service: run.target }).service as string)
@@ -1315,67 +1338,74 @@ function drawRun(entry: RunEntry): UnifiedNotification {
     line
   ].filter((part): part is string => part !== undefined);
   const controlOnly = (live || repairing) && entry.visibility === 'background' ? true : undefined;
+  const failureValues = datasourceFailureValues(run.failedDatasource);
+  const message =
+    repairing && isTerminalNotificationStatus(run.status)
+      ? run.fullRepair === true
+        ? i18n.t('common.notifications.repairing.fullRepair')
+        : i18n.t(
+            {
+              completed: 'common.notifications.repairing.completed',
+              failed: 'common.notifications.repairing.failed',
+              canceled: 'common.notifications.repairing.canceled',
+              skipped: 'common.notifications.repairing.skipped'
+            }[run.status]
+          )
+      : repairFailed
+        ? i18n.t('common.notifications.repairFailed', {
+            reason: run.repairFailureReason
+              ? i18n.t(
+                  run.repairFailureReason.stageKey,
+                  reasonContext(run, run.repairFailureReason)
+                )
+              : translateStageKeyMessage(run.repairError)
+          })
+        : waitsForAnotherJob(run)
+          ? // A background row prints the run's name beside its message, so it names only the blocker.
+            controlOnly
+            ? waitingCardMessage({ blockedByName: blockerName(run) })
+            : runWaitingMessage(run)
+          : signIn
+            ? i18n.t('prefill.auth.waitingForSignIn', { service: platform })
+            : failedSignIn
+              ? i18n.t('common.errors.signInFailed', { platform })
+              : status === 'canceling'
+                ? // The last progress line no longer describes a run being stopped, nor does the
+                  // line of the work this card took over; a parked run keeps its waiting sentence.
+                  entry.parkedMessage === undefined
+                  ? i18n.t('common.notifications.canceling')
+                  : entry.parkedMessage
+                : (detail.message ??
+                  (run.status === 'skipped'
+                    ? // A skip's row message is the reason the server kept, which the live card prints as is.
+                      translateStageKeyMessage(run.message, undefined, GENERIC_SKIPPED_I18N_KEY)
+                    : run.status === 'failed' && run.failureReason
+                      ? // A failure whose message is its key carries the values its sentence names.
+                        i18n.t(run.failureReason.stageKey, reasonContext(run, run.failureReason))
+                      : isTerminalNotificationStatus(run.status)
+                        ? // An ended run no event described says how it ended, never "in progress".
+                          translateRecoveryStage(
+                            run.message,
+                            failureValues,
+                            {
+                              completed: GENERIC_COMPLETION_I18N_KEY,
+                              failed: GENERIC_FAILURE_I18N_KEY,
+                              canceled: GENERIC_CANCELED_I18N_KEY
+                            }[run.status]
+                          )
+                        : (entry.carriedMessage ??
+                          translateRecoveryStage(
+                            run.message,
+                            undefined,
+                            'signalr.generic.unknown'
+                          ))));
   return {
     id: entry.cardId,
     type: run.fullRepair === true ? 'cache_repair' : cardType(run),
     status,
     controlOnly,
     stripOnly: repairing && entry.hiddenHere ? true : undefined,
-    message:
-      repairing && isTerminalNotificationStatus(run.status)
-        ? run.fullRepair === true
-          ? i18n.t('common.notifications.repairing.fullRepair')
-          : i18n.t(
-              {
-                completed: 'common.notifications.repairing.completed',
-                failed: 'common.notifications.repairing.failed',
-                canceled: 'common.notifications.repairing.canceled',
-                skipped: 'common.notifications.repairing.skipped'
-              }[run.status]
-            )
-        : repairFailed
-          ? i18n.t('common.notifications.repairFailed', {
-              reason: translateStageKeyMessage(run.repairError)
-            })
-          : waitsForAnotherJob(run)
-            ? // A background row prints the run's name beside its message, so it names only the blocker.
-              controlOnly
-              ? waitingCardMessage({ blockedByName: blockerName(run) })
-              : runWaitingMessage(run)
-            : signIn
-              ? i18n.t('prefill.auth.waitingForSignIn', { service: platform })
-              : failedSignIn
-                ? i18n.t('common.errors.signInFailed', { platform })
-                : status === 'canceling'
-                  ? // The last progress line no longer describes a run being stopped, nor does the
-                    // line of the work this card took over; a parked run keeps its waiting sentence.
-                    entry.parkedMessage === undefined
-                    ? i18n.t('common.notifications.canceling')
-                    : entry.parkedMessage
-                  : (detail.message ??
-                    (run.status === 'skipped'
-                      ? // A skip's row message is the reason the server kept, which the live card prints as is.
-                        translateStageKeyMessage(run.message, undefined, GENERIC_SKIPPED_I18N_KEY)
-                      : run.status === 'failed' && run.failureReason
-                        ? // A failure whose message is its key carries the values its sentence names.
-                          i18n.t(run.failureReason.stageKey, run.failureReason.context)
-                        : isTerminalNotificationStatus(run.status)
-                          ? // An ended run no event described says how it ended, never "in progress".
-                            translateRecoveryStage(
-                              run.message,
-                              datasourceFailureValues(run.failedDatasource, run.databaseError),
-                              {
-                                completed: GENERIC_COMPLETION_I18N_KEY,
-                                failed: GENERIC_FAILURE_I18N_KEY,
-                                canceled: GENERIC_CANCELED_I18N_KEY
-                              }[run.status]
-                            )
-                          : (entry.carriedMessage ??
-                            translateRecoveryStage(
-                              run.message,
-                              undefined,
-                              'signalr.generic.unknown'
-                            )))),
+    message,
     detailMessage: lines.length > 0 ? lines.join(' ') : undefined,
     progress:
       'progress' in detail
@@ -1392,12 +1422,9 @@ function drawRun(entry: RunEntry): UnifiedNotification {
       run.status === 'failed'
         ? (detail.error ??
           (run.failureReason
-            ? i18n.t(run.failureReason.stageKey, run.failureReason.context)
+            ? i18n.t(run.failureReason.stageKey, reasonContext(run, run.failureReason))
             : run.error
-              ? translateStageKeyMessage(
-                  run.error,
-                  datasourceFailureValues(run.failedDatasource, run.databaseError)
-                )
+              ? translateRecoveryStage(run.error, failureValues, 'signalr.generic.detailsInLog')
               : undefined))
         : undefined,
     details: {

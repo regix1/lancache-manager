@@ -82,10 +82,7 @@ public sealed class RustProcessHelperProgressTests
             else
             {
                 script = Path.Combine(root, "child.sh");
-                File.WriteAllText(script, "#!/bin/sh\nexit 137\n");
-                File.SetUnixFileMode(
-                    script,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                ExecutableFile.Write(script, "#!/bin/sh\nexit 137\n");
             }
 
             using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
@@ -128,10 +125,7 @@ public sealed class RustProcessHelperProgressTests
         try
         {
             var script = Path.Combine(root, "child.sh");
-            File.WriteAllText(script, "#!/bin/sh\nwhile true; do sleep 1; done\n");
-            File.SetUnixFileMode(
-                script,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(script, "#!/bin/sh\nwhile true; do sleep 1; done\n");
 
             using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
             var helper = new RustProcessHelper(
@@ -175,10 +169,7 @@ public sealed class RustProcessHelperProgressTests
         try
         {
             var script = Path.Combine(root, "child.sh");
-            File.WriteAllText(script, "#!/bin/sh\nexit 0\n");
-            File.SetUnixFileMode(
-                script,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(script, "#!/bin/sh\nexit 0\n");
             var groupSwitch = Path.Combine(root, "memory.oom.group");
             File.WriteAllText(groupSwitch, "1\n");
 
@@ -231,12 +222,9 @@ public sealed class RustProcessHelperProgressTests
             else
             {
                 script = Path.Combine(root, "child.sh");
-                File.WriteAllText(
+                ExecutableFile.Write(
                     script,
                     $"#!/bin/sh\nprintf '%s\\n' '{firstEvent}' '{secondEvent}' '{resultLine}'\n");
-                File.SetUnixFileMode(
-                    script,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
 
             using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
@@ -297,12 +285,9 @@ public sealed class RustProcessHelperProgressTests
             else
             {
                 script = Path.Combine(root, "child.sh");
-                File.WriteAllText(
+                ExecutableFile.Write(
                     script,
                     $"#!/bin/sh\nprintf '%s\\n' '{resultLine}' '{failedEvent}'\nexit 1\n");
-                File.SetUnixFileMode(
-                    script,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
 
             using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
@@ -356,12 +341,9 @@ public sealed class RustProcessHelperProgressTests
             else
             {
                 script = Path.Combine(root, "child.sh");
-                File.WriteAllText(
+                ExecutableFile.Write(
                     script,
                     $"#!/bin/sh\nprintf '%s\\n' '{progressEvent}' '{resultLine}'\nexit 0\n");
-                File.SetUnixFileMode(
-                    script,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
 
             using var cts = new CancellationTokenSource();
@@ -421,12 +403,9 @@ public sealed class RustProcessHelperProgressTests
             else
             {
                 script = Path.Combine(root, "child.sh");
-                File.WriteAllText(
+                ExecutableFile.Write(
                     script,
                     "#!/bin/sh\nprintf '%s\\n' '{\"event\":\"progress\",\"operationId\":\"scan\",\"percentComplete\":10,\"status\":\"running\"}'\nsleep 30\n");
-                File.SetUnixFileMode(
-                    script,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
 
             using var cts = new CancellationTokenSource();

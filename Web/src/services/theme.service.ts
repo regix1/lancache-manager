@@ -11,6 +11,7 @@ import {
 } from './themeSchema';
 import { assertOk } from './apiError';
 import { getErrorMessage } from '@utils/error';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import i18n from '@/i18n';
 import { APP_EVENTS } from '@utils/constants';
 import type { OptimisticToggleKey } from '@/types/userPreferences';
@@ -34,6 +35,8 @@ interface Theme {
   colors: Record<string, string | undefined>;
   custom?: Record<string, string>;
   css?: { content?: string };
+  /** Version hash of the theme file on the server; built-in themes have none. */
+  fileVersion?: string;
 }
 
 interface ThemeLoadResult {
@@ -65,6 +68,12 @@ const notifyThemeError = (i18nKey: string): void => {
     })
   );
 };
+
+/**
+ * A text as a quoted TOML value. JSON quotes the same characters the same way, except U+007F, which
+ * only TOML requires to be escaped.
+ */
+const tomlString = (value: string): string => JSON.stringify(value).split('\u007f').join('\\u007F');
 
 class ThemeService {
   // Get the best text color for a given background using theme colors
@@ -122,12 +131,7 @@ class ThemeService {
               let themeId: string | null = null;
               // Handle null/empty value by fetching default guest theme
               if (!value) {
-                const response = await fetch(`${API_BASE}/themes/preferences/guest`, {
-                  credentials: 'include'
-                });
-                if (!response.ok) throw new Error('Failed to fetch default guest theme');
-                const guestDefault = await response.json();
-                themeId = guestDefault.themeId || 'dark-default';
+                themeId = await this.fetchGuestDefaultThemeId();
               } else if (typeof value === 'string') {
                 themeId = value;
               }
@@ -277,8 +281,9 @@ class ThemeService {
 
             await assertOk(themeResponse);
             const tomlContent = await themeResponse.text();
-            const theme = this.parseTomlTheme(tomlContent);
+            const theme = this.parseStoredTheme(tomlContent, listedTheme.id);
             if (theme) {
+              theme.fileVersion = themeResponse.headers.get('X-Theme-Version') ?? undefined;
               apiThemes.push(theme);
             }
           } catch (error) {
@@ -367,7 +372,6 @@ class ThemeService {
           info: '#60a5fa',
           infoBg: '#1c3468',
           infoText: '#93c5fd',
-          fireworkGlowColor: '#60a5fa',
 
           // Status and icon inks: the schema defaults clear contrast by climbing the Tailwind
           // 400 ramp, which puts high-chroma mint, amber and cyan on the slate card. Those
@@ -673,19 +677,7 @@ class ThemeService {
           eventColor5: '#7c3aed', // Purple
           eventColor6: '#db2777', // Pink
           eventColor7: '#0891b2', // Cyan
-          eventColor8: '#ea580c', // Orange
-
-          // Firework/celebration colors - Light blue theme (vibrant blues with purple accents)
-          fireworkColor1: '#2563eb', // Primary blue
-          fireworkColor2: '#3b82f6', // Medium blue
-          fireworkColor3: '#0891b2', // Cyan
-          fireworkColor4: '#7c3aed', // Purple
-          fireworkColor5: '#06b6d4', // Bright cyan
-          fireworkColor6: '#8b5cf6', // Light purple
-          fireworkColor7: '#0ea5e9', // Sky blue
-          fireworkColor8: '#1e40af', // Deep blue (white is invisible on light backgrounds)
-          fireworkRocketColor: '#2563eb', // Blue (uses primaryColor)
-          fireworkGlowColor: '#3b82f6' // Blue glow
+          eventColor8: '#ea580c' // Orange
         })
       },
       // Neutral charcoal dark theme, the counterpart to the blue-slate default:
@@ -828,10 +820,6 @@ class ThemeService {
           chartColor1: '#5b9df5',
           gameColor1: '#5b9df5',
           eventColor1: '#5b9df5',
-          fireworkColor1: '#3576e0', // Rocket and first burst use the deeper accent, glow the lighter one
-          fireworkColor2: '#5b9df5',
-          fireworkRocketColor: '#3576e0',
-          fireworkGlowColor: '#5b9df5',
 
           // Chart chrome
           chartBorderColor: '#262623', // Matches card bg for segment separation
@@ -882,12 +870,25 @@ class ThemeService {
     if (builtIn) return builtIn;
 
     const tomlText = await this.fetchThemeFile(themeId);
-    return tomlText === null ? null : this.parseTomlTheme(tomlText);
+    return tomlText === null ? null : this.parseStoredTheme(tomlText, themeId);
+  }
+
+  // The theme guests see until one is set for them; an admin chooses it
+  private async fetchGuestDefaultThemeId(): Promise<string> {
+    const response = await fetch(`${API_BASE}/themes/preferences/guest`, {
+      credentials: 'include'
+    });
+    if (!response.ok) throw new Error('Failed to fetch default guest theme');
+    const guestDefault: { themeId?: string } = await response.json();
+    return guestDefault.themeId || 'dark-default';
   }
 
   // The theme file as the server holds it, or null when no theme has this id
   private async fetchThemeFile(themeId: string): Promise<string | null> {
-    const response = await fetch(`${API_BASE}/themes/${themeId}`);
+    // Deleting a theme can wait for this file with its dialog locked, so the download has a limit.
+    const response = await fetch(`${API_BASE}/themes/${themeId}`, {
+      signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+    });
     // 404 is an explicit, documented "theme does not exist" result - a legitimate null, not an
     // error. Any other failure is surfaced via the shared ApiError instead of being masked as "no
     // theme" (which previously hid 5xx/network faults behind the same null).
@@ -905,8 +906,18 @@ class ThemeService {
 
     const tomlText = await this.fetchThemeFile(themeId);
     if (tomlText === null) return null;
-    const theme = this.parseTomlTheme(tomlText);
+    const theme = this.parseStoredTheme(tomlText, themeId);
     if (!theme) throw new Error(i18n.t('management.themes.errors.unreadable'));
+    return theme;
+  }
+
+  /**
+   * A theme file the server holds under `themeId`. The server knows a theme by its file name, which
+   * can differ from the id inside the file, so every later request has to use the server's id.
+   */
+  parseStoredTheme(tomlText: string, themeId: string): Theme | null {
+    const theme = this.parseTomlTheme(tomlText);
+    if (theme) theme.meta.id = themeId;
     return theme;
   }
 
@@ -1020,7 +1031,6 @@ class ThemeService {
       --theme-event-${n}-muted: ${v(`eventColor${n}Muted`, rgba(ec, 0.25))};
       --theme-event-${n}-strong: ${v(`eventColor${n}Strong`, rgba(ec, 0.4))};
       --theme-event-${n}-emphasis: ${v(`eventColor${n}Emphasis`, rgba(ec, 0.6))};
-      --theme-event-${n}-intense: ${v(`eventColor${n}Intense`, rgba(ec, 0.8))};
       --theme-event-${n}-on-bg: ${v(`eventColor${n}OnBg`, rgba(ec, 0.5))};
       --theme-event-${n}-on-bg-strong: ${v(`eventColor${n}OnBgStrong`, rgba(ec, 0.65))};
       --theme-event-${n}-on-bg-soft: ${v(`eventColor${n}OnBgSoft`, rgba(ec, 0.35))};`;
@@ -1257,12 +1267,6 @@ class ThemeService {
       /* Glow */
       --theme-glow-soft: ${v('glowSoft', rgba(primary, 0.3))};
       --theme-glow-intense: ${v('glowIntense', rgba(primary, 0.7))};
-
-      /* Rocket flame - the exhaust under the header rocket. The fallbacks are the flame's own
-         warm pair rather than a firework tier, so a theme that says nothing about the flame
-         keeps the orange and yellow it has always had instead of following the primary. */
-      --theme-rocket-flame: ${v('rocketFlameColor', '#ffa585')};
-      --theme-rocket-flame-core: ${v('rocketFlameCoreColor', '#ffe266')};
     `;
   }
 
@@ -1574,18 +1578,6 @@ class ThemeService {
       --theme-event-7: ${colors.eventColor7};
       --theme-event-8: ${colors.eventColor8};
 
-      /* Firework Colors */
-      --theme-firework-1: ${colors.fireworkColor1};
-      --theme-firework-2: ${colors.fireworkColor2};
-      --theme-firework-3: ${colors.fireworkColor3};
-      --theme-firework-4: ${colors.fireworkColor4};
-      --theme-firework-5: ${colors.fireworkColor5};
-      --theme-firework-6: ${colors.fireworkColor6};
-      --theme-firework-7: ${colors.fireworkColor7};
-      --theme-firework-8: ${colors.fireworkColor8};
-      --theme-firework-rocket: ${colors.fireworkRocketColor};
-      --theme-firework-glow: ${colors.fireworkGlowColor};
-
       /* Alias Variables for Compatibility */
       --theme-muted: ${colors.textMuted};
       --theme-muted-bg: ${colors.bgTertiary};
@@ -1695,17 +1687,10 @@ class ThemeService {
       if (selectedThemeFromPrefs === null) {
         // Null means use default guest theme - fetch it from the API
         try {
-          const response = await fetch(`${API_BASE}/themes/preferences/guest`, {
-            credentials: 'include'
-          });
-          if (response.ok) {
-            const data = await response.json();
-            const defaultGuestThemeId = data.themeId || 'dark-default';
-            const theme = await this.getTheme(defaultGuestThemeId);
-            if (theme) {
-              this.applyTheme(theme);
-              return;
-            }
+          const theme = await this.getTheme(await this.fetchGuestDefaultThemeId());
+          if (theme) {
+            this.applyTheme(theme);
+            return;
           }
         } catch (err) {
           console.error('[ThemeService] Failed to fetch default guest theme:', err);
@@ -1747,11 +1732,11 @@ class ThemeService {
     let toml = '';
 
     toml += '[meta]\n';
-    toml += `name = "${theme.meta.name}"\n`;
-    toml += `id = "${theme.meta.id}"\n`;
-    if (theme.meta.description) toml += `description = "${theme.meta.description}"\n`;
-    if (theme.meta.author) toml += `author = "${theme.meta.author}"\n`;
-    if (theme.meta.version) toml += `version = "${theme.meta.version}"\n`;
+    toml += `name = ${tomlString(theme.meta.name)}\n`;
+    toml += `id = ${tomlString(theme.meta.id)}\n`;
+    if (theme.meta.description) toml += `description = ${tomlString(theme.meta.description)}\n`;
+    if (theme.meta.author) toml += `author = ${tomlString(theme.meta.author)}\n`;
+    if (theme.meta.version) toml += `version = ${tomlString(theme.meta.version)}\n`;
     if (theme.meta.isDark !== undefined) toml += `isDark = ${theme.meta.isDark}\n`;
     if (theme.meta.sharpCorners !== undefined)
       toml += `sharpCorners = ${theme.meta.sharpCorners}\n`;
@@ -1761,20 +1746,23 @@ class ThemeService {
       toml += `disableTooltips = ${theme.meta.disableTooltips}\n`;
     if (theme.meta.isCommunityTheme !== undefined)
       toml += `isCommunityTheme = ${theme.meta.isCommunityTheme}\n`;
-    if (theme.meta.basedOn) toml += `basedOn = "${theme.meta.basedOn}"\n`;
+    if (theme.meta.basedOn) toml += `basedOn = ${tomlString(theme.meta.basedOn)}\n`;
     toml += '\n';
 
     toml += '[colors]\n';
     Object.entries(theme.colors)
-      .filter(([, value]) => value !== undefined && value !== '')
+      .filter((entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== '')
       .forEach(([key, value]) => {
-        toml += `${key} = "${value}"\n`;
+        toml += `${key} = ${tomlString(value)}\n`;
       });
     toml += '\n';
 
     if (theme.css?.content) {
+      // Kept on its own lines so a downloaded file stays readable; a backslash or three quotes in a
+      // row would otherwise be read as TOML
+      const content = theme.css.content.replace(/\\/g, '\\\\').replace(/"""/g, '""\\"');
       toml += '[css]\n';
-      toml += `content = """\n${theme.css.content}\n"""\n`;
+      toml += `content = """\n${content}\n"""\n`;
     }
 
     return toml;
@@ -1783,13 +1771,16 @@ class ThemeService {
   /**
    * Saves one display switch. When the newest save of its run is refused, `restore` gets the value
    * the server holds: read again, or the run's last confirmed value when that read fails. A save
-   * with no answer may still be stored, so the switch keeps the pick until that read answers.
+   * with no answer may still be stored, so the switch keeps the pick until that read answers. The
+   * read can go unanswered too, so `noAnswer` is reported before it, and `apply` puts the value it
+   * settles on the page.
    */
   private async saveSwitch(
     key: OptimisticToggleKey,
     enabled: boolean,
     previous: boolean,
-    restore: (value: boolean) => void
+    restore: (value: boolean) => void,
+    apply: () => void
   ): Promise<SaveAnswer> {
     const run = this.switchSaves.get(key) ?? { confirmed: previous, newest: 0, pushes: 0 };
     const save = ++run.newest;
@@ -1797,18 +1788,27 @@ class ThemeService {
     const saved = await preferencesService.setPreference(key, enabled);
     if (saved === 'saved') run.confirmed = enabled;
     if (save !== run.newest) return saved;
-    if (saved !== 'saved') {
-      if (saved === 'failed') restore(run.confirmed);
+    if (saved === 'saved') {
+      this.switchSaves.delete(key);
+      return saved;
+    }
+    const settle = async (): Promise<void> => {
       // Another session of this account may have saved the key while the run was out, and its
       // broadcast is held back while this window's pick is pending, so the server says what it holds.
       const pushes = run.pushes;
       const held = await preferencesService.readPreferences();
       // A click made during the read joined this run, and its own save ends the run.
-      if (save !== run.newest) return saved;
+      if (save !== run.newest) return;
       // A push that arrived during the read already set the value, and it is newer than the answer.
       if (held !== null && run.pushes === pushes) restore(held[key]);
+      this.switchSaves.delete(key);
+    };
+    if (saved === 'failed') {
+      restore(run.confirmed);
+      await settle();
+    } else {
+      void settle().then(apply);
     }
-    this.switchSaves.delete(key);
     return saved;
   }
 
@@ -1824,17 +1824,27 @@ class ThemeService {
     // Update local state immediately
     this._sharpCorners = enabled;
 
+    const apply = (): void => {
+      if (this.currentTheme) {
+        this.applyTheme(this.currentTheme);
+      } else {
+        this.applyDefaultVariables();
+      }
+    };
+
     // Save to API (this will trigger SignalR broadcast to other users)
-    const saved = await this.saveSwitch('sharpCorners', enabled, previous, (value: boolean) => {
-      this._sharpCorners = value;
-    });
+    const saved = await this.saveSwitch(
+      'sharpCorners',
+      enabled,
+      previous,
+      (value: boolean) => {
+        this._sharpCorners = value;
+      },
+      apply
+    );
 
     // Apply immediately for current user
-    if (this.currentTheme) {
-      this.applyTheme(this.currentTheme);
-    } else {
-      this.applyDefaultVariables();
-    }
+    apply();
     return saved;
   }
 
@@ -1861,43 +1871,35 @@ class ThemeService {
     this._preferencesInitialized = true;
   }
 
-  async setDisableFocusOutlines(enabled: boolean): Promise<void> {
-    // Update local state immediately
-    this._disableFocusOutlines = enabled;
-
-    // Save to API
-    await preferencesService.setPreference('disableFocusOutlines', enabled);
-
-    // Trigger CSS update
-    document.documentElement.setAttribute('data-disable-focus-outlines', enabled.toString());
-
-    // Dispatch event for any components that need to react
-    window.dispatchEvent(new Event('focusoutlineschange'));
-  }
-
-  getDisableFocusOutlinesSync(): boolean {
-    return this._disableFocusOutlines;
-  }
-
   /** Reports what the save answered; see setSharpCorners for why the field is put back. */
   async setDisableTooltips(enabled: boolean): Promise<SaveAnswer> {
     const previous = this._disableTooltips;
     // Update local state immediately
     this._disableTooltips = enabled;
 
-    // Save to API
-    const saved = await this.saveSwitch('disableTooltips', enabled, previous, (value: boolean) => {
-      this._disableTooltips = value;
-    });
+    const apply = (): void => {
+      document.documentElement.setAttribute(
+        'data-disable-tooltips',
+        this._disableTooltips.toString()
+      );
 
-    // Trigger update
-    document.documentElement.setAttribute(
-      'data-disable-tooltips',
-      this._disableTooltips.toString()
+      // Dispatch event for any components that need to react
+      window.dispatchEvent(new Event(APP_EVENTS.TOOLTIPS_CHANGE));
+    };
+
+    // Save to API
+    const saved = await this.saveSwitch(
+      'disableTooltips',
+      enabled,
+      previous,
+      (value: boolean) => {
+        this._disableTooltips = value;
+      },
+      apply
     );
 
-    // Dispatch event for any components that need to react
-    window.dispatchEvent(new Event(APP_EVENTS.TOOLTIPS_CHANGE));
+    // Trigger update
+    apply();
     return saved;
   }
 
@@ -1911,6 +1913,10 @@ class ThemeService {
     // Update local state immediately
     this._picsAlwaysVisible = enabled;
 
+    const apply = (): void => {
+      window.dispatchEvent(new Event(APP_EVENTS.NOTIFICATION_VISIBILITY_CHANGE));
+    };
+
     // Save to API (this will trigger SignalR broadcast to other users)
     const saved = await this.saveSwitch(
       'picsAlwaysVisible',
@@ -1918,11 +1924,12 @@ class ThemeService {
       previous,
       (value: boolean) => {
         this._picsAlwaysVisible = value;
-      }
+      },
+      apply
     );
 
     // Apply immediately for current user
-    window.dispatchEvent(new Event(APP_EVENTS.NOTIFICATION_VISIBILITY_CHANGE));
+    apply();
     return saved;
   }
 
@@ -1936,6 +1943,10 @@ class ThemeService {
     // Update local state immediately
     this._disableStickyNotifications = enabled;
 
+    const apply = (): void => {
+      window.dispatchEvent(new Event(APP_EVENTS.STICKY_NOTIFICATIONS_CHANGE));
+    };
+
     // Save to API (this will trigger SignalR broadcast to other users)
     const saved = await this.saveSwitch(
       'disableStickyNotifications',
@@ -1943,11 +1954,12 @@ class ThemeService {
       previous,
       (value: boolean) => {
         this._disableStickyNotifications = value;
-      }
+      },
+      apply
     );
 
     // Apply immediately for current user
-    window.dispatchEvent(new Event(APP_EVENTS.STICKY_NOTIFICATIONS_CHANGE));
+    apply();
     return saved;
   }
 
@@ -1971,9 +1983,10 @@ class ThemeService {
     // A theme chosen in another window and pushed while this reads is newer than the read, so its
     // paint stays and this one stops
     const request = ++this.storedThemeRequest;
-    // Reload preferences from API and reinitialize local state
-    const prefs = await preferencesService.loadPreferences();
-    this.initializePreferences(prefs);
+    // Reload preferences from API and reinitialize local state. A failed read does not say what the
+    // account chose, so the switches stay as they are and nothing is stored below
+    const prefs = await preferencesService.readPreferences();
+    if (prefs !== null) this.initializePreferences(prefs);
 
     // A theme preview survives the page reload the Preview button triggers -
     // it must win over the real saved preference until the preview is toggled off.
@@ -1990,8 +2003,16 @@ class ThemeService {
     // Load theme from preferences. A saved choice that does not load (deleted, or a file that
     // cannot be parsed) stays the saved choice: the theme already painted stays on screen, and the
     // browser's own theme below is never saved over it
-    if (prefs.selectedTheme) {
+    if (prefs?.selectedTheme) {
       const theme = await this.getTheme(prefs.selectedTheme);
+      if (theme && request === this.storedThemeRequest) this.applyTheme(theme);
+      return;
+    }
+
+    // A guest without a theme of its own follows the default for guests. It is not stored, so a
+    // later change of that default still reaches this guest
+    if (prefs !== null && authService.authMode === 'guest') {
+      const theme = await this.getTheme(await this.fetchGuestDefaultThemeId());
       if (theme && request === this.storedThemeRequest) this.applyTheme(theme);
       return;
     }
@@ -2003,7 +2024,7 @@ class ThemeService {
       if (request !== this.storedThemeRequest) return;
       if (theme) {
         this.applyTheme(theme);
-        if (hasSession) {
+        if (hasSession && prefs !== null) {
           // Save to API for future use
           await preferencesService.setPreference('selectedTheme', localThemeId);
         }

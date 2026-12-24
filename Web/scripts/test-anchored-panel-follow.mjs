@@ -238,6 +238,8 @@ const createHookRun = () => {
     }
   }
 
+  let onWindowScroll = null;
+  const scrollCalls = [];
   const window = Object.assign(windowTarget, {
     scrollX: 0,
     scrollY: 0,
@@ -246,11 +248,26 @@ const createHookRun = () => {
     scrollTo({ left, top }) {
       this.scrollX = left;
       this.scrollY = top;
+    },
+    scrollBy({ left = 0, top = 0, behavior } = {}) {
+      this.scrollX += left;
+      this.scrollY += top;
+      scrollCalls.push({ target: 'window', left, top, behavior });
+      onWindowScroll?.(left, top);
     }
   });
   const document = Object.assign(documentTarget, {
-    documentElement: { clientWidth: 1000, clientHeight: 600 }
+    body: { tagName: 'BODY', parentElement: null },
+    documentElement: {
+      tagName: 'HTML',
+      clientWidth: 1000,
+      clientHeight: 600,
+      scrollTop: 0,
+      parentElement: null
+    }
   });
+  const getComputedStyle = (element) =>
+    element.style ?? { overflowY: 'visible', position: 'static' };
 
   const bindings = {
     useState,
@@ -266,7 +283,8 @@ const createHookRun = () => {
     ResizeObserver,
     IntersectionObserver,
     window,
-    document
+    document,
+    getComputedStyle
   };
 
   const dispose = () => {
@@ -286,6 +304,10 @@ const createHookRun = () => {
     observerErrors,
     window,
     document,
+    scrollCalls,
+    setWindowScrollHandler(handler) {
+      onWindowScroll = handler;
+    },
     get output() {
       return output;
     },
@@ -369,6 +391,7 @@ const followNames = [
   'toDocumentPoint',
   'hasMovedOnPage',
   'isAnchorOffscreen',
+  'readAnchorScroll',
   'useAnchorFollow'
 ];
 const panelNames = [
@@ -566,7 +589,7 @@ test('synchronous unmount during movement cannot queue a successor frame', () =>
 });
 
 test('clipping and anchor loss close once and cleanup all follow resources', () => {
-  for (const loss of ['clipped', 'disconnected', 'offscreen']) {
+  for (const loss of ['clipped', 'disconnected', 'scrolled-offscreen', 'hidden', 'sideways']) {
     const run = createHookRun();
     const { useAnchorFollow } = loadFollow(run);
     const anchor = makeAnchor();
@@ -588,17 +611,224 @@ test('clipping and anchor loss close once and cleanup all follow resources', () 
       anchor.isConnected = false;
       run.runFrame();
     }
-    if (loss === 'offscreen') {
-      anchor.move(700);
+    if (loss === 'scrolled-offscreen') {
+      run.window.scrollY = 400;
+      anchor.move(-100);
+      run.runFrame();
+    }
+    if (loss === 'hidden') {
+      anchor.rect = { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 };
+      run.runFrame();
+    }
+    if (loss === 'sideways') {
+      anchor.move(300, 1200);
       run.runFrame();
     }
     assert.equal(closes, 1, `${loss} anchor closes once`);
+    assert.equal(run.scrollCalls.length, 0, `${loss} anchor does not scroll`);
     if (run.pendingFrames() > 0) run.runFrame();
     assert.equal(closes, 1, `${loss} anchor stays closed`);
     run.dispose();
     assert.equal(run.pendingFrames(), 0);
     assert.equal(run.windowListeners('resize'), 0);
     assert.equal(run.activeIntersectionObservers(), 0);
+  }
+});
+
+test('layout move offscreen scrolls the page and keeps the overlay open', () => {
+  const run = createHookRun();
+  const { useAnchorFollow } = loadFollow(run);
+  const anchor = makeAnchor(300, 400);
+  const anchorRef = { current: anchor };
+  const moves = [];
+  let closes = 0;
+  run.setWindowScrollHandler((left, top) => {
+    anchor.move(anchor.rect.top - top, anchor.rect.left - left);
+  });
+  run.setHook((options) => useAnchorFollow(options));
+  run.render({
+    enabled: true,
+    anchorRef,
+    onAnchorMove: (rect) => moves.push(rect),
+    onAnchorLost: () => {
+      closes += 1;
+    }
+  });
+  run.flushPassive();
+  run.runFrame();
+  assert.equal(moves.length, 1);
+
+  anchor.move(700);
+  run.runFrame();
+  assert.equal(closes, 0, 'moved anchor stays open');
+  assert.equal(run.window.scrollY, 400, 'page scrolled by the moved distance');
+  assert.equal(anchor.rect.top, 300, 'anchor returned to its screen position');
+  assert.equal(run.scrollCalls.length, 1);
+  assert.equal(run.scrollCalls[0].behavior, 'instant');
+  assert.equal(moves.length, 2, 'overlay updated to the new document point');
+  run.dispose();
+});
+
+test('inner scroll box clips trigger: layout move scrolls box via frame or observer', () => {
+  for (const trigger of ['frame', 'observer']) {
+    const run = createHookRun();
+    const { useAnchorFollow } = loadFollow(run);
+    const scrollBox = {
+      scrollTop: 0,
+      clientTop: 0,
+      clientHeight: 336,
+      scrollHeight: 1288,
+      style: { overflowY: 'auto', position: 'static' },
+      parentElement: {
+        clientTop: 0,
+        clientHeight: 540,
+        style: { overflowY: 'hidden', position: 'fixed' },
+        parentElement: run.document.body,
+        getBoundingClientRect() {
+          return { top: 0, bottom: 540, left: 0, right: 390, width: 390, height: 540 };
+        }
+      },
+      getBoundingClientRect() {
+        return { top: 102, bottom: 438, left: 0, right: 390, width: 390, height: 336 };
+      },
+      scrollBy({ top = 0, behavior } = {}) {
+        this.scrollTop += top;
+        run.scrollCalls.push({ target: 'box', top, behavior });
+        anchor.move(anchor.rect.top - top);
+      }
+    };
+    const anchor = makeAnchor(375, 20, 300, 44);
+    anchor.parentElement = scrollBox;
+    const anchorRef = { current: anchor };
+    let closes = 0;
+    run.window.scrollY = 1764;
+    run.setHook((options) => useAnchorFollow(options));
+    run.render({
+      enabled: true,
+      anchorRef,
+      onAnchorMove: () => undefined,
+      onAnchorLost: () => {
+        closes += 1;
+      }
+    });
+    run.flushPassive();
+    run.runFrame();
+
+    anchor.move(475);
+    if (trigger === 'frame') run.runFrame();
+    else run.emitIntersection(false);
+    assert.equal(closes, 0, `${trigger}: short move inside dialog stays open`);
+    assert.equal(scrollBox.scrollTop, 100, `${trigger}: scroll box scrolled by the moved distance`);
+    assert.equal(run.window.scrollY, 1764, `${trigger}: page behind fixed dialog stayed still`);
+    assert.equal(
+      anchor.rect.top,
+      375,
+      `${trigger}: trigger returned to its position in the dialog`
+    );
+    assert.equal(run.scrollCalls[0].behavior, 'instant');
+    run.dispose();
+  }
+});
+
+test('page shift of an inner scroll box scrolls the page instead of the box', () => {
+  const run = createHookRun();
+  const { useAnchorFollow } = loadFollow(run);
+  const boxRect = { top: 100, bottom: 400, left: 0, right: 390, width: 390, height: 300 };
+  const scrollBox = {
+    scrollTop: 0,
+    clientTop: 0,
+    clientHeight: 300,
+    scrollHeight: 800,
+    style: { overflowY: 'auto', position: 'static' },
+    parentElement: run.document.body,
+    getBoundingClientRect() {
+      return boxRect;
+    },
+    scrollBy({ top = 0, behavior } = {}) {
+      this.scrollTop += top;
+      run.scrollCalls.push({ target: 'box', top, behavior });
+      anchor.move(anchor.rect.top - top);
+    }
+  };
+  const anchor = makeAnchor(200, 20, 200, 40);
+  anchor.parentElement = scrollBox;
+  const anchorRef = { current: anchor };
+  let closes = 0;
+  run.setWindowScrollHandler((left, top) => {
+    boxRect.top -= top;
+    boxRect.bottom -= top;
+    anchor.move(anchor.rect.top - top, anchor.rect.left - left);
+  });
+  run.setHook((options) => useAnchorFollow(options));
+  run.render({
+    enabled: true,
+    anchorRef,
+    onAnchorMove: () => undefined,
+    onAnchorLost: () => {
+      closes += 1;
+    }
+  });
+  run.flushPassive();
+  run.runFrame();
+
+  boxRect.top = 1100;
+  boxRect.bottom = 1400;
+  anchor.move(1200);
+  run.runFrame();
+  assert.equal(closes, 0, 'trigger stays open when enclosing box shifts on the page');
+  assert.equal(scrollBox.scrollTop, 0, 'inner box does not scroll when the page shifted it');
+  assert.equal(run.window.scrollY, 1000, 'page scrolls by the shift distance');
+  assert.equal(anchor.rect.top, 200);
+  assert.equal(run.scrollCalls.length, 1);
+  run.dispose();
+});
+
+test('closing, resize without prior place, and unrecoverable scroll never keep scrolling', () => {
+  for (const scenario of ['closing', 'after-resize', 'unrecoverable']) {
+    const run = createHookRun();
+    const { useAnchorFollow } = loadFollow(run);
+    const anchor = makeAnchor(300, 400);
+    const anchorRef = { current: anchor };
+    let closes = 0;
+    run.setHook((options) => useAnchorFollow(options));
+    run.render({
+      enabled: true,
+      closing: false,
+      anchorRef,
+      onAnchorMove: () => undefined,
+      onAnchorLost: () => {
+        closes += 1;
+      }
+    });
+    run.flushPassive();
+    run.runFrame();
+
+    if (scenario === 'closing') {
+      run.render({
+        enabled: true,
+        closing: true,
+        anchorRef,
+        onAnchorMove: () => undefined,
+        onAnchorLost: () => {
+          closes += 1;
+        }
+      });
+      anchor.move(700);
+      run.runFrame();
+      assert.equal(run.scrollCalls.length, 0, 'closing panel does not scroll');
+    }
+    if (scenario === 'after-resize') {
+      anchor.move(700);
+      run.window.dispatch('resize');
+      assert.equal(run.scrollCalls.length, 0, 'resize clears prior position so move closes');
+    }
+    if (scenario === 'unrecoverable') {
+      anchor.move(700);
+      run.runFrame();
+      assert.equal(run.scrollCalls.length, 1, 'attempts one instant scroll when moved');
+    }
+    assert.equal(closes, 1, `${scenario} closes once`);
+    run.dispose();
   }
 });
 

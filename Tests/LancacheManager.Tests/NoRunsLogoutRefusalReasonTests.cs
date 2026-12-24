@@ -31,7 +31,8 @@ public sealed class NoRunsLogoutRefusalReasonTests
         var startError = await Record.ExceptionAsync(async () =>
             await fixture.Daemon.PrefillAsync(fixture.Session.Id, appIds: ["10"], notificationMode: "silent").WaitAsync(Bound));
         var signInError = await Record.ExceptionAsync(async () =>
-            await fixture.Daemon.WaitForChallengeAsync(fixture.Session.Id, TimeSpan.FromMilliseconds(50)).WaitAsync(Bound));
+            await fixture.Daemon.ProvideCredentialAsync(
+                fixture.Session.Id, PersistentLoginSessionPinningTests.NewChallenge("code", "2fa"), "12345").WaitAsync(Bound));
 
         proxy.ReleaseLogout.TrySetResult();
         await logout.WaitAsync(Bound);

@@ -55,7 +55,9 @@ const { PicsProgressStep } = await import(
         'export default { cancelSteamKitRebuild: async () => undefined };'
       ),
       '@services/apiError': moduleUrl('export class ApiError extends Error {}'),
-      '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);'),
+      '@utils/error': moduleUrl(
+        'export const getErrorMessage = (error) => String(error); export const getChangeErrorMessage = (error) => String(error);'
+      ),
       '@utils/failureAttempt': moduleUrl(
         'let n = 0; export const failedAttempt = (text) => ({ attempt: ++n, text });'
       ),

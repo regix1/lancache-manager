@@ -1,5 +1,5 @@
 import i18n from '@/i18n';
-import { assertOk, type ApiErrorData } from './apiError';
+import { assertOk, assertOkOrGone, type ApiErrorData } from './apiError';
 import { isAbortError, isTimeoutError } from '@utils/error';
 import { antiforgeryHeaders } from '@utils/antiforgery';
 import { getApiUrl } from '@utils/constants';
@@ -74,7 +74,7 @@ export function isAccountHolder(sessionType: SessionType | null): boolean {
   return sessionType === 'admin' || sessionType === 'user';
 }
 
-interface AuthStatusResponse {
+export interface AuthStatusResponse {
   isAuthenticated: boolean;
   authenticationEnabled: boolean;
   accountMode: AccountMode;
@@ -156,6 +156,13 @@ class AuthService {
   // status call instead. Until the first call answers they hold the same values the server ships.
   public guestAccessEnabled = true;
   public guestDurationHours = 6;
+  /** True while Demo Mode is on. MockModeProvider writes it. */
+  public mockMode = false;
+
+  /** Signing in and out works in Demo Mode; changing how people sign in does not. */
+  private refuseInMockMode(): void {
+    if (this.mockMode) throw new Error(i18n.t('management.sections.settings.mockModeActive'));
+  }
 
   /**
    * Session status responses set cookies as well as local state. Keep every status read and session
@@ -326,6 +333,7 @@ class AuthService {
 
   configureAccess(request: AccessSetupRequest): Promise<AccessSetupResponse> {
     return this.serialize(async () => {
+      this.refuseInMockMode();
       await this.fetchAuthStatus();
       const response = await fetch(`${API_URL}/api/auth/setup`, {
         method: 'POST',
@@ -341,6 +349,7 @@ class AuthService {
 
   startOidc(apiKey: string, setup = false, owner = false): Promise<{ url: string }> {
     return this.serialize(async () => {
+      if (setup || owner) this.refuseInMockMode();
       await this.fetchAuthStatus();
       const response = await fetch(`${API_URL}/api/auth/oidc/start`, {
         method: 'POST',
@@ -366,6 +375,7 @@ class AuthService {
     owner = false
   ): Promise<{ url: string }> {
     return this.serialize(async () => {
+      if (setup || owner) this.refuseInMockMode();
       await this.fetchAuthStatus();
       const response = await fetch(`${API_URL}/api/auth/login/start`, {
         method: 'POST',
@@ -386,6 +396,7 @@ class AuthService {
    */
   setMainAdminPassword(apiKey: string, username: string, password: string): Promise<void> {
     return this.serialize(async () => {
+      this.refuseInMockMode();
       await this.fetchAuthStatus();
       const response = await fetch(`${API_URL}/api/account-setup/main-admin-password`, {
         method: 'POST',
@@ -401,6 +412,7 @@ class AuthService {
   /** Drops one tested connection. The server refuses the last active one while SSO is selected. */
   removeLoginService(id: string, apiKey: string): Promise<void> {
     return this.serialize(async () => {
+      this.refuseInMockMode();
       await this.fetchAuthStatus();
       const response = await fetch(`${API_URL}/api/auth/login-services/${encodeURIComponent(id)}`, {
         method: 'DELETE',
@@ -409,7 +421,7 @@ class AuthService {
         body: JSON.stringify({ apiKey }),
         signal: AbortSignal.timeout(AUTH_TIMEOUT_MS)
       });
-      await assertOk(response);
+      await assertOkOrGone(response);
     });
   }
 

@@ -1268,7 +1268,8 @@ public sealed class DaemonClientConnectionLifecycleTests
             timeout: TimeSpan.FromSeconds(30),
             cancellationToken: cancelSend.Token);
         using var first = await firstAccepted;
-        await Task.Delay(500, timeout.Token);
+        // The command's bytes reaching the daemon's side show its write has begun, so the cancel lands inside it.
+        await WaitUntilAsync(() => first.Available > 0, timeout.Token);
         Assert.False(send.IsCompleted);
 
         cancelSend.Cancel();

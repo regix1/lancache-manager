@@ -111,6 +111,10 @@ public sealed class RemovalBesideSteamPrefillRunTests
                 {
                     harness.Tracker.CompleteOperation(blocker, success: true);
                     await ExpectCompletedAsync(harness, waitingId, order.ToString(), wrong);
+                    // The repair after the removal holds a start back until it ends. This harness has no corruption
+                    // service for its last step, so the repair would only end after its minute-long retries.
+                    OperationInfo removal = harness.Tracker.GetOperation(waitingId, followHandoff: true)!;
+                    harness.Tracker.EndRepair(removal.Id, error: null);
                     await prefill.StartAsync("10");
                     break;
                 }

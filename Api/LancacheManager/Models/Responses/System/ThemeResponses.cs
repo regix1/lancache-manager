@@ -8,6 +8,16 @@ public class ThemeUploadResponse
     public bool Success { get; set; }
     public string ThemeId { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
+    public string Version { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// A theme file as stored on the server, paired with the version hash of its text.
+/// </summary>
+public sealed class ThemeFile
+{
+    public required string Version { get; init; }
+    public required string Content { get; init; }
 }
 
 /// <summary>

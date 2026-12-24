@@ -1,5 +1,10 @@
+using System.Net;
 using System.Text.Json;
+using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.Base;
+using LancacheManager.Middleware;
+using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services.SteamKit2;
 
@@ -38,6 +43,11 @@ public class SteamWebApiService
         public bool IsFullyOperational { get; set; }
         public string? Message { get; set; }
         public DateTime LastChecked { get; set; }
+
+        /// <summary>
+        /// Reason a fresh check was not operational. A cached answer can be not operational with a null reason.
+        /// </summary>
+        public RunWarning? FailureReason { get; set; }
     }
 
     public SteamWebApiService(
@@ -72,11 +82,11 @@ public class SteamWebApiService
             }
 
             // Check if we have an API key configured
-            var authData = _steamAuthRepository.GetAuthData();
-            var hasApiKey = !string.IsNullOrWhiteSpace(authData.SteamApiKey);
+            string? apiKey = ReadApiKey();
+            bool hasApiKey = !string.IsNullOrWhiteSpace(apiKey);
 
             // Test V2 first (no API key needed)
-            var isV2Available = await TestV2ApiAsync(cancellationToken);
+            (bool isV2Available, RunWarning? v2FailureReason) = await TestV2ApiAsync(cancellationToken);
 
             if (isV2Available)
             {
@@ -101,7 +111,22 @@ public class SteamWebApiService
             // V2 failed, check V1 with API key
             if (hasApiKey)
             {
-                var isV1Available = await TestV1ApiAsync(authData.SteamApiKey!, cancellationToken);
+                bool isV1Available;
+                RunWarning? v1FailureReason = null;
+                try
+                {
+                    isV1Available = await TestV1ApiAsync(apiKey!, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (ServiceUnavailableException ex)
+                {
+                    _logger.LogWarning(ex, "Steam Web API V1 test failed while checking API status");
+                    isV1Available = false;
+                    v1FailureReason = ScheduledServiceBase.RefusalReason(ex);
+                }
 
                 if (isV1Available)
                 {
@@ -134,7 +159,8 @@ public class SteamWebApiService
                     HasApiKey = true,
                     IsFullyOperational = false,
                     Message = "Both Steam Web API V2 and V1 are unavailable",
-                    LastChecked = _lastStatusCheck
+                    LastChecked = _lastStatusCheck,
+                    FailureReason = v1FailureReason ?? RunWarning.FromKey("errors.steam.apiKeyInvalid")
                 };
             }
 
@@ -151,7 +177,8 @@ public class SteamWebApiService
                 HasApiKey = false,
                 IsFullyOperational = false,
                 Message = "Steam Web API V2 unavailable - V1 requires API key (not configured)",
-                LastChecked = _lastStatusCheck
+                LastChecked = _lastStatusCheck,
+                FailureReason = v2FailureReason
             };
         }
         finally
@@ -166,9 +193,10 @@ public class SteamWebApiService
     /// </summary>
     private async Task<HttpResponseMessage> FetchAsync(string url, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        using var client = _httpClientFactory.CreateClient();
+        using HttpClient client = _httpClientFactory.CreateClient();
         client.Timeout = timeout;
-        return await client.GetAsync(url, cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        return await client.SendToHostAsync(request, cancellationToken);
     }
 
     /// <summary>
@@ -176,42 +204,48 @@ public class SteamWebApiService
     /// Tests the ISteamApps/GetAppList/v2 endpoint which should work without authentication
     /// </summary>
     /// <returns>
-    /// False both when the endpoint answered with something we did not recognize and when the
-    /// request never completed. This is a probe, so an unreachable endpoint and a broken one are
-    /// the same answer: do not use V2.
+    /// Available true when V2 answered 200 with an <c>applist</c> object. When false,
+    /// <c>FailureReason</c> carries <c>errors.http.hostUnreachable</c> if the request never
+    /// got an answer, or <c>management.depotMapping.modes.fullWebApiRequiredHelp</c> otherwise.
     /// </returns>
-    private async Task<bool> TestV2ApiAsync(CancellationToken cancellationToken = default)
+    private async Task<(bool Available, RunWarning? FailureReason)> TestV2ApiAsync(CancellationToken cancellationToken = default)
     {
         try
         {
             // V2 endpoint for getting app list (no key required)
-            var url = "https://api.steampowered.com/ISteamApps/GetAppList/v2/";
+            string url = "https://api.steampowered.com/ISteamApps/GetAppList/v2/";
 
-            using var response = await FetchAsync(url, TimeSpan.FromSeconds(10), cancellationToken);
+            using HttpResponseMessage response = await FetchAsync(url, TimeSpan.FromSeconds(10), cancellationToken);
 
             if (response.IsSuccessStatusCode)
             {
-                var content = await response.Content.ReadAsStringAsync(cancellationToken);
+                string content = await response.Content.ReadAsStringAsync(cancellationToken);
                 // Verify it's actually valid JSON with expected structure
-                using var doc = JsonDocument.Parse(content);
+                using JsonDocument doc = JsonDocument.Parse(content);
                 // V2 uses "applist" structure
-                if (doc.RootElement.TryGetProperty("applist", out _))
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("applist", out _))
                 {
-                    return true;
+                    return (true, null);
                 }
             }
 
-            return false;
+            return (false, RunWarning.FromKey("management.depotMapping.modes.fullWebApiRequiredHelp"));
         }
         // A canceled caller is not an unavailable API: answering false here would cache that answer.
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
+        catch (ServiceUnavailableException ex)
+        {
+            _logger.LogDebug(ex, "Steam Web API V2 test could not reach host");
+            return (false, ScheduledServiceBase.RefusalReason(ex));
+        }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Steam Web API V2 test failed");
-            return false;
+            return (false, RunWarning.FromKey("management.depotMapping.modes.fullWebApiRequiredHelp"));
         }
     }
 
@@ -220,63 +254,72 @@ public class SteamWebApiService
     /// Uses IStoreService/GetAppList/v1 which validates the API key
     /// </summary>
     /// <returns>
-    /// False both when the key was rejected and when the request never completed. Same as the V2
-    /// probe: both mean do not use V1.
+    /// True when Steam answered 200 with a <c>response</c> object, and false only when Steam
+    /// refused the key with 401 or 403. Network failures, timeouts, 5xx/429, and unexpected
+    /// responses throw <see cref="ServiceUnavailableException"/> with a keyed reason.
     /// </returns>
     private async Task<bool> TestV1ApiAsync(string apiKey, CancellationToken cancellationToken = default)
     {
-        try
+        // V1 endpoint that validates API key
+        string url = $"https://api.steampowered.com/IStoreService/GetAppList/v1/?key={apiKey}&max_results=1";
+
+        using HttpResponseMessage response = await FetchAsync(url, TimeSpan.FromSeconds(10), cancellationToken);
+
+        if (response.IsSuccessStatusCode)
         {
-            // V1 endpoint that validates API key
-            var url = $"https://api.steampowered.com/IStoreService/GetAppList/v1/?key={apiKey}&max_results=1";
-
-            using var response = await FetchAsync(url, TimeSpan.FromSeconds(10), cancellationToken);
-
-            // Check if response is successful (200 OK means valid key)
-            if (response.IsSuccessStatusCode)
+            string content = await response.Content.ReadAsStringAsync(cancellationToken);
+            try
             {
-                var content = await response.Content.ReadAsStringAsync(cancellationToken);
-                // Verify it's actually valid JSON with expected structure
-                using var doc = JsonDocument.Parse(content);
-                // Valid response should have "response" property (same as V2 but this one validates the key)
-                if (doc.RootElement.TryGetProperty("response", out _))
+                using JsonDocument doc = JsonDocument.Parse(content);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("response", out _))
                 {
                     _logger.LogInformation("Steam Web API V1 key validated successfully");
                     return true;
                 }
             }
+            catch (JsonException ex)
+            {
+                _logger.LogWarning(ex, "Steam Web API V1 test returned unreadable JSON");
+                throw CreateV1Failure("errors.steam.connectionFailed", "The Steam connection failed.", ex);
+            }
 
-            // Log the status code for debugging (403 = invalid key, 401 = missing key)
+            _logger.LogWarning("Steam Web API V1 test returned an unexpected response body");
+            throw CreateV1Failure("errors.steam.connectionFailed", "The Steam connection failed.");
+        }
+
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            _logger.LogWarning("Steam Web API V1 refused the key with status code: {StatusCode}", response.StatusCode);
+            return false;
+        }
+
+        if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
             _logger.LogWarning("Steam Web API V1 test failed with status code: {StatusCode}", response.StatusCode);
-            return false;
+            throw CreateV1Failure("errors.steam.serversBusy", "Steam's servers are busy right now.");
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Steam Web API V1 test failed with exception");
-            return false;
-        }
+
+        _logger.LogWarning("Steam Web API V1 test failed with unexpected status code: {StatusCode}", response.StatusCode);
+        throw CreateV1Failure("errors.steam.connectionFailed", "The Steam connection failed.");
     }
+
+    private static ServiceUnavailableException CreateV1Failure(string stageKey, string message, Exception? innerException = null) =>
+        new(message, innerException) { StageKey = stageKey };
 
     /// <summary>
     /// Save or update the Steam Web API key
     /// </summary>
     public long IntegrationReleaseVersion => _steamAuthRepository.IntegrationReleaseVersion;
 
-    public void SaveApiKey(string apiKey, long? expectedReleaseVersion = null)
+    public void SaveApiKey(string apiKey, long? expectedReleaseVersion = null, Guid? accountId = null)
     {
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             throw new ArgumentException("API key cannot be empty", nameof(apiKey));
         }
 
-        _steamAuthRepository.UpdateAuthData(data =>
-        {
-            data.SteamApiKey = apiKey.Trim();
-        }, saveSavedLogin: false, expectedReleaseVersion);
+        _steamAuthRepository.SetSteamApiKey(apiKey.Trim(), accountId, expectedReleaseVersion);
 
         // Invalidate cache to force re-check with new key
         _cachedVersion = SteamApiVersion.Unknown;
@@ -288,12 +331,9 @@ public class SteamWebApiService
     /// <summary>
     /// Remove the configured Steam Web API key
     /// </summary>
-    public void RemoveApiKey()
+    public void RemoveApiKey(Guid? accountId = null)
     {
-        _steamAuthRepository.UpdateAuthData(data =>
-        {
-            data.SteamApiKey = null;
-        }, saveSavedLogin: false);
+        _steamAuthRepository.SetSteamApiKey(null, accountId);
 
         // Invalidate cache
         _cachedVersion = SteamApiVersion.Unknown;
@@ -412,7 +452,8 @@ public class SteamWebApiService
         while (pageCount < maxPages)
         {
             pageCount++;
-            var url = $"https://api.steampowered.com/IStoreService/GetAppList/v1/?key={apiKey}&max_results=50000&last_appid={lastAppId}";
+            // Steam lists only games unless each other kind is asked for.
+            string url = $"https://api.steampowered.com/IStoreService/GetAppList/v1/?key={apiKey}&include_games=true&include_dlc=true&include_software=true&include_videos=true&include_hardware=true&max_results=50000&last_appid={lastAppId}";
 
             using var response = await FetchAsync(url, TimeSpan.FromSeconds(30), cancellationToken);
             if (!response.IsSuccessStatusCode)
@@ -601,10 +642,25 @@ public class SteamWebApiService
         }
     }
 
+    /// <summary>
+    /// The saved key for the status, or none while the login file is damaged, so the page can still offer to save a new one.
+    /// </summary>
+    private string? ReadApiKey()
+    {
+        try
+        {
+            return _steamAuthRepository.GetAuthData().SteamApiKey;
+        }
+        catch (ServiceUnavailableException ex) when (ex.InnerException is JsonException)
+        {
+            // The login store has already logged the reason.
+            return null;
+        }
+    }
+
     private ApiStatus BuildCachedStatus()
     {
-        var authData = _steamAuthRepository.GetAuthData();
-        var hasApiKey = !string.IsNullOrWhiteSpace(authData.SteamApiKey);
+        bool hasApiKey = !string.IsNullOrWhiteSpace(ReadApiKey());
 
         return _cachedVersion switch
         {

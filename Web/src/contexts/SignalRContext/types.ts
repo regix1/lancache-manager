@@ -74,6 +74,7 @@ export const SIGNALR_EVENTS = [
   'SteamSessionError',
   'SteamAutoLogout',
   'AutomaticScanSkipped',
+  'SteamWebApiKeyChanged',
 
   // Cache Operations
   'CacheClearingStarted',
@@ -89,6 +90,7 @@ export const SIGNALR_EVENTS = [
   'CorruptionRemovalStarted',
   'CorruptionRemovalProgress',
   'CorruptionRemovalComplete',
+  'CorruptionScanDeleted',
 
   // Games
   'GameDetectionStarted',
@@ -134,6 +136,7 @@ export const SIGNALR_EVENTS = [
 
   // Accounts
   'AccountsChanged',
+  'SignInConnectionsChanged',
 
   // User Preferences
   'UserPreferencesUpdated',
@@ -145,8 +148,11 @@ export const SIGNALR_EVENTS = [
   'AllowedTimeFormatsChanged',
   'DefaultGuestPreferencesChanged',
   'DefaultGuestThemeChanged',
+  'ThemesChanged',
   'CacheSliceSizeChanged',
   'CacheRemovalModeChanged',
+  'CacheDeleteModeChanged',
+  'DatasourceCacheSizeChanged',
   'NginxReopenAvailabilityChanged',
 
   // Auth / Guest Mode
@@ -170,6 +176,7 @@ export const SIGNALR_EVENTS = [
   'PrefillHistoryUpdated',
   'SessionEnded',
   'PrefillCacheChanged',
+  'PrefillBansChanged',
 
   // Epic Prefill Daemon Events
   'EpicDaemonSessionCreated',
@@ -241,6 +248,9 @@ export const SIGNALR_EVENTS = [
   'XboxMappingComplete',
   'XboxMappingAuthStateChanged',
   'IntegrationLoginEnded',
+  'SteamAuthStatusChanged',
+  'EpicAuthStatusChanged',
+  'XboxAuthStatusChanged',
   'XboxGameMappingsUpdated',
   'BattleNetMappingStarted',
   'BattleNetMappingProgress',
@@ -278,6 +288,7 @@ export const SIGNALR_EVENTS = [
 
   // Schedules
   'SchedulesUpdated',
+  'DepotCrawlModeChanged',
   // Unified activity/presence — one event drives every "green status dot"
   'ActivityUpdated',
   'ScheduledPrefillStarted',
@@ -303,11 +314,13 @@ export const SIGNALR_EVENTS = [
 
   // Metrics Security
   'MetricsSecurityUpdated',
+  'MetricsSettingsChanged',
 
   // Status Check (DNS diagnostics)
   'StatusCheckProgress',
   'StatusCheckComplete',
-  'CacheDomainsRefreshed'
+  'CacheDomainsRefreshed',
+  'StatusCheckResolverModeChanged'
 ] as const;
 
 /**
@@ -595,6 +608,11 @@ export interface CorruptionDetectionProgressEvent extends OperationEvent {
   totalFiles?: number;
   currentFile?: string;
   datasourceName?: string;
+}
+
+/** Sent when an admin deletes a saved corruption scan. */
+export interface CorruptionScanDeletedEvent {
+  scanId: string;
 }
 
 // C# sends the actionable count projection for the completed scan.
@@ -1408,6 +1426,8 @@ export interface OperationRun {
   blockedByTarget?: string | null;
   /** The scope kind of blockedByTarget, the same values as targetKind; null when the blocker's scope is bulk. */
   blockedByTargetKind?: string | null;
+  /** The datasource that blocker works in when it is a log removal; null otherwise. */
+  blockedByDatasource?: string | null;
   /** The scan mode a structural corruption scan or a game detection runs in; the browser names it beside the waiting line's title. */
   scanMode?: StructuralScanMode | null;
   /** True when this run waits behind a full cache repair, whose operation type is cache clearing. */
@@ -1453,6 +1473,8 @@ export interface OperationRun {
   repairing?: boolean;
   /** Why the run's cache repair gave up after its last attempt; null when it did not fail. */
   repairError?: string | null;
+  /** The failed repair's key and the values its sentence names; absent when no repair failed with key values. */
+  repairFailureReason?: RunWarning | null;
   /** The startup repair that checks every cache file, not one tied to a job. */
   fullRepair?: boolean;
   /** ISO timestamp. */

@@ -30,7 +30,8 @@ const drawPicker = async (props) => {
     useErrorHandler: () => ({ notifyError: () => undefined }),
     LoadingSpinner,
     Button,
-    formatBytes
+    formatBytes,
+    isTimeoutError: () => false
   });
   return draw(() =>
     GameSelectionModal({

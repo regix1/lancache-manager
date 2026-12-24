@@ -274,29 +274,7 @@ const themeColorDefaults: Record<string, string> = {
   eventColor5: '#8b5cf6',
   eventColor6: '#ec4899',
   eventColor7: '#06b6d4',
-  eventColor8: '#f97316',
-
-  // ── Fireworks / celebration ──────────────────────────────────────────
-  // fireworkColor1 and fireworkRocketColor are left out on purpose so they follow
-  // primaryColor.
-  // fireworkColor2 is the second color in the burst, not a shade of the first: four of the
-  // shipped themes deliberately put a contrasting hue here so the two shells read apart.
-  fireworkColor2: '#60a5fa',
-  fireworkColor3: '#06b6d4',
-  fireworkColor4: '#8b5cf6',
-  fireworkColor5: '#22d3ee',
-  fireworkColor6: '#a78bfa',
-  fireworkColor7: '#38bdf8',
-  fireworkColor8: '#ffffff',
-  // fireworkGlowColor is left out on purpose: the halo is a lighter shade of the rocket it
-  // surrounds, on a dark page and a light one alike, so it derives below without flipping.
-
-  // ── Rocket flame ─────────────────────────────────────────────────────
-  // The exhaust under the header rocket. It is deliberately NOT a firework tier: the burst
-  // colors follow the primary and would turn the flame blue, so these two stay their own warm
-  // pair and a theme that wants a different flame sets them directly.
-  rocketFlameColor: '#ffa585',
-  rocketFlameCoreColor: '#ffe266'
+  eventColor8: '#f97316'
 };
 
 // ---------------------------------------------------------------------------
@@ -650,8 +628,6 @@ function normalizeThemeColors(colors: Record<string, string>): Record<string, st
   if (!result.sliderThumb) result.sliderThumb = result.primaryColor;
   if (!result.chartColor1) result.chartColor1 = result.primaryColor;
   if (!result.eventColor1) result.eventColor1 = result.primaryColor;
-  if (!result.fireworkColor1) result.fireworkColor1 = result.primaryColor;
-  if (!result.fireworkRocketColor) result.fireworkRocketColor = result.primaryColor;
 
   // A button's hover is a step down from the button itself, so it comes off buttonBg rather
   // than the primary and stays in step with a theme that recolors only the button
@@ -695,13 +671,6 @@ function normalizeThemeColors(colors: Record<string, string>): Record<string, st
   }
   if (!result.infoText) {
     result.infoText = dark ? lighten(result.info, 1.32) : darken(result.info, 0.55);
-  }
-
-  // The halo around the rocket, off the rocket rather than the accent so a theme that recolors
-  // only its rocket keeps the two in step. A glow is brighter than the thing it surrounds on
-  // either kind of page, so this is the one accent shade that does not flip with the palette
-  if (!result.fireworkGlowColor) {
-    result.fireworkGlowColor = lighten(result.fireworkRocketColor, 1.18);
   }
 
   // Steam variants derived from steamColor

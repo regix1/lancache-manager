@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import { formatBytes } from '@utils/formatters';
-import type { EstimatedSize } from './types';
+import type { EstimatedSize, EstimatedSizeApp } from './types';
 
 /** Why the daemon could not size a selected game, as its selected-apps status names it. */
 export type EstimateReasonCode = 'unsupported-os' | 'no-depots' | 'size-failed';
@@ -11,6 +11,11 @@ export const ESTIMATE_REASON_KEYS: Record<EstimateReasonCode, string> = {
   'no-depots': 'prefill.confirm.noDepots',
   'size-failed': 'prefill.confirm.sizeFailed'
 };
+
+/** Whether the estimate's 0 bytes stand for sizes the daemon could not read, not for nothing to download. */
+export function isSizeUnread(bytes: number, apps: EstimatedSizeApp[] | undefined): boolean {
+  return bytes === 0 && !!apps?.some((app) => app.unavailableReasonCode === 'size-failed');
+}
 
 /**
  * The estimate line for a selection that holds games already in the cache, or null when it holds

@@ -1,3 +1,4 @@
+using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
@@ -50,6 +51,31 @@ public partial class XboxScheduledRefreshProgressTests
         }
 
         Assert.True(wrong.Count == 0, string.Join("; ", wrong));
+    }
+
+    [Fact]
+    public async Task ASignInWhoseTitlesHaveNoPackageEndsWithoutAWarningAndCountsNoneAsync()
+    {
+        using var answers = new HttpMessageInvoker(new StubDeviceCodeHandler
+        {
+            TokenBody = ApprovedTokenBody,
+            CompleteHarvest = true,
+            OwnedProductIds = ThreeOwnedTitles
+        });
+        using var auth = new StubHttpMessageHandler((request, cancellationToken) =>
+            request.RequestUri!.ToString().StartsWith(XboxAuthConstants.PackageServiceBaseUrl, StringComparison.Ordinal)
+                ? Task.FromResult(StubHttpMessageHandler.JsonResponse("""{"PackageFound":false}"""))
+                : answers.SendAsync(request, cancellationToken));
+        using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
+        using var harness = new Harness(catalog, auth);
+
+        await harness.Service.StartLoginAsync(null, caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
+        await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        OperationRun run = Assert.Single(harness.Tracker.GetRuns().Runs);
+        Assert.Equal("completed", run.Status);
+        Assert.Empty(run.Warnings);
+        Assert.Equal(0, harness.AuthStorage.GetAuthData().GamesDiscovered);
     }
 
     [Fact]

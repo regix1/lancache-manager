@@ -62,16 +62,21 @@ test('dismissing the Steam modal during the phone wait cancels the sign-in', () 
   // after the modal was gone.
   const phoneWaitBranch = closeHandler.slice(
     closeHandler.indexOf('if (waitingForMobileConfirmation)'),
-    closeHandler.indexOf('if (isPrefillMode')
+    closeHandler.indexOf('if (!loading && !isSubmitting)')
   );
   assert.ok(phoneWaitBranch.length > 0, 'the phone-approval branch is no longer recognizable');
   assert.ok(
-    phoneWaitBranch.includes('onCancelLogin?.()'),
+    /cancelAuthModalLogin\(\{[^}]*\bonCancelLogin,/.test(phoneWaitBranch),
     'closing during the phone wait no longer cancels the sign-in'
   );
+  const hideBranch = closeHandler.slice(
+    closeHandler.indexOf('if (isHide)'),
+    closeHandler.indexOf('if (state.canAuthenticate')
+  );
+  assert.ok(hideBranch.length > 0, 'the hide close branch is missing');
   assert.ok(
-    !phoneWaitBranch.includes('isPrefillMode'),
-    'the cancel is gated on prefill mode again, so the manager flow stops canceling'
+    !hideBranch.includes('onCancelLogin') && !hideBranch.includes('cancelPendingRequest'),
+    'the hide close behavior cancels the sign-in'
   );
 });
 

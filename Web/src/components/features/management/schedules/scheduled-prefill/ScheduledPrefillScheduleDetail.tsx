@@ -22,9 +22,9 @@ import {
   SCHEDULED_PREFILL_SERVICE_RUN_ORDER
 } from './constants';
 import ScheduleIntervalPicker from '../ScheduleIntervalPicker';
-import { getScheduleIntervalOptions } from '../constants';
 import { formatIntervalLabel, formatLastRun } from '../scheduleFormatting';
 import type { CustomSchedule } from '../custom-schedule/types';
+import type { SaveResult } from '@/types';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { MODAL_EXIT_MS, useExitPresence } from '@hooks/useExitPresence';
@@ -49,9 +49,10 @@ import type {
   ScheduledPrefillServiceKey,
   ScheduledPrefillServiceScheduleDto,
   ScheduledPrefillSchedule,
-  ScheduledPrefillEditTarget
+  ScheduledPrefillEditTarget,
+  StoredTiming
 } from './types';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { ScheduledPrefillContainerModal } from './ScheduledPrefillContainerModal';
@@ -246,8 +247,9 @@ interface ScheduledPrefillServiceScheduleRowProps {
   onCustomScheduleChange: (
     serviceKey: ScheduledPrefillServiceKey,
     scheduleId: string,
-    schedule: CustomSchedule
-  ) => void;
+    schedule: CustomSchedule,
+    expected: StoredTiming
+  ) => Promise<SaveResult<void, StoredTiming>>;
 }
 
 function ScheduledPrefillServiceScheduleRow({
@@ -316,14 +318,9 @@ function ScheduledPrefillServiceScheduleRow({
     : isRunning
       ? t(`${baseKey}.records.runAlreadyRunning`)
       : null;
-  const intervalLabel = (() => {
-    if (customSchedule) return t('management.schedules.customSchedule.savedLabel');
-    const option = getScheduleIntervalOptions(t).find(
-      (item) => item.value === String(intervalHours)
-    );
-    if (option) return option.label;
-    return formatIntervalLabel(intervalHours, t);
-  })();
+  const intervalLabel = customSchedule
+    ? t('management.schedules.customSchedule.savedLabel')
+    : formatIntervalLabel(intervalHours, t);
   const timeLine = [
     intervalLabel,
     nextTiming === '' ? null : t(`${baseKey}.scheduleMeta.runs`, { when: nextTiming }),
@@ -398,8 +395,8 @@ function ScheduledPrefillServiceScheduleRow({
           isDisabled={disabled || enablePending || !enabled}
           onChange={(hours) => onIntervalChange(serviceKey, scheduleId, hours)}
           customSchedule={customSchedule}
-          onCustomScheduleChange={(schedule) =>
-            onCustomScheduleChange(serviceKey, scheduleId, schedule)
+          onCustomScheduleChange={(schedule, expected) =>
+            onCustomScheduleChange(serviceKey, scheduleId, schedule, expected)
           }
         />
       </div>
@@ -671,38 +668,69 @@ export function ScheduledPrefillScheduleDetail({
   const saveServiceConfig = async (
     serviceKey: ScheduledPrefillServiceKey,
     scheduleId: string,
-    patch: Partial<Pick<ScheduledPrefillSchedule, 'enabled' | 'intervalHours' | 'customSchedule'>>
-  ) => {
+    patch: Partial<Pick<ScheduledPrefillSchedule, 'enabled' | 'intervalHours' | 'customSchedule'>>,
+    expected?: StoredTiming
+  ): Promise<SaveResult<void, StoredTiming>> => {
     const key = `${serviceKey}:${scheduleId}`;
-    if (pending.current.has(key) || pending.current.has('all') || disabled) return;
+    if (pending.current.has(key) || pending.current.has('all') || disabled) {
+      if (expected) throw new Error(t(`${baseKey}.saveFailed`));
+      return { status: 'saved', saved: undefined };
+    }
     const row = schedule.find(
       (item) =>
         item.scheduleId === scheduleId && item.serviceId === getPersistentServiceId(serviceKey)
     );
-    if (!row) return;
+    if (!row) {
+      if (expected) throw new Error(t(`${baseKey}.records.missing`));
+      return { status: 'saved', saved: undefined };
+    }
     pending.current.add(key);
     setPendingKeys([...pending.current]);
     setPatches((current) => ({ ...current, [key]: patch }));
     try {
-      const result =
-        patch.enabled !== undefined
-          ? await ApiService.setScheduledPrefillScheduleEnabled(
-              row.serviceId,
-              scheduleId,
-              patch.enabled
-            )
-          : await ApiService.setScheduledPrefillScheduleTiming(
-              row.serviceId,
-              scheduleId,
-              patch.intervalHours ?? row.intervalHours,
-              patch.customSchedule === undefined
-                ? (row.customSchedule ?? null)
-                : patch.customSchedule
-            );
-      const record = result[serviceKey].schedules.find((item) => item.id === scheduleId);
+      if (patch.enabled !== undefined) {
+        const result = await ApiService.setScheduledPrefillScheduleEnabled(
+          row.serviceId,
+          scheduleId,
+          patch.enabled
+        );
+        const record = result[serviceKey].schedules.find((item) => item.id === scheduleId);
+        if (record) confirmRecord(serviceKey, record, true);
+        return { status: 'saved', saved: undefined };
+      }
+      const result = await ApiService.setScheduledPrefillScheduleTiming(
+        row.serviceId,
+        scheduleId,
+        expected ? expected.intervalHours : (patch.intervalHours ?? row.intervalHours),
+        patch.customSchedule === undefined ? (row.customSchedule ?? null) : patch.customSchedule,
+        expected
+      );
+      if (result.status === 'stale') {
+        const existing = records.current.get(key);
+        if (existing) {
+          confirmRecord(
+            serviceKey,
+            {
+              ...existing,
+              intervalHours: result.current.intervalHours,
+              customSchedule: result.current.customSchedule ?? null
+            },
+            true
+          );
+        }
+        return result;
+      }
+      const record = result.saved[serviceKey].schedules.find((item) => item.id === scheduleId);
       if (record) confirmRecord(serviceKey, record, true);
+      return { status: 'saved', saved: undefined };
     } catch (failure: unknown) {
-      notifyError(t(`${baseKey}.saveFailed`), failure);
+      if (expected) throw failure;
+      if (isTimeoutError(failure)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t(`${baseKey}.saveFailed`), failure);
+      }
+      return { status: 'saved', saved: undefined };
     } finally {
       setPatches((current) => {
         const next = { ...current };
@@ -820,7 +848,11 @@ export function ScheduledPrefillScheduleDetail({
       );
       void refreshSchedule();
     } catch (failure: unknown) {
-      notifyError(t(`${baseKey}.bulkUpdateFailed`), failure);
+      if (isTimeoutError(failure)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t(`${baseKey}.bulkUpdateFailed`), failure);
+      }
     } finally {
       pending.current.delete('all');
       setPendingKeys([...pending.current]);
@@ -883,7 +915,7 @@ export function ScheduledPrefillScheduleDetail({
         deleteTargetRef.current?.serviceKey === target.serviceKey &&
         deleteTargetRef.current?.scheduleId === target.scheduleId
       ) {
-        setDeleteFailure(failedAttempt(getErrorMessage(failure)));
+        setDeleteFailure(failedAttempt(getChangeErrorMessage(failure)));
       } else {
         notifyError(t(`${baseKey}.deleteFailed`), failure);
       }
@@ -1217,8 +1249,8 @@ export function ScheduledPrefillScheduleDetail({
                           customSchedule: null
                         })
                       }
-                      onCustomScheduleChange={(key, id, customSchedule) =>
-                        void saveServiceConfig(key, id, { customSchedule })
+                      onCustomScheduleChange={(key, id, customSchedule, expected) =>
+                        saveServiceConfig(key, id, { customSchedule }, expected)
                       }
                     />
                   );

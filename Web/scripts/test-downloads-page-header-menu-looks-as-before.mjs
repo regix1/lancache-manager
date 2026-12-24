@@ -14,7 +14,7 @@ import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 // The main Downloads page's toolbar, its ... menu and its Settings panel, in the built app (run
 // `npm run build` first) filled by the app's own Demo Mode on the Card view, at 1440, 1024 and
-// 390 px, drawn as they were on the release this work started from (measured on that build): the
+// 390 px (using the full 390 px width without the desktop scrollbar strip): the
 // toolbar shows the four view choices, the All/Hit/Miss choices and one More actions button, each
 // in its place; the button opens one 224 px column of four rows (Export JSON, Export CSV, Refresh
 // game banners, Settings), each 36 px tall with one icon before its text and no choice marks;
@@ -46,7 +46,7 @@ const ROW_KEYS = [
   'downloads.tab.tooltips.settings'
 ];
 
-// The right-hand controls' boxes on the starting release, from the toolbar's top left corner:
+// The right-hand controls' boxes from the toolbar's top left corner (updated for the 390 px full width):
 // [x, y, width, height] in px, in the order the page draws them.
 const box = (x, y, width, height) => ({ x, y, width, height });
 const wideControls = (left, top) => [
@@ -65,14 +65,14 @@ const CONTROLS = {
   390: {
     keys: [MORE_KEY, ...VIEW_KEYS, ...HIT_MISS_KEYS],
     boxes: [
-      box(263, 13, 44, 44),
-      box(17, 177, 33.8, 36),
-      box(50.8, 177, 33.8, 36),
-      box(84.5, 177, 33.8, 36),
-      box(118.3, 177, 33.8, 36),
-      box(168, 177, 45, 36),
-      box(213, 177, 45, 36),
-      box(258, 177, 45, 36)
+      box(273, 13, 44, 44),
+      box(17, 177, 35, 36),
+      box(52, 177, 35, 36),
+      box(87, 177, 35, 36),
+      box(122, 177, 35, 36),
+      box(173, 177, 46.66, 36),
+      box(219.66, 177, 46.66, 36),
+      box(266.33, 177, 46.66, 36)
     ]
   }
 };

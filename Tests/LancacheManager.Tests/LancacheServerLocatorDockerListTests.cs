@@ -1,10 +1,5 @@
-using System.Reflection;
 using Docker.DotNet;
-using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.StatusCheck;
-using LancacheManager.Models;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -69,33 +64,10 @@ public sealed class LancacheServerLocatorDockerListTests
         docker.ContainersListJson = FourContainerListJson;
         docker.Answer = true;
 
-        IOptionsMonitor<PrefillNetworkOptions> networkOptions =
-            CacheScanGateHarness.CreateProxy<IOptionsMonitor<PrefillNetworkOptions>>((method, _) =>
-                method.Name == "get_CurrentValue" ? new PrefillNetworkOptions() : null);
-
-        ILancacheEnvironmentSource environmentSource =
-            CacheScanGateHarness.CreateProxy<ILancacheEnvironmentSource>((method, _) =>
-                method.Name == nameof(ILancacheEnvironmentSource.GetValueAsync)
-                    ? Task.FromResult(new EnvValueResult { Value = null, Source = EnvValueSource.EnvFile })
-                    : null);
-
-        // Host mode keeps the DNS-answer tier from inspecting the DNS container before DetectAsync runs.
-        IStateService stateService =
-            CacheScanGateHarness.CreateProxy<IStateService>((method, _) =>
-                method.Name == nameof(IStateService.GetStatusCheckResolverMode)
-                    ? StatusCheckResolverModes.Host
-                    : null);
-
-        var locator = new LancacheServerLocator(
-            NullLogger<LancacheServerLocator>.Instance,
-            networkOptions,
-            environmentSource,
-            stateService);
-
         using DockerClient dockerClient = new DockerClientConfiguration(docker.Address).CreateClient();
-        typeof(LancacheServerLocator)
-            .GetField("_dockerClient", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .SetValue(locator, dockerClient);
+        // Host mode keeps the DNS-answer tier from inspecting the DNS container before DetectAsync runs.
+        LancacheServerLocator locator =
+            LancacheServerLocatorDockerLimitTests.CreateLocator(dockerClient, StatusCheckResolverModes.Host);
 
         await locator.LocateAsync(CancellationToken.None);
 

@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Plus, List, LayoutGrid } from 'lucide-react';
 import { useEvents } from '@contexts/useEvents';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { Button } from '@components/ui/Button';
 import { Card } from '@components/ui/Card';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
@@ -22,6 +24,8 @@ const EventsTab: React.FC = () => {
   const { sessionType } = useAuth();
   // Events are shared by every account, so a user-role account reads them and changes none.
   const mayChange = sessionType !== 'user';
+  const { mockMode } = useMockMode();
+  const canEdit = mayChange && !mockMode;
   const [viewMode, setViewMode] = useState<ViewMode>('calendar');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingEvent, setEditingEvent] = useState<Event | null>(null);
@@ -84,15 +88,22 @@ const EventsTab: React.FC = () => {
 
           {/* Create Event Button */}
           {mayChange && (
-            <Button
-              onClick={() => handleCreateEvent()}
-              color="primary"
-              variant="filled"
-              leftSection={<Plus className="w-4 h-4" />}
+            <DisabledActionGate
+              disabled={mockMode}
+              reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+              label={t('events.newEvent')}
             >
-              <span className="hidden sm:inline">{t('events.newEvent')}</span>
-              <span className="sm:hidden">{t('events.newEventShort')}</span>
-            </Button>
+              <Button
+                onClick={() => handleCreateEvent()}
+                disabled={mockMode}
+                color="primary"
+                variant="filled"
+                leftSection={<Plus className="w-4 h-4" />}
+              >
+                <span className="hidden sm:inline">{t('events.newEvent')}</span>
+                <span className="sm:hidden">{t('events.newEventShort')}</span>
+              </Button>
+            </DisabledActionGate>
           )}
         </div>
       </div>
@@ -144,10 +155,10 @@ const EventsTab: React.FC = () => {
             <EventCalendar
               events={events}
               onEventClick={handleEditEvent}
-              onDayClick={mayChange ? handleCreateEvent : undefined}
+              onDayClick={canEdit ? handleCreateEvent : undefined}
             />
           ) : (
-            <EventList events={events} onEventClick={mayChange ? handleEditEvent : undefined} />
+            <EventList events={events} onEventClick={canEdit ? handleEditEvent : undefined} />
           )}
         </Card>
       )}
@@ -158,9 +169,9 @@ const EventsTab: React.FC = () => {
         opened={showCreateModal}
         event={editingEvent}
         initialStart={initialStart}
-        readOnly={!mayChange}
+        readOnly={!canEdit}
         onClose={handleCloseModal}
-        // The context's create, update and delete reload the event list before they resolve.
+        // The context's create, update and delete change the event list before they resolve.
         onSave={handleCloseModal}
       />
     </div>

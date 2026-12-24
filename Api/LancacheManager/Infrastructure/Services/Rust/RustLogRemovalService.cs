@@ -183,7 +183,9 @@ public class RustLogRemovalService
                 () => null),
             startedAt: repair.StartedAt,
             notice: repair.Notice,
-            ownerCompletes: true);
+            ownerCompletes: true,
+            target: retained.Service,
+            datasource: retained.Datasource);
         if (!restored)
         {
             source.Dispose();
@@ -518,7 +520,9 @@ public class RustLogRemovalService
                 // No terminal cleanup: a force stop ends the card while the removal may still wait for the cache
                 // lock or rewrite logs, so the busy state is freed only by the finally below, at the end of its code.
                 onTerminalEmit: BuildTerminalEmit(() => operationId, () => publishedMetrics, () => currentProgress),
-                ownerCompletes: true
+                ownerCompletes: true,
+                target: service,
+                datasource: datasourceName
             );
             _currentTrackerOperationId = operationId;
             hold = _conflictChecker.HoldRun(
@@ -1018,8 +1022,7 @@ public class RustLogRemovalService
                 CancellationToken.None);
 
             // Monolithic sources are REWRITTEN in place (not deleted), so their saved
-            // positions must come back by the removed already-read lines - including on
-            // a failed exit, where completed files already lost their lines.
+            // positions must come back by the removed already-read lines.
             if (removalProgress?.LinesRemovedByStem is { Count: > 0 } removedMap)
             {
                 _stateService.ReduceLogPositionsAfterPurge(

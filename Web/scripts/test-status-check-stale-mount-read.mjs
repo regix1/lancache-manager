@@ -85,7 +85,9 @@ const openPage = ({ cached, serverNow }) => {
     lastFinishedOperationRef,
     finishedOperationIdsRef,
     currentOperationRef,
-    statusVersionRef
+    statusVersionRef,
+    domainsRequestRef: { current: 0 },
+    domainsShownRef: { current: 0 }
   };
 
   const reloadDomains = bindLifted(liftHookCallback(SECTION, 'useCallback', 'getCacheDomains()'), {

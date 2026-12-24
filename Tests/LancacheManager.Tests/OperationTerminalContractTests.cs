@@ -132,7 +132,8 @@ public sealed partial class OperationTerminalContractTests
         Assert.Equal(1, metrics.CorruptionCounts!["steam"]);
         Assert.Equal(1, metrics.DetectionCounts![method.ToWireString()]);
         Assert.Null(metrics.CurrentProgress);
-        Assert.Null(run.OperationState.GetState(connection.Id.ToString()));
+        Assert.DoesNotContain(run.OperationState.GetAllStates(), state => state.Key == connection.Id.ToString());
+        Assert.DoesNotContain(run.State.GetOperationStates(), state => state.Id == connection.Id);
         Assert.Equal(1, run.Observer.Entries[connection.Id].Publications);
         Assert.Equal(1, run.Observer.Entries[connection.Id].Cleanups);
         Assert.Equal("completed", Assert.Single(run.Messages.Terminals(connection.Id)).GetProperty("status").GetString());
@@ -192,8 +193,9 @@ public sealed partial class OperationTerminalContractTests
         var other = run.Tracker.RegisterOperation(OperationType.GameDetection, "Other detection", new CancellationTokenSource());
         run.OperationState.SaveState(other.ToString(), new LancacheManager.Core.Services.OperationState { Key = other.ToString(), Type = "gameDetection", Status = "running" });
         run.Tracker.CompleteOperation(connection.Id, false, canceled ? null : "Original detection failure", canceled: canceled);
-        Assert.NotNull(run.OperationState.GetState(other.ToString()));
-        Assert.Null(run.OperationState.GetState(connection.Id.ToString()));
+        Assert.Contains(run.OperationState.GetAllStates(), state => state.Key == other.ToString());
+        Assert.DoesNotContain(run.OperationState.GetAllStates(), state => state.Key == connection.Id.ToString());
+        Assert.DoesNotContain(run.State.GetOperationStates(), state => state.Id == connection.Id);
         var frozen = run.Freeze(connection.Id);
         var count = run.Messages.ProgressCount(connection.Id);
         await run.DetectionProgressAsync(connection, CorruptionDetectionMethod.Structural, "detection.late", true);
@@ -208,7 +210,7 @@ public sealed partial class OperationTerminalContractTests
         Assert.Null(metrics.ScanId);
         Assert.Null(metrics.CorruptionCounts);
         Assert.Null(metrics.LastDetectionTime);
-        Assert.NotNull(run.OperationState.GetState(other.ToString()));
+        Assert.Contains(run.OperationState.GetAllStates(), state => state.Key == other.ToString());
         await run.AssertPersistedAsync(connection, CorruptionDetectionMethod.Structural, null);
         run.Tracker.CompleteOperation(other, true);
         run.OperationState.RemoveState(other.ToString());
@@ -878,7 +880,7 @@ public sealed partial class OperationTerminalContractTests
         var contract = typeof(IUnifiedOperationTracker);
         Assert.Equal(new[] { "type", "name", "cts", "metadata", "onTerminalCleanup", "onTerminalEmit", "initialStatus", "parentOperationId", "startedAt", "blockedBy", "notice", "liveIngest", "ownerSessionId", "ownerCompletes", "target", "scanMode", "scanThreshold", "scanLookbackDays", "blockedByFullRepair", "detectionScanType", "waitingForDownload", "datasource", "requestedScope" },
             contract.GetMethod(nameof(IUnifiedOperationTracker.RegisterOperation))!.GetParameters().Select(parameter => parameter.Name));
-        Assert.Equal(new[] { "operationId", "type", "name", "cts", "metadata", "onTerminalCleanup", "onTerminalEmit", "parentOperationId", "startedAt", "notice", "ownerCompletes", "liveIngest", "detectionScanType" },
+        Assert.Equal(new[] { "operationId", "type", "name", "cts", "metadata", "onTerminalCleanup", "onTerminalEmit", "parentOperationId", "startedAt", "notice", "ownerCompletes", "liveIngest", "detectionScanType", "target", "datasource" },
             contract.GetMethod(nameof(IUnifiedOperationTracker.TryRestoreOperation))!.GetParameters().Select(parameter => parameter.Name));
         foreach (var name in new[] { nameof(IUnifiedOperationTracker.CompleteOperation), nameof(IUnifiedOperationTracker.UpdateProgress) })
         {

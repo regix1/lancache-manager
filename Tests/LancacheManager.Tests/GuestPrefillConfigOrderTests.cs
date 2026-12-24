@@ -69,6 +69,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
 
         var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
         var held = (HeldNotifications)(object)notifier;
+        held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
         held.HoldsEverySend = true;
         var controller = NewController(database, notifier);
 
@@ -117,6 +118,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
 
         var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
         var held = (HeldNotifications)(object)notifier;
+        held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
         held.HoldsEverySend = true;
         var controller = NewController(database, notifier);
 

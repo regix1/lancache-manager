@@ -102,12 +102,13 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
             return;
         }
 
+        bool readsPlan = false;
         try
         {
             // _startupCleanupFinished is a shared startup task that takes no token.
             await _startupCleanupFinished.WaitAsync(_stoppingToken);
-            if (Volatile.Read(ref _replanRequested) == 0
-                && !await NeedsWorkAsync(_stoppingToken))
+            readsPlan = Volatile.Read(ref _replanRequested) == 0;
+            if (readsPlan && !await NeedsWorkAsync(_stoppingToken))
             {
                 // A full fence, so the flag read below sees a replan set by a request that lost the exchange above.
                 Interlocked.Exchange(ref _requested, 0);
@@ -137,8 +138,14 @@ public sealed class DownloadHistoryUpgradeService : BackgroundService
         }
         catch (Exception ex)
         {
-            Volatile.Write(ref _requested, 0);
             _logger.LogError(ex, "Could not request the download history upgrade");
+            Interlocked.Exchange(ref _requested, 0);
+            // An import that ended during the failed read set the flag and lost the exchange above.
+            if (readsPlan && Volatile.Read(ref _replanRequested) == 1
+                && !_stoppingToken.IsCancellationRequested)
+            {
+                _ = RequestRunAsync();
+            }
         }
     }
 

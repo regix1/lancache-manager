@@ -49,6 +49,17 @@ public sealed class UnknownGameResolutionService
                 return 0;
             }
 
+            List<long> storedDepotIds = unknownGames.Select(g => g.SteamAppId).ToList();
+            List<SteamDepotMapping> depotMappingRows = await dbContext.SteamDepotMappings
+                .Where(m => storedDepotIds.Contains(m.DepotId) && m.IsOwner)
+                .AsNoTracking()
+                .ToListAsync(cancellationToken);
+            // A depot can carry more than one owner row (prefill used to claim shared and DLC
+            // depots), so the winner is picked per depot instead of keyed directly.
+            Dictionary<long, SteamDepotMapping> depotMappingsDict = depotMappingRows
+                .GroupBy(m => m.DepotId)
+                .ToDictionary(group => group.Key, SteamDepotMapping.SelectOwner);
+
             var now = DateTime.UtcNow;
             var blacklistedCount = 0;
             Dictionary<long, (int FailureCount, DateTime? BlacklistedUntil)> unresolvedDepotTrackerSnapshot;
@@ -62,7 +73,9 @@ public sealed class UnknownGameResolutionService
             {
                 if (unresolvedDepotTrackerSnapshot.TryGetValue(g.SteamAppId, out var tracker))
                 {
-                    if (tracker.BlacklistedUntil.HasValue && tracker.BlacklistedUntil.Value > now)
+                    // An owner row that arrived since the last failed try names the depot now.
+                    if (tracker.BlacklistedUntil.HasValue && tracker.BlacklistedUntil.Value > now
+                        && !depotMappingsDict.ContainsKey(g.SteamAppId))
                     {
                         blacklistedCount++;
                         return false;
@@ -114,8 +127,10 @@ public sealed class UnknownGameResolutionService
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
+            // The scanner names a depot by its owner row, so a download that carries another app does not.
             var depotToGameFromDownloads = downloadsLookup
-                .Where(d => d.DepotId.HasValue && unknownDepotIdSet.Contains(d.DepotId.Value))
+                .Where(d => d.DepotId.HasValue && unknownDepotIdSet.Contains(d.DepotId.Value)
+                    && (!depotMappingsDict.TryGetValue(d.DepotId.Value, out SteamDepotMapping? owner) || owner.AppId == d.SteamAppId))
                 .GroupBy(d => d.DepotId!.Value)
                 .ToDictionary(g => g.Key, g => g.First());
 
@@ -125,16 +140,6 @@ public sealed class UnknownGameResolutionService
                     "[GameDetection] Downloads table pre-lookup found {Count} depot(s) with resolved names",
                     depotToGameFromDownloads.Count);
             }
-
-            var depotMappingRows = await dbContext.SteamDepotMappings
-                .Where(m => unknownDepotIds.Contains(m.DepotId) && m.IsOwner && m.AppName != null)
-                .AsNoTracking()
-                .ToListAsync(cancellationToken);
-            // A depot can carry more than one owner row (prefill used to claim shared and DLC
-            // depots), so the winner is picked per depot instead of keyed directly.
-            var depotMappingsDict = depotMappingRows
-                .GroupBy(m => m.DepotId)
-                .ToDictionary(group => group.Key, SteamDepotMapping.SelectOwner);
 
             var resolvedAppIds = depotToGameFromDownloads.Values
                 .Select(d => d.SteamAppId!.Value)
@@ -214,7 +219,8 @@ public sealed class UnknownGameResolutionService
                 if (depotMapping != null)
                 {
                     var resolvedAppId = depotMapping.AppId;
-                    var resolvedName = depotMapping.AppName!;
+                    // Same order as the scanner's own query, so both store one name for the game.
+                    string resolvedName = depotMapping.AppName ?? depotMapping.DepotName ?? $"App {resolvedAppId}";
 
                     _logger.LogInformation(
                         "[GameDetection] Resolved depot {DepotId} -> {AppId} ({Name}) via SteamDepotMappings",
@@ -353,14 +359,37 @@ public sealed class UnknownGameResolutionService
 
     private void MergeUnknownGameIntoTarget(CachedGameDetection target, CachedGameDetection source)
     {
-        target.CacheFilesFound += source.CacheFilesFound;
-        target.TotalSizeBytes += source.TotalSizeBytes;
+        // An evicted depot's old file count is not in the cache any more.
+        if (source.IsEvicted && !target.IsEvicted)
+        {
+            return;
+        }
+
+        // A cached depot brings an evicted game back with its own files only.
+        if (target.IsEvicted && !source.IsEvicted)
+        {
+            target.IsEvicted = false;
+            target.CacheFilesFound = 0;
+            target.TotalSizeBytes = 0;
+            target.DepotIdsJson = "[]";
+            target.SliceSizes = null;
+            target.DatasourcesJson = source.DatasourcesJson;
+        }
+
+        var targetDepots = JsonSerializer.Deserialize<List<uint>>(target.DepotIdsJson) ?? new List<uint>();
+        // An unknown row's SteamAppId is its depot number. A target measured with that depot already
+        // counts its files, for example when a quick scan measured the depot again.
+        if (!targetDepots.Contains((uint)source.SteamAppId))
+        {
+            target.CacheFilesFound += source.CacheFilesFound;
+            target.TotalSizeBytes += source.TotalSizeBytes;
+        }
+
         target.SliceSizes = GameCacheInfoMergeHelper.UnionSliceSizes(target.SliceSizes, source.SliceSizes);
         target.LastDetectedUtc = target.LastDetectedUtc > source.LastDetectedUtc
             ? target.LastDetectedUtc
             : source.LastDetectedUtc;
 
-        var targetDepots = JsonSerializer.Deserialize<List<uint>>(target.DepotIdsJson) ?? new List<uint>();
         var sourceDepots = JsonSerializer.Deserialize<List<uint>>(source.DepotIdsJson) ?? new List<uint>();
         targetDepots.AddRange(sourceDepots);
         target.DepotIdsJson = JsonSerializer.Serialize(targetDepots.Distinct().ToList());

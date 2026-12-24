@@ -55,4 +55,33 @@ public sealed class RecoveredCorruptionRemovalMethodTests
             string.Join("; ", wrong)
             + ", so a reloaded page starts the card with the repeated-miss text until the first progress event");
     }
+
+    [Fact]
+    public void ARunningRemovalOfUnmappedFilesIsAnsweredWithTheServiceItCovers()
+    {
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        using var steamStop = new CancellationTokenSource();
+        using var allStop = new CancellationTokenSource();
+        Guid steamId = tracker.RegisterOperation(
+            OperationType.UnmappedFileRemoval, "Unmapped File Removal", steamStop, new RemovalMetrics(), target: "steam");
+        Guid allId = tracker.RegisterOperation(
+            OperationType.UnmappedFileRemoval, "Unmapped File Removal", allStop, new RemovalMetrics());
+        tracker.UpdateProgress(steamId, 0, "signalr.unmappedRemove.running");
+
+        var body = Assert.IsType<AllActiveRemovalsResponse>(Assert.IsType<OkObjectResult>(
+            CacheFileRemovalScopeTests.NewCacheController(tracker).GetAllActiveRemovals()).Value);
+
+        Assert.True(body.IsProcessing);
+        List<UnmappedFileRemoval> recovered = body.UnmappedFileRemovals!.ToList();
+        Assert.Equal(2, recovered.Count);
+        UnmappedFileRemoval steam = Assert.Single(recovered, removal => removal.OperationId == steamId);
+        Assert.Equal("steam", steam.Service);
+        Assert.Equal(OperationStatus.Running, steam.Status);
+        Assert.Equal("signalr.unmappedRemove.running", steam.Message);
+        Assert.NotNull(steam.StartedAt);
+        UnmappedFileRemoval all = Assert.Single(recovered, removal => removal.OperationId == allId);
+        Assert.Null(all.Service);
+    }
 }

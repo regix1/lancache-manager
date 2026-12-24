@@ -320,10 +320,9 @@ test('a failed page says so over the rows the last one left behind', () => {
     downloadsTab,
     'the error banner drawn over the rows',
     (node) =>
-      ts.isJsxExpression(node) &&
-      node.expression !== undefined &&
-      ts.isBinaryExpression(node.expression) &&
-      node.expression.left.getText(downloadsTab) === 'serverPage.error'
+      ts.isBinaryExpression(node) &&
+      node.left.getText(downloadsTab).replace(/\s+/g, ' ') ===
+        "settings.viewMode !== 'retro' && serverPage.error"
   ).getText(downloadsTab);
 
   assert.match(banner, /downloads\.tab\.errors\.loadFailed/);
@@ -411,10 +410,10 @@ test('the retro table is offered neither 200 nor All', () => {
 
 // -- the size the retro table opens on ----------------------------------------------------------
 
-// The dropdown above offers the retro table 20, 50 and 100 only, but the page writes the size it
-// is already showing under the retro key on the render that switches there. So a reader on All, or
-// on 200, leaves a size behind in storage that this table has no entry for - and All means walk
-// every page of a table whose rows carry banners, tooltips and a wide column set.
+// The dropdown above offers the retro table 20, 50 and 100 only, but earlier versions stored the
+// size of the view it was opened from under the retro key. So All, or 200, can be left behind in
+// storage, which this table has no entry for - and All means walk every page of a table whose rows
+// carry banners, tooltips and a wide column set.
 
 const STORAGE_KEYS = evaluate(initializerOf(downloadsTab, 'STORAGE_KEYS'));
 const DEFAULT_ITEMS_PER_PAGE = evaluate(initializerOf(downloadsTab, 'DEFAULT_ITEMS_PER_PAGE'));

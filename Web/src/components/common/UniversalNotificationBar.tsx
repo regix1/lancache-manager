@@ -13,6 +13,7 @@ import {
 } from '@contexts/notifications/constants';
 import { isTerminalNotificationStatus } from '@contexts/notifications/notificationStatus';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
 import { APP_EVENTS } from '@utils/constants';
 import i18n from '@/i18n';
 import { useMediaQuery } from '@hooks/useMediaQuery';
@@ -35,9 +36,11 @@ const UniversalNotificationBar: React.FC = () => {
   const { notifications, removeNotification, hideNotification, updateNotification } =
     useNotifications();
   const connectionLost = useConnectionLost();
-  // Cancel, retry and a close on the server change everyone's runs, which a user-role account may not.
+  // Cancel, retry and a close on the server change everyone's runs, which a user-role account may
+  // not and Demo Mode does not send.
   const { sessionType } = useAuth();
-  const mayChangeRuns = sessionType !== 'user';
+  const { mockMode } = useMockMode();
+  const mayChangeRuns = sessionType !== 'user' && !mockMode;
   const mayChangeRunsRef = useRef(mayChangeRuns);
   mayChangeRunsRef.current = mayChangeRuns;
   const [stickyDisabled, setStickyDisabled] = useState(

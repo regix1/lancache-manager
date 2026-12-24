@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { hookStore, quietConsole, turn, turns } from './component-hooks.mjs';
+import { hookStore, quietConsole, stubTimeout, turn, turns } from './component-hooks.mjs';
 import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
@@ -232,12 +232,7 @@ for (const [page, { mount, otherReads }] of Object.entries(PAGES)) {
 // A Retry, and a read after a change, wait for the read already out, so a read nothing answers
 // would keep Display preferences busy for as long as the tab lives. Its deadline ends it.
 test('on Display preferences, a read nothing answers ends by its deadline and Retry stops showing busy', async (t) => {
-  const deadlines = [];
-  t.mock.method(AbortSignal, 'timeout', () => {
-    const deadline = new AbortController();
-    deadlines.push(deadline);
-    return deadline.signal;
-  });
+  const { controllers: deadlines } = stubTimeout(t);
   const originalFetch = globalThis.fetch;
   try {
     await quietConsole(async () => {

@@ -80,6 +80,7 @@ test('the Grafana metrics switch keeps its box and brightness while its save run
         if (!response.ok) throw new Error(`status ${response.status}`);
       },
       isAbortError: () => false,
+      isTimeoutError: () => false,
       getErrorMessage: (error) => error.message,
       copyText: async () => true
     });

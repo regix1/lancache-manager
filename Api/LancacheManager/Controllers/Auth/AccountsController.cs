@@ -4,6 +4,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -49,6 +50,11 @@ public class AccountsController : ControllerBase
     private readonly ISignalRNotificationService _notifications;
     private readonly ILogger<AccountsController> _logger;
     private readonly AccessService _accessService;
+
+    // Orders each write of an account from its read to its save so two saves from the same copy
+    // cannot both pass the version check, and a delete cannot land between another write's read
+    // and save. Pushes, session revocations, and game-login clears stay outside this lock.
+    internal static readonly SemaphoreSlim _accountWriteLock = new(1, 1);
 
     public AccountsController(
         IDbContextFactory<AppDbContext> dbContextFactory,
@@ -163,7 +169,7 @@ public class AccountsController : ControllerBase
             Username = credentials.Username,
             Role = SessionType.User,
             IsMainAdmin = false,
-            CreatedAtUtc = DateTime.UtcNow
+            CreatedAtUtc = DateTimeExtensions.StoredNow()
         };
         account.PasswordHash = _passwordHasher.HashPassword(account, request.Password);
 
@@ -230,6 +236,10 @@ public class AccountsController : ControllerBase
     /// escalation those refusals exist to close.
     ///
     /// Throttled because it takes a password.
+    ///
+    /// A 409 response has two meanings: <see cref="AccountRefusalResponse"/> when the requested
+    /// username is taken, or <see cref="ChangedElsewhereResponse{T}"/> when the account changed
+    /// after <see cref="EditAccountRequest.ExpectedUpdatedAtUtc"/>.
     /// </remarks>
     [HttpPut("{id:guid}")]
     [HandlerChecksCaller]
@@ -237,67 +247,90 @@ public class AccountsController : ControllerBase
     [ProducesResponseType(typeof(AccountResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<AccountResponse>> EditAccountAsync(Guid id, [FromBody] EditAccountRequest request)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync();
-        var session = HttpContext.GetUserSession();
-        var caller = await LoadCallerAccountAsync(context, session);
-
-        var account = await MainAdminVisibility.AccountsVisibleTo(context, caller).FirstOrDefaultAsync(a => a.Id == id);
-        if (account == null)
-        {
-            return NotFoundAccount();
-        }
-
-        if (account.IsMainAdmin)
-        {
-            return MainAdminRefused();
-        }
-
-        if (caller is { Role: SessionType.User } && account.Id != caller.Id)
-        {
-            return OtherAccountRefused();
-        }
-
-        var credentials = new AccountCredentialsRequest
-        {
-            Username = request.Username.Trim(),
-            Password = request.Password ?? string.Empty
-        };
-
-        // A request that leaves the password alone is not made to restate one, so the password rules
-        // are run only against a password the caller actually sent.
-        var validator = new AccountCredentialsRequestValidator();
-        var validated = request.Password == null
-            ? validator.Validate(credentials, options => options.IncludeProperties(c => c.Username))
-            : validator.Validate(credentials);
-
-        if (!validated.IsValid)
-        {
-            return CredentialsRefused(validated.Errors[0].ErrorMessage);
-        }
-
-        account.Username = credentials.Username;
-        if (request.Password != null)
-        {
-            account.PasswordHash = _passwordHasher.HashPassword(account, request.Password);
-        }
-
+        UserSession? session = HttpContext.GetUserSession();
+        UserAccount? caller;
+        UserAccount? account;
+        await _accountWriteLock.WaitAsync();
         try
         {
-            await context.SaveChangesAsync();
-        }
-        catch (DbUpdateException ex)
-        {
-            if (!await context.UserAccounts.AnyAsync(a => a.Username == credentials.Username && a.Id != account.Id))
+            await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
+            caller = await LoadCallerAccountAsync(context, session);
+
+            account = await MainAdminVisibility.AccountsVisibleTo(context, caller).FirstOrDefaultAsync(a => a.Id == id);
+            if (account == null)
             {
-                throw;
+                return NotFoundAccount();
             }
 
-            _logger.LogWarning(ex, "Account {AccountId} was not renamed: the name is already taken", account.Id);
-            return Conflict(new AccountRefusalResponse
+            if (account.IsMainAdmin)
             {
-                StageKey = AccountRefusalResponse.UsernameTaken,
-                Error = "That username is already taken"
-            });
+                return MainAdminRefused();
+            }
+
+            if (caller is { Role: SessionType.User } && account.Id != caller.Id)
+            {
+                return OtherAccountRefused();
+            }
+
+            AccountCredentialsRequest credentials = new()
+            {
+                Username = request.Username.Trim(),
+                Password = request.Password ?? string.Empty
+            };
+
+            // A request that leaves the password alone is not made to restate one, so the password rules
+            // are run only against a password the caller actually sent.
+            AccountCredentialsRequestValidator validator = new();
+            FluentValidation.Results.ValidationResult validated = request.Password == null
+                ? validator.Validate(credentials, options => options.IncludeProperties(c => c.Username))
+                : validator.Validate(credentials);
+
+            if (!validated.IsValid)
+            {
+                return CredentialsRefused(validated.Errors[0].ErrorMessage);
+            }
+
+            // A save whose name and optional password already match the stored account is a retry
+            // of a lost answer, so it proceeds even with an older time under the route's rate limit.
+            if (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt
+                && !(account.UpdatedAtUtc ?? account.CreatedAtUtc).IsUnchangedSince(expectedUpdatedAt)
+                && !(string.Equals(account.Username, credentials.Username, StringComparison.Ordinal)
+                    && (request.Password == null
+                        || _passwordHasher.VerifyHashedPassword(account, account.PasswordHash, request.Password)
+                            != PasswordVerificationResult.Failed)))
+            {
+                return Conflict(new ChangedElsewhereResponse<AccountResponse> { Current = ToResponse(account) });
+            }
+
+            account.Username = credentials.Username;
+            account.UpdatedAtUtc = DateTimeExtensions.StoredNow();
+            if (request.Password != null)
+            {
+                account.PasswordHash = _passwordHasher.HashPassword(account, request.Password);
+            }
+
+            try
+            {
+                await context.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex)
+            {
+                if (!await context.UserAccounts.AnyAsync(a => a.Username == credentials.Username && a.Id != account.Id))
+                {
+                    throw;
+                }
+
+                _logger.LogWarning(ex, "Account {AccountId} was not renamed: the name is already taken", account.Id);
+                return Conflict(new AccountRefusalResponse
+                {
+                    StageKey = AccountRefusalResponse.UsernameTaken,
+                    Error = "That username is already taken"
+                });
+            }
+        }
+        finally
+        {
+            _accountWriteLock.Release();
         }
 
         if (request.Password != null)
@@ -338,33 +371,43 @@ public class AccountsController : ControllerBase
     [ProducesResponseType(typeof(AccountResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<AccountResponse>> SetDisabledAsync(Guid id, [FromBody] SetAccountDisabledRequest request)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync();
-        var session = HttpContext.GetUserSession();
-        var caller = await LoadCallerAccountAsync(context, session);
-
-        var account = await MainAdminVisibility.AccountsVisibleTo(context, caller).FirstOrDefaultAsync(a => a.Id == id);
-        if (account == null)
+        UserSession? session = HttpContext.GetUserSession();
+        UserAccount? caller;
+        UserAccount? account;
+        await _accountWriteLock.WaitAsync();
+        try
         {
-            return NotFoundAccount();
-        }
+            await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
+            caller = await LoadCallerAccountAsync(context, session);
 
-        if (account.IsMainAdmin)
+            account = await MainAdminVisibility.AccountsVisibleTo(context, caller).FirstOrDefaultAsync(a => a.Id == id);
+            if (account == null)
+            {
+                return NotFoundAccount();
+            }
+
+            if (account.IsMainAdmin)
+            {
+                return MainAdminRefused();
+            }
+
+            if (account.Id == caller?.Id)
+            {
+                return SelfRefused();
+            }
+
+            if (caller is { Role: SessionType.User })
+            {
+                return OtherAccountRefused();
+            }
+
+            account.IsDisabled = request.Disabled;
+            await context.SaveChangesAsync();
+        }
+        finally
         {
-            return MainAdminRefused();
+            _accountWriteLock.Release();
         }
-
-        if (account.Id == caller?.Id)
-        {
-            return SelfRefused();
-        }
-
-        if (caller is { Role: SessionType.User })
-        {
-            return OtherAccountRefused();
-        }
-
-        account.IsDisabled = request.Disabled;
-        await context.SaveChangesAsync();
 
         if (request.Disabled)
         {
@@ -435,8 +478,21 @@ public class AccountsController : ControllerBase
         await HttpContext.RequestServices.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
         await HttpContext.RequestServices.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
 
-        context.UserAccounts.Remove(account);
-        await context.SaveChangesAsync();
+        await _accountWriteLock.WaitAsync();
+        try
+        {
+            if (!await context.UserAccounts.AnyAsync(a => a.Id == account.Id))
+            {
+                return NotFoundAccount();
+            }
+
+            context.UserAccounts.Remove(account);
+            await context.SaveChangesAsync();
+        }
+        finally
+        {
+            _accountWriteLock.Release();
+        }
         // After the delete is saved, so a failed save leaves the account its sign-in links.
         _accessService.ForgetAccounts([account.Id]);
 
@@ -544,6 +600,9 @@ public class AccountsController : ControllerBase
             CreatedAtUtc = DateTime.SpecifyKind(account.CreatedAtUtc, DateTimeKind.Utc),
             LastLoginAtUtc = account.LastLoginAtUtc is { } lastLogin
                 ? DateTime.SpecifyKind(lastLogin, DateTimeKind.Utc)
+                : null,
+            UpdatedAtUtc = account.UpdatedAtUtc is { } updatedAt
+                ? DateTime.SpecifyKind(updatedAt, DateTimeKind.Utc)
                 : null
         };
     }

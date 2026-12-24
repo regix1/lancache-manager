@@ -63,7 +63,7 @@ public class EventsService : IEventsService
 
     public async Task<Event> CreateAsync(Event evt, CancellationToken cancellationToken = default)
     {
-        evt.CreatedAtUtc = DateTime.UtcNow;
+        evt.CreatedAtUtc = DateTimeExtensions.StoredNow();
         _context.Events.Add(evt);
         await _context.SaveChangesAsync(cancellationToken);
 
@@ -88,7 +88,7 @@ public class EventsService : IEventsService
         existing.StartTimeUtc = evt.StartTimeUtc;
         existing.EndTimeUtc = evt.EndTimeUtc;
         existing.ColorIndex = evt.ColorIndex;
-        existing.UpdatedAtUtc = DateTime.UtcNow;
+        existing.UpdatedAtUtc = DateTimeExtensions.StoredNow();
 
         await _context.SaveChangesAsync(cancellationToken);
 

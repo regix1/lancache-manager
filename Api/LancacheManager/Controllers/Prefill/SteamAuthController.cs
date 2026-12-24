@@ -48,7 +48,7 @@ public class SteamAuthController : ControllerBase
         // Read before the account flag: a completed ending is recorded after the account is marked signed in, so a read
         // that finds it also finds the account signed in, unless a sign-out came after.
         var loginEnding = attemptId is null ? null : _steamKit2Service.GetIntegrationLoginEnding(caller, attemptId.Value);
-        var isAuthenticated = _steamKit2Service.IsSteamAuthenticated;
+        bool isAuthenticated = _steamKit2Service.HasReadableSteamLogin;
         var authMode = isAuthenticated ? SteamAuthMode.Authenticated : SteamAuthMode.Anonymous;
         var username = isAuthenticated && access.CanManage ? _stateService.GetSteamUsername() : null;
         var isConnected = _steamKit2Service.GetProgress().IsConnected;

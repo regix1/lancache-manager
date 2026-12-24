@@ -1079,12 +1079,25 @@ public partial class RustProcessHelper
     public virtual async Task<LogLineCountResult> CountLogLinesAsync(
         string logsPath,
         string? resumePath = null,
+        DateTime? sinceUtc = null,
         CancellationToken cancellationToken = default)
     {
-        var progress = await RunLogFileOperationAsync(
+        List<string> options = [];
+        if (resumePath is not null)
+        {
+            options.Add("--resume");
+            options.Add(resumePath);
+        }
+        if (sinceUtc.HasValue)
+        {
+            options.Add("--since");
+            options.Add(sinceUtc.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        }
+
+        LogManagerFileProgress progress = await RunLogFileOperationAsync(
             "count-lines",
             logsPath,
-            resumePath is null ? [] : ["--resume", resumePath],
+            options,
             cancellationToken);
 
         return new LogLineCountResult(
@@ -1093,7 +1106,9 @@ public partial class RustProcessHelper
             progress.SourceLineCounts ?? new Dictionary<string, long>())
         {
             FileLineCounts = progress.FileLineCounts ?? new Dictionary<string, long>(),
-            StaleReadRecords = progress.StaleReadRecords ?? new Dictionary<string, StaleReadRecords>()
+            StaleReadRecords = progress.StaleReadRecords ?? new Dictionary<string, StaleReadRecords>(),
+            SourceLinesSince = progress.SourceLinesSince ?? new Dictionary<string, long>(),
+            UnreadableSources = progress.UnreadableSources ?? []
         };
     }
 
@@ -1298,6 +1313,14 @@ public partial class RustProcessHelper
         /// <summary>Read records of removed files per stem with a resume record (count-lines --resume only).</summary>
         [System.Text.Json.Serialization.JsonPropertyName("stale_read_records")]
         public Dictionary<string, StaleReadRecords>? StaleReadRecords { get; init; }
+
+        /// <summary>Complete records at or after --since per logical source stem (count-lines --since only).</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("source_lines_since")]
+        public Dictionary<string, long>? SourceLinesSince { get; init; }
+
+        /// <summary>Sources whose current file could not be read (count-lines only); left out when there is none.</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("unreadable_sources")]
+        public List<string>? UnreadableSources { get; init; }
     }
 
     /// <summary>

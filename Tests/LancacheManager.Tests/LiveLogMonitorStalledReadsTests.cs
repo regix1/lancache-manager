@@ -22,6 +22,7 @@ public sealed class LiveLogMonitorStalledReadsTests
     {
         using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(includeBeta: false);
         fixture.State.SetSetupCompleted(true);
+        fixture.State.StartLogSeed([]);
         await File.WriteAllTextAsync(Path.Combine(fixture.AlphaLogPath, "access.log"), "a\n", CancellationToken.None);
         // A saved missing-sources warning makes the listing log that the sources are back. That line is written
         // inside the listing's read of the mount, after the listing passed the mount's stall check and before the

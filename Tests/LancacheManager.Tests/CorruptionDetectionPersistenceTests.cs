@@ -694,6 +694,52 @@ public sealed class CorruptionDetectionPersistenceTests
             row.ScanId == newerScanId && row.ServiceName == "steam")).RemovalAllowed);
     }
 
+    /// <summary>
+    /// A repair can run long after its removal ended. A scan completed since read the cache without the removed
+    /// files, so its corrupted files stay removable.
+    /// </summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(3, true)]
+    public async Task RepairInvalidation_LeavesAScanCompletedAfterItsRunEndedAsync(int scanMinute, bool removable)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        CorruptionDetectionService service = NewService(database.Factory);
+        Guid scanId = Guid.Parse("00000000-0000-0000-000a-000000000003");
+        await PersistScanAsync(
+            service,
+            scanId,
+            CorruptionDetectionMethod.Structural,
+            sequence: 1003,
+            ScanStartedUtc.AddMinutes(scanMinute),
+            StructuralScanMode.Full);
+
+        await service.InvalidateRepairAsync(
+            new OperationRepair
+            {
+                Id = Guid.NewGuid(),
+                Type = OperationType.GameRemoval,
+                Name = "Game removal",
+                StartedAt = ScanStartedUtc,
+                RunEndedAt = ScanStartedUtc.AddMinutes(2),
+                Sources =
+                [
+                    new OperationRepairSource
+                    {
+                        Datasource = "default",
+                        CacheRoot = "/cache/default",
+                        NativeLaunchAuthorized = true,
+                        InvalidateCorruption = true
+                    }
+                ]
+            },
+            CancellationToken.None);
+
+        await using AppDbContext verify = await database.Factory.CreateDbContextAsync();
+        Assert.Equal(removable, (await verify.CachedCorruptionDetections.SingleAsync(row =>
+            row.ScanId == scanId && row.ServiceName == "steam")).RemovalAllowed);
+    }
+
     [Fact]
     public async Task RepairInvalidation_RunsWhenTheDatabaseRetriesTransientFailuresAsync()
     {
@@ -724,6 +770,7 @@ public sealed class CorruptionDetectionPersistenceTests
                 Type = OperationType.GameRemoval,
                 Name = "Game removal",
                 StartedAt = ScanStartedUtc,
+                RunEndedAt = ScanStartedUtc.AddMinutes(1),
                 Sources =
                 [
                     new OperationRepairSource

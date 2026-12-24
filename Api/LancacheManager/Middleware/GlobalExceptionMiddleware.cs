@@ -11,7 +11,7 @@ namespace LancacheManager.Middleware;
 /// </summary>
 public abstract class ApiException : Exception
 {
-    protected ApiException(string message) : base(message) { }
+    protected ApiException(string message, Exception? innerException = null) : base(message, innerException) { }
 
     /// <summary>
     /// i18n key for the localized reason (e.g. <c>"errors.corruption.scanIdRequired"</c>). Null where
@@ -79,7 +79,7 @@ public class ForbiddenException : ApiException
 /// </summary>
 public class ServiceUnavailableException : ApiException
 {
-    public ServiceUnavailableException(string message) : base(message) { }
+    public ServiceUnavailableException(string message, Exception? innerException = null) : base(message, innerException) { }
 }
 
 /// <summary>
@@ -88,6 +88,12 @@ public class ServiceUnavailableException : ApiException
 /// </summary>
 public class GlobalExceptionMiddleware
 {
+    internal static readonly JsonSerializerOptions ResponseJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
+
     private readonly RequestDelegate _next;
     private readonly ILogger<GlobalExceptionMiddleware> _logger;
     private readonly IHostEnvironment _environment;
@@ -207,13 +213,7 @@ public class GlobalExceptionMiddleware
             traceId = context.TraceIdentifier
         };
 
-        var options = new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
-        };
-
-        return context.Response.WriteAsync(JsonSerializer.Serialize(response, options));
+        return context.Response.WriteAsync(JsonSerializer.Serialize(response, ResponseJsonOptions));
     }
 }
 

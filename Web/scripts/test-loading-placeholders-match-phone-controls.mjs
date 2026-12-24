@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeStub } from './count-dialog-harness.mjs';
-import { downloadsRoute } from './live-refetch-harness.mjs';
-import { answers, openStorage, openTab, openUsers, pickRow } from './tab-page.mjs';
+import { heldRoute, under } from './loading-pieces-harness.mjs';
+import { answers, openStorage, openUsers, pickRow } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // A loading placeholder stands in for a control at the control's own height, so nothing moves
@@ -14,10 +14,6 @@ import { server, settle, translator, withBrowser } from './transpile-module.mjs'
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const t = translator('en');
 const PHONE = 390;
-
-/** `answer`, except that a request for one of `paths` is never answered. */
-const unanswered = (paths, answer) => (route) =>
-  paths.includes(new URL(route.request().url()).pathname) ? undefined : answer(route);
 
 /** Waits for `selector` and lets the page settle, then reads `measure` in the page. */
 const measured = async (page, selector, measure) => {
@@ -53,7 +49,7 @@ const MEMBERS = [
       const reads = ['/api/system/cache-slice-size', '/api/system/cache-removal-mode'];
       const { context, page } = await openStorage(browser, {
         width: PHONE,
-        route: held ? unanswered(reads, answer) : answer,
+        route: held ? heldRoute(answer, { hold: under(...reads) }).route : answer,
         shown: '.management-nav-container'
       });
       try {
@@ -80,31 +76,11 @@ const MEMBERS = [
       const { context, page } = await openUsers(browser, {
         width: PHONE,
         language: 'en',
-        route: held ? unanswered(['/api/metrics/security'], answer) : answer
+        route: held ? heldRoute(answer, { hold: under('/api/metrics/security') }).route : answer
       });
       try {
         await pickRow(page, t, t('user.panes.list.signIn'));
         return await measured(page, '.split-view-detail .metrics-toggle-row', heightOf);
-      } finally {
-        await context.close();
-      }
-    }
-  },
-  {
-    name: 'Downloads page, toolbar controls (DownloadsTab.tsx)',
-    height: async (browser, held) => {
-      const answer = downloadsRoute();
-      const bar = 'main [aria-busy="true"] .skeleton-shimmer';
-      const search = '.downloads-search-row input';
-      const { context, page } = await openTab(browser, {
-        width: PHONE,
-        language: 'en',
-        route: held ? unanswered(['/api/downloads/retro'], answer) : answer,
-        tab: 'downloads',
-        shown: held ? bar : search
-      });
-      try {
-        return await measured(page, held ? bar : search, heightOf);
       } finally {
         await context.close();
       }

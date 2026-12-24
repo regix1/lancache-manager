@@ -33,16 +33,17 @@ public partial class EpicMappingService
         await WaitForAutoReconnectAsync(cancellationToken);
         // A saved login that failed to renew at startup or after a network drop gets one more try before the run
         // settles for the signed-out path.
+        RunWarning? renewalFailure = null;
         if ((!_isAuthenticated || _currentTokens is null) && _processingLogin is null)
         {
             try
             {
                 // A cancel of this run, as well as a shutdown, stops the renew.
                 using CancellationTokenSource renew = CancellationTokenSource.CreateLinkedTokenSource(_cancellationTokenSource.Token, cancellationToken);
-                await TryAutoReconnectAsync(renew.Token);
+                renewalFailure = await TryAutoReconnectAsync(renew.Token);
             }
-            // A token request that hits the client timeout surfaces as a canceled task that is not a shutdown; the run
-            // still ends with the signed-out result instead of failing.
+            // A shutdown cancel or an unexpected error before the token call still lets the run finish without throwing;
+            // a client timeout arrives as a keyed RunWarning from TryAutoReconnectAsync.
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Epic saved login could not be renewed before the scheduled run");
@@ -50,7 +51,7 @@ public partial class EpicMappingService
         }
         if (!_isAuthenticated || _currentTokens is null)
         {
-            await RunWithoutSignInAsync(cancellationToken, CurrentRunNotice);
+            await RunWithoutSignInAsync(cancellationToken, CurrentRunNotice, renewalFailure);
             return;
         }
 
@@ -130,16 +131,7 @@ public partial class EpicMappingService
                 RunWarning? refusal = RefusalReason(ex);
                 if (refusal is not null)
                 {
-                    Dictionary<string, object?> context = CreateEpicContext();
-                    foreach (KeyValuePair<string, object?> pair in refusal.Context)
-                    {
-                        context[pair.Key] = pair.Value;
-                    }
-                    await reporter.CompleteAsync(
-                        success: false,
-                        error: refusal.StageKey,
-                        stageKey: refusal.StageKey,
-                        context: context);
+                    await reporter.CompleteFailedAsync(refusal, CreateEpicContext());
                 }
                 else
                 {
@@ -170,11 +162,15 @@ public partial class EpicMappingService
     /// Runs the part of a refresh that needs no Epic account. Being signed in only decides whether a
     /// NEW catalog can be fetched; matching already-ingested downloads against the patterns already
     /// stored is pure database work, so it runs either way and rows stop waiting for the next log
-    /// pass to get their names. The run reports itself skipped only when it also resolved nothing,
-    /// and goes through the same reporter and terminal stage-key override as every other outcome, so
-    /// the notification mode still decides whether it is shown.
+    /// pass to get their names. When <paramref name="renewalFailure"/> is set, the run still names
+    /// downloads and then ends failed with that reason. A naming pass that failed ends the run failed
+    /// too. Otherwise it reports skipped when it resolved nothing, or resolved-without-sign-in when it
+    /// named downloads.
     /// </summary>
-    private async Task RunWithoutSignInAsync(CancellationToken cancellationToken, RunNotice? notice = null)
+    private async Task RunWithoutSignInAsync(
+        CancellationToken cancellationToken,
+        RunNotice? notice = null,
+        RunWarning? renewalFailure = null)
     {
         _logger.LogInformation(
             "Epic catalog refresh: no Epic account is signed in, so no new catalog is collected - resolving downloads against the stored patterns instead");
@@ -190,13 +186,31 @@ public partial class EpicMappingService
         await reporter.StartAsync(CreateEpicContext());
 
         var resolved = 0;
+        string? namingError = null;
         try
         {
             resolved = await ResolveDownloadsAsync(reporter.Token);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            namingError = ex.Message;
             _logger.LogWarning(ex, "Failed to resolve Epic downloads while signed out");
+        }
+
+        if (renewalFailure is not null)
+        {
+            await reporter.CompleteFailedAsync(renewalFailure, CreateEpicContext());
+            return;
+        }
+
+        if (namingError is not null)
+        {
+            await reporter.CompleteAsync(
+                success: false,
+                error: "signalr.epicMapping.failed",
+                stageKey: "signalr.epicMapping.failed",
+                context: CreateEpicContext(namingError));
+            return;
         }
 
         var changedNothing = resolved == 0;
@@ -274,7 +288,10 @@ public partial class EpicMappingService
             }
             return Task.FromResult(true);
         }
-        if (caller is not null && (_loginAttempt is not null || attemptId is not null))
+        // An attempt that ran out stays in _loginAttempt, so only one that still counts asks for its id. A sign-in whose
+        // code was submitted is stopped by its own id alone, also after the save ended its pending login.
+        if (caller is not null && (attemptId is not null || _processingLogin is not null
+            || (_loginAttempt is { } waiting && _authStorage.IsIntegrationLoginCurrent(waiting))))
         {
             IntegrationLogin? kept = null;
             _authStorage.CancelIntegrationLogin(caller, attemptId, () =>
@@ -384,13 +401,7 @@ public partial class EpicMappingService
             }
             catch (ValidationException ex)
             {
-                _authStorage.TryInvalidateAuth(version, () =>
-                {
-                    SetIsAuthenticated(false);
-                    _displayName = null;
-                    _gamesDiscovered = 0;
-                    _currentTokens = null;
-                });
+                _authStorage.TryInvalidateAuth(version, DropSignIn);
                 if (ex.StageKey is not null)
                 {
                     throw;
@@ -409,7 +420,7 @@ public partial class EpicMappingService
             15,
             "signalr.epicMapping.fetchingGames",
             CreateEpicContext());
-        var games = await _epicApiClient.GetOwnedGamesAsync(
+        (List<OwnedGame> games, int failedGames) = await _epicApiClient.GetOwnedGamesAsync(
             activeTokens.AccessToken,
             ProgressReport(reporter, "signalr.epicMapping.readingLibrary", 15, 40),
             cancellationToken);
@@ -431,10 +442,12 @@ public partial class EpicMappingService
             {
                 _authStorage.UpdateAuthData(auth =>
                 {
+                    // Stored first: when this write fails, the running service keeps the stored time and count.
+                    DateTime now = DateTime.UtcNow;
+                    _stateService.SetEpicMappingLastCollection(now);
+                    _lastCollectionUtc = now;
                     auth.GamesDiscovered = result.TotalGames;
                     _gamesDiscovered = result.TotalGames;
-                    _lastCollectionUtc = DateTime.UtcNow;
-                    _stateService.SetEpicMappingLastCollection(_lastCollectionUtc.Value);
                     _lastNewGames += result.NewGames;
                     _lastUpdatedGames += result.UpdatedGames;
                 }, saveSavedLogin: false, expectedReleaseVersion: releaseVersion);
@@ -445,7 +458,7 @@ public partial class EpicMappingService
             }
         }
 
-        var failedSteps = 0;
+        int failedSteps = failedGames > 0 ? 1 : 0;
 
         _currentProgressPercent = 40;
         await reporter.ReportAsync(
@@ -454,7 +467,7 @@ public partial class EpicMappingService
             CreateEpicContext());
         try
         {
-            var cdnInfos = await _epicApiClient.GetCdnInfoAsync(
+            (List<CdnInfo> cdnInfos, int failedPaths) = await _epicApiClient.GetCdnInfoAsync(
                 activeTokens.AccessToken,
                 new HashSet<string>(),
                 ProgressReport(reporter, "signalr.epicMapping.resolvingPaths", 40, 60),
@@ -464,6 +477,8 @@ public partial class EpicMappingService
             {
                 await MergeCdnPatternsAsync(cdnInfos, cancellationToken);
             }
+            // Last in the step, so a merge that throws counts the step once.
+            if (failedPaths > 0) failedSteps++;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || ex.InnerException is TimeoutException)
         {

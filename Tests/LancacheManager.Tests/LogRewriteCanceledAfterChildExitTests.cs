@@ -88,10 +88,7 @@ public sealed class LogRewriteCanceledAfterChildExitTests
                     "printf '%s\\n' '{\"event\":\"progress\",\"status\":\"running\",\"stageKey\":\"signalr.logRemoval.processing\",\"percentComplete\":25}'",
                     "read _wait_for_stop",
                     "exit 1") + "\n";
-            await File.WriteAllTextAsync(binaryPath, script);
-            File.SetUnixFileMode(
-                binaryPath,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(binaryPath, script);
 
             var nginx = host.Create<NginxLogRotationService>();
             var cache = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));

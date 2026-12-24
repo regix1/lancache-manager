@@ -114,6 +114,7 @@ const processClick = (handler, start, notice, refs) => {
     setNotice: notice.set,
     setProcessing: () => undefined,
     setComplete: () => undefined,
+    setProgress: () => undefined,
     setForceStopConfirmOpen: () => undefined,
     setActionLoading: () => undefined,
     setActiveOperationId: () => undefined,
@@ -128,7 +129,8 @@ const processClick = (handler, start, notice, refs) => {
       processDatasourceLogs: () => start.promise,
       getProcessingStatus: async () => ({ operationId: null })
     },
-    getErrorMessage: (error) => error.message
+    getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message
   };
   return bindLifted(liftConstArrow(logStepPath, handler), bindings)('cache');
 };
@@ -188,7 +190,8 @@ const keyTest = (request, result) => {
     settleWebApiCard: () => undefined,
     ApiService: { testSteamApiKey: () => request.promise },
     t: (key) => key,
-    getErrorMessage: (error) => error.message
+    getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message
   });
   return handler('enter a key');
 };
@@ -221,7 +224,8 @@ for (const ending of ['answers', 'fails'])
       setValidationResult: result.set,
       setValidating: () => undefined,
       ApiService: { validateMigrationConnection: () => request.promise },
-      getErrorMessage: (error) => error.message
+      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message
     })();
     await flush();
     assert.equal(result.value, shown, 'the Validate click hid the last result');
@@ -254,6 +258,7 @@ test('database import: Import waits while a check of a valid connection runs', (
     bindLifted(`() => (${disabled.initializer.expression.getText(sourceFile)})`, {
       validationResult: { valid: true },
       importing: false,
+      disabled: false,
       validating
     })();
   assert.equal(isDisabled(true), true, 'Import starts while the connection is being checked');

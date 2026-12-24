@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using LancacheManager.Configuration;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
@@ -673,10 +674,12 @@ public sealed class DatasourceRemovalTests
                 ["LanCache:DataSources:0:CachePath"] = alphaCache,
                 ["LanCache:DataSources:0:LogPath"] = alphaLogs,
                 ["LanCache:DataSources:0:Enabled"] = "true",
+                ["LanCache:DataSources:0:SchemeOverride"] = DatasourceSchemeOverrideValues.Monolithic,
                 ["LanCache:DataSources:1:Name"] = "Beta",
                 ["LanCache:DataSources:1:CachePath"] = betaCache,
                 ["LanCache:DataSources:1:LogPath"] = betaLogs,
-                ["LanCache:DataSources:1:Enabled"] = "true"
+                ["LanCache:DataSources:1:Enabled"] = "true",
+                ["LanCache:DataSources:1:SchemeOverride"] = DatasourceSchemeOverrideValues.Monolithic
             })
             .Build();
         var pathResolver = DispatchProxy.Create<IPathResolver, CacheClearPathResolverProxy>();
@@ -737,9 +740,9 @@ public sealed class DatasourceRemovalTests
             tracker,
             rust,
             pathResolver,
+            gameCacheDetectionService: null!,
             lifetime,
-            capability,
-            contexts);
+            capability);
         service = new CacheClearingService(
             NullLogger<CacheClearingService>.Instance,
             notifications,
@@ -772,10 +775,11 @@ public sealed class DatasourceRemovalTests
         var operation = tracker.GetOperation(operationId);
         Assert.NotNull(operation);
         Assert.Equal(OperationStatus.Failed, operation.Status);
-        Assert.Contains("after clearing Alpha", operation.Message, StringComparison.Ordinal);
+        Assert.Equal("signalr.cacheClear.failedAfterClearing", operation.Message);
         Assert.Equal(2, rust.ExecutionCount);
         Assert.False(File.Exists(alphaFile));
         Assert.True(File.Exists(betaFile));
+        await OperationRepairTests.WaitForAsync(() => operationState.GetPendingRepairs().Count == 0);
         await using (var verify = new AppDbContext(options))
         {
             Assert.True(await verify.Downloads
@@ -886,72 +890,6 @@ public sealed class DatasourceRemovalTests
         public override string ResolvePath(string relativePath) => relativePath;
         public override string NormalizePath(string path) => path;
         public override bool IsDockerSocketAvailable() => false;
-    }
-
-    private sealed class CacheClearReconciliation : CacheReconciliationService
-    {
-        private readonly IDbContextFactory<AppDbContext> _contexts;
-
-        public CacheClearReconciliation(
-            IServiceProvider services,
-            IConfiguration configuration,
-            DatasourceService datasources,
-            IStateService state,
-            ISignalRNotificationService notifications,
-            IUnifiedOperationTracker tracker,
-            RustProcessHelper rust,
-            IPathResolver paths,
-            IHostApplicationLifetime lifetime,
-            DatasourceCapabilityService capability,
-            IDbContextFactory<AppDbContext> contexts)
-            : base(
-                services,
-                NullLogger<CacheReconciliationService>.Instance,
-                configuration,
-                datasources,
-                state,
-                notifications,
-                tracker,
-                rust,
-                nginxLogRotationService: null!,
-                paths,
-                gameCacheDetectionDataService: null!,
-                gameCacheDetectionService: null!,
-                evictedDetectionPreservationService: null!,
-                operationQueue: null!,
-                lifetime,
-                capability,
-                CacheScanGateHarness.Idle())
-        {
-            _contexts = contexts;
-        }
-
-        public override async Task ReconcileRepairAsync(
-            OperationRepair repair,
-            CancellationToken cancellationToken)
-        {
-            await using AppDbContext context = await _contexts.CreateDbContextAsync(cancellationToken);
-            foreach (var source in repair.Sources.Where(source =>
-                         source.NativeLaunchAuthorized && source.ReconcileCache))
-            {
-                var cacheFilesRemain = source.CacheRoot is { } root
-                    && Directory.Exists(root)
-                    && Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-                        .Any(path => !Path.GetFileName(path).StartsWith(
-                            ".lancache-repair-",
-                            StringComparison.OrdinalIgnoreCase));
-                if (cacheFilesRemain)
-                {
-                    continue;
-                }
-
-                await context.Downloads
-                    .Where(download => download.Datasource.ToLower() == source.Datasource.ToLower())
-                    .ExecuteUpdateAsync(
-                        updates => updates.SetProperty(download => download.IsEvicted, true),
-                        cancellationToken);
-            }
-        }
     }
 
     private sealed class RemovalLifetime : IHostApplicationLifetime

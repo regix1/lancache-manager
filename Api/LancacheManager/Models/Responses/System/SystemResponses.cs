@@ -10,6 +10,10 @@ namespace LancacheManager.Models;
 public class VersionResponse
 {
     public string Version { get; set; } = string.Empty;
+    public string? Channel { get; set; }
+    public string? Commit { get; set; }
+    public string? NewerVersion { get; set; }
+    public string? NewerCommit { get; set; }
 }
 
 /// <summary>

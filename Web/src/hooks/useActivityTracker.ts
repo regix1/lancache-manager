@@ -64,6 +64,7 @@ const sendHeartbeat = (): void => {
       `${getApiBase()}${HEARTBEAT_URL}`,
       ApiService.getFetchOptions({
         method: 'POST',
+        allowedInMockMode: true,
         cache: 'no-store',
         keepalive: true,
         // Assert presence explicitly instead of inheriting getFetchOptions' recent-interaction

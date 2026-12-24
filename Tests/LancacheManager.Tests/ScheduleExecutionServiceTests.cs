@@ -6,6 +6,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
@@ -741,6 +742,17 @@ internal static class ScheduleExecutionTestService
     public static ScheduleExecutionService Create(
         ScheduleActor? actor = null,
         ScheduleExecutionResponse? response = null) => new QuietScheduleExecutionService(actor, response);
+
+    // A registry re-sends the schedules on process-wide run events that other test classes raise under
+    // the same keys. Detached, every send a test counts is one it caused.
+    public static void DetachRunEvents(ServiceScheduleRegistry schedules)
+    {
+        Action<string> onRunStateChanged = typeof(ServiceScheduleRegistry)
+            .GetMethod("OnServiceExecutionStateChangedAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<Action<string>>(schedules);
+        ScheduledBackgroundService.ServiceExecutionStateChanged -= onRunStateChanged;
+        ConfigurableScheduledService.ServiceExecutionStateChanged -= onRunStateChanged;
+    }
 
     private sealed class QuietScheduleExecutionService : ScheduleExecutionService
     {

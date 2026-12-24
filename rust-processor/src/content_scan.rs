@@ -78,7 +78,7 @@ pub struct ContentScanOutput {
 
 /// Read the local timezone the same way the record processor does, so a cachelog/http-detailed
 /// timestamp without an explicit offset lands on the same instant here as during ingestion.
-fn local_tz_from_env() -> Tz {
+pub fn local_tz_from_env() -> Tz {
     std::env::var("TZ")
         .ok()
         .and_then(|value| value.parse().ok())

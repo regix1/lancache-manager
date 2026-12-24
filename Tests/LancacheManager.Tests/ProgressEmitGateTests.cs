@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -106,7 +105,7 @@ public class ProgressEmitGateTests
             .UseInMemoryDatabase($"progress_runs_{Guid.NewGuid():N}")
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options;
         var contexts = new TestDbContextFactory(options);
-        var daemon = new TestDaemon(NullLogger<SteamDaemonService>.Instance, notifications,
+        var daemon = new TestableSteamDaemonService(NullLogger<SteamDaemonService>.Instance, notifications,
             new ConfigurationBuilder().Build(), DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
             DispatchProxy.Create<IStateService, NullReturningProxy>(),
             new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance),
@@ -147,25 +146,6 @@ public class ProgressEmitGateTests
             Assert.False(daemon.GetRun(session.Id, second.RunId!.Value)!.Completion.Task.IsCompleted);
         }
         finally { blocked.ReleaseSend.TrySetResult(); }
-    }
-
-    private sealed class TestDaemon : SteamDaemonService
-    {
-        public TestDaemon(
-            Microsoft.Extensions.Logging.ILogger<SteamDaemonService> logger,
-            ISignalRNotificationService notifications,
-            IConfiguration configuration,
-            IPathResolver pathResolver,
-            IStateService stateService,
-            PrefillSessionService sessionService,
-            PrefillCacheService cacheService,
-            IOptionsMonitor<PrefillNetworkOptions> networkOptions)
-            : base(logger, notifications, configuration, pathResolver, stateService, sessionService,
-                cacheService, networkOptions, new TestLancacheServerLocator(), new UnavailableContainerGatewayFactory())
-        {
-        }
-
-        public void InjectSession(DaemonSession session) => _sessions[session.Id] = session;
     }
 
     private class BlockedSend : NullReturningProxy

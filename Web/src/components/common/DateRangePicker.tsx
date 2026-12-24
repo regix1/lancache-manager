@@ -442,7 +442,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
               {t('common.dateRangePicker.eventDateRanges')}
             </div>
             <div className="flex flex-wrap gap-2">
-              {sortedEvents.slice(0, 6).map((event) => {
+              {sortedEvents.map((event) => {
                 const status = getEventStatus(event.startTimeUtc, event.endTimeUtc);
                 const colorVar = event.colorIndex
                   ? getEventColorVar(event.colorIndex)

@@ -661,7 +661,7 @@ test('cache-file count API methods pass AbortSignal.timeout to fetch', async () 
   }
 });
 
-test('a timed-out background POST clears the spinner, shows errors.http.timeout, and cancels on close', async () => {
+test('a background POST with no answer clears the spinner, says the change may still go through, and cancels on close', async () => {
   const post = deferred();
   const cancels = [];
   let postCalls = 0;
@@ -701,7 +701,7 @@ test('a timed-out background POST clears the spinner, shows errors.http.timeout,
     assert.equal(postCalls, 1, 'TimeoutError must not auto-retry');
     assert.equal(harness.state.game.value, namedGame, 'dialog stays open on timeout');
     assert.equal(harness.state.backgroundBusy.value, false, 'busy spinner must clear on timeout');
-    assert.equal(harness.state.removalError.value?.text, 'errors.http.timeout');
+    assert.equal(harness.state.removalError.value?.text, 'common.errors.changeNoAnswer');
 
     cleanup();
     closed = true;

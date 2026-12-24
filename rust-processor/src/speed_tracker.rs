@@ -1,6 +1,5 @@
 use anyhow::Result;
 use chrono::{DateTime, NaiveDateTime, Utc};
-use chrono_tz::Tz;
 use serde::Serialize;
 use sqlx::PgPool;
 use sqlx::Row;
@@ -572,8 +571,7 @@ struct SpeedTracker {
 
 impl SpeedTracker {
     fn new(pool: PgPool, sources: Vec<TrackedSource>) -> Self {
-        let tz_str = env::var("TZ").unwrap_or_else(|_| "UTC".to_string());
-        let local_tz: Tz = tz_str.parse().unwrap_or(chrono_tz::UTC);
+        let local_tz = lancache_processor::content_scan::local_tz_from_env();
 
         Self {
             pool,

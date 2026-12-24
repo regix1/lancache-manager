@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
-import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { failedWith, shownText } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import {
   bindLifted,
@@ -226,8 +226,11 @@ const runMemberEffect = ({ expandedItem, expandRequestRef, pending, rows, state,
     setExpandedMembers: (value) => {
       state.members = typeof value === 'function' ? value(state.members) : value;
     },
-    setExpandError: (value) => calls.errors.push(shownText(value)),
-    failedAttempt,
+    setExpandError: (value) => {
+      calls.errors.push(shownText(value));
+      state.failure = typeof value === 'function' ? value(null) : value;
+    },
+    failedWith,
     ApiService: {
       getDownloadsByIds: (ids, signal) => {
         calls.requests.push({ ids, signal });
@@ -346,6 +349,7 @@ test('the active member failure reports once and collapses only its own group', 
 
   assert.equal(calls.notifications.length, 1);
   assert.deepEqual(calls.errors, ['member failure']);
+  assert.equal(state.failure.groupId, 'A', "another group's drawer does not show this failure");
   assert.equal(state.expandedItem, null);
 });
 

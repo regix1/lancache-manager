@@ -1,6 +1,8 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.EpicMapping;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -44,7 +46,7 @@ public class EpicNameRecoveryTests
         var service = new EpicMappingService(
             NullLogger<EpicMappingService>.Instance,
             new EpicApiDirectClient(new HttpClient(), NullLogger<EpicApiDirectClient>.Instance),
-            null!,
+            (EpicAuthStorageService)RuntimeHelpers.GetUninitializedObject(typeof(EpicAuthStorageService)),
             DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             database.Factory,
             DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),

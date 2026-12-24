@@ -96,6 +96,9 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public bool IsDockerDesktop { get; set; }
     public Action? OnImagePull { get; set; }
     public Action? OnImageInspect { get; set; }
+    public bool HoldImagePull { get; set; }
+    public TaskCompletionSource ImagePullEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource ReleaseImagePull { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool HoldImageInspect { get; set; }
     public TaskCompletionSource ImageInspectEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ReleaseImageInspect { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -104,6 +107,7 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public bool ExitOnStart { get; set; }
     public bool CompleteStartAfterCancellation { get; set; }
     public bool HoldCreateContainer { get; set; }
+    public bool HoldCreateUntilCanceled { get; set; }
     public bool HoldRemoveContainer { get; set; }
     public bool HoldStopContainer { get; set; }
     public bool HoldGetVersion { get; set; }
@@ -346,8 +350,15 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
             _createdFailure = null;
         }
         CreateContainerEntered.TrySetResult();
-        if (HoldCreateContainer)
+        if (HoldCreateUntilCanceled)
+        {
+            // TaskCompletionSource.Task takes no token
+            await ReleaseCreateContainer.Task.WaitAsync(cancellationToken);
+        }
+        else if (HoldCreateContainer)
+        {
             await ReleaseCreateContainer.Task;
+        }
         if (failure != null)
             throw failure;
         return new CreateContainerResponse { ID = id };
@@ -523,7 +534,7 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
         }
     }
 
-    public Task CreateImageAsync(ImagesCreateParameters parameters, AuthConfig? authConfig, IProgress<JSONMessage> progress, CancellationToken cancellationToken)
+    public async Task CreateImageAsync(ImagesCreateParameters parameters, AuthConfig? authConfig, IProgress<JSONMessage> progress, CancellationToken cancellationToken)
     {
         EnsureConnected();
         Exception? failure;
@@ -534,9 +545,14 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
             ImagePullFailures.TryDequeue(out failure);
         }
         OnImagePull?.Invoke();
+        ImagePullEntered.TrySetResult();
+        if (HoldImagePull)
+        {
+            // TaskCompletionSource.Task takes no token
+            await ReleaseImagePull.Task.WaitAsync(cancellationToken);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         if (failure != null) throw failure;
-        return Task.CompletedTask;
     }
 
     public async Task<ImageInspectResponse> InspectImageAsync(string name, CancellationToken cancellationToken)
@@ -743,7 +759,7 @@ internal sealed class FakeReconnectDaemonClient : IDaemonClient
         => throw new NotSupportedException();
     public Task<List<OwnedGame>> GetOwnedGamesAsync(CancellationToken cancellationToken = default)
         => OwnedGamesHandler is null ? throw new NotSupportedException() : OwnedGamesHandler(cancellationToken);
-    public Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default)
+    public Task<CdnInfoResult> GetCdnInfoAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task SetSelectedAppsAsync(List<string> appIds, CancellationToken cancellationToken = default)
     {
@@ -796,6 +812,9 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
 
     /// <summary>When true, a login command waits on <see cref="ReleaseStartLogin"/> before completing.</summary>
     public bool HoldStartLogin { get; set; }
+
+    /// <summary>When true with <see cref="HoldStartLogin"/>, only the first login command waits.</summary>
+    public bool HoldFirstStartLoginOnly { get; set; }
 
     /// <summary>Completed when a login command has been entered (barrier for concurrency tests).</summary>
     public TaskCompletionSource StartLoginEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -858,9 +877,6 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
     /// <summary>Completed by the test to let a held challenge dispatch proceed.</summary>
     public TaskCompletionSource ReleaseChallengeDispatch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary>Completed when a challenge poll has installed its waiter in the shared slot.</summary>
-    public TaskCompletionSource PollWaiterInstalled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
     public int WaitForChallengeCallCount { get; private set; }
 
     private bool _selfAuthenticated;
@@ -900,11 +916,22 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         };
     }
 
-    public async Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    public Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+        => StartLoginWithDispatchAsync(timeout, () => { }, cancellationToken);
+
+    // Reports the command as sent before its answer, as the production transport does: a cancel waits for that report.
+    public async Task<CredentialChallenge?> StartLoginWithDispatchAsync(
+        TimeSpan? timeout,
+        Action onCommandDispatched,
+        CancellationToken cancellationToken = default)
     {
         StartLoginCallCount++;
         StartLoginEntered.TrySetResult();
-        if (HoldStartLogin)
+        if (LoginSendFailure is null)
+        {
+            onCommandDispatched();
+        }
+        if (HoldStartLogin && (!HoldFirstStartLoginOnly || StartLoginCallCount == 1))
         {
             // TaskCompletionSource.Task takes no token
             await ReleaseStartLogin.Task.WaitAsync(cancellationToken);
@@ -939,8 +966,7 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
             return null;
         }
 
-        // Mirror the production transports' SHARED challenge-waiter shape - deliberately WITHOUT the
-        // login-ownership guard the real clients carry - so the orchestration tests prove the
+        // Mirror the production transports' SHARED challenge-waiter shape, so the orchestration tests prove the
         // SERVICE-level suppression gate protects the flow on its own: the login installs the shared
         // waiter, a later poll REPLACES it, and the daemon's challenge completes whoever holds the
         // slot at dispatch, before the event is raised.
@@ -1012,9 +1038,8 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         var pollWaiter = new TaskCompletionSource<CredentialChallenge>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_challengeWaiterLock)
         {
-            _challengeWaiter = pollWaiter; // unconditional replace, like the pre-guard transports
+            _challengeWaiter = pollWaiter; // unconditional replace, like the production transports
         }
-        PollWaiterInstalled.TrySetResult();
 
         try
         {
@@ -1086,7 +1111,7 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         => throw new NotSupportedException();
     public Task<List<OwnedGame>> GetOwnedGamesAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default)
+    public Task<CdnInfoResult> GetCdnInfoAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     /// <summary>Answers the prefill command, and lets the selection a scheduled run sends first through.</summary>
     public Func<CancellationToken, Task<PrefillResult>>? PrefillHandler { get; set; }
@@ -1107,14 +1132,14 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
 internal abstract class TestDaemonClientBase : IDaemonClient
 {
     public event Func<CredentialChallenge, Task>? OnCredentialChallenge { add { } remove { } }
-    public event Func<DaemonStatus, Task>? OnStatusUpdate { add { } remove { } }
+    public virtual event Func<DaemonStatus, Task>? OnStatusUpdate { add { } remove { } }
     public event Func<SocketPrefillProgress, Task>? OnProgressUpdate { add { } remove { } }
     public event Func<string, Task>? OnError { add { } remove { } }
     public event Func<Task>? OnDisconnected { add { } remove { } }
 
     public Task ConnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-    public Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
+    public virtual Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException("Unexpected GetStatusAsync in this scenario.");
 
     public Task<CommandResponse> SendCommandAsync(
@@ -1122,12 +1147,12 @@ internal abstract class TestDaemonClientBase : IDaemonClient
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException($"Unexpected SendCommandAsync({type}) in this test.");
 
-    public Task<CredentialChallenge?> StartLoginAsync(
+    public virtual Task<CredentialChallenge?> StartLoginAsync(
         TimeSpan? timeout = null,
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException("Unexpected StartLoginAsync in an erase-on-stop scenario.");
 
-    public Task ProvideCredentialAsync(
+    public virtual Task ProvideCredentialAsync(
         CredentialChallenge challenge,
         string credential,
         CancellationToken cancellationToken = default)
@@ -1152,12 +1177,12 @@ internal abstract class TestDaemonClientBase : IDaemonClient
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 
-    public Task<CredentialChallenge?> WaitForChallengeAsync(
+    public virtual Task<CredentialChallenge?> WaitForChallengeAsync(
         TimeSpan? timeout = null,
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 
-    public Task CancelLoginAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public virtual Task CancelLoginAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public abstract Task<bool> LogoutAsync(CancellationToken cancellationToken = default);
 
@@ -1171,7 +1196,7 @@ internal abstract class TestDaemonClientBase : IDaemonClient
     public Task<List<OwnedGame>> GetOwnedGamesAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 
-    public Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default)
+    public Task<CdnInfoResult> GetCdnInfoAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 
     public Task SetSelectedAppsAsync(List<string> appIds, CancellationToken cancellationToken = default)
@@ -1196,6 +1221,20 @@ internal abstract class TestDaemonClientBase : IDaemonClient
         CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public virtual void Dispose() { }
+}
+
+internal abstract class LoginDaemonClientBase : TestDaemonClientBase
+{
+    // A status the daemon did not answer, as the real client returns it: a Log in reads it before it signs in.
+    public override Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<DaemonStatus?>(null);
+
+    public abstract override Task<CredentialChallenge?> StartLoginAsync(
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default);
+
+    public override Task<bool> LogoutAsync(CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Unexpected LogoutAsync in this scenario.");
 }
 
 internal sealed class ScriptedLogoutDaemonClient : TestDaemonClientBase

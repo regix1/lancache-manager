@@ -18,6 +18,7 @@ public partial class OperationStateService : ScheduledBackgroundService
     protected override TimeSpan Interval => TimeSpan.FromMinutes(5);
     protected override TimeSpan StartupDelay => TimeSpan.FromSeconds(2);
     public override bool DefaultRunOnStartup => true;
+    internal CancellationToken ApplicationStopping => _applicationLifetime.ApplicationStopping;
 
     public OperationStateService(
         ILogger<OperationStateService> logger,
@@ -55,29 +56,6 @@ public partial class OperationStateService : ScheduledBackgroundService
         PersistAllStates();
     }
 
-    public OperationState? GetState(string key)
-    {
-        if (_states.TryGetValue(key, out var state))
-        {
-            // Check expiration
-            if (state.ExpiresAt > DateTime.UtcNow)
-            {
-                return state;
-            }
-
-            // Remove expired state
-            _states.TryRemove(key, out _);
-        }
-
-        // Attempt to hydrate from persisted state if not already in memory
-        var hydrated = LoadState(key);
-        if (hydrated != null && hydrated.ExpiresAt > DateTime.UtcNow)
-        {
-            return hydrated;
-        }
-        return null;
-    }
-
     public void SaveState(string key, OperationState state)
     {
         state.CreatedAt = state.CreatedAt == default ? DateTime.UtcNow : state.CreatedAt;
@@ -108,47 +86,6 @@ public partial class OperationStateService : ScheduledBackgroundService
             .ToList();
     }
 
-    /// <summary>
-    /// Reads one persisted operation state back into the in-memory map.
-    /// </summary>
-    /// <returns>
-    /// Null both when nothing was persisted under this key and when reading it back failed. A
-    /// caller cannot tell the two apart, so it must treat null as "no state to resume", never as
-    /// proof the operation never ran.
-    /// </returns>
-    private OperationState? LoadState(string key)
-    {
-        try
-        {
-            if (!Guid.TryParse(key, out var parsedKey))
-            {
-                return null;
-            }
-
-            var persisted = _stateService.GetOperationStates()
-                .FirstOrDefault(o => o.Id == parsedKey);
-
-            if (persisted == null)
-            {
-                return null;
-            }
-
-            if (persisted.UpdatedAt <= DateTime.UtcNow.AddHours(-24))
-            {
-                return null;
-            }
-
-            var mapped = ToOperationState(persisted);
-            _states[key] = mapped;
-            return mapped;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to hydrate operation state {Key} from persistence", key);
-            return null;
-        }
-    }
-
     private OperationState ToOperationState(ModelOperationState persisted)
     {
         return new OperationState
@@ -156,7 +93,6 @@ public partial class OperationStateService : ScheduledBackgroundService
             Key = persisted.Id.ToString(),
             Type = persisted.Type.ToWireString(),
             Status = persisted.Status.ToWireString(),
-            Message = persisted.Message,
             Fields = ToJsonElement(persisted.Data),
             CreatedAt = persisted.CreatedAt,
             UpdatedAt = persisted.UpdatedAt,

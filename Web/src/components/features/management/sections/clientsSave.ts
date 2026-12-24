@@ -148,10 +148,17 @@ export const rowChange = (row: RuleRowEntry): RuleChange | null => {
   };
 };
 
-/** Whether another session changed or removed the rules a row's draft started from. */
+/**
+ * Whether another session changed or removed the rules a row's draft started from. A stored rule
+ * that already is the row's pick leaves nothing to save, so it needs no review: it is also what the
+ * row's own Save stored when its answer was lost.
+ */
 export const changedElsewhere = (row: RuleRowEntry): 'changed' | 'removed' | null => {
   if (row.draft === null) return null;
-  if (serializeRules(row.stored) === row.draft.startedFrom) return null;
+  const { mode, startedFrom } = row.draft;
+  const stored = serializeRules(row.stored);
+  const picked = serializeRules(mode === 'count' ? [] : [{ ...row.origin, mode }]);
+  if (stored === startedFrom || stored === picked) return null;
   return row.stored.length === 0 ? 'removed' : 'changed';
 };
 

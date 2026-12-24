@@ -1,10 +1,13 @@
 import type { useTranslation } from 'react-i18next';
+import { getScheduleIntervalOptions } from './constants';
 
 /** react-i18next's translate function, as returned by `useTranslation()`. */
 type TranslateFn = ReturnType<typeof useTranslation>['t'];
 
-/** "Every N hours" / "Every N minutes" for an interval that has no preset option label. */
+/** The label of an interval: that of its option, else "Every N hours" / "Every N minutes". */
 export function formatIntervalLabel(hours: number, t: TranslateFn): string {
+  const option = getScheduleIntervalOptions(t).find((item) => item.value === String(hours));
+  if (option) return option.label;
   if (hours <= 0) return '';
   if (hours < 1) {
     const count = Math.round(hours * 60);

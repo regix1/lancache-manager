@@ -121,21 +121,23 @@ public class ResolvedDatasource
     public string ConfiguredLogPath { get; set; } = string.Empty;
 
     /// <summary>
-    /// Re-enumerates the source stems on disk from the configured root.
+    /// Re-enumerates the source stems on disk from the configured root and returns them, or null when a listing
+    /// failed, so a caller that stores or confirms something does not take unread logs for missing ones.
     /// </summary>
-    public void RefreshLogSources()
+    public IReadOnlyList<string>? RefreshLogSources()
     {
         lock (_refreshLock)
         {
             var root = string.IsNullOrEmpty(ConfiguredLogPath) ? LogPath : ConfiguredLogPath;
-            var resolvedDir = LogSourceLayout.ResolveAccessLogDirectory(root);
+            var resolvedDir = LogSourceLayout.ResolveAccessLogDirectory(
+                root, out HashSet<string> foundStems, out bool read);
             if (!string.Equals(resolvedDir, LogPath, StringComparison.Ordinal))
             {
                 LogPath = resolvedDir;
                 LogFilePath = Path.Combine(resolvedDir, "access.log");
             }
 
-            var stems = LogSourceLayout.EnumerateStems(LogPath)
+            List<string> stems = foundStems
                 .OrderBy(s => s, StringComparer.Ordinal)
                 .ToList();
             LogSourceStems = stems;
@@ -144,6 +146,7 @@ public class ResolvedDatasource
                 .Select(stem => Path.Combine(LogPath, stem))
                 .Where(File.Exists)
                 .ToList();
+            return read ? stems : null;
         }
     }
 }

@@ -535,8 +535,8 @@ const { formatWarningCounts } = await import(
   })
 );
 
-const { translateStageKeyMessage } = await import(
-  await compileToUrl('../src/utils/stageKeyMessage.ts', {
+const { translateStageKeyMessage, translateRecoveryStage } = await import(
+  await compileTree('../src/utils/stageKeyMessage.ts', {
     '@/i18n': moduleUrl(
       `const locale = ${JSON.stringify(locales.en)};
        const read = (key) => key.split('.').reduce((value, part) => value?.[part], locale);
@@ -621,6 +621,7 @@ const makeHistoryComponent = (capture, language = 'en') => {
     },
     FormattedTimestamp: ({ timestamp }) => jsxRuntime.jsx('time', { children: timestamp }),
     useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
+    useMockMode: () => ({ mockMode: false }),
     SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY:
       notificationConstants.SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY,
     scheduleTitleKey: titleKeys.scheduleTitleKey,
@@ -631,6 +632,7 @@ const makeHistoryComponent = (capture, language = 'en') => {
     formatCount: (value) => value.toString(),
     formatWarningCounts,
     translateStageKeyMessage,
+    translateRecoveryStage,
     rowToggleHandlers: (toggle) => {
       const handlers = rowToggles.rowToggleHandlers(toggle);
       capture.rows.push(handlers);
@@ -697,4 +699,193 @@ export const renderHistory = (
   component.values[5] = expanded;
   component.values[6] = requestedQuery;
   return { capture, component, html: component.render() };
+};
+
+const barSource = parseSource(
+  'src/components/common/UniversalNotificationBar.tsx',
+  ts.ScriptKind.TSX
+);
+const constantsSource = parseSource('src/contexts/notifications/constants.ts');
+
+export const makeBar = (
+  initial = [],
+  displayModes = {},
+  typeToServiceKey = {},
+  {
+    defaultMode = 'full',
+    ready = true,
+    isMobile = false,
+    remove,
+    hide,
+    lost = false,
+    closeOperation,
+    retryRepair,
+    cancelConfig = {},
+    cancel,
+    toasts = [],
+    getErrorMessage = (error) => error.message,
+    notifyToastError = (message, error) => toasts.push([message, error.message])
+  } = {}
+) => {
+  const context = {
+    notifications: initial,
+    removeNotification: remove ?? (() => assert.fail('rendering must not remove notifications')),
+    hideNotification: hide ?? (() => assert.fail('rendering must not hide notifications')),
+    updateNotification: () => assert.fail('rendering must not update notifications')
+  };
+  const runner = mount(barSource, 'UniversalNotificationBar', {
+    useTranslation: () => ({ t: (key) => key }),
+    useNotifications: () => context,
+    useConnectionLost: () => lost,
+    useAuth: () => ({ sessionType: 'admin' }),
+    useMockMode: () => ({ mockMode: false }),
+    themeService: { getDisableStickyNotificationsSync: () => false },
+    useScheduleDisplayModes: () => ({ modes: displayModes, defaultMode, ready }),
+    useMediaQuery: (query) => (query === '(max-width: 767px)' ? isMobile : false),
+    APP_EVENTS: { STICKY_NOTIFICATIONS_CHANGE: 'sticky', NOTIFICATION_REMOVING: 'removing' },
+    NOTIFICATION_ANIMATION_DURATION_MS: bindLifted(
+      `() => (${initializer(constantsSource, 'NOTIFICATION_ANIMATION_DURATION_MS')})`,
+      {}
+    )(),
+    CANCEL_CONFIG_BY_TYPE: cancelConfig,
+    SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY: typeToServiceKey,
+    MOBILE_FULL_CARD_CAP: bindLifted(
+      `() => (${initializer(constantsSource, 'MOBILE_FULL_CARD_CAP')})`,
+      {}
+    )(),
+    isTerminalNotificationStatus,
+    platformDisplayModeKey: (service, platform) => `${service}:${platform}`,
+    getNotificationVariant,
+    willForceStop: forceStopFor(cancelConfig),
+    handleCancel:
+      cancel ??
+      (() => {
+        assert.fail('rendering must not cancel work');
+      }),
+    ApiService: {
+      closeOperation: closeOperation ?? (() => assert.fail('this card closes nothing')),
+      retryRepair: retryRepair ?? (() => assert.fail('this card retries nothing'))
+    },
+    ConfirmationModal: 'ConfirmationModal',
+    notifyToastError,
+    getErrorMessage,
+    i18n: { t: (key) => key },
+    CondensedNotificationStrip: 'CondensedNotificationStrip',
+    UnifiedNotificationItem: 'UnifiedNotificationItem',
+    CustomScrollbar: 'CustomScrollbar'
+  });
+  return Object.assign(runner, {
+    setNotifications(notifications) {
+      return runner.event(() => {
+        context.notifications = notifications;
+      });
+    }
+  });
+};
+
+export const applyUpdate = (notifications, id, updates) => {
+  const index = notifications.findIndex((n) => n.id === id);
+  if (index === -1) {
+    return;
+  }
+  const current = notifications[index];
+  notifications[index] = {
+    ...current,
+    ...(typeof updates === 'function' ? updates(current) : updates)
+  };
+};
+
+export const loadCancel = async (nonce) => {
+  const apiUrl = moduleUrl(`// ${nonce}
+export let cancelImpl = () => Promise.resolve({});
+export const setCancel = (fn) => {
+  cancelImpl = fn;
+};
+export let forceKillImpl = () => Promise.resolve({});
+export const setForceKill = (fn) => {
+  forceKillImpl = fn;
+};
+export const sent = [];
+const ApiService = {
+  cancelOperation: (operationId) => {
+    sent.push(operationId);
+    return cancelImpl(operationId);
+  },
+  forceKillOperation: (operationId) => {
+    sent.push(\`force:\${operationId}\`);
+    return forceKillImpl(operationId);
+  }
+};
+export default ApiService;`);
+
+  const i18nUrl = moduleUrl(`// ${nonce}
+export default { t: (key) => key };`);
+
+  // The real map, compiled from source rather than stubbed, so the variant assertions below run
+  // the whole path a card is drawn from: status -> badge variant.
+  const statusVariantUrl = await compileToUrl('../src/utils/statusVariant.ts');
+
+  const notificationEntriesUrl = moduleUrl(`// ${nonce}
+export const NOTIFICATION_REGISTRY = [
+  { type: 'game_detection', cancelKind: 'serverOp', cancelTooltipKey: 'common.actions.cancel' },
+  { type: 'prefill_login', cancelKind: 'serverOp', cancelTooltipKey: 'common.actions.cancel' },
+  { type: 'bulk_removal', cancelKind: 'clientQueue', cancelTooltipKey: 'common.actions.cancel' }
+];`);
+
+  const constantsUrl = moduleUrl(`// ${nonce}
+export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`);
+
+  const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
+    '@/i18n': i18nUrl,
+    '@utils/constants': constantsUrl
+  });
+  const errorUrl = await compileToUrl('../src/utils/error.ts', {
+    '@/i18n': i18nUrl,
+    '../services/apiError': apiErrorUrl
+  });
+  const cancelUrl = await compileToUrl('../src/components/common/notificationCancel.ts', {
+    '@services/api.service': apiUrl,
+    '@services/apiError': apiErrorUrl,
+    '@contexts/notifications/notificationStatus': await compileToUrl(
+      '../src/contexts/notifications/notificationStatus.ts'
+    ),
+    '@utils/error': errorUrl,
+    '../../i18n': i18nUrl,
+    '@utils/statusVariant': statusVariantUrl,
+    '@contexts/notifications/notificationRegistry': notificationEntriesUrl,
+    '@utils/constants': constantsUrl
+  });
+
+  const toasts = [];
+  globalThis.window = {
+    dispatchEvent: (event) => {
+      toasts.push({ type: event.type, detail: event.detail });
+    }
+  };
+
+  return {
+    cancel: await import(cancelUrl),
+    api: await import(apiUrl),
+    ApiError: (await import(apiErrorUrl)).ApiError,
+    toasts
+  };
+};
+
+export const runningCard = () => ({
+  id: 'n1',
+  type: 'game_detection',
+  status: 'running',
+  message: 'Detecting games',
+  details: { operationId: 'op-1', operationIds: ['op-1'] }
+});
+
+export const driveCancel = async (cancel, notifications, card) => {
+  const removed = [];
+  await cancel.handleCancel(
+    card,
+    (id, updates) => applyUpdate(notifications, id, updates),
+    (id) => removed.push(id),
+    () => notifications
+  );
+  return removed;
 };

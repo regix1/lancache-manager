@@ -176,7 +176,12 @@ public sealed class RangedDashboardRowChangeTests
         registrations.AddSingleton(Options.Create(new ApiOptions()));
         registrations.AddSingleton(DispatchProxy.Create<IStateService, NullReturningProxy>());
         registrations.AddSingleton(DispatchProxy.Create<IClientGroupsService, NullReturningProxy>());
-        registrations.AddSingleton(DispatchProxy.Create<IOperationWaitlist, NullReturningProxy>());
+        registrations.AddSingleton<IOperationWaitlist>(container => new OperationWaitlistService(
+            container.GetRequiredService<IUnifiedOperationTracker>(),
+            OperationConflictTestServices.Create(
+                container.GetRequiredService<IUnifiedOperationTracker>(),
+                NullLogger<OperationConflictChecker>.Instance),
+            NullLogger<OperationWaitlistService>.Instance));
         registrations.AddSingleton(DispatchProxy.Create<IClientHostnameService, NullReturningProxy>());
         registrations.AddSingleton(DispatchProxy.Create<IEventsService, NullReturningProxy>());
         registrations.AddSingleton((DatasourceCapabilityService)RuntimeHelpers.GetUninitializedObject(

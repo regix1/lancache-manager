@@ -288,7 +288,9 @@ export const Tooltip: React.FC<TooltipProps> = ({
         setShow(true);
       }
     });
-    menuObserver.observe(document.body, { childList: true });
+    // The whole subtree: a menu that opens in place (the hidden-cards menu) leaves from inside
+    // the page rather than from the body's direct children.
+    menuObserver.observe(document.body, { childList: true, subtree: true });
     return () => menuObserver.disconnect();
   }, [hoverHeldByMenu, focusHeldByMenu, closeNow]);
 

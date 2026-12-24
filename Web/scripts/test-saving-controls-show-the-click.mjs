@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { hookStore, turn } from './component-hooks.mjs';
+import { hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { LoadingSpinner } from './markup-shape.mjs';
 import { compileToUrl, compileTree, inert, make, moduleUrl } from './transpile-module.mjs';
+import {
+  dropPendingPreference,
+  getPendingValue,
+  setPendingPreference,
+  subscribe
+} from '../src/utils/pendingPreferences.ts';
 
 /**
  * A switch moves to the half the user clicked as soon as it is clicked, and stays there while its
@@ -155,12 +161,18 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
     useSessionPreferences: () => ({ getSessionPreferences: () => null }),
     React: { ...React, ...store.hooks },
     ...store.hooks,
+    useSyncExternalStore: (_subscribe, read) => read(),
+    getPendingValue,
+    setPendingPreference,
+    dropPendingPreference,
+    subscribe,
     useTranslation: () => ({
       t: (key, values) => (values?.service ? `${key}:${values.service}` : key)
     }),
     useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
     useReconnectRefetch: () => undefined,
     useErrorHandler: () => ({ notifyError: () => undefined }),
+    useSaveFailure: saveFailure(store.hooks),
     useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
     getErrorMessage: (error) => error.message,
     DEFAULT_PREFERENCES,

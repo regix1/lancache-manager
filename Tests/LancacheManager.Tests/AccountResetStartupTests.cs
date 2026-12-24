@@ -69,15 +69,19 @@ public sealed class AccountResetStartupTests
             var migrator = context.GetService<IMigrator>();
             await migrator.MigrateAsync(migrations[position - 1]);
             var primary = Guid.NewGuid();
-            context.UserAccounts.AddRange(AccountResetTests.Account(primary, true), AccountResetTests.Account(files.Owner.AccountId!.Value));
-            await context.SaveChangesAsync();
+            // This migration runs against a schema older than today's model, which lacks newer columns such as UpdatedAtUtc.
+            await context.Database.ExecuteSqlAsync($"""
+                INSERT INTO "UserAccounts" ("Id", "Username", "PasswordHash", "Role", "IsMainAdmin", "IsDisabled", "CreatedAtUtc")
+                VALUES ({primary}, 'owner', 'hash', 'admin', TRUE, FALSE, now()),
+                       ({files.Owner.AccountId!.Value}, 'member', 'hash', 'user', FALSE, FALSE, now())
+                """);
             await migrator.MigrateAsync("20260913210000_AddAccountReset");
             Assert.Equal(2, await context.UserAccounts.CountAsync());
             Assert.Empty(await context.AccountResets.ToListAsync());
             Assert.False(context.Database.HasPendingModelChanges());
             await AccountResetTests.RunAsync(database, files, options);
             context.ChangeTracker.Clear();
-            Assert.Equal(primary, (await context.UserAccounts.SingleAsync()).Id);
+            Assert.Equal(primary, await context.UserAccounts.Select(account => account.Id).SingleAsync());
             Assert.NotNull((await context.AccountResets.SingleAsync()).CompletedAtUtc);
             await Assert.ThrowsAsync<NotSupportedException>(() => migrator.MigrateAsync(migrations[position - 1]));
             Assert.NotNull((await context.AccountResets.AsNoTracking().SingleAsync()).CompletedAtUtc);
@@ -163,10 +167,10 @@ public sealed class AccountResetStartupTests
         var setupOnly =source.IndexOf("if (externalCredsMissing)", source.IndexOf("// IMPORTANT: Apply database migrations", StringComparison.Ordinal), StringComparison.Ordinal);
         var normal = source.IndexOf("else", setupOnly, StringComparison.Ordinal);
         var reset = source.IndexOf("await scope.ServiceProvider.GetRequiredService<AccountResetService>()", normal, StringComparison.Ordinal);
-        var reconcile = source.IndexOf("await detectionDataService.ReconcileMissingDiskSummaryAsync()", normal, StringComparison.Ordinal);
+        var reconcile = source.IndexOf("await detectionDataService.ReconcileMissingDiskSummaryAsync(upgradePage.StopToken)", normal, StringComparison.Ordinal);
         var hosted = source.IndexOf("app.Services.GetRequiredService<IServiceScheduleRegistry>()", normal, StringComparison.Ordinal);
         Assert.True(setupOnly >= 0 && normal > setupOnly && reset > normal && reconcile > reset && hosted > reconcile);
-        Assert.Contains(".RunAsync(app.Lifetime.ApplicationStopping)", source, StringComparison.Ordinal);
+        Assert.Contains(".RunAsync(upgradePage.StopToken)", source, StringComparison.Ordinal);
     }
 }
 

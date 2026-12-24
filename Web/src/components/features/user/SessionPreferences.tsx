@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
@@ -25,8 +25,15 @@ import {
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { useDefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
-import { getErrorMessage } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { useSaveFailure } from '@hooks/useSaveFailure';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
+import {
+  dropPendingPreference,
+  getPendingValue,
+  setPendingPreference,
+  subscribe
+} from '@utils/pendingPreferences';
 import {
   PREFILL_SERVICES,
   type PrefillServiceConfig
@@ -106,9 +113,16 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   // The pane saves together with its one Save button: each preference row the admin changed waits
   // here until Save sends it. A Use default is a null entry.
   const [draftPrefs, setDraftPrefs] = useState<Partial<UserPreferences>>({});
-  const [saving, setSaving] = useState(false);
-  // The first failure of the newest Save, shown above Save until the next Save ends.
-  const [saveFailure, setSaveFailure] = useState<FailureAttempt | null>(null);
+  const saveKey = `sessionPreferencesSave:${session.id}`;
+  const saving = useSyncExternalStore(subscribe, () => getPendingValue<boolean>(saveKey) !== null);
+  // The first failure of the newest Save, shown above Save until the next Save ends. One that got no
+  // answer also leaves once no change is left unsaved.
+  const [saveFailure, setSaveFailure] = useSaveFailure<FailureAttempt & { unanswered: boolean }>(
+    (failed: FailureAttempt) => ({
+      title: t('activeSessions.errors.savePreferences'),
+      reason: failed.text
+    })
+  );
   // A Retry's read can be held behind a save or replaced by a pushed reload, so the Retry stays
   // busy until the newest read settles.
   const [prefsRetrying, setPrefsRetrying] = useState(false);
@@ -230,7 +244,8 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
           const answer = await ownStore;
           // No answer is not a refusal: the server may still store it, and its broadcast reloads
           // this pane.
-          if (answer === 'noAnswer') throw new Error(t('common.errors.changeNoAnswer'));
+          if (answer === 'noAnswer')
+            throw new DOMException('The preference save got no answer.', 'TimeoutError');
           if (answer === 'failed') {
             throw new Error(t('management.sections.displayPreferences.saveFailed'));
           }
@@ -533,15 +548,26 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
 
   // The pane's one Save sends the prefill rows and the preference rows together.
   const saveAll = async (): Promise<void> => {
-    if (saving) return;
-    setSaving(true);
-    const results = await Promise.allSettled([...savePrefillAccess(), ...savePreferences()]);
-    setSaving(false);
+    if (getPendingValue<boolean>(saveKey) !== null) return;
+    setPendingPreference(saveKey, true);
+    let results: PromiseSettledResult<void>[];
+    try {
+      results = await Promise.allSettled([...savePrefillAccess(), ...savePreferences()]);
+    } finally {
+      dropPendingPreference(saveKey);
+    }
     const failed = results.find(
       (result: PromiseSettledResult<void>): result is PromiseRejectedResult =>
         result.status === 'rejected'
     );
-    setSaveFailure(failed === undefined ? null : failedAttempt(getErrorMessage(failed.reason)));
+    setSaveFailure(
+      failed === undefined
+        ? null
+        : failedWith({
+            text: getChangeErrorMessage(failed.reason),
+            unanswered: isTimeoutError(failed.reason)
+          })
+    );
   };
 
   if (!prefsLoaded) {
@@ -590,6 +616,9 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     Object.keys(draftAccess).length > 0 ||
     Object.keys(draftThreads).length > 0 ||
     (Object.keys(draftPrefs) as (keyof UserPreferences)[]).some(rowDrawn);
+
+  // The server's push showed the change as stored, so the failure has nothing left to say.
+  if (saveFailure?.unanswered && !hasChanges) setSaveFailure(null);
 
   return (
     <>

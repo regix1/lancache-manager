@@ -354,6 +354,7 @@ public partial class XboxScheduledRefreshProgressTests
             await Reconnect(harness.Service);
             Assert.Equal(cleared, harness.AuthStorage.GetAuthData().OwnerAccountId is null);
             Assert.Equal(cleared, harness.AuthStorage.GetSavedLogin(account).RefreshToken is null);
+            Assert.Single(harness.Notifications.EventsFor("XboxAuthStatusChanged"));
         }
 
         [Theory]
@@ -378,6 +379,7 @@ public partial class XboxScheduledRefreshProgressTests
             Assert.Null(harness.AuthStorage.GetAuthData().OwnerAccountId);
             Assert.Null(harness.AuthStorage.GetAuthData().RefreshToken);
             Assert.Equal(1, auth.Calls);
+            Assert.Empty(harness.Notifications.EventsFor("XboxAuthStatusChanged"));
         }
 
         private static Task Reconnect(XboxCatalogMappingService service) => (Task)typeof(XboxCatalogMappingService)

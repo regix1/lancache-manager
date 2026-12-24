@@ -1,6 +1,6 @@
 # Prometheus Metrics { #grafana--prometheus }
 
-The app exposes Prometheus metrics on `/metrics`. Scrape them, build dashboards in Grafana or any Prometheus-compatible stack, alert on cache hit ratio - whatever you need. The metrics URL and refresh settings also surface in **Management → Integrations**.
+LANCache Manager exposes Prometheus metrics on `/metrics`. This page is for administrators who scrape them for Grafana dashboards or alerts. It lists the available series, the Prometheus configuration, and example queries. The metrics URL and refresh settings are also in **Management → Integrations**.
 
 !!! note "Prefill traffic follows the Prefill traffic setting, the same as on the dashboard"
 
@@ -17,7 +17,7 @@ The app exposes Prometheus metrics on `/metrics`. Scrape them, build dashboards 
 
     A client set to **Stats only** or **Hidden** under **Management → Clients** is now left out of `/metrics` as well as out of the app's own screens. It disappears from `lancache_client_bytes_total` and the rest of the `lancache_client_*` series, and its bytes stop counting toward the `lancache_service_*` families and the global totals. Both modes are honored: **Stats only**, which keeps a client visible in Downloads and live speeds but out of totals and hit rates, and **Hidden**, which removes it everywhere.
 
-    If you have any client set to one of those modes, those series drop on the release carrying this change. Your history is not rewritten, but every value from that point on is lower than the equivalent value before it. Re-check any `rate()` panel or alert threshold you tuned against the old numbers.
+    If you have any client set to one of those modes, those series drop on the release carrying this change. Your history is not rewritten, but every value from that point on is lower than the equivalent value before it. Re-check any panel or alert threshold you tuned against the old numbers.
 
     To keep prefill traffic out of Prometheus, pick **Stats only** or **Hidden** in the **Prefill traffic** pane instead of changing the client's **All traffic** row. An all-traffic rule also takes the client out of `lancache_cache_miss_bytes_total`.
 
@@ -40,7 +40,7 @@ The most commonly used series:
 | `lancache_service_hit_ratio` | Hit ratio per service |
 | `lancache_client_bytes_total` | Bandwidth per client |
 
-There's more where that came from - throughput, hourly breakdowns, cache growth trend, days-until-full projection, peak-hour stats, and per-service hit/miss series. Open `/metrics` in a browser to see the full set with help text.
+Other series cover throughput, hourly breakdowns, cache growth trend, days-until-full projection, peak-hour statistics, and per-service hits and misses. Open `/metrics` in a browser to see the full set with help text.
 
 ### Per-game metrics
 
@@ -72,11 +72,11 @@ These six count every download the cache recorded, including downloads whose fil
 | `lancache_identified_service_bytes` | Total bytes attributed to a service but to no game, deduplicated |
 | `lancache_detection_computed_timestamp` | When the on-disk numbers were last computed, as a unix timestamp |
 
-The on-disk family skips evicted games, which is what the Games on Disk view does, so the two agree. `lancache_detection_computed_timestamp` is there because these numbers only recompute on a cache scan or a removal. Without it a flat graph looks the same whether nothing changed or nothing ran.
+The on-disk family skips evicted games, as the **Games on Disk** view does, so the two agree. `lancache_detection_computed_timestamp` exists because these numbers recompute only on a cache scan or a removal. Without it, a flat graph looks the same whether nothing changed or nothing ran.
 
 !!! note "Per-game on-disk bytes do not add up to the total"
 
-    `lancache_games_on_disk_bytes` is deduplicated across every game and every service, because lancache shares cached objects between titles. The per-game `lancache_game_cache_bytes` values are raw and count a shared object once for each game that uses it.
+    `lancache_games_on_disk_bytes` is deduplicated across every game and every service, because LANCache shares cached objects between titles. The per-game `lancache_game_cache_bytes` values are raw and count a shared object once for each game that uses it.
 
     Summing the per-game series therefore gives a larger number than the headline. That is expected, not a bug, and the app's own dashboard shows the same two numbers side by side.
 
@@ -100,7 +100,7 @@ These are Steam-only on purpose. WSUS and bare-metal traffic carries no game nam
 
 All four carry `event` (the display name) and `event_id`. They count the downloads whose time overlaps the event's start and end, the same set the dashboard event filter uses, and they honor client exclusions like the rest of `/metrics`.
 
-Only the top 50 events by bytes are exported. An event with no downloads in its dates is omitted rather than reporting zero. These are gauges: graph them directly. The dashboard's elapsed-from-start overlay is not exported here — Prometheus scrapes totals, not hour-by-hour from each party's start.
+Only the top 50 events by bytes are exported. An event with no downloads in its dates is omitted rather than reporting zero. These are gauges: graph them directly. The dashboard's elapsed-from-start overlay is not exported here, because Prometheus scrapes totals rather than an hour-by-hour curve from each event's start.
 
 ### Which of these are safe with rate()
 
@@ -110,7 +110,7 @@ They are all gauges and they can legitimately go down. Old download rows are cle
 
 Graph them directly instead, or use `delta()` or `deriv()` if you want a rate of change. `avg_over_time()`, `max_over_time()`, `topk()` and `sum()` are all fine.
 
-This does make the new names inconsistent with `lancache_service_bytes_total` and its neighbors, which are also gauges but shipped with a `_total` suffix. Those keep their names, because renaming them would break every dashboard already using them. New names describe what they actually are rather than copying the older mistake.
+This does make the new names inconsistent with `lancache_service_bytes_total` and its neighbors, which are also gauges but shipped with a `_total` suffix. Use `delta()` on those too, not `rate()` or `increase()`. Those keep their names, because renaming them would break every dashboard already using them. New names describe what they actually are rather than copying the older mistake.
 
 ### Prometheus config
 
@@ -123,13 +123,15 @@ scrape_configs:
     metrics_path: /metrics
 ```
 
-If you've set `Security__RequireAuthForMetrics=true`, add bearer auth:
+If `/metrics` requires the API key (`Security__RequireAuthForMetrics=true`, or the setting in the app), add the key as a bearer token under the same job:
 
 ```yaml
     authorization:
       type: Bearer
       credentials: 'your-api-key-here'
 ```
+
+Reload Prometheus and open its `/targets` page. The `lancache-manager` target shows `UP`, and the `lancache_*` series can be queried.
 
 ### Example queries
 
@@ -138,7 +140,7 @@ If you've set `Security__RequireAuthForMetrics=true`, add bearer auth:
 lancache_cache_hit_ratio * 100
 
 # Bandwidth saved in last 24 hours
-increase(lancache_cache_hit_bytes_total[24h])
+delta(lancache_cache_hit_bytes_total[24h])
 
 # Cache usage in GB
 lancache_cache_used_bytes / 1024 / 1024 / 1024
@@ -156,4 +158,4 @@ lancache_steam_unknown_game_bytes / lancache_service_bytes_total{service="steam"
 topk(8, lancache_event_bytes)
 ```
 
-That last query mixes suffixes and it is not a typo. `lancache_steam_unknown_game_bytes` is one of the new gauges and carries no `_total`; `lancache_service_bytes_total{service="steam"}` is an existing series that keeps the suffix it shipped with. Both sides are gauges measuring bytes, so the ratio is correct as written.
+The query for the share of unmatched Steam bytes mixes suffixes on purpose. `lancache_steam_unknown_game_bytes` is one of the new gauges and carries no `_total`; `lancache_service_bytes_total{service="steam"}` is an existing series that keeps the suffix it shipped with. Both sides are gauges measuring bytes, so the ratio is correct as written.

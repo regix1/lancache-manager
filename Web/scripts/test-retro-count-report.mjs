@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
-import { bindLifted, findSoleNode, liftHookCallback, parseSource } from './transpile-module.mjs';
+import {
+  bindLifted,
+  collectNodes,
+  findSoleNode,
+  liftHookCallback,
+  parseSource
+} from './transpile-module.mjs';
 
 /**
  * The retro table owns the fetch while it is showing, so the row count the page reads comes back
@@ -79,7 +85,7 @@ test('a table whose last load failed reports no count, so the page adds no empty
   );
 });
 
-test('the page shows no empty-range notice beside a failed load of its own rows', () => {
+test("the empty-range notice follows the retro table's own count, not the other views' last load", () => {
   const notice = findSoleNode(
     downloadsTab,
     'the empty-range notice',
@@ -90,51 +96,89 @@ test('the page shows no empty-range notice beside a failed load of its own rows'
       node.expression.left.getText(downloadsTab).startsWith('visibleTotalItems === 0') &&
       node.expression.right.getText(downloadsTab).includes('downloads.tab.emptyRange.title')
   );
-  const shows = (serverPageError) =>
+  const shows = (visibleTotalItems, serverPageError, hasNarrowingFilter = false) =>
     bindLifted(`() => (${notice.expression.left.getText(downloadsTab)})`, {
-      visibleTotalItems: 0,
+      visibleTotalItems,
+      hasNarrowingFilter,
       timeRange: '24h',
+      settings: { viewMode: 'retro' },
       serverPage: { error: serverPageError }
     })();
 
-  assert.ok(!shows(new Error('down')), 'nothing was loaded, so the range is not known to be empty');
-  assert.ok(shows(null));
+  assert.ok(shows(0, null));
+  assert.ok(shows(0, new Error('down')), 'the table answered with no rows');
+  assert.ok(
+    !shows(null, null),
+    "the table's own load failed, so the range is not known to be empty"
+  );
+  assert.ok(!shows(0, null, true), 'a filter emptied the table, so the range is not to blame');
 });
 
-// -- the page keeps the table on screen when the count is genuinely zero -------------------------
+test('an empty table says the same as the other views for the same cause', () => {
+  const initializerOf = (name) =>
+    findSoleNode(
+      downloadsTab,
+      `the ${name} value`,
+      (node) => ts.isVariableDeclaration(node) && node.name.getText(downloadsTab) === name
+    ).initializer.getText(downloadsTab);
+  const unfiltered = {
+    hideMetadata: false,
+    hideSmallFiles: false,
+    hideLocalhost: false,
+    hideUnknownGames: false,
+    hideEvicted: false,
+    hitMissFilter: 'all',
+    selectedService: 'all',
+    selectedClient: 'all',
+    searchQuery: ''
+  };
+  const emptyTitle = ({ timeRange = 'live', retroEventId, ...settings }) =>
+    bindLifted(`() => (${initializerOf('emptyTitle')})`, {
+      hasNarrowingFilter: bindLifted(`() => (${initializerOf('hasNarrowingFilter')})`, {
+        settings: { ...unfiltered, ...settings },
+        retroEventId
+      })(),
+      timeRange,
+      t: (key) => key
+    })();
 
-const emptyStateGuard = findSoleNode(
-  downloadsTab,
-  'the empty-range guard',
-  (node) =>
-    ts.isIfStatement(node) && node.expression.getText(downloadsTab).includes('hasNarrowingFilter')
-).expression.getText(downloadsTab);
-
-/** The page's empty-range guard, evaluated against a view mode and a count. */
-const replacesThePage = (viewMode, visibleTotalItems) =>
-  bindLifted(`() => (${emptyStateGuard})`, {
-    visibleTotalItems,
-    hasNarrowingFilter: false,
-    activeTab: 'recent',
-    settings: { viewMode }
-  })();
-
-test('an empty retro table stays on screen instead of being replaced by the notice', () => {
-  // Replacing the page here unmounts the table, which aborts its fetch and drops its refresh
-  // subscription, so the first download to land would never clear the notice. The table draws its
-  // own empty state and keeps fetching instead.
-  assert.equal(replacesThePage('retro', 0), false);
+  assert.equal(emptyTitle({}), 'downloads.tab.emptyRecorded');
+  for (const cause of [{ timeRange: '1h' }, { retroEventId: 4 }, { searchQuery: 'portal' }]) {
+    assert.equal(emptyTitle(cause), 'ui.dropdown.noMatches', JSON.stringify(cause));
+  }
+  const drawnBy = (tag, prop) =>
+    collectNodes(
+      downloadsTab,
+      (node) =>
+        ts.isJsxSelfClosingElement(node) &&
+        node.tagName.getText(downloadsTab) === tag &&
+        node.attributes.getText(downloadsTab).includes(`${prop}={emptyTitle}`)
+    ).length;
+  assert.equal(drawnBy('RetroView', 'emptyTitle'), 1, 'the retro table');
+  assert.equal(drawnBy('EmptyState', 'title'), 1, 'the other views');
 });
 
-test('the other views still get the notice when nothing has been recorded', () => {
-  assert.equal(replacesThePage('normal', 0), true);
-  assert.equal(replacesThePage('compact', 0), true);
-  assert.equal(replacesThePage('card', 0), true);
-});
+// -- an empty answer replaces the rows alone -----------------------------------------------------
 
-test('a page with rows in it is never replaced', () => {
-  assert.equal(replacesThePage('retro', 12), false);
-  assert.equal(replacesThePage('normal', 12), false);
+test('no answer, an empty one included, replaces the toolbar or the retro table', () => {
+  // A second return would draw a page without its toolbar, and unmount the table: that aborts its
+  // fetch and drops its refresh subscription, so the first download to land would never show.
+  const component = findSoleNode(
+    downloadsTab,
+    'the DownloadsTab component',
+    (node) => ts.isVariableDeclaration(node) && node.name.getText(downloadsTab) === 'DownloadsTab'
+  ).initializer;
+  const returns = component.body.statements.flatMap((statement) =>
+    ts.isReturnStatement(statement)
+      ? [statement]
+      : ts.isIfStatement(statement)
+        ? collectNodes(statement, ts.isReturnStatement)
+        : []
+  );
+  assert.equal(returns.length, 1, 'the page has one return');
+  const page = returns[0].getText(downloadsTab);
+  assert.ok(page.includes('downloads-search-row'), 'the toolbar');
+  assert.ok(page.includes('<RetroView'), 'the retro table');
 });
 
 // -- what brings the rows back once the table has stayed on screen ------------------------------

@@ -21,6 +21,9 @@ internal sealed class CacheDomainsTestEnvironment : ILancacheEnvironmentSource
 
     public string? LateKey { get; set; }
 
+    public Task<EnvValueResult> GetValueAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken)
+        => GetValueAsync(key, cancellationToken);
+
     public async Task<EnvValueResult> GetValueAsync(string key, CancellationToken cancellationToken)
     {
         if (key == SlowKey)

@@ -28,7 +28,7 @@ public class UserPreferences
     /// <see cref="Use24HourFormat"/> on.
     /// </summary>
     public bool UseUtcTimezone { get; set; }
-    public bool Use24HourFormat { get; set; }
+    public bool Use24HourFormat { get; set; } = true;
     public bool ShowDatasourceLabels { get; set; } = true;
 
     // Allowed time formats for this user (JSON array, null = all formats allowed)

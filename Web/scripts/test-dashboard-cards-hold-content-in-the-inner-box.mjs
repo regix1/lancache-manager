@@ -40,8 +40,8 @@ const LISTS = [
 // The inner box the other Dashboard cards draw their content in.
 const INNER_BOX = '.dash-well';
 // The surfaces (fill | corner | left padding | top border) a Downloads page row and the boxes
-// around it drew on 2026-12-01 in the dark default theme, from the row outward, and the row's
-// left and right edges, by width.
+// around it drew in the dark default theme, from the row outward, and the row's
+// left and right edges, by width (390 px updated for the full width without the desktop scrollbar strip).
 const DOWNLOADS_PAGE_BEFORE = {
   1440: {
     left: 109,
@@ -54,7 +54,7 @@ const DOWNLOADS_PAGE_BEFORE = {
   },
   390: {
     left: 30,
-    right: 350,
+    right: 360,
     surfaces: [
       'rgb(40, 54, 73)|12px|0px|1px',
       'rgba(0, 0, 0, 0)|12px|0px|2px',

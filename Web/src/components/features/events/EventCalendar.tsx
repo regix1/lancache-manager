@@ -419,7 +419,9 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
     [expandedDay, weekRows, settings.showWeekNumbers]
   );
 
+  const lastDayButtonRef = useRef<HTMLButtonElement | null>(null);
   const closeExpandedDay = useCallback((): void => setExpandedDay(null), []);
+  const focusDayButton = useCallback((): void => lastDayButtonRef.current?.focus(), []);
 
   /**
    * The exit animation outlives `expandedDay`, so the closing frames render from the day
@@ -441,6 +443,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
     anchorRef: weekRowRef,
     panelRef: popoverRef,
     onClose: closeExpandedDay,
+    onEscape: focusDayButton,
     gutter: POPOVER_GUTTER_PX,
     place: placeExpandedDayPopover
   });
@@ -473,11 +476,6 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
       });
     };
   }, [filteredEvents, currentMonth, useLocalTimezone, useUtcTimezone]);
-
-  // Get event count for a specific day
-  const getEventCountForDay = useMemo(() => {
-    return (day: number): number => getEventsForDay(day).length;
-  }, [getEventsForDay]);
 
   // Check if current month has any events
   const hasEventsThisMonth = useMemo(() => {
@@ -618,7 +616,13 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
 
                 const today = isToday(day);
                 const pastDay = isPastDay(day);
-                const eventCount = getEventCountForDay(day);
+                const dayEvents = getEventsForDay(day);
+                const eventCount = dayEvents.length;
+                // A week draws a limited number of bars, so an event past the limit opens from
+                // its day's count.
+                const hasUndrawnEvent = dayEvents.some(
+                  (event) => !stackedEvents.some((drawn) => drawn.event.id === event.id)
+                );
                 // One condition for the handlers and every hover and focus look of the day.
                 const addEvent = pastDay ? undefined : onDayClick;
                 const dayLook = pastDay
@@ -654,8 +658,8 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
                         {day}
                       </span>
                       {eventCount > 0 &&
-                        settings.eventDisplayStyle === 'spanning' &&
-                        (eventCount > 5 ? (
+                        (settings.eventDisplayStyle === 'spanning' || hasUndrawnEvent) &&
+                        (eventCount > 5 || hasUndrawnEvent ? (
                           <Tooltip
                             content={t('events.calendar.eventCountTooltip', {
                               count: eventCount
@@ -664,6 +668,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
+                                lastDayButtonRef.current = e.currentTarget;
                                 setExpandedDay(
                                   expandedDay?.day === day &&
                                     expandedDay.weekIndex === week.weekIndex
@@ -671,6 +676,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
                                     : { day, weekIndex: week.weekIndex }
                                 );
                               }}
+                              aria-label={t('events.calendar.eventCount', { count: eventCount })}
                               className="themed-badge badge-count badge-count-on-color calendar-day-count font-semibold"
                             >
                               {eventCount}
@@ -837,6 +843,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
           return createPortal(
             <div
               ref={popoverRef}
+              data-closing={isPopoverClosing ? '' : undefined}
               className={`calendar-day-popover absolute z-[85] min-w-[200px] max-w-[260px] overflow-hidden motion-reduce:animate-none ${
                 isPopoverClosing
                   ? 'animate-[dropdownSlideOutDown_0.14s_ease-in_forwards]'
@@ -861,7 +868,10 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
                 <Button
                   type="button"
                   variant="transparent"
-                  onClick={() => setExpandedDay(null)}
+                  onClick={() => {
+                    setExpandedDay(null);
+                    focusDayButton();
+                  }}
                   className="btn-icon-square btn-icon-square--sm w-6 h-6 text-[var(--theme-text-muted)] hover:bg-[var(--theme-bg-hover)] hover:text-[var(--theme-text-primary)]"
                   aria-label={t('common.close')}
                 >
@@ -913,6 +923,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
+                            focusDayButton();
                             onEventClick(event);
                             setExpandedDay(null);
                           }}

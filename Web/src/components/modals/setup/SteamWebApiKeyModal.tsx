@@ -1,5 +1,5 @@
 import { noAutofill } from '@utils/autofill';
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Key, Lock, ExternalLink, CheckCircle, XCircle } from 'lucide-react';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
@@ -48,14 +48,22 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
     }
   });
 
-  // Unmount with a Test/Save still live (e.g. tab switched away mid-request): settle the card
-  // as canceled so it doesn't spin forever.
+  const resultRef = useRef<HTMLDivElement>(null);
+
+  // Unmount with a Test still live (e.g. tab switched away mid-request): settle its card as
+  // canceled so it doesn't spin forever. A Save goes on and settles its own card.
   useEffect(() => {
     return () => {
       cancelWebApiCard();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (testResult) {
+      resultRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [testResult]);
 
   const handleClose = () => {
     cancelWebApiCard();
@@ -102,9 +110,7 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
               onClick={() => handleSave(t('modals.steamWebApi.errors.enterKey'))}
               variant="filled"
               color="primary"
-              disabled={
-                !canManage || !apiKey.trim() || testing || !!(testResult && !testResult.valid)
-              }
+              disabled={!canManage || !apiKey.trim() || testing || testResult?.keyRefused === true}
               loading={saving}
               className="flex-1"
             >
@@ -182,19 +188,21 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
 
         {/* Test Result */}
         {testResult && (
-          <Alert
-            color={testResult.valid ? 'success' : 'error'}
-            icon={
-              testResult.valid ? (
-                <CheckCircle className="w-4 h-4" />
-              ) : (
-                <XCircle className="w-4 h-4" />
-              )
-            }
-            title={testResult.title}
-          >
-            {testResult.message}
-          </Alert>
+          <div ref={resultRef}>
+            <Alert
+              color={testResult.valid ? 'success' : 'error'}
+              icon={
+                testResult.valid ? (
+                  <CheckCircle className="w-4 h-4" />
+                ) : (
+                  <XCircle className="w-4 h-4" />
+                )
+              }
+              title={testResult.title}
+            >
+              {testResult.message}
+            </Alert>
+          </div>
         )}
       </ModalScrollLayout>
     </Modal>

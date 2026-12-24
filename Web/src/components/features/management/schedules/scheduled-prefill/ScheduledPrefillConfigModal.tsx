@@ -5,6 +5,7 @@ import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
+import { ChangedElsewhereAlert } from '@components/common/ChangedElsewhereAlert';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
@@ -35,14 +36,41 @@ import {
 } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useConnectionLost } from '@hooks/useConnectionLost';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import { useRefusedSave } from '@hooks/useRefusedSave';
+import { getErrorMessage, isAbortError, isTimeoutError, isUnansweredError } from '@utils/error';
 import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
+import { isSameSchedule } from '../custom-schedule/customSchedulePreview';
 import type {
+  ScheduledPrefillConfigDto,
   ScheduledPrefillEditTarget,
   ScheduledPrefillSchedule,
   ScheduledPrefillServiceKey,
   ScheduledPrefillGameSelectionState
 } from './types';
+
+function isSamePrefillSchedule(
+  left: ScheduledPrefillSchedule,
+  right: ScheduledPrefillSchedule
+): boolean {
+  return (
+    left.name === right.name &&
+    left.enabled === right.enabled &&
+    left.intervalHours === right.intervalHours &&
+    isSameSchedule(left.customSchedule ?? null, right.customSchedule ?? null) &&
+    left.preset === right.preset &&
+    left.selectedAppIds.length === right.selectedAppIds.length &&
+    left.selectedAppIds.every((id, index) => id === right.selectedAppIds[index]) &&
+    (left.topCount ?? null) === (right.topCount ?? null) &&
+    left.operatingSystems.length === right.operatingSystems.length &&
+    left.operatingSystems.every((os, index) => os === right.operatingSystems[index]) &&
+    left.force === right.force &&
+    left.maxConcurrency.mode === right.maxConcurrency.mode &&
+    (left.maxConcurrency.value ?? null) === (right.maxConcurrency.value ?? null) &&
+    (left.notificationMode ?? null) === (right.notificationMode ?? null) &&
+    (left.notificationDisplayMode ?? null) === (right.notificationDisplayMode ?? null)
+  );
+}
 
 /** The reset tables the picker's cached marks come from; a failed reset of either reloads it. */
 const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['PrefillCachedDepots', 'PrefillCachedApps'];
@@ -137,8 +165,12 @@ export function ScheduledPrefillConfigModal({
   } | null>(null);
   const [missing, setMissing] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
-  const baseline = useRef<string | null>(null);
+  const baseline = useRef<ScheduledPrefillSchedule | null>(null);
   const dirty = useRef(false);
+  // A save without an answer may have been stored, so the baseline no longer says what the server holds.
+  const saveUnanswered = useRef(false);
+  const saveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
   const current = useRef(target);
   current.current = target;
   const identityRef = useRef(identity);
@@ -151,6 +183,9 @@ export function ScheduledPrefillConfigModal({
   // The opening whose new schedule the server already stored while the dialog stayed open over a
   // later edit; its next Save updates that schedule instead of creating a second one.
   const createdOpening = useRef<number | null>(null);
+  // The opening whose create got no answer. The schedule may have been stored, so its next
+  // Save looks for it before it creates.
+  const unansweredCreate = useRef<number | null>(null);
   const [gameSelection, setGameSelection] = useState<ScheduledPrefillGameSelectionState | null>(
     null
   );
@@ -183,14 +218,72 @@ export function ScheduledPrefillConfigModal({
   const loadKey = target
     ? `${identity}:${target.serviceKey}:${target.scheduleId ?? 'create'}`
     : null;
+  const change = (record: ScheduledPrefillSchedule) => {
+    dirty.current =
+      saveUnanswered.current ||
+      baseline.current === null ||
+      !isSamePrefillSchedule(record, baseline.current);
+    setConfig(record);
+    setError(null);
+  };
+  const {
+    save: saveRefused,
+    refusal,
+    putBack,
+    startOver
+  } = useRefusedSave<
+    ScheduledPrefillSchedule | null,
+    ScheduledPrefillConfigDto,
+    ScheduledPrefillSchedule
+  >({
+    values: config,
+    send: async (values, from) => {
+      const active = current.current;
+      if (!active || !values) {
+        throw new Error(t(`${baseKey}.records.missing`));
+      }
+      return ApiService.updateScheduledPrefillSchedule(
+        getPersistentServiceId(active.serviceKey),
+        values,
+        from
+      );
+    },
+    landed: (currentRecord, sentRecord) =>
+      sentRecord !== null && isSamePrefillSchedule(currentRecord, sentRecord),
+    show: (newer) => {
+      const active = current.current;
+      if (active) confirmed.current.onLoaded(active.serviceKey, newer);
+      baseline.current = newer;
+      dirty.current = false;
+      saveUnanswered.current = false;
+      setError(null);
+      setConfig(newer);
+    },
+    giveBack: (typed) => {
+      if (typed) change(typed);
+    }
+  });
+  const startOverRef = useRef(startOver);
+  startOverRef.current = startOver;
+  const handlePutBack = () => {
+    putBack();
+    saveButtonRef.current?.focus();
+  };
+  useEffect(() => {
+    if (error || refusal) {
+      errorRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [error, refusal]);
   useEffect(() => {
     const controller = new AbortController();
     const opening = target?.opening;
     setConfig(target?.schedule ?? null);
-    baseline.current = target?.schedule ? JSON.stringify(target.schedule) : null;
+    baseline.current = target?.schedule ?? null;
     dirty.current = false;
+    saveUnanswered.current = false;
     setSaving(false);
     setError(null);
+    startOverRef.current();
     setMissing(false);
     setDiscardConfirmOpen(false);
     setGameSelection(null);
@@ -220,7 +313,7 @@ export function ScheduledPrefillConfigModal({
         if (!dirty.current) {
           confirmed.current.onLoaded(target.serviceKey, record);
           setConfig(record);
-          baseline.current = JSON.stringify(record);
+          baseline.current = record;
         }
       })
       .catch((failure: unknown) => {
@@ -241,11 +334,6 @@ export function ScheduledPrefillConfigModal({
       });
     return () => controller.abort();
   }, [target, t]);
-  const change = (record: ScheduledPrefillSchedule) => {
-    dirty.current = JSON.stringify(record) !== baseline.current;
-    setConfig(record);
-    setError(null);
-  };
   const handleClose = () => {
     if (!saving) onClose();
   };
@@ -262,36 +350,69 @@ export function ScheduledPrefillConfigModal({
     writes.current.set(key, write);
     setSaving(true);
     try {
-      const result =
-        target.create && createdOpening.current !== opening
-          ? await ApiService.createScheduledPrefillSchedule(
-              getPersistentServiceId(target.serviceKey),
-              config
-            )
-          : await ApiService.updateScheduledPrefillSchedule(
-              getPersistentServiceId(target.serviceKey),
-              config
-            );
+      let result: ScheduledPrefillConfigDto;
+      if (
+        target.create &&
+        createdOpening.current !== opening &&
+        unansweredCreate.current === opening
+      ) {
+        const listed = await ApiService.getScheduledPrefillConfig(
+          AbortSignal.timeout(SAVE_TIMEOUT_MS)
+        );
+        if (current.current?.opening !== opening) return;
+        const landed = listed[target.serviceKey].schedules.find(
+          (record) => record.id === config.id
+        );
+        if (landed) {
+          createdOpening.current = opening;
+          baseline.current = landed;
+        }
+      }
+      if (target.create && createdOpening.current !== opening) {
+        result = await ApiService.createScheduledPrefillSchedule(
+          getPersistentServiceId(target.serviceKey),
+          config
+        );
+      } else {
+        const answer = await saveRefused(baseline.current ?? config);
+        if (answer.status === 'stale') return;
+        result = answer.saved;
+      }
       const saved = result[target.serviceKey].schedules.find((record) => record.id === config.id);
       if (!saved) throw new Error(t(`${baseKey}.records.missing`));
       if (writes.current.get(key) !== write) return;
       confirmed.current.onSaved(target.serviceKey, saved);
       if (current.current?.opening !== opening) return;
       setError(null);
-      baseline.current = JSON.stringify(saved);
+      baseline.current = saved;
+      saveUnanswered.current = false;
       // The fields stay editable while the save runs; an edit made meanwhile stays on screen,
       // unsaved, and keeps the dialog open.
-      if (JSON.stringify(configRef.current) !== JSON.stringify(config)) {
+      if (configRef.current && !isSamePrefillSchedule(configRef.current, config)) {
         if (target.create) createdOpening.current = opening;
-        dirty.current = JSON.stringify(configRef.current) !== baseline.current;
+        dirty.current = !isSamePrefillSchedule(configRef.current, saved);
         return;
       }
       dirty.current = false;
       setConfig(saved);
       onClose();
     } catch (failure: unknown) {
-      if (current.current?.opening === opening)
-        setError(failedAttempt(t(`${baseKey}.saveError`, { error: getErrorMessage(failure) })));
+      if (current.current?.opening === opening) {
+        const noAnswer = isTimeoutError(failure);
+        if (isUnansweredError(failure)) {
+          if (target.create) unansweredCreate.current = opening;
+          saveUnanswered.current = true;
+          // The fields stay editable while a save runs, so the old values may be back already.
+          dirty.current = true;
+        }
+        setError(
+          failedAttempt(
+            noAnswer
+              ? t('common.errors.changeNoAnswer')
+              : t(`${baseKey}.saveError`, { error: getErrorMessage(failure) })
+          )
+        );
+      }
     } finally {
       if (current.current?.opening === opening) setSaving(false);
     }
@@ -575,10 +696,17 @@ export function ScheduledPrefillConfigModal({
                     {loadError.message}
                   </Alert>
                 )}
-                {error && (
-                  <Alert color="error" key={error.attempt}>
-                    {error.text}
-                  </Alert>
+                {(error || refusal) && (
+                  <div ref={errorRef} className="space-y-2">
+                    {refusal && (
+                      <ChangedElsewhereAlert key={refusal.attempt} onPutBack={handlePutBack} />
+                    )}
+                    {error && (
+                      <Alert color="error" key={error.attempt}>
+                        {error.text}
+                      </Alert>
+                    )}
+                  </div>
                 )}
                 {missing ? (
                   <Alert color="error">{t(`${baseKey}.records.missing`)}</Alert>
@@ -609,6 +737,7 @@ export function ScheduledPrefillConfigModal({
               {t('common.cancel')}
             </Button>
             <Button
+              ref={saveButtonRef}
               variant="filled"
               color="primary"
               onClick={handleSave}

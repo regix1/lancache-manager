@@ -8,8 +8,9 @@ import FormField from '@components/ui/FormField';
 import { ProgressBar } from '@components/ui/ProgressBar';
 import { LoginSteps } from './LoginSteps';
 import { LoginAttemptStatus } from './LoginAttemptStatus';
-import { cancelAuthModalLogin } from './authModalCancel';
+import { cancelAuthModalLogin, cancelHiddenLogin } from './authModalCancel';
 import { type EpicAuthState, type EpicAuthActions } from '@hooks/useEpicMappingAuth';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { describeEpicMappingRun } from '@hooks/useEpicMappingRun';
 import { useTranslation } from 'react-i18next';
 import { getIntegrationReasonKey } from '../../../types';
@@ -21,16 +22,18 @@ interface EpicAuthModalProps {
   actions: EpicAuthActions;
   onCancelLogin?: () => void;
   /**
-   * 'cancel' (default, the manager's own mapping-login flow): any close - X, backdrop, Escape, or
-   * the footer button - cancels the in-flight login. 'keep-pending' (the persistent-container
-   * flow): X, Escape and the footer button cancel the daemon login; a backdrop click does nothing.
-   * 'background' (the mapping sign-in): like 'cancel' until the server accepts the code; after that the account is
-   * saved and the games are mapped in the background, so every close leaves the mapping running.
+   * 'keep-pending' (the persistent-container flow): X, Escape and the footer button cancel the
+   * daemon login; a backdrop click does nothing.
+   * 'background' (the mapping sign-in): cancels until the server accepts the code; after that the
+   * account is saved and the games are mapped in the background, so every close leaves the mapping
+   * running.
+   * 'hide' (the Prefill page): X, Escape and a backdrop click hide the dialog without canceling;
+   * only the Cancel button ends the sign-in.
    */
-  dismissBehavior?: 'cancel' | 'keep-pending' | 'background';
-  /** Unix time in ms this login attempt expires at, from whichever timer governs THIS mount - only the
-   *  persistent-container store has one. `null`/unset renders no countdown, which is the honest
-   *  answer for the other Epic mounts: nothing client-side is counting there. */
+  dismissBehavior: 'keep-pending' | 'background' | 'hide';
+  /** Unix time in ms this login attempt expires at, from whichever timer governs THIS mount - only
+   *  the login store has one. `null`/unset renders no countdown, which is the honest answer for the
+   *  other Epic mounts: nothing client-side is counting there. */
   loginDeadline?: number | null;
   /** Persistent-container flow only: set when the attempt ended before Epic asked for anything.
    *  The prompt keeps its error on screen and offers a new attempt in place of Continue. */
@@ -43,25 +46,33 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
   state,
   actions,
   onCancelLogin,
-  dismissBehavior = 'cancel',
+  dismissBehavior,
   loginDeadline = null,
   onRetry
 }) => {
   const { t } = useTranslation();
   const isKeepPending = dismissBehavior === 'keep-pending';
+  const isHide = dismissBehavior === 'hide';
   const accepted = dismissBehavior === 'background' && state.codeAccepted === true;
-  const { loading, needsAuthorizationCode, authorizationUrl, authorizationCode, error } = state;
-  const mapping = state.mapping;
+  const { loading, needsAuthorizationCode, authorizationUrl } = state;
+  // Hold the current step while the exit fade runs so closing on Cancel or success does not swap
+  // back to the first step mid-animation.
+  const live = React.useMemo(
+    () => ({ ...state, loginDeadline, onRetry }),
+    [state, loginDeadline, onRetry]
+  );
+  const shown = useHeldValue(opened ? live : null) ?? live;
+  const mapping = shown.mapping;
 
   const { setAuthorizationCode, handleAuthenticate, cancelPendingRequest } = actions;
 
   const [isSubmitting, setIsSubmitting] = React.useState(false);
 
   // The authorization URL has not come back from the daemon yet.
-  const isConnecting = (loading || isSubmitting) && !needsAuthorizationCode;
+  const isConnecting = (shown.loading || isSubmitting) && !shown.needsAuthorizationCode;
 
   const handleCloseModal = () => {
-    if (accepted) {
+    if (isHide || accepted) {
       onClose();
       return;
     }
@@ -69,19 +80,13 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
       handleExplicitCancel();
       return;
     }
-    if (loading || isSubmitting) {
-      cancelPendingRequest();
-      actions.resetAuthForm();
-      onCancelLogin?.();
-      onClose();
-      return;
-    }
-
-    if (needsAuthorizationCode) {
-      cancelPendingRequest();
-      actions.resetAuthForm();
-      onCancelLogin?.();
-      onClose();
+    if (loading || isSubmitting || needsAuthorizationCode) {
+      cancelAuthModalLogin({
+        cancelPendingRequest,
+        resetAuthForm: actions.resetAuthForm,
+        onCancelLogin,
+        onClose
+      });
       return;
     }
 
@@ -96,6 +101,8 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
       onClose
     });
   };
+
+  const cancelHidden = () => cancelHiddenLogin({ setIsSubmitting, onCancelLogin, onClose });
 
   const handleSubmit = async () => {
     if (isSubmitting || loading || state.canAuthenticate === false) return;
@@ -167,29 +174,31 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
             ) : (
               <Button
                 variant="default"
-                onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
+                onClick={
+                  isHide ? cancelHidden : isKeepPending ? handleExplicitCancel : handleCloseModal
+                }
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('common.cancel')}
               </Button>
             )}
-            {accepted ? null : needsAuthorizationCode ? (
+            {accepted ? null : shown.needsAuthorizationCode ? (
               <Button
                 variant="filled"
                 color="primary"
                 onClick={handleSubmit}
-                disabled={state.canAuthenticate === false || !authorizationCode.trim()}
-                aria-disabled={loading || isSubmitting}
+                disabled={state.canAuthenticate === false || !shown.authorizationCode.trim()}
+                aria-disabled={shown.loading || isSubmitting}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('modals.epicAuth.actions.submitCode')}
               </Button>
-            ) : onRetry ? (
+            ) : shown.onRetry ? (
               <Button
                 variant="filled"
                 color="primary"
                 onClick={onRetry}
-                loading={loading}
+                loading={shown.loading}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('common.retry')}
@@ -200,7 +209,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                 color="primary"
                 onClick={handleSubmit}
                 disabled={state.canAuthenticate === false}
-                aria-disabled={loading || isSubmitting}
+                aria-disabled={shown.loading || isSubmitting}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('modals.epicAuth.actions.continue')}
@@ -221,7 +230,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
         )}
         <LoginSteps
           steps={[t('modals.epicAuth.steps.link'), t('modals.epicAuth.steps.code')]}
-          pastFirstStep={needsAuthorizationCode}
+          pastFirstStep={shown.needsAuthorizationCode}
         />
 
         {accepted && mapping && (
@@ -248,17 +257,17 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
               label={
                 isConnecting
                   ? t('modals.epicAuth.connectingSubtitle')
-                  : needsAuthorizationCode && (loading || isSubmitting)
+                  : shown.needsAuthorizationCode && (shown.loading || isSubmitting)
                     ? t('modals.epicAuth.authenticatingMessage')
-                    : needsAuthorizationCode
+                    : shown.needsAuthorizationCode
                       ? t('common.waitingForCode')
-                      : onRetry
+                      : shown.onRetry
                         ? t('common.pressRetry')
                         : ''
               }
-              busy={loading || isSubmitting}
-              deadline={loginDeadline}
-              error={error}
+              busy={shown.loading || isSubmitting}
+              deadline={shown.loginDeadline}
+              error={shown.error}
               errorTitle={t('common.errors.signInFailed', {
                 platform: t('prefill.persistent.services.epic')
               })}
@@ -268,7 +277,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
           {/* Sign-in prompt, and the connect that follows it: the same box either way, so pressing
             Continue changes the line in the strip and moves the panel no pixels. A failed attempt
             swaps it for the error, so the prompt keeps about the same height. */}
-          {!accepted && !needsAuthorizationCode && !onRetry && (
+          {!accepted && !shown.needsAuthorizationCode && !shown.onRetry && (
             <div>
               <h3 className="text-base font-semibold text-themed-primary">
                 {t('modals.epicAuth.signInTitle')}
@@ -280,7 +289,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
           )}
 
           {/* Authorization Code Input - shown after user gets the URL */}
-          {!accepted && needsAuthorizationCode && (
+          {!accepted && shown.needsAuthorizationCode && (
             <>
               <h3 className="text-base font-semibold text-themed-primary">
                 {t('modals.epicAuth.enterCodeTitle')}
@@ -292,11 +301,11 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                   <li>{t('modals.epicAuth.instructions.paste')}</li>
                 </ol>
 
-                {authorizationUrl && (
+                {shown.authorizationUrl && (
                   <Button
                     variant="default"
                     onClick={handleOpenAuthUrl}
-                    disabled={state.canAuthenticate === false || loading || isSubmitting}
+                    disabled={state.canAuthenticate === false || shown.loading || isSubmitting}
                     className="w-full sm:w-56 min-h-[44px] sm:min-h-10"
                   >
                     {t('modals.epicAuth.openEpicLogin')}
@@ -311,7 +320,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                         {...noAutofill}
                         {...field}
                         type="password"
-                        value={authorizationCode}
+                        value={shown.authorizationCode}
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                           setAuthorizationCode(e.target.value)
                         }

@@ -42,6 +42,7 @@ const CalendarSettingsPopover: React.FC<CalendarSettingsPopoverProps> = ({
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const closePopover = useCallback((): void => setIsOpen(false), []);
+  const focusTrigger = useCallback((): void => triggerRef.current?.focus(), []);
 
   const {
     present,
@@ -52,6 +53,7 @@ const CalendarSettingsPopover: React.FC<CalendarSettingsPopoverProps> = ({
     anchorRef: triggerRef,
     panelRef: popoverRef,
     onClose: closePopover,
+    onEscape: focusTrigger,
     gutter: POPOVER_GUTTER_PX,
     align: position === 'left' ? 'left' : 'right',
     gap: TRIGGER_GAP

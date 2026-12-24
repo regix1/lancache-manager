@@ -54,7 +54,7 @@ fi
 export POSTGRES_MODE
 
 # ---------------------------------------------------------------------------
-# Credential sourcing (env var > config file > defaults)
+# Credential sourcing (env var > config file > defaults; what the external form saved also replaces template values)
 # Reads username/password for both modes; host/port/database for external mode.
 #
 # Forgotten or wrong embedded password: delete $PG_CONFIG and restart. The setup page
@@ -79,49 +79,73 @@ if [ "$POSTGRES_MODE" != "external" ] && [ -n "$PGHOST" ]; then
     PGHOST=""
 fi
 
-if [ -f "$PG_CONFIG" ]; then
-    PG_CONFIG_PARSED=1
-    if command -v jq &>/dev/null; then
-        # Preferred: use jq for reliable JSON parsing
-        if ! jq -e . "$PG_CONFIG" >/dev/null 2>&1; then
-            echo "WARNING: $PG_CONFIG is not valid JSON, so the credentials in it are being ignored."
-            echo "  Delete the file and restart to enter them again on the setup page."
-            PG_CONFIG_PARSED=0
-        fi
-        PGPASSWORD_FROM_CONFIG=$(jq -r '.password // empty' "$PG_CONFIG" 2>/dev/null)
-        PGUSER_FROM_CONFIG=$(jq -r '.username // empty' "$PG_CONFIG" 2>/dev/null)
-        [ "$POSTGRES_MODE" = "external" ] && [ -z "$PGHOST" ] && PGHOST=$(jq -r '.host // empty' "$PG_CONFIG" 2>/dev/null)
-        PGPORT_FROM_CONFIG=$(jq -r '.port // empty' "$PG_CONFIG" 2>/dev/null)
-        PGDB_FROM_CONFIG=$(jq -r '.database // empty' "$PG_CONFIG" 2>/dev/null)
+PG_CONFIG_UNREADABLE=0
+# [ -f ] answers no for a file in a folder this script may not enter, as it does for a missing file, so
+# the read itself says which of the two it is.
+if PG_CONFIG_ERROR=$(LC_ALL=C cat "$PG_CONFIG" 2>&1 >/dev/null) || [[ "$PG_CONFIG_ERROR" != *"No such file or directory" ]]; then
+    if ! cat "$PG_CONFIG" >/dev/null 2>&1; then
+        PG_CONFIG_UNREADABLE=1
+        echo "WARNING: $PG_CONFIG exists but could not be read, so it was not changed."
+        echo "  Check the disk and file permissions for this path."
     else
-        # Fallback: regex extraction
-        PGPASSWORD_FROM_CONFIG=$(sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PG_CONFIG" | head -n1)
-        PGUSER_FROM_CONFIG=$(sed -n 's/.*"username"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PG_CONFIG" | head -n1)
-        [ "$POSTGRES_MODE" = "external" ] && [ -z "$PGHOST" ] && PGHOST=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PG_CONFIG" | head -n1)
-        PGPORT_FROM_CONFIG=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$PG_CONFIG" | head -n1)
-        PGDB_FROM_CONFIG=$(sed -n 's/.*"database"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PG_CONFIG" | head -n1)
+        PG_CONFIG_PARSED=1
+        if command -v jq &>/dev/null; then
+            # Preferred: use jq for reliable JSON parsing
+            if ! jq -e . "$PG_CONFIG" >/dev/null 2>&1; then
+                echo "WARNING: $PG_CONFIG is not valid JSON, so the credentials in it are being ignored."
+                echo "  Delete the file and restart to enter them again on the setup page."
+                PG_CONFIG_PARSED=0
+            fi
+            PGPASSWORD_FROM_CONFIG=$(jq -r '.password // empty' "$PG_CONFIG" 2>/dev/null)
+            PGUSER_FROM_CONFIG=$(jq -r '.username // empty' "$PG_CONFIG" 2>/dev/null)
+            PGHOST_FROM_CONFIG=$(jq -r '.host // empty' "$PG_CONFIG" 2>/dev/null)
+            PGPORT_FROM_CONFIG=$(jq -r '.port // empty' "$PG_CONFIG" 2>/dev/null)
+            PGDB_FROM_CONFIG=$(jq -r '.database // empty' "$PG_CONFIG" 2>/dev/null)
+        else
+            # Fallback: regex extraction
+            PGPASSWORD_FROM_CONFIG=$(sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PG_CONFIG" | head -n1)
+            PGUSER_FROM_CONFIG=$(sed -n 's/.*"username"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PG_CONFIG" | head -n1)
+            PGHOST_FROM_CONFIG=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PG_CONFIG" | head -n1)
+            PGPORT_FROM_CONFIG=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$PG_CONFIG" | head -n1)
+            PGDB_FROM_CONFIG=$(sed -n 's/.*"database"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PG_CONFIG" | head -n1)
+        fi
+        # Every writer of this file stores a username and a password together, so either one
+        # missing means the file is truncated or was hand-edited. Line matching cannot report
+        # that on its own, and the jq check above only covers JSON that does not parse at all.
+        if [ "$PG_CONFIG_PARSED" -eq 1 ] && { [ -z "$PGUSER_FROM_CONFIG" ] || [ -z "$PGPASSWORD_FROM_CONFIG" ]; }; then
+            echo "WARNING: $PG_CONFIG has no readable username or password, so it is incomplete."
+            echo "  Delete the file and restart to enter them again on the setup page."
+        fi
+        # Only the external database form stores a host. The shipped compose file and the Unraid template always
+        # set some of these three, so a value equal to the template's is no choice, and it would pair the form's
+        # password with another user, port or database.
+        if [ "$POSTGRES_MODE" = "external" ] && [ -n "$PGHOST_FROM_CONFIG" ]; then
+            [ -z "$PGHOST" ] && PGHOST="$PGHOST_FROM_CONFIG"
+            if [ -z "$PGPASSWORD" ]; then
+                [ "$POSTGRES_USER" = "lancache" ] && POSTGRES_USER=""
+                [ "$POSTGRES_PORT" = "5432" ] && POSTGRES_PORT=""
+                [ "$POSTGRES_DB" = "lancache" ] && POSTGRES_DB=""
+            fi
+        fi
+        [ -z "$PGPASSWORD" ] && PGPASSWORD="$PGPASSWORD_FROM_CONFIG"
+        # Same order as the password above, and as the .NET and Rust readers: the env var wins.
+        # Letting the file's username through anyway pairs it with an env password that was issued
+        # for a different role, and exports a username the operator did not ask for.
+        [ -z "$POSTGRES_USER" ] && PGUSER="${PGUSER_FROM_CONFIG:-$PGUSER}"
+        [ -n "$PGPORT_FROM_CONFIG" ] && [ -z "$POSTGRES_PORT" ] && PGPORT="$PGPORT_FROM_CONFIG"
+        [ -n "$PGDB_FROM_CONFIG" ] && [ -z "$POSTGRES_DB" ] && PGDATABASE="$PGDB_FROM_CONFIG"
     fi
-    # Every writer of this file stores a username and a password together, so either one
-    # missing means the file is truncated or was hand-edited. Line matching cannot report
-    # that on its own, and the jq check above only covers JSON that does not parse at all.
-    if [ "$PG_CONFIG_PARSED" -eq 1 ] && { [ -z "$PGUSER_FROM_CONFIG" ] || [ -z "$PGPASSWORD_FROM_CONFIG" ]; }; then
-        echo "WARNING: $PG_CONFIG has no readable username or password, so it is incomplete."
-        echo "  Delete the file and restart to enter them again on the setup page."
-    fi
-    [ -z "$PGPASSWORD" ] && PGPASSWORD="$PGPASSWORD_FROM_CONFIG"
-    # Same order as the password above, and as the .NET and Rust readers: the env var wins.
-    # Letting the file's username through anyway pairs it with an env password that was issued
-    # for a different role, and exports a username the operator did not ask for.
-    [ -z "$POSTGRES_USER" ] && PGUSER="${PGUSER_FROM_CONFIG:-$PGUSER}"
-    [ -n "$PGPORT_FROM_CONFIG" ] && [ -z "$POSTGRES_PORT" ] && PGPORT="$PGPORT_FROM_CONFIG"
-    [ -n "$PGDB_FROM_CONFIG" ] && [ -z "$POSTGRES_DB" ] && PGDATABASE="$PGDB_FROM_CONFIG"
 fi
 
 # Export for the .NET app and child processes
-export POSTGRES_USER="$PGUSER"
 export POSTGRES_PASSWORD="$PGPASSWORD"
-export POSTGRES_PORT="$PGPORT"
-export POSTGRES_DB="$PGDATABASE"
+# The app runs as another user and can read a file this script was refused. A default exported here
+# would win over the username, port and database in that file, so those stay as the operator set them.
+if [ "$POSTGRES_MODE" != "external" ] || [ "$PG_CONFIG_UNREADABLE" -eq 0 ]; then
+    export POSTGRES_USER="$PGUSER"
+    export POSTGRES_PORT="$PGPORT"
+    export POSTGRES_DB="$PGDATABASE"
+fi
 
 # An empty POSTGRES_HOST is not the same as an unset one: a child that reads it sees a
 # configured value and tries to connect to it.
@@ -134,9 +158,9 @@ fi
 # Mode dispatch
 if [ "$POSTGRES_MODE" = "external" ]; then
     echo "[postgres] External mode - skipping embedded PostgreSQL startup."
-    if [ -n "$PGHOST" ] && [ -n "$PGPASSWORD" ]; then
+    if [ -n "$PGHOST" ] && [ -n "$PGPASSWORD" ] && [ "$PG_CONFIG_UNREADABLE" -eq 0 ]; then
         echo "[postgres] External target: ${PGHOST}:${PGPORT}/${PGDATABASE} as ${PGUSER}"
-    else
+    elif [ "$PG_CONFIG_UNREADABLE" -eq 0 ]; then
         echo "[postgres] External credentials not provided yet. App will start in setup-only mode."
         echo "[postgres] Open the UI and submit external DB credentials, then restart the container."
     fi
@@ -175,7 +199,14 @@ else
     if [ -f "$PGDATA_PRIMARY/PG_VERSION" ]; then
         # Already initialized at primary location
         PGDATA="$PGDATA_PRIMARY"
-    elif [ -f "$PGDATA_FALLBACK/PG_VERSION" ]; then
+    # [ -f ] answers no for a file that could not be read, too, and a new database made in $PGDATA_PRIMARY for
+    # that reason would be the one every later start opens.
+    elif PGDATA_ERROR=$(LC_ALL=C cat "$PGDATA_FALLBACK/PG_VERSION" 2>&1 >/dev/null) || [[ "$PGDATA_ERROR" != *"No such file or directory" ]]; then
+        if [ -n "$PGDATA_ERROR" ]; then
+            echo "[postgres] ERROR: could not check $PGDATA_FALLBACK for an existing database: $PGDATA_ERROR"
+            echo "[postgres] No database was created or changed. Check the disk, the mount and the permissions of this folder, then start the container again."
+            exit 1
+        fi
         # Existing install with data at fallback location - don't break it
         PGDATA="$PGDATA_FALLBACK"
         echo "[postgres] Using existing data at $PGDATA"
@@ -257,7 +288,9 @@ else
 
     # Start PostgreSQL as the postgres OS user
     echo "[postgres] Starting PostgreSQL 17..."
-    su - postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D $PGDATA -l $PG_LOG start" \
+    echo "[postgres] After an unclean stop the database first recovers, which can take several minutes on a slow disk."
+    # pg_ctl gives up after 60 seconds by default, and a recovery cut off there begins again at the next start.
+    su - postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D $PGDATA -l $PG_LOG -t 3600 start" \
         || { echo "[postgres] ERROR: pg_ctl could not start the server."; cat "$PG_LOG" 2>/dev/null; exit 1; }
 
     # Wait until PostgreSQL is ready (pg_isready, max 30 s)
@@ -312,7 +345,9 @@ else
         if [ "$PGUSER_EXISTS" -eq 0 ]; then
             run_postgres_sql "CREATE USER $PGUSER_IDENTIFIER WITH SUPERUSER;"
         fi
-        echo "WARNING: No POSTGRES_PASSWORD set. The app will prompt for credentials on first access."
+        if [ "$PG_CONFIG_UNREADABLE" -eq 0 ]; then
+            echo "WARNING: No POSTGRES_PASSWORD set. The app will prompt for credentials on first access."
+        fi
     fi
 
     # WITH SUPERUSER only appears on the CREATE branches above, so a role that already existed

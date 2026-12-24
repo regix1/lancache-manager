@@ -102,6 +102,21 @@ public sealed class CacheClearingRsyncAvailabilityTests : IDisposable
         Assert.Equal(2, helper.Starts);
     }
 
+    [Theory]
+    [InlineData(CacheDeleteMode.Full)]
+    [InlineData(CacheDeleteMode.Rsync)]
+    public void DeleteMode_SurvivesRestart(CacheDeleteMode mode)
+    {
+        (CacheClearingService first, _) = CreateService((_, _) =>
+            Task.FromResult(new ProcessExecutionResult { ExitCode = 0 }));
+        first.SetDeleteMode(mode);
+
+        (CacheClearingService restarted, _) = CreateService((_, _) =>
+            Task.FromResult(new ProcessExecutionResult { ExitCode = 0 }));
+
+        Assert.Equal(mode, restarted.GetDeleteMode());
+    }
+
     internal (CacheClearingService Service, CountingRustProcessHelper Helper) CreateService(
         Func<ProcessStartInfo, CancellationToken, Task<ProcessExecutionResult>> handler)
     {

@@ -1,6 +1,17 @@
 import { createComponent, eventHub, reactUrl, turn } from './component-hooks.mjs';
 import { answers } from './tab-page.mjs';
-import { compileTree, fakeHub, moduleUrl, server } from './transpile-module.mjs';
+import {
+  compileToUrl,
+  compileTree,
+  fakeHub,
+  moduleUrl,
+  server,
+  settle,
+  translator
+} from './transpile-module.mjs';
+import { prefillServiceConfig } from './user-sessions-hook.mjs';
+
+const t = translator('en');
 
 /**
  * The Prefill page hook, the shipped `usePrefillSignalR` with its real event handlers, compiled on
@@ -128,7 +139,7 @@ export const prefillSessionAnswers = () => ({
   '/api/prefill-admin/bans': [],
   '/api/system/prefill/persistent/list': [],
   '/api/system/schedules/scheduledPrefill/config': {
-    version: 6,
+    version: 7,
     steam: { schedules: [] },
     epic: { schedules: [] },
     xbox: { schedules: [] },
@@ -146,17 +157,115 @@ export const prefillSessionAnswers = () => ({
 export const steamHubRoute = (
   serve = server(prefillAnswers()),
   results = { GetMySessions: [session()] }
-) => {
+) => prefillHubRoute('steam-daemon', serve, results);
+
+/** `serve`, and the prefill hub `hub` faked from the page's first request. */
+export const prefillHubRoute = (hub, serve, results) => {
   const routed = new WeakSet();
   return async (route) => {
     const page = route.request().frame().page();
     if (!routed.has(page)) {
       routed.add(page);
-      await fakeHub(page, 'steam-daemon', results);
+      await fakeHub(page, hub, results);
     }
     return serve(route);
   };
 };
+
+let promptCounter = 0;
+export const makeChallenge = (credentialType, extra = {}) => ({
+  type: 'credential-challenge',
+  challengeId: `prompt-${(promptCounter += 1)}`,
+  credentialType,
+  serverPublicKey: '',
+  createdAt: new Date().toISOString(),
+  expiresAt: new Date(Date.now() + 300_000).toISOString(),
+  loginAttempt: 1,
+  ...extra
+});
+
+/**
+ * `serve`, with the four sign-in routes of the Prefill page's `service` session answered here: a
+ * start gives the prompt `first`, a credential and a cancel say yes, and a read of the prompt finds
+ * none. `sent.cancels` counts the cancels.
+ */
+export const signInRoute = (service, first, serve, sent) => {
+  const root = `/api/${service}-daemon/sessions/${SESSION_ID}/`;
+  return async (route) => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    const name = pathname.startsWith(root) ? pathname.slice(root.length) : '';
+    const method = request.method();
+    if (method === 'POST' && name === 'login') return route.fulfill({ json: first });
+    if (method === 'POST' && name === 'credential') {
+      return route.fulfill({ json: { message: 'Credential sent' } });
+    }
+    if (method === 'POST' && name === 'cancel-login') {
+      sent.cancels += 1;
+      return route.fulfill({ json: { message: 'Login canceled' } });
+    }
+    if (method === 'GET' && name === 'challenge') return route.fulfill({ status: 204, body: '' });
+    return serve(route);
+  };
+};
+
+/** The button of the Prefill page that opens the sign-in dialog of `service`. */
+export const loginButton = (page, service) =>
+  page.getByRole('button', {
+    name: t('prefill.auth.loginToService', {
+      service: t(`prefill.persistent.services.${service}`)
+    }),
+    exact: true
+  });
+
+/** The title of the step that waits for the approval on the phone. */
+export const phoneStep = (page) => page.getByText(t('modals.steamAuth.mobileConfirmation.title'));
+
+/** Types a name and a password into the open Steam sign-in dialog and sends them. */
+export const fillAndSubmitSteam = async (page) => {
+  const dialog = page.locator('[role="dialog"]').last();
+  await dialog.locator('input:not([type="password"])').first().fill('alice');
+  await dialog.locator('input[type="password"]').first().fill('secret');
+  await dialog
+    .getByRole('button', { name: t('modals.steamAuth.actions.login'), exact: true })
+    .press('Enter');
+};
+
+/** Seconds left on the clock of the sign-in dialog `dialog`, or null without one. */
+export const secondsLeft = async (dialog) => {
+  const match = /Expires in (?:(\d+)m )?(\d+)s/.exec(await dialog.innerText());
+  return match === null ? null : Number(match[1] ?? 0) * 60 + Number(match[2]);
+};
+
+export const submitSteamPhoneStep = async (page) => {
+  await fillAndSubmitSteam(page);
+  await phoneStep(page).waitFor({ timeout: 6000 });
+  await page.evaluate(settle);
+};
+
+/** Stands in for the handlers of the sign-in pushes, which do nothing. */
+export const signInPushes = moduleUrl(`
+  export const handleLoginAuthState = () => undefined;
+  export const handleLoginChallenge = () => undefined;
+  export const handleLoginSession = () => undefined;
+`);
+
+/** Stands in for the sign-in store: a session that is signed in, with no attempt going. */
+export const signInStore = moduleUrl(`
+  export const getPersistentLoginState = () => ({ authenticated: true });
+  export const hasActivePersistentLogin = () => false;
+  export const persistentLoginMessages = () => ({});
+  export const reconcilePersistentLoginFromServer = async () => 'none';
+  export const restorePersistentLoginClock = () => undefined;
+  export const resetPersistentLoginState = () => undefined;
+`);
+
+const { GAME_SERVICES } = await import(await compileToUrl('../src/types/gameService.ts'));
+
+/** Whether a prefill session of each service needs a sign-in, by service id, from the shipped table. */
+export const NEEDS_SIGN_IN = Object.fromEntries(
+  GAME_SERVICES.map(({ id }) => [id, prefillServiceConfig(id).requiresLogin])
+);
 
 const aliases = {
   react: reactUrl,
@@ -171,9 +280,19 @@ const aliases = {
     export const LogLevel = { Information: 2 };
   `),
   '@/i18n': moduleUrl('export default { t: (key) => key };'),
-  '@utils/error': moduleUrl(
-    'export const getErrorMessage = (error) => (error instanceof Error ? error.message : String(error));'
-  ),
+  // The run list goes through `fetch`; a test that ends or cancels a run gives the server it mounts on
+  // `endRun` or `cancelRun`.
+  '@services/api.service': moduleUrl(`
+    export default {
+      getFetchOptions: () => ({}),
+      handleResponse: async (answer) => answer,
+      cancelPrefillRun: (...values) => globalThis.prefillHubServer.cancelRun(...values),
+      endReconnectingPrefillRun: (...values) => globalThis.prefillHubServer.endRun(...values)
+    };
+  `),
+  '@utils/error': await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  }),
   '@utils/storage': moduleUrl(`
     export const sessionStore = {
       getItem: (key) => globalThis.prefillPageStorage.get(key) ?? null,
@@ -185,9 +304,16 @@ const aliases = {
     'export const useErrorHandler = () => ({ notifyError: () => undefined });'
   ),
   '../types': moduleUrl('export const formatTimeRemaining = (seconds) => `${seconds} s`;'),
-  './prefillServiceConfig': moduleUrl(
-    "export const prefillServiceConfig = () => ({ serviceNameKey: 'steam' });"
-  )
+  './prefillServiceConfig': moduleUrl(`
+    const needsSignIn = ${JSON.stringify(NEEDS_SIGN_IN)};
+    export const prefillServiceConfig = (serviceId) => ({
+      serviceNameKey: 'steam',
+      requiresLogin: needsSignIn[serviceId]
+    });
+  `),
+  '@components/features/management/schedules/scheduled-prefill/usePersistentLoginChallengeSignalR':
+    signInPushes,
+  '@components/features/management/schedules/scheduled-prefill/persistentLoginStore': signInStore
 };
 const { usePrefillSignalR } = await import(await compileTree(PREFILL_HOOK, aliases));
 
@@ -253,8 +379,8 @@ export const hubServer = ({ listed = [], subscribe = () => Promise.resolve() } =
   return server;
 };
 
-/** The Prefill page hook mounted on `server`, with the Activity Log beside it. */
-export const mountPage = async (server) => {
+/** The Prefill page hook of one service mounted on `server`, with the Activity Log beside it. */
+export const mountPage = async (server, serviceId = 'steam') => {
   const browser = { addEventListener: () => undefined, removeEventListener: () => undefined };
   globalThis.window = browser;
   globalThis.document = { ...browser, hidden: false };
@@ -275,7 +401,7 @@ export const mountPage = async (server) => {
       activityLog.length = 0;
     },
     hubPath: '/prefill-daemon',
-    serviceId: 'steam'
+    serviceId
   };
   const component = createComponent();
   const page = { activityLog, unmount: component.unmount };

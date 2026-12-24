@@ -12,6 +12,7 @@ import {
 import i18n from '@/i18n';
 import type { DropdownOption } from '@components/ui/EnhancedDropdown';
 import type { MultiSelectOption } from '@components/ui/MultiSelectDropdown';
+import type { PrefillLoginEnding } from '@/types';
 import type { NetworkDiagnostics } from '@services/api.service';
 import type { DaemonSessionStatus, DaemonAuthState } from '@/types/operations';
 import type { PrefillRun } from './hooks/prefillTypes';
@@ -40,6 +41,7 @@ export interface PrefillSessionDto {
   authState: DaemonAuthState;
   /** The session's current sign-in attempt number. */
   loginAttempt: number;
+  loginEnding?: PrefillLoginEnding;
   networkDiagnostics?: NetworkDiagnostics;
 }
 

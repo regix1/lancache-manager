@@ -87,7 +87,8 @@ test('a revoked session stops reporting itself signed in and drops its live feed
     ),
     './apiError': moduleUrl(
       `export class ApiError extends Error {}
-      export const assertOk = async (response) => response;`
+      export const assertOk = async (response) => response;
+      export const assertOkOrGone = assertOk;`
     )
   });
   const { default: authService } = await import(authServiceUrl);

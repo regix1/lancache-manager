@@ -2,6 +2,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using LancacheManager.Middleware;
 using Microsoft.AspNetCore.Authorization;
@@ -12,7 +13,7 @@ namespace LancacheManager.Controllers;
 
 [ApiController]
 [Route("api/system/schedules/scheduledPrefill")]
-// Account holders only: scheduled prefill config is shared mutable state. Bare [Authorize] satisfies
+// Account holders only: scheduled prefill config is shared state that changes. Bare [Authorize] satisfies
 // the DefaultPolicy (RequireAuthenticatedUser), which a SessionType=guest session also satisfies. The
 // AccountHolder policy (RequireClaim "SessionType" is "admin" or "user") blocks guests, matching every
 // other shared-state controller (CacheController, PrefillAdminController, etc.).
@@ -134,12 +135,28 @@ public class ScheduledPrefillConfigController : ControllerBase
 
     [HttpPut("services/{platform}/schedules/{scheduleId:guid}")]
     public async Task<ActionResult<ScheduledPrefillConfigDto>> SetScheduleAsync(
-        PrefillPlatform platform, Guid scheduleId, [FromBody] ScheduledPrefillSchedule schedule)
+        PrefillPlatform platform, Guid scheduleId, [FromBody] SetScheduledPrefillScheduleRequest schedule)
     {
         if (schedule.Id != scheduleId)
             throw new ValidationException("The schedule ID must match the route.");
         ScheduledPrefillConfigFactory.RefuseTopCountAboveLimit(platform, schedule.TopCount);
-        return Ok(await UpdateAsync(config => ChangeSchedule(config, platform, scheduleId, _ => schedule)));
+        ScheduledPrefillSchedule? changed = null;
+        try
+        {
+            return Ok(await UpdateAsync(config => ChangeSchedule(config, platform, scheduleId, stored =>
+            {
+                if (schedule.Expected is not null && StoredVersion.Of(stored) != StoredVersion.Of(schedule.Expected))
+                {
+                    changed = stored;
+                    throw new ConflictException("The scheduled prefill record changed.");
+                }
+                return schedule;
+            })));
+        }
+        catch (ConflictException) when (changed is not null)
+        {
+            return Conflict(new ChangedElsewhereResponse<ScheduledPrefillSchedule> { Current = changed });
+        }
     }
 
     [HttpPut("services/{platform}/schedules/{scheduleId:guid}/enabled")]
@@ -151,22 +168,45 @@ public class ScheduledPrefillConfigController : ControllerBase
     [HttpPut("services/{platform}/schedules/{scheduleId:guid}/timing")]
     public async Task<ActionResult<ScheduledPrefillConfigDto>> SetTimingAsync(
         PrefillPlatform platform, Guid scheduleId, [FromBody] ScheduledPrefillTimingRequest request)
-        => Ok(await UpdateAsync(config => ChangeSchedule(config, platform, scheduleId, schedule => new ScheduledPrefillSchedule
+    {
+        StoredTiming? changed = null;
+        try
         {
-            Id = schedule.Id,
-            Name = schedule.Name,
-            Enabled = schedule.Enabled,
-            IntervalHours = request.IntervalHours,
-            CustomSchedule = request.CustomSchedule,
-            Preset = schedule.Preset,
-            TopCount = schedule.TopCount,
-            SelectedAppIds = schedule.SelectedAppIds,
-            OperatingSystems = schedule.OperatingSystems,
-            Force = schedule.Force,
-            MaxConcurrency = schedule.MaxConcurrency,
-            NotificationMode = schedule.NotificationMode,
-            NotificationDisplayMode = schedule.NotificationDisplayMode
-        })));
+            return Ok(await UpdateAsync(config => ChangeSchedule(config, platform, scheduleId, schedule =>
+            {
+                StoredTiming stored = new()
+                {
+                    IntervalHours = schedule.IntervalHours,
+                    CustomSchedule = schedule.CustomSchedule
+                };
+                if (request.Expected is not null && StoredVersion.Of(stored) != StoredVersion.Of(request.Expected))
+                {
+                    changed = stored;
+                    throw new ConflictException("The scheduled prefill timing changed.");
+                }
+                return new ScheduledPrefillSchedule
+                {
+                    Id = schedule.Id,
+                    Name = schedule.Name,
+                    Enabled = schedule.Enabled,
+                    IntervalHours = request.IntervalHours,
+                    CustomSchedule = request.CustomSchedule,
+                    Preset = schedule.Preset,
+                    TopCount = schedule.TopCount,
+                    SelectedAppIds = schedule.SelectedAppIds,
+                    OperatingSystems = schedule.OperatingSystems,
+                    Force = schedule.Force,
+                    MaxConcurrency = schedule.MaxConcurrency,
+                    NotificationMode = schedule.NotificationMode,
+                    NotificationDisplayMode = schedule.NotificationDisplayMode
+                };
+            })));
+        }
+        catch (ConflictException) when (changed is not null)
+        {
+            return Conflict(new ChangedElsewhereResponse<StoredTiming> { Current = changed });
+        }
+    }
 
     [HttpDelete("services/{platform}/schedules/{scheduleId:guid}")]
     public async Task<ActionResult<ScheduledPrefillConfigDto>> DeleteScheduleAsync(PrefillPlatform platform, Guid scheduleId)

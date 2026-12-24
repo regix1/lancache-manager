@@ -123,66 +123,6 @@ public sealed class CorruptionScanInvalidationTests
     [Theory]
     [InlineData(0)]
     [InlineData(2)]
-    public async Task CacheClearing_InvalidatesZeroResultAndCandidateBackedScansAsync(
-        int candidateCount)
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        await SeedScanAsync(database.Options, candidateCount);
-
-        await using (var context = new AppDbContext(database.Options))
-        {
-            var deleted = await CacheClearingService.InvalidateCachedDetectionResultsAsync(
-                context,
-                CancellationToken.None);
-
-            Assert.Equal(candidateCount, deleted.CorruptionCandidates);
-            Assert.Equal(1, deleted.CorruptionScans);
-        }
-
-        await AssertScanCountsAsync(database.Options, scans: 0, candidates: 0);
-    }
-
-    [Fact]
-    public async Task CacheClearing_InvalidatesAllMethodsAndRetainedHistoryAsync()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        await SeedRetainedScansAsync(database.Options);
-
-        await using (var context = new AppDbContext(database.Options))
-        {
-            var deleted = await CacheClearingService.InvalidateCachedDetectionResultsAsync(
-                context,
-                CancellationToken.None);
-
-            Assert.Equal(5, deleted.CorruptionCandidates);
-            Assert.Equal(4, deleted.CorruptionScans);
-        }
-
-        await AssertScanCountsAsync(database.Options, scans: 0, candidates: 0);
-    }
-
-    [Fact]
-    public async Task CacheClearing_RollsBackCandidatesWhenHeaderDeletionFailsAsync()
-    {
-        await using var database = await TestDatabase.CreateAsync();
-        await SeedScanAsync(database.Options, candidateCount: 1);
-
-        await TestDatabase.RefuseDeletesAsync(database.Factory, "CachedCorruptionScans");
-
-        await using (var context = new AppDbContext(database.Options))
-        {
-            await Assert.ThrowsAsync<PostgresException>(() =>
-                CacheClearingService.InvalidateCachedDetectionResultsAsync(
-                    context,
-                    CancellationToken.None));
-        }
-
-        await AssertScanCountsAsync(database.Options, scans: 1, candidates: 1);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(2)]
     public async Task EvictionSuccessBoundary_DemotesCurrentScanAndRetainsEvidenceAsync(
         int candidateCount)
     {

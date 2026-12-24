@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { featureTree, inert } from './component-tree.mjs';
+import { compileToUrl, compileTree, englishI18n, moduleUrl } from './transpile-module.mjs';
 
 /**
  * The header's refresh rate is the installation's rate, saved on the server. When an admin picks a
@@ -29,6 +30,13 @@ test('a failed refresh-rate save puts the saved rate back on the selector and th
       })
     );
   try {
+    const { isTimeoutError } = await import(
+      await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
+    );
+    const authUrl = moduleUrl(`export default { sessionId: 'admin-session' };`);
+    const { saveInTurn, SAVE_TIMEOUT_MS } = await import(
+      await compileToUrl('../src/utils/saveQueue.ts', { '@services/auth.service': authUrl })
+    );
     const { Root: RefreshRates } = await featureTree(
       'src/contexts/RefreshRateContext.tsx',
       'RefreshRateProvider',
@@ -45,6 +53,9 @@ test('a failed refresh-rate save puts the saved rate back on the selector and th
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
         },
         getErrorMessage: (error) => error.message,
+        isTimeoutError,
+        saveInTurn,
+        SAVE_TIMEOUT_MS,
         useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
         useReconnectRefetch: () => undefined,
         useAuth: () => ({

@@ -44,9 +44,11 @@ public partial class CacheManagementService
     // Lock for thread safety during Rust binary execution
     private readonly SemaphoreSlim _cacheLock = new SemaphoreSlim(1, 1);
 
-    // Dedicated lock for GetServiceLogCountsAsync so concurrent log counts do not race on
+    // Dedicated lock for service log counts so concurrent log counts do not race on
     // log_count_progress_{datasource}.json while never holding _cacheLock outside the tracker.
     private readonly SemaphoreSlim _logCountLock = new SemaphoreSlim(1, 1);
+    private readonly object _activeCountGate = new();
+    private CountFlight? _activeCount;
 
     // Dedicated lock for the cache_size Rust binary. The size scan is read-only over the
     // cache directories and never touches nginx log files, so it must NOT hold _cacheLock:
@@ -204,11 +206,10 @@ public partial class CacheManagementService
     public async Task<CacheInfo> GetCacheInfoAsync()
     {
         var info = new CacheInfo();
-        List<string> cacheRoots = _datasourceService.GetDatasources()
-            .Where(datasource => datasource.Enabled)
-            .Select(datasource => datasource.CachePath)
-            .Where(path => !string.IsNullOrWhiteSpace(path))
+        List<ResolvedDatasource> cacheDatasources = _datasourceService.GetDatasources()
+            .Where(datasource => datasource.Enabled && !string.IsNullOrWhiteSpace(datasource.CachePath))
             .ToList();
+        List<string> cacheRoots = cacheDatasources.Select(datasource => datasource.CachePath).ToList();
         bool rootUnavailable = cacheRoots.Count == 0;
 
         try
@@ -244,6 +245,10 @@ public partial class CacheManagementService
                     throw firstStall;
                 }
 
+                info.DatasourcesNotAnswering.AddRange(cacheDatasources
+                    .Zip(rootStates)
+                    .Where(pair => pair.Second.StallError is not null)
+                    .Select(pair => pair.First.Name));
                 rootUnavailable = rootUnavailable || rootStates.Any(state => !state.Exists);
             }
             else
@@ -288,6 +293,10 @@ public partial class CacheManagementService
                     throw firstStall;
                 }
 
+                info.DatasourcesNotAnswering.AddRange(cacheDatasources
+                    .Zip(rootChecks)
+                    .Where(pair => pair.Second.StallError is not null)
+                    .Select(pair => pair.First.Name));
                 var filesystems = new List<(string Filesystem, long Capacity, long Free)>();
                 foreach ((string cacheRoot, bool rootExists, string mountPoint, bool mountExists, long totalSize, long availableFreeSpace, ServiceUnavailableException? stallError) in rootChecks)
                 {
@@ -317,7 +326,7 @@ public partial class CacheManagementService
                 (info.DriveCapacity, info.FreeCacheSize, info.UsedCacheSize) =
                     SumFilesystemUsage(filesystems);
 
-                info.ConfiguredCacheSize = await GetConfiguredCacheSizeAsync();
+                info.ConfiguredCacheSize = await GetConfiguredCacheSizeAsync(info.DatasourcesNotAnswering);
                 info.TotalCacheSize = info.ConfiguredCacheSize > 0
                     ? info.ConfiguredCacheSize
                     : info.DriveCapacity;
@@ -415,7 +424,7 @@ public partial class CacheManagementService
     /// Gets the sum of known configured limits across enabled datasources.
     /// Manual values take precedence over Docker and .env detection.
     /// </summary>
-    private async Task<long> GetConfiguredCacheSizeAsync()
+    private async Task<long> GetConfiguredCacheSizeAsync(List<string> datasourcesNotAnswering)
     {
         var resolutions = await GetDatasourceCacheSizeResolutionsAsync();
         var configuredSize = SumKnownConfiguredSizes(resolutions);
@@ -424,7 +433,7 @@ public partial class CacheManagementService
             return 0;
         }
 
-        return AddFullDiskCapacities(resolutions, configuredSize);
+        return AddFullDiskCapacities(resolutions, configuredSize, datasourcesNotAnswering);
     }
 
     /// <summary>
@@ -456,8 +465,8 @@ public partial class CacheManagementService
             }
 
             var generation = Volatile.Read(ref _configuredCacheSizeGeneration);
-            long? dockerBytes = await ReadCacheSizeFromDockerAsync(cancellationToken);
-            long detectedBytes = dockerBytes ?? 0;
+            (long dockerBytes, bool readFailed) = await ReadCacheSizeFromDockerAsync(cancellationToken);
+            long detectedBytes = dockerBytes;
             var detectedSource = CacheSizeSource.Docker;
             if (detectedBytes == 0)
             {
@@ -481,7 +490,7 @@ public partial class CacheManagementService
                     _cachedDatasourceCacheSizes = resolutions;
                     _cachedConfiguredCacheSize = configuredSize;
                     _configuredCacheSizeExpiresAtUtc = DateTime.UtcNow
-                        + (dockerBytes.HasValue ? _configuredCacheSizeCacheTime : _failedConfiguredCacheSizeCacheTime);
+                        + (readFailed ? _failedConfiguredCacheSizeCacheTime : _configuredCacheSizeCacheTime);
                 }
             }
 
@@ -587,7 +596,8 @@ public partial class CacheManagementService
 
     private long AddFullDiskCapacities(
         IEnumerable<DatasourceCacheSizeResolution> resolutions,
-        long configuredSize)
+        long configuredSize,
+        List<string> datasourcesNotAnswering)
     {
         var fullDiskDatasources = resolutions
             .Where(resolution => resolution.Source == CacheSizeSource.FullDisk)
@@ -635,6 +645,11 @@ public partial class CacheManagementService
                     ex,
                     "Failed to read full-disk capacity for datasource '{Name}'",
                     datasource.Name);
+                // This read can fail after the first one answered; the total then leaves the disk out.
+                if (!datasourcesNotAnswering.Contains(datasource.Name))
+                {
+                    datasourcesNotAnswering.Add(datasource.Name);
+                }
             }
         }
 
@@ -642,16 +657,18 @@ public partial class CacheManagementService
     }
     
     /// <summary>
-    /// Reads CACHE_DISK_SIZE from the lancache-monolithic container environment variables. Null when Docker failed
-    /// to answer; 0 when it answered without a usable size.
+    /// Reads CACHE_DISK_SIZE from the lancache-monolithic container environment variables. Returns
+    /// ReadFailed = true when Docker failed to answer or inspecting any candidate container failed;
+    /// returns (0, false) when no Docker client is configured or every candidate answered without a usable size.
     /// </summary>
-    private async Task<long?> ReadCacheSizeFromDockerAsync(CancellationToken cancellationToken)
+    private async Task<(long Bytes, bool ReadFailed)> ReadCacheSizeFromDockerAsync(CancellationToken cancellationToken)
     {
         if (_dockerClient == null)
-            return 0;
+            return (0, false);
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(DockerContainerMatching.DockerReadLimit);
+        bool readFailed = false;
         try
         {
             // Get running containers. ListContainersAsync opens the Docker socket with a connect that takes no token,
@@ -680,15 +697,23 @@ public partial class CacheManagementService
 
                 foreach (var container in lancacheContainers)
                 {
-                    // InspectContainerAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
-                    ContainerInspectResponse inspect = await _dockerClient.Containers.InspectContainerAsync(container.ID, limit.Token).WaitAsync(limit.Token);
-                    var envVar = inspect.Config.Env?
-                        .FirstOrDefault(e => e.StartsWith("CACHE_DISK_SIZE=", StringComparison.OrdinalIgnoreCase));
-
-                    if (!string.IsNullOrEmpty(envVar))
+                    try
                     {
-                        lancacheContainer = container;
-                        break;
+                        // InspectContainerAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
+                        ContainerInspectResponse inspect = await _dockerClient.Containers.InspectContainerAsync(container.ID, limit.Token).WaitAsync(limit.Token);
+                        string? envVar = inspect.Config.Env?
+                            .FirstOrDefault(e => e.StartsWith("CACHE_DISK_SIZE=", StringComparison.OrdinalIgnoreCase));
+
+                        if (!string.IsNullOrEmpty(envVar))
+                        {
+                            lancacheContainer = container;
+                            break;
+                        }
+                    }
+                    catch (Exception ex) when (!limit.IsCancellationRequested)
+                    {
+                        readFailed = true;
+                        _logger.LogDebug(ex, "Error inspecting Docker container {ContainerId} for CACHE_DISK_SIZE", container.ID);
                     }
                 }
             }
@@ -714,7 +739,7 @@ public partial class CacheManagementService
                                 value, FormatBytes(parsedSize), lancacheContainer.Names.FirstOrDefault()?.TrimStart('/'));
                             _hasLoggedConfiguredCacheSize = true;
                         }
-                        return parsedSize;
+                        return (parsedSize, readFailed);
                     }
 
                     if (!parsed)
@@ -740,10 +765,10 @@ public partial class CacheManagementService
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Error reading CACHE_DISK_SIZE from Docker container");
-            return null;
+            return (0, true);
         }
 
-        return 0;
+        return (0, readFailed);
     }
     
     /// <summary>
@@ -1001,12 +1026,7 @@ public partial class CacheManagementService
                     cancellationToken);
                 if (dsCounts == null)
                 {
-                    throw new ServiceUnavailableException(
-                        $"The log count for datasource '{datasource.Name}' could not be read.")
-                    {
-                        StageKey = "errors.logs.countFailed",
-                        Context = new Dictionary<string, object?> { ["datasource"] = datasource.Name }
-                    };
+                    throw LogCountFailed(datasource.Name);
                 }
 
                 // Aggregate counts
@@ -1031,11 +1051,41 @@ public partial class CacheManagementService
         }
     }
 
+    private sealed class CountFlight : IDisposable
+    {
+        private readonly CancellationTokenSource _cancellation;
+        public CancellationTokenSource Cancellation => _cancellation;
+        public TaskCompletionSource LocksAcquired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Lazy<Task<Dictionary<string, Dictionary<string, long>?>>> Result { get; }
+        public int Readers;
+        public int ActiveUsers;
+        public bool HasLocks;
+        public bool ReaderQueued;
+        public bool Ended;
+
+        public CountFlight(
+            Func<CountFlight, Task<Dictionary<string, Dictionary<string, long>?>>> run,
+            CancellationToken cancellationToken)
+        {
+            _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Result = new Lazy<Task<Dictionary<string, Dictionary<string, long>?>>>(
+                () => run(this),
+                LazyThreadSafetyMode.ExecutionAndPublication);
+        }
+
+        public void Dispose()
+        {
+            _cancellation.Dispose();
+        }
+    }
+
     /// <summary>
-    /// Gets service log counts for all requested datasources while holding the shared count and log read locks,
-    /// waiting at most <see cref="LogMount.AnswerLimit"/> for the locks. Returns null if the locks could not be
-    /// acquired within the wait budget; an individual datasource entry is null when its directory is missing,
-    /// stalled, or failed to count.
+    /// Gets service log counts for all requested datasources, sharing one running count across
+    /// concurrent readers. Each reader waits at most <see cref="LogMount.AnswerLimit"/> for the
+    /// shared count to hold both locks; once it gives up, it returns null and marks the count so
+    /// <see cref="SignalREvents.ServiceCountsChanged"/> is sent once when the locks are acquired.
+    /// An individual datasource entry is null when its directory is missing, stalled, or failed to
+    /// count.
     /// </summary>
     public async Task<Dictionary<string, Dictionary<string, long>?>?> TryGetServiceLogCountsByDatasourceAsync(
         IReadOnlyList<ResolvedDatasource> datasources,
@@ -1046,27 +1096,136 @@ public partial class CacheManagementService
             return new Dictionary<string, Dictionary<string, long>?>(StringComparer.Ordinal);
         }
 
-        bool countLockTaken = false;
-        LogFileLock? logReadLock = null;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        CountFlight flight;
+        lock (_activeCountGate)
+        {
+            if (_activeCount is { Ended: false } active)
+            {
+                active.Readers++;
+                active.ActiveUsers++;
+                flight = active;
+            }
+            else
+            {
+                flight = new CountFlight(
+                    current => RunCountFlightAsync(current, datasources),
+                    _operationStateService.ApplicationStopping);
+                flight.Readers = 1;
+                flight.ActiveUsers = 2;
+                _activeCount = flight;
+            }
+        }
+
+        bool queued = false;
         try
         {
+            Task<Dictionary<string, Dictionary<string, long>?>> flightTask = flight.Result.Value;
             using (CancellationTokenSource lockWaitBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 lockWaitBudget.CancelAfter(LogMount.AnswerLimit);
                 try
                 {
-                    await _logCountLock.WaitAsync(lockWaitBudget.Token);
-                    countLockTaken = true;
-                    logReadLock = await _operationStateService.LockLogFilesAsync(
-                        operationId: null,
-                        OperationType.LogProcessing,
-                        LogFileLockKind.Read,
-                        lockWaitBudget.Token);
+                    // TaskCompletionSource.Task takes no token
+                    await flight.LocksAcquired.Task.WaitAsync(lockWaitBudget.Token);
                 }
                 catch (OperationCanceledException) when (lockWaitBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
-                    return null;
+                    lock (_activeCountGate)
+                    {
+                        if (!flight.HasLocks && !flight.Ended)
+                        {
+                            flight.ReaderQueued = true;
+                            queued = true;
+                        }
+                    }
+
+                    if (queued)
+                    {
+                        return null;
+                    }
                 }
+            }
+
+            // flightTask runs on the shared count's own token, so WaitAsync cancels only this reader's wait.
+            return await flightTask.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            bool cancel = false;
+            bool dispose = false;
+            lock (_activeCountGate)
+            {
+                flight.Readers--;
+                if (flight.Readers == 0 && !flight.ReaderQueued && !flight.Ended)
+                {
+                    flight.Ended = true;
+                    if (ReferenceEquals(_activeCount, flight))
+                    {
+                        _activeCount = null;
+                    }
+
+                    cancel = true;
+                }
+
+                if (!cancel)
+                {
+                    flight.ActiveUsers--;
+                    dispose = flight.ActiveUsers == 0;
+                }
+            }
+
+            if (cancel)
+            {
+                try
+                {
+                    flight.Cancellation.Cancel();
+                }
+                finally
+                {
+                    lock (_activeCountGate)
+                    {
+                        flight.ActiveUsers--;
+                        dispose = flight.ActiveUsers == 0;
+                    }
+                }
+            }
+
+            if (dispose)
+            {
+                flight.Dispose();
+            }
+        }
+    }
+
+    private async Task<Dictionary<string, Dictionary<string, long>?>> RunCountFlightAsync(
+        CountFlight flight,
+        IReadOnlyList<ResolvedDatasource> datasources)
+    {
+        bool countLockTaken = false;
+        LogFileLock? logReadLock = null;
+        try
+        {
+            await _logCountLock.WaitAsync(flight.Cancellation.Token);
+            countLockTaken = true;
+            logReadLock = await _operationStateService.LockLogFilesAsync(
+                operationId: null,
+                OperationType.LogProcessing,
+                LogFileLockKind.Read,
+                flight.Cancellation.Token);
+
+            bool notifyQueued;
+            lock (_activeCountGate)
+            {
+                flight.HasLocks = true;
+                notifyQueued = flight.ReaderQueued;
+                flight.LocksAcquired.TrySetResult();
+            }
+
+            if (notifyQueued)
+            {
+                await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
             }
 
             (string DatasourceKey, Dictionary<string, long>? Counts)[] entries = await Task.WhenAll(
@@ -1079,10 +1238,10 @@ public partial class CacheManagementService
                             ds.LogPath,
                             forceRefresh: false,
                             returnNullWhenMissing: true,
-                            cancellationToken);
+                            flight.Cancellation.Token);
                         return (ds.Name, counts);
                     }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (flight.Cancellation.IsCancellationRequested)
                     {
                         throw;
                     }
@@ -1102,6 +1261,18 @@ public partial class CacheManagementService
         }
         finally
         {
+            // Clear the active slot before releasing Read so a read after a waiting rewrite starts a new count.
+            lock (_activeCountGate)
+            {
+                flight.Ended = true;
+                if (ReferenceEquals(_activeCount, flight))
+                {
+                    _activeCount = null;
+                }
+
+                flight.LocksAcquired.TrySetResult();
+            }
+
             if (logReadLock is not null)
             {
                 await logReadLock.DisposeAsync();
@@ -1110,6 +1281,18 @@ public partial class CacheManagementService
             if (countLockTaken)
             {
                 _logCountLock.Release();
+            }
+
+            bool dispose;
+            lock (_activeCountGate)
+            {
+                flight.ActiveUsers--;
+                dispose = flight.ActiveUsers == 0;
+            }
+
+            if (dispose)
+            {
+                flight.Dispose();
             }
         }
     }
@@ -1628,10 +1811,7 @@ public partial class CacheManagementService
                 WriteIndented = true
             };
             var json = System.Text.Json.JsonSerializer.Serialize(entry, options);
-            var dir = Path.GetDirectoryName(_cachedScanFilePath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-            await File.WriteAllTextAsync(_cachedScanFilePath, json);
+            await AtomicFile.ReplaceFileAsync(_cachedScanFilePath, json);
             _logger.LogInformation("Persisted cache scan state to {FilePath}", _cachedScanFilePath);
         }
         catch (Exception ex)
@@ -2966,9 +3146,27 @@ public partial class CacheManagementService
                 Dictionary<string, long>? usedCacheSizeByMount = OperatingSystemDetector.IsWindows
                     ? null
                     : GetCacheMountUsage(allCachePaths);
-                long usedCacheSizeAtScan = usedCacheSizeByMount is { Count: > 0 }
-                    ? usedCacheSizeByMount.Values.Sum()
-                    : (await GetCacheInfoAsync()).UsedCacheSize;
+                long usedCacheSizeAtScan;
+                if (usedCacheSizeByMount is { Count: > 0 })
+                {
+                    usedCacheSizeAtScan = usedCacheSizeByMount.Values.Sum();
+                }
+                else
+                {
+                    try
+                    {
+                        CacheInfo current = await GetCacheInfoAsync();
+                        // Used space without one disk is no baseline; 0 makes the scan read as outdated.
+                        usedCacheSizeAtScan = current.DatasourcesNotAnswering.Count > 0 ? 0 : current.UsedCacheSize;
+                    }
+                    catch (ServiceUnavailableException ex)
+                    {
+                        _logger.LogWarning(
+                            ex,
+                            "Cache mount did not answer after cache size scan finished; saving scan with used space 0 so it reads as outdated");
+                        usedCacheSizeAtScan = 0;
+                    }
+                }
                 await SaveCachedScanAsync(
                     freshResult,
                     usedCacheSizeAtScan,

@@ -32,8 +32,8 @@ public abstract partial class PrefillDaemonServiceBase
             if (await _sessionService.IsUsernameBannedAsync(session.Username))
             {
                 _logger.LogWarning(
-                    "Blocked banned {ServiceName} user {Username} after authentication. Terminating session {SessionId}",
-                    ServiceName, session.Username, session.Id);
+                    "Blocked banned {ServiceName} user after authentication. Terminating session {SessionId}",
+                    ServiceName, session.Id);
 
                 await TerminateSessionAsync(session.Id, "Banned by admin", true, reasonKey: BannedReasonKey);
             }
@@ -575,11 +575,12 @@ public abstract partial class PrefillDaemonServiceBase
                     }, CancellationToken.None);
                     var match = containers.SingleOrDefault(container => container.Names != null
                         && container.Names.Any(name => name.TrimStart('/') == start.ContainerName));
-                    if (match == null)
+                    if (match == null && CacheStatusClock.GetUtcNow().UtcDateTime < start.CreateUnknownUntilUtc)
                         throw new InvalidOperationException("Container creation has an unresolved outcome.");
-                    start.ContainerId = match.ID;
+                    start.ContainerId = match?.ID;
                 }
-                await KillAndRemoveContainerAsync(start.ContainerId, removeVolumes: true);
+                if (start.ContainerId != null)
+                    await KillAndRemoveContainerAsync(start.ContainerId, removeVolumes: true);
             }
             start.ContainerRemoved = true;
             if (!start.Registered && start.Session != null)
@@ -624,13 +625,13 @@ public abstract partial class PrefillDaemonServiceBase
 
     /// <summary>
     /// Terminates all active prefill sessions.
-    /// Called when authentication is logged out.
+    /// Called when a new API key or a reset signs everyone out of Steam.
     /// </summary>
     /// <param name="reason">Reason for termination (for logging)</param>
     /// <param name="includePersistent">
     /// When false (the default), persistent (system-owned) sessions are skipped: they are stopped only
-    /// via the dedicated <c>PersistentPrefillController.StopAsync</c> path, so a credential logout (e.g.
-    /// <c>SteamKit2Service.Authentication.LogoutAsync</c>'s PICS logout) never tears down the reused
+    /// via the dedicated <c>PersistentPrefillController.StopAsync</c> path, so
+    /// <c>SteamKit2Service.ClearAllSteamAuthAsync</c> never tears down the reused
     /// persistent container. Passing true bypasses that guard AND the per-service persistent start lock
     /// (<c>_persistentStartLock</c>), so only pass true from a caller that cannot race a persistent start
     /// (e.g. full service shutdown); otherwise stop persistent sessions via

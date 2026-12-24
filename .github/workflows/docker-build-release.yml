@@ -35,8 +35,8 @@ jobs:
             echo "should-run=true" >> $GITHUB_OUTPUT
             echo "Triggered by successful Create Release workflow"
           else
-            echo "should-run=false" >> $GITHUB_OUTPUT
             echo "Conditions not met. Event: ${{ github.event_name }}, Conclusion: ${{ github.event.workflow_run.conclusion }}"
+            exit 1
           fi
 
       # The release tags point at whatever this workflow builds, so it must build the released
@@ -119,6 +119,11 @@ jobs:
         # A stray carriage return would end the first build-arg line early and swallow the rest
         run: echo "VERSION=$(tr -d '\r\n' < VERSION)" >> $GITHUB_OUTPUT
 
+      # workflow_run sets github.sha to the default branch head, so read the checked-out tag commit.
+      - name: Read release commit
+        id: commit
+        run: echo "COMMIT=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+
       - name: Prepare image name
         id: image
         run: |
@@ -157,6 +162,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.version.outputs.VERSION }}
+            CHANNEL=latest
+            COMMIT=${{ steps.commit.outputs.COMMIT }}
             INSTALL_POSTGRES=${{ matrix.install_postgres }}
             IMAGE_VARIANT=${{ matrix.variant }}
           cache-from: |

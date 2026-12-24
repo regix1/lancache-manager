@@ -73,7 +73,8 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
   const { authMode, isLoading: authLoading } = useAuth();
   const { mockMode } = useMockMode();
   const { on, off, isConnected } = useSignalR();
-  const { isLoading, beginLoad, markLoaded, markFailed, clearLoaded } = useManagerLoading();
+  const { isLoading, hasInitiallyLoaded, beginLoad, markLoaded, markFailed, clearLoaded } =
+    useManagerLoading();
   const [clientGroups, setClientGroups] = useState<ClientGroup[]>([]);
   const { prefs: guestDefaults } = useDefaultGuestPreferences();
   const scheduleReload = useTimeoutCallback(REFRESH_DEBOUNCE_MS);
@@ -81,6 +82,8 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
   // allows it, which is also when the server answers a guest's list read.
   const mayLoadNicknames =
     authMode === 'authenticated' || (authMode === 'guest' && guestDefaults.showClientNicknames);
+  // Mock mode shows generated groups to every viewer.
+  const nicknamesHidden = !mockMode && !mayLoadNicknames;
   const authModeRef = useRef(authMode);
   const mayLoadNicknamesRef = useRef(mayLoadNicknames);
   // When the newest load that is still trusted began. A load reads state the server has already
@@ -112,6 +115,7 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
         err.kind === 'forbidden'
       ) {
         setClientGroups([]);
+        clearLoaded();
       }
       console.error('Failed to fetch client groups:', err);
     },
@@ -138,6 +142,8 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       reset();
       setClientGroups(MockDataService.generateMockClientGroups());
       markLoaded();
+      // The generated groups are not the server's list, so the next real load starts from nothing.
+      clearLoaded();
       return;
     }
     if (mayLoadNicknames) {
@@ -279,6 +285,8 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       clientGroups,
       loading: isLoading,
       error,
+      loaded: hasInitiallyLoaded,
+      nicknamesHidden,
       createClientGroup,
       updateClientGroup,
       deleteClientGroup,
@@ -291,6 +299,8 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
       clientGroups,
       isLoading,
       error,
+      hasInitiallyLoaded,
+      nicknamesHidden,
       createClientGroup,
       updateClientGroup,
       deleteClientGroup,

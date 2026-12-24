@@ -38,6 +38,7 @@ const saveAllowedFormats = async (outcome) => {
     ApiService: {
       getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) })
     },
+    SAVE_TIMEOUT_MS: 30000,
     assertOk: async (response) => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response;

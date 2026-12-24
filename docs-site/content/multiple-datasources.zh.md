@@ -1,43 +1,51 @@
 # 多数据源 { #multiple-datasources }
 
-大多数人只运行单个 LANCache 实例，永远用不到这一节。只有当服务分散在不同的缓存目录，或者需要把多台 LANCache 服务器合并到一个仪表板中时，才需要它。
+本页说明在服务分散于不同缓存目录，或多台 LANCache 服务器接入同一个实例时，如何配置 LANCache Manager。只有单个 LANCache 实例的部署不需要本页内容。
 
-"数据源"是一对成组的日志 + 缓存目录。每个数据源被单独处理和跟踪，然后在仪表板和下载视图中汇总。
+数据源是一对成组的日志目录和缓存目录。每个数据源被单独处理和跟踪，然后在**仪表板**和**下载**视图中汇总。
 
 数据源名称是持久身份。移动或暂时禁用数据源时，请保持名称不变。已禁用或已退役名称下的下载和日志观察记录仍可读取。全局删除可以使用保留的 URL 历史，但只会修改处于活动状态且数据采集成功完成的数据源文件。
 
 常见的使用场景：
 
-- **服务外包到独立存储**——Steam 与其他服务位于不同的驱动器上。
-- **多个 LANCache 实例**——为不同房间或不同用途分别部署缓存服务器。
-- **分区存储**——不同服务位于不同的分区。
+- **服务外包到独立存储：** Steam 与其他服务位于不同的驱动器上。
+- **多个 LANCache 实例：** 为不同房间或不同用途分别部署缓存服务器。
+- **分区存储：** 不同服务位于不同的分区。
 
 ### 自动发现（推荐）
 
-把应用指向父目录，让它自己扫描：
+1. 在 Compose 文件中，把 LANCache Manager 指向父目录并开启自动发现：
 
-```yaml
-environment:
-  - LanCache__LogPath=/logs
-  - LanCache__CachePath=/cache
-  - LanCache__AutoDiscoverDatasources=true
-```
+    ```yaml
+    environment:
+      - LanCache__LogPath=/logs
+      - LanCache__CachePath=/cache
+      - LanCache__AutoDiscoverDatasources=true
+    ```
 
-自动发现会把你的缓存路径和日志路径成对地逐层遍历，最深到根目录下第三层。该深度是固定的，不可配置。只要某一层的缓存文件夹和日志文件夹都有实际内容，这一层就会成为一个数据源；发现一个数据源之后，仍会继续搜索它的内部：
+2. 运行 `docker compose up -d` 重新创建容器。
 
-1. **根目录**——如果 `/logs/access.log` 存在，且 `/cache` 中包含 LANCache 的哈希目录（`00/`、`01/` 等），根目录会成为 "Default"。
-2. **嵌套文件夹**——第 1 到第 3 层中任何匹配成功的缓存/日志文件夹对，都会创建一个以该缓存文件夹命名的数据源（例如 `/cache/steam` + `/logs/steam` → "Steam"）。
-3. **第 4 层及更深处永远不会被扫描**——请把文件夹上移一层，或改用手动配置。
+每一对匹配成功的目录都会显示在**管理 → 日志与缓存**中，并列出其名称和日志路径。
 
-匹配规则：
+#### 自动发现的扫描范围
+
+自动发现会把你的缓存路径和日志路径成对地逐层遍历，最深到根目录下第三层。该深度是固定的，不可配置。只要某一层的缓存文件夹和日志文件夹都有内容，这一层就会成为一个数据源；发现一个数据源之后，仍会继续搜索它的内部：
+
+- **根目录（第 0 层）：** 如果 `/logs` 中包含 `access.log` 或按服务拆分的 `*-access.log` 文件，且 `/cache` 中包含 LANCache 的哈希目录（`00/`、`01/` 等），根目录会成为 "Default"。
+- **嵌套文件夹（第 1 到第 3 层）：** 任何匹配成功的缓存/日志文件夹对，都会成为一个以该缓存文件夹命名的数据源（例如 `/cache/steam` + `/logs/steam` → "Steam"）。
+- **第 4 层及更深处：** 永远不会被扫描。请把文件夹上移，或改用手动配置。
+
+#### 匹配规则
+
 
 - **名称匹配**先按精确路径匹配。否则按目录名的序数顺序，采用第一个忽略大小写或经归一化后匹配的日志文件夹。归一化会去掉短横线、下划线和空格，且仅当名称长于 4 个字符时去掉末尾的 "s"。
 - **命名不同的中间包装文件夹不会阻断发现。** 如果某一层恰好只有一个缓存文件夹和一个日志文件夹，而两者名称不一致，这一对仍会被匹配上。而两个各自已经是有效数据源的文件夹，永远不会被互相配对。
 - **会被跳过、但不影响扫描继续进行的：** 名称以 `.` 或 `_` 开头的文件夹、LANCache 的两字符哈希桶、符号链接，以及无法读取的分支。
 - **与已发现的数据源重名的名称会被跳过并记录日志**，而不是悄悄覆盖前一个。
-- **如果任何地方都没有发现有效结构，** 应用会回退到使用你配置的路径构建单个 `default` 数据源。
+- **如果任何地方都没有发现有效结构，** LANCache Manager 会回退到使用你配置的路径构建单个 `default` 数据源。
+- **自动发现在之后某次启动时才首次找到的数据源：** 如果安装 LANCache Manager 时已开启自动发现，该数据源从首次启动的时间开始读取。这适用于使用 1.10.7 之后的版本进行的安装；使用 1.10.7 或更早版本进行的安装仍会导入整个日志。要同时导入更早的日志行，请在**日志处理**卡片上打开**操作**菜单，选择**重新定位**和**从头开始**，然后选择**全部处理**。
 
-带分组父目录的示例布局，仍然只创建三个数据源（Default、Steam、Epic）：
+下面的示例布局带有分组父目录，仍然得到三个数据源（Default、Steam、Epic）：
 
 ```
 /mnt/lancache/
@@ -57,38 +65,44 @@ environment:
             └── access.log       ← Epic 日志
 ```
 
-如果一个缓存文件夹在同一层级下没有对应的日志文件夹（反之亦然），会被静默跳过。它不会成为数据源，也不会报错。如果驱动器或目录结构过于不对称，自动发现无法正确配对，请改用下面的手动配置显式声明数据源。
+如果一个缓存文件夹在同一层级下没有对应的日志文件夹（反之亦然），会被静默跳过。它不会成为数据源，也不会报错。如果驱动器或目录结构过于不对称，自动发现无法正确配对，请改用[手动配置](#manual-configuration)。
 
-### 手动配置
+### 手动配置 { #manual-configuration }
 
-如果驱动器完全位于不同位置，或者需要更精细的控制，可以显式声明每个数据源。若两者都设置了，手动配置优先于自动发现。
+如果驱动器位于不同位置，或者需要更精细的控制，可以显式声明每个数据源。若两者都设置了，手动配置优先于自动发现。
 
-```yaml
-environment:
-  # 主 LANCache
-  - LanCache__DataSources__0__Name=Default
-  - LanCache__DataSources__0__CachePath=/cache
-  - LanCache__DataSources__0__LogPath=/logs
-  - LanCache__DataSources__0__Enabled=true
+1. 在 Compose 文件中，为每个数据源添加一组带编号的 `LanCache__DataSources__N__*` 条目：
 
-  # 独立驱动器上的 Steam
-  - LanCache__DataSources__1__Name=Steam
-  - LanCache__DataSources__1__CachePath=/steam-cache
-  - LanCache__DataSources__1__LogPath=/steam-logs
-  - LanCache__DataSources__1__Enabled=true
-  # 仅当自动检测无法判断该数据源使用哪种缓存键方案时：
-  # - LanCache__DataSources__1__SchemeOverride=bare_metal
-```
+    ```yaml
+    environment:
+      # 主 LANCache
+      - LanCache__DataSources__0__Name=Default
+      - LanCache__DataSources__0__CachePath=/cache
+      - LanCache__DataSources__0__LogPath=/logs
+      - LanCache__DataSources__0__Enabled=true
 
-配合相应的数据卷挂载：
+      # 独立驱动器上的 Steam
+      - LanCache__DataSources__1__Name=Steam
+      - LanCache__DataSources__1__CachePath=/steam-cache
+      - LanCache__DataSources__1__LogPath=/steam-logs
+      - LanCache__DataSources__1__Enabled=true
+      # 仅当自动检测无法判断该数据源使用哪种缓存键方案时：
+      # - LanCache__DataSources__1__SchemeOverride=bare_metal
+    ```
 
-```yaml
-volumes:
-  - /mnt/lancache/cache:/cache:ro
-  - /mnt/lancache/logs:/logs:ro
-  - /mnt/steam-drive/cache:/steam-cache:ro
-  - /mnt/steam-drive/logs:/steam-logs:ro
-```
+2. 添加相应的数据卷挂载：
+
+    ```yaml
+    volumes:
+      - /mnt/lancache/cache:/cache:ro
+      - /mnt/lancache/logs:/logs:ro
+      - /mnt/steam-drive/cache:/steam-cache:ro
+      - /mnt/steam-drive/logs:/steam-logs:ro
+    ```
+
+3. 运行 `docker compose up -d` 重新创建容器。
+
+每个已启用的数据源都会显示在**管理 → 日志与缓存**中，并列出其配置的名称和日志路径。
 
 ### 部署方式与日志写入进程
 
@@ -103,17 +117,14 @@ volumes:
 | 静态或导入日志 | 为导入的缓存与日志根目录声明显式数据源。 | 提供可重复的复制、同步或导出任务，并验证出现新的源记录。仅有看似正确的目录结构不能证明写入进程存在。 | 原生安装重启 Manager；容器安装重新创建 Manager 容器。 |
 | Windows 原生 Manager 配合实时 Docker 日志写入进程 | 在原生应用环境或配置中设置数据源。 | 使用接收容器卷的主机路径，并确认运行中的容器写入这些准确路径。当前 Windows 原生实现不支持对该 Docker 写入进程占用的日志执行破坏性更改。 | 在挂载相同缓存和日志路径的 Linux 环境中运行 Manager，或提供静态或复制的日志源。 |
 
-原生安装在进程启动时读取应用配置和环境变量。Compose 安装在创建容器时读取服务环境和卷定义，因此修改 Compose 文件后必须重新创建容器。
+### 行为与限制
 
-日志摄取、状态视图和其他只读操作与破坏性日志更改相互独立。不改写日志的纯缓存清除也保持可用。在任何物理更改开始前，破坏性操作会检查所有符合条件的已选日志目标。设置 GET 只提供建议性状态，不会锁定文件或向写入进程发送信号。
-
-在 Windows 版 Docker Desktop 上，实时绑定挂载的日志可能在文件被替换后仍连接到旧文件。LANCache Manager 无法在这种写入进程下安全地替换文件，因此会拒绝这种组合。
-
-对于会重写日志文件的操作，请改用以下任一方式：
-
-- 在 Linux 上运行 LANCache Manager，并使用相同的挂载。
-- 使用没有进程仍在写入的静态日志源。
-
-`Enabled=true` 表示该数据源参与当前读取、扫描和文件修改。`sourceCount` 表示一个数据源内部发现的日志流数量，不是数据源数量。如果显式列表中的所有条目都被禁用，则启用的数据源数量为零，也不会生成默认行。
-
-缺失的显式或自动发现根目录会保持不可用状态。LANCache Manager 不会创建这些目录或 `http` 子目录来把不可用挂载伪装成空目录。为了兼容旧配置，旧式单路径模式可以在启动时初始化两个配置根目录；之后的扫描不会重新创建缺失根目录。
+- **应用更改：** 原生安装在进程启动时读取应用配置和环境变量。Compose 安装在创建容器时读取服务环境和卷定义，因此修改 Compose 文件后必须重新创建容器。
+- **只读操作与破坏性操作：** 日志摄取、状态视图和其他只读操作与破坏性日志更改相互独立。不改写日志的纯缓存清除也保持可用。
+- **破坏性操作前的检查：** 在任何物理更改开始前，操作会检查所有符合条件的已选日志目标。清除全部缓存前会先检查每个已启用的缓存文件夹；如果其中有一个没有响应，则不会清除任何内容，提示消息会写明该文件夹。设置 `GET` 只提供建议性状态，不会锁定文件或向写入进程发送信号。
+- **Windows 版 Docker Desktop：** 实时绑定挂载的日志可能在文件被替换后仍连接到旧文件。LANCache Manager 无法在这种写入进程下安全地替换文件，因此会拒绝这种组合。对于会重写日志文件的操作，请改用以下任一方式：
+    - 在 Linux 上运行 LANCache Manager，并使用相同的挂载。
+    - 使用没有进程仍在写入的静态日志源。
+- **`Enabled=true`：** 表示该数据源参与当前读取、扫描和文件修改。如果显式列表中的所有条目都被禁用，则启用的数据源数量为零，也不会生成默认行。
+- **`sourceCount`：** 表示一个数据源内部发现的日志流数量，不是数据源数量。
+- **缺失的根目录：** 缺失的显式或自动发现根目录会保持不可用状态。LANCache Manager 不会创建这些目录或 `http` 子目录来把不可用挂载伪装成空目录。为了兼容旧配置，旧式单路径模式可以在启动时初始化两个配置根目录；之后的扫描不会重新创建缺失根目录。

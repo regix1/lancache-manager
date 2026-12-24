@@ -174,7 +174,8 @@ test('a sign-in test that cannot start shows why', async () => {
       pendingLoginKind: 'google',
       setError: (update) => errors.push(shownText(update)),
       failedAttempt,
-      getErrorMessage: (error) => error.message
+      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message
     }
   );
 

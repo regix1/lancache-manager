@@ -1,16 +1,23 @@
+using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using ProtoBuf;
 using SteamKit2;
+using SteamKit2.Internal;
 
 namespace LancacheManager.Tests;
 
@@ -386,16 +393,59 @@ public sealed class SteamSessionPolicyTests
     }
 
     [Theory]
-    [InlineData(EResult.InvalidPassword)]
-    [InlineData(EResult.AccountLogonDenied)]
-    [InlineData(EResult.Expired)]
-    public void LogonRejectionInvalidatesCapturedCredential(EResult result)
+    [InlineData(EResult.InvalidPassword, "InvalidCredentials")]
+    [InlineData(EResult.AccountLogonDenied, "AuthenticationRequired")]
+    [InlineData(EResult.Expired, "SessionExpired")]
+    [InlineData(EResult.AccessDenied, "SessionExpired")]
+    [InlineData(EResult.Revoked, "SessionExpired")]
+    [InlineData(EResult.InvalidSignature, "SessionExpired")]
+    public void LogonRejectionInvalidatesCapturedCredential(EResult result, string errorType)
     {
         using var fixture = new Fixture();
+        var loggedOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Set(fixture.Service, "_loggedOnTcs", loggedOn);
         fixture.LoggedOn(result);
         Assert.False(fixture.Service.IsSteamAuthenticated);
         Assert.Null(fixture.Storage.GetSavedLogin(fixture.Owner)?.RefreshToken);
         Assert.Equal("other-token", fixture.Storage.GetSavedLogin(fixture.OtherOwner)?.RefreshToken);
+        Assert.Equal(errorType, Assert.IsType<SteamLogonException>(loggedOn.Task.Exception!.InnerException).ErrorType);
+    }
+
+    // A new sign-in keeps the damaged file until it is saved, so Steam's answer comes while the file is still damaged.
+    [Theory]
+    [InlineData(EResult.InvalidPassword)]
+    [InlineData(EResult.OK)]
+    public async Task ANewSignInOverADamagedLoginGetsSteamsAnswerAsync(EResult result)
+    {
+        using var fixture = new Fixture();
+        IntegrationLogin login = await fixture.Storage.BeginIntegrationLoginAsync(
+            new IntegrationCaller(fixture.OtherOwner, Guid.NewGuid(), true, true), recover: true);
+        await File.WriteAllTextAsync(fixture.Storage.GetCredentialsFilePath(), "{");
+        CacheScanGateHarness.SetField(fixture.Storage, "_cachedData", null);
+        Set(fixture.Service, "_loginAttempt", login);
+        Set(fixture.Service, "_hasPendingLoginOwner", true);
+        CacheScanGateHarness.SetField(fixture.Service, "_sessionCredential", null);
+        var loggedOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Set(fixture.Service, "_loggedOnTcs", loggedOn);
+
+        Exception? thrown = Record.Exception(() => fixture.LoggedOn(result));
+
+        Assert.True(thrown is null, $"Steam's answer was lost on the damaged login file: {thrown?.InnerException?.Message}");
+        Assert.True(loggedOn.Task.IsCompleted, "the sign-in goes on waiting for Steam's answer");
+        if (result == EResult.InvalidPassword)
+            Assert.Equal("InvalidCredentials", Assert.IsType<SteamLogonException>(loggedOn.Task.Exception!.InnerException).ErrorType);
+        // The status of the Steam card asks for the progress while Steam has accepted the logon and nothing is saved yet.
+        Exception? refused = Record.Exception(() => Assert.False(fixture.Service.GetProgress().IsLoggedOn));
+        Assert.True(refused is null, $"the progress is refused because of the damaged login file: {refused?.Message}");
+    }
+
+    [Fact]
+    public void ALogonRefusedForTooManyTriesKeepsTheSavedLogin()
+    {
+        using var fixture = new Fixture();
+        fixture.LoggedOn(EResult.RateLimitExceeded);
+        Assert.True(fixture.Service.IsSteamAuthenticated);
+        Assert.Equal("token", fixture.Storage.GetSavedLogin(fixture.Owner)?.RefreshToken);
     }
 
     [Theory]
@@ -417,6 +467,7 @@ public sealed class SteamSessionPolicyTests
         var run = Guid.NewGuid();
         using var cancel = new CancellationTokenSource();
         Set(fixture.Service, "_rebuildActive", 1);
+        Set(fixture.Service, "_picsCrawlRunning", true);
         Set(fixture.Service, "_currentPicsOperationId", run);
         Set(fixture.Service, "_currentRebuildCts", cancel);
         fixture.LoggedOff(EResult.LogonSessionReplaced);
@@ -429,10 +480,291 @@ public sealed class SteamSessionPolicyTests
         Assert.True(fixture.Service.IsSteamAuthenticated);
     }
 
+    /// <summary>
+    /// The card of a depot import says nothing about the Steam session, so a session lost while one runs shows its own
+    /// notice. A crawl's card tells the reason itself.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALostSessionShowsItsOwnNoticeUnlessACrawlTellsIt(bool crawl)
+    {
+        using var fixture = new Fixture();
+        ISignalRNotificationService sent = DispatchProxy.Create<ISignalRNotificationService, DepotImportTests.RecordingNotifications>();
+        Set(fixture.Service, "_notifications", sent);
+        Set(fixture.Service, "_rebuildActive", 1);
+        Set(fixture.Service, "_picsCrawlRunning", crawl);
+
+        fixture.LoggedOff(EResult.LogonSessionReplaced);
+
+        int notices = ((DepotImportTests.RecordingNotifications)(object)sent).Snapshots
+            .Count(snapshot => snapshot.Event == SignalREvents.SteamSessionError);
+        Assert.Equal(crawl ? 0 : 1, notices);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LogonLockedAsync_ConnectFailure_UsesExpectedRetryCountAndPoliciesAsync(bool timedOut)
+    {
+        using var fixture = new Fixture();
+        SteamConfiguration configuration = SteamConfiguration.Create(config => config.WithDirectoryFetch(false));
+        var client = new SteamClient(configuration);
+        Set(fixture.Service, "_steamClient", client);
+        Set(fixture.Service, "_isLoggedOn", false);
+
+        Task logon = (Task)Invoke(fixture.Service, "LogonLockedAsync", null, CancellationToken.None, null)!;
+        try
+        {
+            int attempts = await SteamLoginOperationLifetimeTests.FailConnectAttemptsAsync(fixture.Service, logon, timedOut);
+
+            ServiceUnavailableException thrown = await Assert.ThrowsAsync<ServiceUnavailableException>(
+                () => logon.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal("errors.http.hostUnreachable", thrown.StageKey);
+            Assert.NotNull(thrown.Context);
+            Assert.Equal("Steam", thrown.Context!["host"]);
+            Assert.Equal(timedOut ? 1 : 3, attempts);
+
+            MethodInfo transientMethod = typeof(SteamKit2Service)
+                .GetMethod("IsTransientSessionFailure", BindingFlags.Static | BindingFlags.NonPublic)!;
+            MethodInfo fatalMethod = typeof(SteamKit2Service)
+                .GetMethod("IsSessionFatal", BindingFlags.Static | BindingFlags.NonPublic)!;
+            Assert.Equal(!timedOut, (bool)transientMethod.Invoke(null, [thrown])!);
+            Assert.True((bool)fatalMethod.Invoke(null, [thrown])!);
+        }
+        finally
+        {
+            client.Disconnect();
+        }
+    }
+
+    [Theory]
+    [InlineData("drop")]
+    [InlineData("noAnswer")]
+    [InlineData("cancel")]
+    public async Task BeginAuthSession_DropNoAnswerOrCancel_ReturnsExpectedEndingAsync(string scenario)
+    {
+        using var fixture = new Fixture();
+        SteamConfiguration configuration = SteamConfiguration.Create(config => config.WithDirectoryFetch(false));
+        var client = new SteamClient(configuration);
+        typeof(SteamKit2.Internal.CMClient)
+            .GetField("<IsConnected>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(client, true);
+        Set(fixture.Service, "_steamClient", client);
+        Set(fixture.Service, "_isLoggedOn", false);
+
+        if (scenario == "noAnswer")
+        {
+            FieldInfo jobsField = client.GetType()
+                .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+                .First(field => field.FieldType.Name == "AsyncJobManager");
+            object jobManager = jobsField.GetValue(client)!;
+            jobManager.GetType().GetMethod("SetTimeoutsEnabled")!.Invoke(jobManager, [true]);
+        }
+
+        var caller = new IntegrationCaller(fixture.Owner, Guid.NewGuid(), true);
+        IntegrationLogin login = await fixture.Storage.BeginIntegrationLoginAsync(caller);
+        Set(fixture.Service, "_hasPendingLoginOwner", true);
+        Set(fixture.Service, "_pendingLoginUsername", "user");
+
+        // Submit a typed code so PollCredentialsWithRetryAsync invokes PollCredentialsAuthAsync once
+        // without reconnecting after OnClientDisconnected flips IsConnected back to false.
+        Task<SteamKit2Service.AuthenticationResult> signIn = fixture.Service.AuthenticateAsync(
+            "user",
+            "password",
+            twoFactorCode: "12345",
+            caller: caller,
+            attemptId: login.AttemptId);
+
+        if (scenario == "drop")
+        {
+            await Task.Delay(150);
+            client.GetType()
+                .GetMethod("OnClientDisconnected", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(client, [false]);
+        }
+        else if (scenario == "cancel")
+        {
+            await Task.Delay(150);
+            fixture.Service.CancelLogin();
+            // BeginAuthSessionViaCredentialsAsync takes no CancellationToken, so drop the stub
+            // client to end the pending job and prove caller cancellation stays signInCanceled.
+            client.GetType()
+                .GetMethod("OnClientDisconnected", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(client, [false]);
+        }
+
+        SteamKit2Service.AuthenticationResult result = await signIn.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(result.Success);
+        string expectedKey = scenario == "cancel" ? "errors.steam.signInCanceled" : "errors.steam.serversBusy";
+        Assert.Equal(expectedKey, result.StageKey);
+    }
+
+    [Fact]
+    public async Task ARefusedPasswordSaysTheSignInWasRefusedAsync()
+    {
+        using Fixture fixture = new();
+        SteamClient client = ConnectedClient(fixture);
+        IntegrationCaller caller = new(fixture.Owner, Guid.NewGuid(), true);
+
+        Task<SteamKit2Service.AuthenticationResult> signIn = fixture.Service.AuthenticateAsync("user", "wrong", caller: caller);
+        await AnswerPasswordAsync(client, EResult.InvalidPassword, EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode);
+        SteamKit2Service.AuthenticationResult result = await signIn.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(result.Success);
+        Assert.Equal("prefill.auth.signInRefused", result.StageKey);
+        IntegrationLoginEnding? ending = fixture.Service.GetIntegrationLoginEnding(caller, Assert.IsType<Guid>(result.AttemptId));
+        Assert.Equal("prefill.auth.signInRefused", ending?.StageKey);
+    }
+
+    [Theory]
+    [InlineData(EResult.FileNotFound)]
+    [InlineData(EResult.Fail)]
+    public async Task ARefusalDuringThePhoneWaitSaysTheSignInWasRefusedAsync(EResult refusal)
+    {
+        using Fixture fixture = new();
+        SteamClient client = ConnectedClient(fixture);
+        IntegrationCaller caller = new(fixture.Owner, Guid.NewGuid(), true);
+
+        Task<SteamKit2Service.AuthenticationResult> signIn = fixture.Service.AuthenticateAsync(
+            "user", "password", allowMobileConfirmation: true, caller: caller);
+        await AnswerPasswordAsync(client, EResult.OK, EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation);
+        await AnswerAsync(client, refusal, new CAuthentication_PollAuthSessionStatus_Response());
+        SteamKit2Service.AuthenticationResult result = await signIn.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(result.Success);
+        Assert.Equal("prefill.auth.signInRefused", result.StageKey);
+        IntegrationLoginEnding? ending = fixture.Service.GetIntegrationLoginEnding(caller, Assert.IsType<Guid>(result.AttemptId));
+        Assert.Equal("prefill.auth.signInRefused", ending?.StageKey);
+    }
+
+    [Theory]
+    [InlineData(EResult.InvalidLoginAuthCode)]
+    [InlineData(EResult.Expired)]
+    public async Task ARefusedEmailCodeSaysSoAndAsksForTheEmailCodeAgainAsync(EResult refusal)
+    {
+        using Fixture fixture = new();
+        SteamClient client = ConnectedClient(fixture);
+        IntegrationCaller caller = new(fixture.Owner, Guid.NewGuid(), true);
+        IntegrationLogin login = await fixture.Storage.BeginIntegrationLoginAsync(caller);
+        Set(fixture.Service, "_hasPendingLoginOwner", true);
+        Set(fixture.Service, "_pendingLoginUsername", "user");
+
+        Task<SteamKit2Service.AuthenticationResult> signIn = fixture.Service.AuthenticateAsync(
+            "user", "password", emailCode: "WRONG", caller: caller, attemptId: login.AttemptId);
+        await AnswerPasswordAsync(client, EResult.OK, EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode);
+        await AnswerAsync(client, refusal, new CAuthentication_UpdateAuthSessionWithSteamGuardCode_Response());
+        SteamKit2Service.AuthenticationResult result = await signIn.WaitAsync(TimeSpan.FromSeconds(30));
+
+        ObjectResult answer = Assert.IsAssignableFrom<ObjectResult>(SteamLoginResponseMapper.MapChallengeOrFailure(result));
+        JsonNode body = JsonSerializer.SerializeToNode(answer.Value, answer.Value!.GetType(), JsonSerializerOptions.Web)!;
+        Assert.Equal("modals.steamAuth.errors.emailCodeRejected", (string?)body["stageKey"]);
+        Assert.Equal(400, answer.StatusCode);
+        Assert.True((bool?)body["requiresEmailCode"]);
+        Assert.Equal(login.AttemptId, (Guid?)body["attemptId"]);
+        Assert.Equal("email", fixture.Service.GetPendingLoginPrompt(login.AttemptId));
+        Assert.True(LocaleKeys.TranslatedInBothLocales("modals.steamAuth.errors.emailCodeRejected"));
+    }
+
+    [Fact]
+    public async Task AnExpiredAuthenticatorCodeIsToldAsARefusedCodeAsync()
+    {
+        using Fixture fixture = new();
+        SteamClient client = ConnectedClient(fixture);
+        IntegrationCaller caller = new(fixture.Owner, Guid.NewGuid(), true);
+        IntegrationLogin login = await fixture.Storage.BeginIntegrationLoginAsync(caller);
+        Set(fixture.Service, "_hasPendingLoginOwner", true);
+        Set(fixture.Service, "_pendingLoginUsername", "user");
+
+        Task<SteamKit2Service.AuthenticationResult> signIn = fixture.Service.AuthenticateAsync(
+            "user", "password", twoFactorCode: "12345", caller: caller, attemptId: login.AttemptId);
+        await AnswerPasswordAsync(client, EResult.OK, EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode);
+        await AnswerAsync(client, EResult.Expired, new CAuthentication_UpdateAuthSessionWithSteamGuardCode_Response());
+        SteamKit2Service.AuthenticationResult result = await signIn.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(result.SessionExpired);
+        Assert.True(result.RequiresTwoFactor);
+        Assert.Equal("modals.steamAuth.errors.codeRejected", result.StageKey);
+        Assert.Equal("twoFactor", fixture.Service.GetPendingLoginPrompt(login.AttemptId));
+    }
+
+    [Fact]
+    public async Task APhoneApprovalThatRanOutStillAsksForACodeAsync()
+    {
+        using Fixture fixture = new();
+        SteamClient client = ConnectedClient(fixture);
+        IntegrationCaller caller = new(fixture.Owner, Guid.NewGuid(), true);
+
+        Task<SteamKit2Service.AuthenticationResult> signIn = fixture.Service.AuthenticateAsync(
+            "user", "password", allowMobileConfirmation: true, caller: caller);
+        await AnswerPasswordAsync(client, EResult.OK, EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation);
+        await AnswerAsync(client, EResult.Expired, new CAuthentication_PollAuthSessionStatus_Response());
+
+        Assert.True((await signIn.WaitAsync(TimeSpan.FromSeconds(30))).SessionExpired);
+    }
+
+    private static SteamClient ConnectedClient(Fixture fixture)
+    {
+        SteamClient client = new(SteamConfiguration.Create(config => config.WithDirectoryFetch(false)));
+        typeof(SteamKit2.Internal.CMClient)
+            .GetField("<IsConnected>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(client, true);
+        Set(fixture.Service, "_steamClient", client);
+        Set(fixture.Service, "_isLoggedOn", false);
+        return client;
+    }
+
+    /// <summary>Answers the key request and then the password, for an account that confirms with <paramref name="guard"/>.</summary>
+    private static async Task AnswerPasswordAsync(SteamClient client, EResult result, EAuthSessionGuardType guard)
+    {
+        using RSA rsa = RSA.Create(2048);
+        RSAParameters key = rsa.ExportParameters(false);
+        await AnswerAsync(client, EResult.OK, new CAuthentication_GetPasswordRSAPublicKey_Response
+        {
+            publickey_mod = Convert.ToHexString(key.Modulus!),
+            publickey_exp = Convert.ToHexString(key.Exponent!)
+        });
+        CAuthentication_BeginAuthSessionViaCredentials_Response begun = new()
+        {
+            client_id = 1, request_id = [1], steamid = 1, interval = 1
+        };
+        begun.allowed_confirmations.Add(new CAuthentication_AllowedConfirmation
+        {
+            confirmation_type = guard
+        });
+        await AnswerAsync(client, result, begun);
+    }
+
+    /// <summary>Waits until the client asks for a <typeparamref name="T"/> and gives it Steam's answer.</summary>
+    private static async Task AnswerAsync<T>(SteamClient client, EResult result, T body) where T : class, IExtensible, new()
+    {
+        object jobManager = client.GetType()
+            .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+            .First(field => field.FieldType.Name == "AsyncJobManager")
+            .GetValue(client)!;
+        IDictionary jobs = (IDictionary)jobManager.GetType()
+            .GetField("asyncJobs", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(jobManager)!;
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        AsyncJob? asked;
+        while ((asked = jobs.Values.OfType<AsyncJob<SteamUnifiedMessages.ServiceMethodResponse<T>>>().FirstOrDefault()) is null)
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"the sign-in never asked Steam for a {typeof(T).Name}");
+            await Task.Delay(10);
+        }
+        SteamUnifiedMessages.ServiceMethodResponse<T> answer =
+            (SteamUnifiedMessages.ServiceMethodResponse<T>)RuntimeHelpers.GetUninitializedObject(
+                typeof(SteamUnifiedMessages.ServiceMethodResponse<T>));
+        Set(answer, "<Result>k__BackingField", result);
+        Set(answer, "<Body>k__BackingField", body);
+        answer.JobID = asked.JobID;
+        client.PostCallback(answer);
+    }
+
     internal static object? Invoke(object instance, string method, params object?[] args) =>
         instance.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(instance, args);
 
-    private static Task<int> RunPicsAsync(SteamKit2Service service, Func<Task<int>> operation, CancellationToken cancellationToken) =>
+    internal static Task<int> RunPicsAsync(SteamKit2Service service, Func<Task<int>> operation, CancellationToken cancellationToken) =>
         (Task<int>)typeof(SteamKit2Service).GetMethod("RunPicsWithRecoveryAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .MakeGenericMethod(typeof(int)).Invoke(service, [operation, "PICS test", cancellationToken])!;
 
@@ -442,7 +774,7 @@ public sealed class SteamSessionPolicyTests
     private static T Get<T>(object instance, string field) =>
         (T)instance.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!;
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "steam-session-tests", Guid.NewGuid().ToString("N"));
         private readonly SteamService _steam;
@@ -456,11 +788,9 @@ public sealed class SteamSessionPolicyTests
         {
             Directory.CreateDirectory(_root);
             var paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
-            var keys = new ApiKeyService(NullLogger<ApiKeyService>.Instance, new ConfigurationBuilder().Build(), paths);
-            var encryption = new SecureStateEncryptionService(
-                DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "keys"))),
-                keys, NullLogger<SecureStateEncryptionService>.Instance);
-            Storage = new SteamAuthStorageService(NullLogger<SteamAuthStorageService>.Instance, paths, encryption);
+            (_, SecureStateEncryptionService encryption, SteamAuthStorageService storage) =
+                OperationRepairTests.StateParts(_root);
+            Storage = storage;
             Storage.SaveAuthData(new SteamAuthData
             {
                 OwnerAccountId = Owner,

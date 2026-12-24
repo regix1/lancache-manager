@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ACCOUNT, ADMIN, GUEST, RATES, announceOwn, mountWindow } from './refresh-rate-window.mjs';
+import {
+  ACCOUNT,
+  ADMIN,
+  GUEST,
+  RATES,
+  announceOwn,
+  mountWindow,
+  openAtRelaxed
+} from './refresh-rate-window.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -58,13 +66,14 @@ test("a window's own save answer never draws a rate the server does not hold for
     'SLOW saves',
     'SLOW is announced'
   ]).filter(
-    // One socket carries both announcements in the server's order, and the older pick's
-    // announcement lands while a save is still out (once both answered, it reads as any window's
-    // newer pick).
+    // One socket carries both announcements in the server's order, the older pick's announcement
+    // lands while a save is still out, and SLOW runs only after LIVE's answer arrives.
     (order) =>
       order.indexOf('LIVE is announced') < order.indexOf('SLOW is announced') &&
       order.indexOf('LIVE is announced') <
-        Math.max(order.indexOf('LIVE saves'), order.indexOf('SLOW saves'))
+        Math.max(order.indexOf('LIVE saves'), order.indexOf('SLOW saves')) &&
+      order.indexOf('LIVE saves') < order.indexOf('SLOW saves') &&
+      order.indexOf('LIVE saves') < order.indexOf('SLOW is announced')
   );
   for (const [role, auth] of [
     ['an admin', ADMIN],
@@ -72,20 +81,17 @@ test("a window's own save answer never draws a rate the server does not hold for
     ['a user-role account', ACCOUNT]
   ]) {
     for (const order of quickPicks) {
-      const own = {
-        row: auth === ADMIN ? null : { refreshRate: 'RELAXED', refreshRateLocked: false }
-      };
-      const server = { systemRate: 'STANDARD', guestDefault: 'STANDARD' };
-      const client = await mountWindow({ auth, own, server });
-      await client.settle();
+      const { client, own, server } = await openAtRelaxed(auth);
       void client.value().setRefreshRate('LIVE');
       void client.value().setRefreshRate('SLOW');
       const pending = {};
-      [pending.LIVE, pending.SLOW] = client.saves.splice(0);
+      [pending.LIVE] = client.saves.splice(0);
       for (const step of order) {
         const [rate, outcome] = step.split(' ');
-        if (outcome === 'saves') await client.answer(pending[rate], 200);
-        else announceOwn(client, own, server, auth, rate, pending[rate]);
+        if (outcome === 'saves') {
+          await client.answer(pending[rate], 200);
+          if (rate === 'LIVE') [pending.SLOW] = client.saves.splice(0);
+        } else announceOwn(client, own, server, auth, rate, pending[rate]);
         const drawn = await client.shown();
         if (drawn.shown !== 'SLOW' || drawn.pollEveryMs !== RATES.SLOW)
           wrong.push(

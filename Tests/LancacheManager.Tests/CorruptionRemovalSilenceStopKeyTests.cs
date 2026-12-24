@@ -26,8 +26,7 @@ public sealed class CorruptionRemovalSilenceStopKeyTests
             var paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
             ((PathResolverProxy)(object)paths).Root = root;
             var binary = paths.GetRustCorruptionManagerPath();
-            await File.WriteAllTextAsync(binary, "#!/bin/bash\nexec sleep 30\n");
-            File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(binary, "#!/bin/bash\nexec sleep 30\n");
             var helper = new RustProcessHelper(
                 NullLogger<RustProcessHelper>.Instance,
                 new ProcessManager(NullLogger<ProcessManager>.Instance),

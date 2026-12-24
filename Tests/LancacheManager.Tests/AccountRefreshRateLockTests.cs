@@ -117,6 +117,7 @@ public sealed class AccountRefreshRateLockTests : IDisposable
         var app = new ServiceCollection()
             .AddLogging()
             .AddSingleton<IConfiguration>(configuration)
+            .AddSingleton(DispatchProxy.Create<IPathResolver, NullReturningProxy>())
             .AddSingleton(state)
             .AddSingleton(notifications)
             .AddSingleton(new UserPreferencesService(NullLogger<UserPreferencesService>.Instance, database.Factory))

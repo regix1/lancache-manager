@@ -3,7 +3,7 @@ import test, { mock } from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turns } from './component-hooks.mjs';
 import { elementsIn, errorAlertsIn, inert, textsIn, withStubs } from './component-tree.mjs';
-import { failedAttempt } from './failure-attempt.mjs';
+import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { cachedCorruptionScan } from './removal-managers.mjs';
 import { compileTree, make } from './transpile-module.mjs';
@@ -51,6 +51,8 @@ const sharedHooksOn = (hooks) => ({
   useManagerLoading: make(MANAGER_LOADING, 'useManagerLoading', hooks),
   useTranslation: () => ({ t }),
   getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
+  getChangeErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
+  isTimeoutError,
   isAbortError: (error) => error?.name === 'AbortError',
   formatCount: String,
   formatServiceLabel: (service) => service,

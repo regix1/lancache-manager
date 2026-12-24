@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import typescript from 'typescript';
-import { compileToUrl, moduleUrl } from './transpile-module.mjs';
+import { compileToUrl, moduleUrl, translator } from './transpile-module.mjs';
 
 /**
  * A saved Xbox sign-in that is still finishing holds the next Log in back. The persistent login
@@ -12,10 +11,7 @@ import { compileToUrl, moduleUrl } from './transpile-module.mjs';
  * shows it in place of the usual connecting line, so the user knows why the code has not come yet.
  */
 
-const en = JSON.parse(
-  await readFile(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')
-);
-const english = (key) => key.split('.').reduce((node, part) => node[part], en);
+const english = translator('en');
 globalThis.xboxWaitLabelTest = { translate: english };
 // The host file has no React import (the app builds with the automatic JSX runtime), and a data-URL
 // module cannot resolve `react/jsx-runtime`, so its classic-JSX output reads React from the global.
@@ -48,7 +44,10 @@ const modalUrl = await compileToUrl(
       `import React from '${react}';\n` +
         "export const LoginAttemptStatus = ({ label }) => React.createElement('p', null, label);"
     ),
-    './authModalCancel': moduleUrl('export const cancelAuthModalLogin = () => undefined;'),
+    './authModalCancel': moduleUrl(
+      'export const cancelAuthModalLogin = () => undefined;' +
+        'export const cancelHiddenLogin = () => undefined;'
+    ),
     '@hooks/useCopyFeedback': moduleUrl(
       'export const useCopyFeedback = () => [false, () => undefined];'
     ),

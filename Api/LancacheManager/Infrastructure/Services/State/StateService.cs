@@ -6,6 +6,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Services.Scheduling;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -50,6 +51,7 @@ public class StateService : IStateService
     private bool _operationHistoryLoadFailed;
     private bool _setAsideOperationRepairsOnWrite;
     private string? _lastSetAsideOperationRepairsPath;
+    private DateTime? _firstLogSeedTryUtc;
 
     // Retention windows for the two persisted operation lists. Both prune on the same
     // condition - the record reached a terminal state and has aged past its window - but the
@@ -112,9 +114,9 @@ public class StateService : IStateService
 
             try
             {
-                if (File.Exists(_stateFilePath))
+                string? json = AtomicFile.ReadIfPresent(_stateFilePath);
+                if (json is not null)
                 {
-                    var json = File.ReadAllText(_stateFilePath);
                     AppState persisted;
                     try
                     {
@@ -401,6 +403,8 @@ public class StateService : IStateService
         {
             state.LogProcessing.DatasourcePositions[datasourceName] = position;
             state.LogProcessing.LastUpdated = DateTime.UtcNow;
+            // Only a reset writes this position, and it settles the first-start seed even when it found no log.
+            state.LogProcessing.SeedPendingDatasources?.Remove(datasourceName);
 
             // Also update legacy Position if this is the "default" datasource
             if (datasourceName == "default")
@@ -468,8 +472,12 @@ public class StateService : IStateService
                 new Dictionary<string, long>(positions);
             state.LogProcessing.DatasourcePositions[datasourceName] = positions.Values.Sum();
             state.LogProcessing.LastUpdated = DateTime.UtcNow;
-            // A saved starting line settles the first-start seed: this datasource is never seeded later.
-            state.LogProcessing.SeedPendingDatasources?.Remove(datasourceName);
+            // A saved starting line settles the first-start seed: this datasource is never seeded later. An empty
+            // list saves none, so a datasource still to seed stays pending and its old lines are not imported.
+            if (positions.Count > 0)
+            {
+                state.LogProcessing.SeedPendingDatasources?.Remove(datasourceName);
+            }
             if (datasourceName == "default")
             {
                 state.LogProcessing.Position = positions.Values.Sum();
@@ -486,18 +494,106 @@ public class StateService : IStateService
     }
 
     /// <summary>
-    /// Lists the datasources the install's first start seeds. Once a list is stored, even an empty one,
-    /// later calls change nothing.
+    /// Whether the first-start seed still has to give the datasource its start position. A pass that starts now
+    /// would read the old log from line 1.
     /// </summary>
-    public void StartLogSeed(IEnumerable<string> datasourceNames)
+    public bool IsLogStartUnset(string datasourceName)
     {
         lock (_lock)
         {
-            if (GetState().LogProcessing.SeedPendingDatasources != null)
+            return IsLogSeedPending(datasourceName)
+                && GetLogSourcePositions(datasourceName).Count == 0
+                && GetLogPosition(datasourceName) == 0;
+        }
+    }
+
+    public DateTime? GetSeedPendingSinceUtc()
+    {
+        lock (_lock)
+        {
+            return GetState().LogProcessing.SeedPendingSinceUtc;
+        }
+    }
+
+    /// <summary>
+    /// Lists the datasources the install's first start seeds and stores the UTC time of that first try.
+    /// Once a list is stored, even an empty one, later calls change nothing, unless a search of the folders found the
+    /// first names: a later search then adds each name it finds for the first time, seeded from that first try.
+    /// </summary>
+    public void StartLogSeed(IEnumerable<string> datasourceNames, bool foundBySearch = false)
+    {
+        lock (_lock)
+        {
+            LogProcessingState stored = GetState().LogProcessing;
+            bool listStored = stored.SeedPendingDatasources != null;
+            if (listStored && (!foundBySearch || !IsLogSeedListOpen()))
             {
                 return;
             }
-            UpdateState(state => state.LogProcessing.SeedPendingDatasources = new HashSet<string>(datasourceNames));
+            List<string> added = datasourceNames
+                .Where(name => stored.SeedListedDatasources?.Contains(name) != true)
+                .ToList();
+            if (listStored && added.Count == 0)
+            {
+                return;
+            }
+            bool listOpen = listStored || (foundBySearch && !HasProcessedLogs());
+            DateTime sinceUtc = _firstLogSeedTryUtc ??= DateTime.UtcNow;
+            UpdateState(state =>
+            {
+                LogProcessingState logProcessing = state.LogProcessing;
+                logProcessing.SeedPendingSinceUtc ??= sinceUtc;
+                HashSet<string> pending = logProcessing.SeedPendingDatasources ??= new HashSet<string>();
+                if (!listOpen)
+                {
+                    pending.UnionWith(added);
+                    return;
+                }
+
+                HashSet<string> listed = logProcessing.SeedListedDatasources ??= new HashSet<string>();
+                foreach (string datasource in added)
+                {
+                    // The search names logs directly in the log folder "Default", and a search that finds nothing
+                    // runs them as "default": the same logs go on from their saved lines under the new name.
+                    string? former = listed.FirstOrDefault(
+                        known => string.Equals(known, datasource, StringComparison.OrdinalIgnoreCase));
+                    if (former is null)
+                    {
+                        pending.Add(datasource);
+                    }
+                    else
+                    {
+                        listed.Remove(former);
+                        MoveEntry(logProcessing.DatasourcePositions, former, datasource);
+                        MoveEntry(logProcessing.DatasourceSourcePositions, former, datasource);
+                        MoveEntry(logProcessing.DatasourceTotalLines, former, datasource);
+                        if (pending.Remove(former))
+                        {
+                            pending.Add(datasource);
+                        }
+                    }
+                    listed.Add(datasource);
+                }
+            });
+        }
+    }
+
+    private static void MoveEntry<TValue>(Dictionary<string, TValue> entries, string formerKey, string key)
+    {
+        if (entries.Remove(formerKey, out TValue? value))
+        {
+            // An entry already under the new key was saved after the key changed, for example by a repair that
+            // reset a log position, so it is newer than the one moved here and stays.
+            entries.TryAdd(key, value);
+        }
+    }
+
+    /// <summary>Whether a later search of the folders still adds the datasources it finds to the seed list.</summary>
+    public bool IsLogSeedListOpen()
+    {
+        lock (_lock)
+        {
+            return GetState().LogProcessing.SeedListedDatasources != null;
         }
     }
 
@@ -626,11 +722,14 @@ public class StateService : IStateService
     {
         UpdateState(state =>
         {
-            // Deleted log series settle the first-start seed as any position write does.
-            state.LogProcessing.SeedPendingDatasources?.Remove(datasourceName);
             if (!state.LogProcessing.DatasourceSourcePositions.TryGetValue(datasourceName, out var positions))
             {
                 return;
+            }
+            // With no starting line saved yet, the logs that are left still have to be seeded.
+            if (positions.Count > 0)
+            {
+                state.LogProcessing.SeedPendingDatasources?.Remove(datasourceName);
             }
             foreach (var stem in stems)
             {
@@ -656,11 +755,11 @@ public class StateService : IStateService
         {
             state.LogProcessing.Position = 0;
             state.LogProcessing.DatasourcePositions.Clear();
-            state.LogProcessing.DatasourceTotalLines.Clear();
             state.LogProcessing.DatasourceSourcePositions.Clear();
             // A reset reads every datasource from the start. Cleared, not set to null: null would make
             // the next start list and seed them again.
             state.LogProcessing.SeedPendingDatasources?.Clear();
+            state.LogProcessing.SeedListedDatasources = null;
             state.LogProcessing.LastUpdated = DateTime.UtcNow;
         });
     }
@@ -827,13 +926,13 @@ public class StateService : IStateService
         loadFailed = false;
         try
         {
-            if (!File.Exists(filePath))
+            string? json = AtomicFile.ReadIfPresent(filePath);
+            if (json is null)
             {
                 cache = new List<T>();
             }
             else
             {
-                var json = File.ReadAllText(filePath);
                 try
                 {
                     cache = JsonSerializer.Deserialize<List<T>>(json) ?? new List<T>();
@@ -950,6 +1049,10 @@ public class StateService : IStateService
             var json = JsonSerializer.Serialize(_cachedCacheClearOperations, new JsonSerializerOptions { WriteIndented = true });
             var tempFile = _cacheOperationsFilePath + ".tmp";
             File.WriteAllText(tempFile, json);
+            using (var stream = new FileStream(tempFile, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                stream.Flush(true);
+            }
             MoveIntoPlace(tempFile, _cacheOperationsFilePath, ref _cacheOperationsLoadFailed);
             _logger.LogTrace("Cache clear operations saved to {Path}", _cacheOperationsFilePath);
         }
@@ -1040,6 +1143,10 @@ public class StateService : IStateService
             var json = JsonSerializer.Serialize(_cachedOperationStates, new JsonSerializerOptions { WriteIndented = true });
             var tempFile = _operationHistoryFilePath + ".tmp";
             File.WriteAllText(tempFile, json);
+            using (var stream = new FileStream(tempFile, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                stream.Flush(true);
+            }
             MoveIntoPlace(tempFile, _operationHistoryFilePath, ref _operationHistoryLoadFailed);
             _logger.LogTrace("Operation states saved to {Path}", _operationHistoryFilePath);
         }
@@ -1055,13 +1162,13 @@ public class StateService : IStateService
         {
             if (_cachedOperationRepairs is null)
             {
-                if (!File.Exists(_operationRepairsFilePath))
+                string? json = AtomicFile.ReadIfPresent(_operationRepairsFilePath);
+                if (json is null)
                 {
                     _cachedOperationRepairs = [];
                 }
                 else
                 {
-                    var json = File.ReadAllText(_operationRepairsFilePath);
                     ValidateRepairVersions(json);
                     // Finished rows of an older version are dropped here and leave the file at the next save.
                     var repairs = (JsonSerializer.Deserialize<List<OperationRepair>>(json)
@@ -1666,17 +1773,6 @@ public class StateService : IStateService
         UpdateState(state => state.EpicMappingLastCollection = collectionTime);
     }
 
-    // Crawl Interval Methods
-    public double GetCrawlIntervalHours()
-    {
-        return GetState().CrawlIntervalHours;
-    }
-
-    public void SetCrawlIntervalHours(double hours)
-    {
-        UpdateState(state => state.CrawlIntervalHours = hours);
-    }
-
     // Per-Game Metric Cap Methods
     public int GetTopGameCount()
     {
@@ -1686,6 +1782,17 @@ public class StateService : IStateService
     public void SetTopGameCount(int count)
     {
         UpdateState(state => state.TopGameCount = count);
+    }
+
+    // Metrics Update Interval Methods
+    public int GetMetricsUpdateInterval()
+    {
+        return GetState().MetricsUpdateIntervalSeconds;
+    }
+
+    public void SetMetricsUpdateInterval(int seconds)
+    {
+        UpdateState(state => state.MetricsUpdateIntervalSeconds = seconds);
     }
 
     // Crawl Mode Methods
@@ -2659,7 +2766,7 @@ public class StateService : IStateService
             legacy.Kind = LoginKind.CustomOidc;
             state.Access.Logins.Add(legacy);
         }
-        state.DefaultGuestTheme ??= "dark-default";
+        state.DefaultGuestTheme ??= AppState.DefaultThemeId;
         state.AllowedTimeFormats ??= new List<string>(TimeFormats.All);
         state.DefaultPrefillOperatingSystems ??= new List<string> { "windows", "linux", "macos" };
         state.DefaultPrefillMaxConcurrency ??= "default";
@@ -2700,17 +2807,8 @@ public class StateService : IStateService
                 .GetDefaultScheduleId(service.ServiceId)
                 .ToString("N");
 
-            if (state.ScheduledPrefillServiceLastRunUtc.Remove(legacyKey, out var lastRun)
-                && !state.ScheduledPrefillServiceLastRunUtc.ContainsKey(scheduleKey))
-            {
-                state.ScheduledPrefillServiceLastRunUtc[scheduleKey] = lastRun;
-            }
-
-            if (state.ScheduledPrefillServiceLastActualRunUtc.Remove(legacyKey, out var lastActualRun)
-                && !state.ScheduledPrefillServiceLastActualRunUtc.ContainsKey(scheduleKey))
-            {
-                state.ScheduledPrefillServiceLastActualRunUtc[scheduleKey] = lastActualRun;
-            }
+            MoveEntry(state.ScheduledPrefillServiceLastRunUtc, legacyKey, scheduleKey);
+            MoveEntry(state.ScheduledPrefillServiceLastActualRunUtc, legacyKey, scheduleKey);
         }
     }
 
@@ -2873,12 +2971,12 @@ public class StateService : IStateService
     // Default Guest Theme Methods
     public string? GetDefaultGuestTheme()
     {
-        return GetState().DefaultGuestTheme ?? "dark-default";
+        return GetState().DefaultGuestTheme ?? AppState.DefaultThemeId;
     }
 
     public void SetDefaultGuestTheme(string? themeId)
     {
-        UpdateState(state => state.DefaultGuestTheme = themeId ?? "dark-default");
+        UpdateState(state => state.DefaultGuestTheme = themeId ?? AppState.DefaultThemeId);
     }
 
     // Refresh Rate Methods
@@ -3098,6 +3196,17 @@ public class StateService : IStateService
     public void SetCacheRemovalMode(CacheRemovalMode mode)
     {
         UpdateState(state => state.CacheRemovalMode = mode);
+    }
+
+    // Cache Delete Mode Methods
+    public CacheDeleteMode GetCacheDeleteMode()
+    {
+        return GetState().CacheDeleteMode;
+    }
+
+    public void SetCacheDeleteMode(CacheDeleteMode mode)
+    {
+        UpdateState(state => state.CacheDeleteMode = mode);
     }
 
     public string? GetClientHostnameResolver()

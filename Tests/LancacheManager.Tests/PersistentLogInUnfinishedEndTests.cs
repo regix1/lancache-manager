@@ -110,7 +110,7 @@ public sealed class PersistentLogInUnfinishedEndTests
         client.ReleaseChallengeDispatch.SetResult();
         var ended = await Record.ExceptionAsync(() => start.WaitAsync(Bound));
 
-        Assert.IsType<IOException>(ended);
+        Assert.IsType<DaemonCommandException>(ended);
         Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
         Assert.False(tracker.GetActiveOperations(OperationType.PrefillLogin).Any());
         Assert.True(session.LoginSettled,

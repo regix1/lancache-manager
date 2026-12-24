@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { featureTree } from './component-tree.mjs';
+import { english as t } from './transpile-module.mjs';
 
 /**
  * The Game Detection card that ships, rendered with its real classifier and service-name fold;
@@ -11,13 +11,8 @@ import { featureTree } from './component-tree.mjs';
 
 const GAME_CARD = 'src/components/features/management/game-detection/GameCard.tsx';
 
-const english = JSON.parse(readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url)));
-
 /** i18next answers a key the locale has no string for with the key itself; the card relies on it. */
-export const t = (key) => {
-  const text = key.split('.').reduce((node, part) => node?.[part], english);
-  return typeof text === 'string' ? text : key;
-};
+export { t };
 
 export const nothing = () => null;
 

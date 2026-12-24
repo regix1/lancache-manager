@@ -765,7 +765,7 @@ public class ScheduleControllerNotificationModeTests
             SettingKeys.Add(serviceKey);
         }
 
-        public bool SetCustomSchedule(string serviceKey, CustomSchedule? schedule)
+        public bool SetCustomSchedule(string serviceKey, CustomSchedule? schedule, StoredTiming? expected = null)
         {
             SettingKeys.Add(serviceKey);
             return true;

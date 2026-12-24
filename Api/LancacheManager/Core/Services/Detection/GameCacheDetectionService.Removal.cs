@@ -11,11 +11,13 @@ public partial class GameCacheDetectionService
     public async Task<(bool DetectionDeleted, bool PrefillChanged)> RemoveServiceFromCacheAsync(
         string serviceName,
         bool requireNoLoggedUrls = false,
+        DateTime? endedBeforeUtc = null,
         CancellationToken cancellationToken = default)
     {
         var result = await _detectionDataService.RemoveServiceFromCacheAsync(
             serviceName,
             requireNoLoggedUrls,
+            endedBeforeUtc,
             cancellationToken);
         if (result.DetectionDeleted)
         {
@@ -25,15 +27,15 @@ public partial class GameCacheDetectionService
         return result;
     }
 
-    public async Task RemoveNamedGameFromCacheAsync(string service, string gameKey)
+    public async Task RemoveNamedGameFromCacheAsync(string service, string gameKey, DateTime? endedBeforeUtc = null)
     {
-        await _detectionDataService.RemoveNamedGameFromCacheAsync(service, gameKey);
+        await _detectionDataService.RemoveNamedGameFromCacheAsync(service, gameKey, endedBeforeUtc);
         InvalidateDetectionCache();
     }
 
-    public async Task RemoveEpicGameFromCacheAsync(string epicAppId)
+    public async Task RemoveEpicGameFromCacheAsync(string epicAppId, DateTime? endedBeforeUtc = null)
     {
-        await _detectionDataService.RemoveEpicGameFromCacheAsync(epicAppId);
+        await _detectionDataService.RemoveEpicGameFromCacheAsync(epicAppId, endedBeforeUtc);
         InvalidateDetectionCache();
     }
 }

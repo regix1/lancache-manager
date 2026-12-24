@@ -341,6 +341,12 @@ test('ScheduledPrefillConfigModal clears game selection loading and loaded state
         useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
         useReconnectRefetch: () => undefined,
         useConnectionLost: () => false,
+        useRefusedSave: () => ({
+          save: () => undefined,
+          refusal: null,
+          putBack: () => undefined,
+          startOver: () => undefined
+        }),
         getErrorMessage: (error) => error.message,
         isAbortError: (error) => error?.name === 'AbortError',
         getPersistentServiceId: () => 'steam',

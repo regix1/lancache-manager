@@ -12,12 +12,12 @@
   min-height: 400px;
   overflow-y: auto;
   overflow-x: hidden;
-  contain: strict;
+  contain: content;
   width: 100%;
   /* Touch-scroll behavior:
    *  - touch-action: pan-y       - explicitly opt the inner scroller into
    *    vertical pan. Without it some mobile browsers route the gesture to
-   *    window scroll because `contain: strict` confuses gesture hit-testing.
+   *    window scroll because CSS containment confuses gesture hit-testing.
    *  - -webkit-overflow-scrolling: touch - legacy iOS momentum scroll;
    *    no-op on modern WebKit but harmless and keeps parity with other
    *    touch-scroll containers in the app (RecentDownloads, ChartLegend).
@@ -27,18 +27,25 @@
 }
 
 .virtual-list-parent-normal {
-  /* NormalView keeps roomy vertical spacing inside each card. */
-  max-height: calc(100vh - 200px);
+  /* NormalView keeps roomy vertical spacing inside each card.
+   * Each variant cap subtracts the list top offset plus what stands below it
+   * (24 px page space + 53 px footer, plus 1 px Retro card border):
+   * Normal/card 462 + 77, Compact 502 + 77, Retro 585 + 78.
+   * --loading-row is the height of one loaded row with the space under it. */
+  max-height: calc(100vh - 539px);
+  --loading-row: 177px;
 }
 
 .virtual-list-parent-compact {
-  /* CompactView rows are dense; tighter container works better. */
-  max-height: calc(100vh - 220px);
+  /* CompactView rows are dense. */
+  max-height: calc(100vh - 579px);
+  --loading-row: 46px;
 }
 
 .virtual-list-parent-retro {
   /* RetroView holds a table body only; header stays outside. */
-  max-height: calc(100vh - 260px);
+  max-height: calc(100vh - 663px);
+  --loading-row: 80px;
 }
 
 .virtual-list-inner {
@@ -62,14 +69,78 @@
 
 .virtual-list-parent-cardgrid {
   /* CardGridLayout viewport - mirrors virtual-list-parent-normal cap. */
-  max-height: calc(100vh - 200px);
+  max-height: calc(100vh - 539px);
+  --loading-row: 161px;
+}
+
+/* RetroView stacks its rows below 1024px, the other views theirs below 640px. */
+@media (max-width: 1023.98px) {
+  .virtual-list-parent-retro {
+    --loading-row: 192px;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .virtual-list-parent-normal {
+    --loading-row: 344px;
+  }
+
+  .virtual-list-parent-compact {
+    --loading-row: 66px;
+  }
+
+  .virtual-list-parent-cardgrid {
+    --loading-row: 188px;
+  }
+}
+
+.virtual-list-parent.virtual-list-held {
+  /* A list with no rows to draw yet, or none at all, keeps the height of a full one: the
+   * variant's max-height and the shared minimum cut 100vh to it. */
+  height: 100vh;
+  overflow: hidden;
+}
+
+.virtual-list-parent .virtual-list-loading {
+  /* Whole rows share the box: as many as fit at --loading-row, stretched so that the last one
+   * ends at the lower edge. A row past them takes no height, but a row gap would still be added
+   * for it, so the space between rows is padding inside each row. */
+  display: grid;
+  height: 100%;
+  grid-template-rows: repeat(auto-fill, minmax(var(--loading-row), 1fr));
+  grid-auto-rows: 0;
+  row-gap: 0;
+  padding-top: 0;
+  pointer-events: none;
+}
+
+.virtual-list-parent-normal .virtual-list-loading,
+.virtual-list-parent-cardgrid .virtual-list-loading {
+  /* The space under the last card falls outside the box, so the card itself ends at its edge. */
+  height: calc(100% + 1rem);
+}
+
+.virtual-list-loading.card-size-small {
+  /* Small cards are lower. Large ones keep the shared height, which fits them as well. */
+  --loading-row: 128px;
+}
+
+.virtual-list-loading > * {
+  container: loading-row / size;
+}
+
+/* A row past the last whole one has no height, but its bars would still draw over its edges. */
+@container loading-row (max-height: 0px) {
+  .virtual-list-loading > * > * {
+    visibility: hidden;
+  }
 }
 
 .virtual-grid-row {
-  /* A single virtualized row of the card grid. The column count and
-   * `grid-template-columns` value are computed from viewport width and
-   * applied as inline style (only the column count is dynamic). Gap and
-   * row bottom padding match the non-virtualized `.card-grid-container`. */
+  /* A single virtualized row of the card grid. NormalView reads the column
+   * count from an empty `.card-grid-container` and applies it as the inline
+   * `grid-template-columns`. Gap and row bottom padding match the
+   * non-virtualized `.card-grid-container`. */
   display: grid;
   gap: 1rem;
   padding-bottom: 1rem;

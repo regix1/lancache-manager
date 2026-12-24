@@ -143,7 +143,9 @@ const DaemonStatusCard: React.FC<DaemonStatusCardProps> = ({
           <div className="p-3 rounded-lg bg-themed-tertiary">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div className="flex-1 min-w-0">
-                <p className="text-themed-primary text-sm font-medium mb-1">{headline}</p>
+                <p className="text-themed-primary text-sm font-medium mb-1 break-words">
+                  {headline}
+                </p>
                 <p className="text-xs text-themed-muted">{detail}</p>
                 {extraDetail}
                 {auth?.reason && (

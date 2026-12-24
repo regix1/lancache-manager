@@ -16,13 +16,15 @@ import LoadingSpinner from '@components/common/LoadingSpinner';
 import themeService from '@services/theme.service';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
-import { APP_EVENTS, API_BASE } from '@utils/constants';
+import { APP_EVENTS, API_BASE, MANAGER_REPO_URL } from '@utils/constants';
 import { storage } from '@utils/storage';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
+import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
+import { uploadBody } from './uploadBody';
 
-const COMMUNITY_THEMES_GITHUB_URL =
-  'https://github.com/regix1/lancache-manager/tree/main/community-themes';
+const COMMUNITY_THEMES_GITHUB_URL = `${MANAGER_REPO_URL}/tree/main/community-themes`;
 
 interface ColorPreview {
   primaryColor?: string;
@@ -59,8 +61,11 @@ interface CommunityTheme {
 
 interface CommunityThemeImporterProps {
   isAdmin: boolean;
-  onThemeImported?: () => void;
-  installedThemes?: { meta: { id: string; version?: string } }[];
+  onThemeImported?: (themeId?: string) => Promise<void>;
+  installedThemes?: {
+    meta: { id: string; version?: string; isCommunityTheme?: boolean };
+    fileVersion?: string;
+  }[];
   autoCheckUpdates?: boolean;
 }
 
@@ -87,12 +92,12 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
   autoCheckUpdates = true
 }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   const { notifyError } = useErrorHandler();
   const [communityThemes, setCommunityThemes] = useState<CommunityTheme[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
-  const [importedThemes, setImportedThemes] = useState<Set<string>>(new Set());
   const [showImported, setShowImported] = useState(false);
   const [updatingThemes, setUpdatingThemes] = useState<Set<string>>(new Set());
   const [sectionExpanded, setSectionExpanded] = useState(false);
@@ -102,6 +107,8 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
   const loadingInProgressRef = useRef<Promise<void> | null>(null);
   const importingThemeRef = useRef<string | null>(null);
   const rateLimitRemaining = useRef<number | null>(null);
+  // The list entries an update was sent for. Every load makes new entries, so Refresh tries again
+  const triedUpdatesRef = useRef(new WeakSet<CommunityTheme>());
 
   // Helper to show toast notifications
   const showToast = (type: 'success' | 'error' | 'info', message: string) => {
@@ -116,6 +123,12 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
     loadCommunityThemes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Either list can arrive last, and an installed list whose read failed is filled in by a later one
+  useEffect(() => {
+    void checkAndUpdateThemes(communityThemes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [communityThemes, installedThemes, isAdmin]);
 
   // Check which community themes are already installed
   const isThemeInstalled = (themeId: string): boolean => {
@@ -145,9 +158,6 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
           const files = JSON.parse(cachedData) as GitHubFile[];
           const themes = await fetchThemeContents(files);
           setCommunityThemes(themes);
-          if (autoCheckUpdates && isAdmin) {
-            await checkAndUpdateThemes(themes);
-          }
           return;
         }
       }
@@ -211,11 +221,6 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
 
       const themes = await fetchThemeContents(files);
       setCommunityThemes(themes);
-
-      // Automatically check and update themes if enabled
-      if (autoCheckUpdates && isAdmin) {
-        await checkAndUpdateThemes(themes);
-      }
     } catch (err: unknown) {
       // GitHub is not our server, so a network failure here names GitHub rather than the app
       setLoadError(
@@ -296,39 +301,40 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
       // Add isCommunityTheme flag to the TOML content
       const modifiedContent = addCommunityFlag(theme.content);
 
-      // Create a File object from the modified theme content
-      const blob = new Blob([modifiedContent], { type: 'application/toml' });
-      const file = new File([blob], theme.fileName, { type: 'application/toml' });
-
-      // Upload using the existing theme upload endpoint
-      const formData = new FormData();
-      formData.append('file', file);
-
+      // Upload using the existing theme upload endpoint. The list may not show a theme with this id
+      // yet, so the server refuses to replace one.
+      const body = uploadBody(modifiedContent, theme.fileName);
+      body.append('createOnly', 'true');
+      body.append('keepId', 'true');
       const response = await fetch(
         `${API_BASE}/themes/upload`,
         ApiService.getFetchOptions({
           method: 'POST',
-          body: formData
+          body
         })
       );
 
       await assertOk(response);
+      const { themeId } = (await response.json()) as { themeId: string };
 
-      // Mark theme as imported
-      setImportedThemes((prev) => new Set([...prev, theme.fileName]));
       showToast(
         'success',
         t('management.themes.community.importSuccess', { name: theme.meta?.name || theme.name })
       );
 
-      // Call the callback to refresh the theme list
+      // The button stays busy until the installed list shows the theme
       if (onThemeImported) {
-        onThemeImported();
+        await onThemeImported(themeId);
       }
     } catch (err: unknown) {
-      notifyError(t('management.themes.community.importError'), err, {
-        logLabel: 'Error importing community theme'
-      });
+      if (isTimeoutError(err)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+        onThemeImported?.();
+      } else {
+        notifyError(t('management.themes.community.importError'), err, {
+          logLabel: 'Error importing community theme'
+        });
+      }
     } finally {
       setImporting(null);
       importingThemeRef.current = null;
@@ -351,12 +357,17 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
   };
 
   const checkAndUpdateThemes = async (themes: CommunityTheme[]) => {
-    if (!isAdmin || !autoCheckUpdates) return;
+    if (!isAdmin || !autoCheckUpdates || mockMode) return;
 
-    const themesToUpdate: CommunityTheme[] = [];
+    const themesToUpdate: { theme: CommunityTheme; fileVersion?: string }[] = [];
 
     for (const communityTheme of themes) {
-      const installedTheme = installedThemes.find((t) => t.meta.id === communityTheme.meta?.id);
+      if (triedUpdatesRef.current.has(communityTheme)) continue;
+
+      // A theme the person made can have the id of a community theme, and it is never replaced
+      const installedTheme = installedThemes.find(
+        (t) => t.meta.isCommunityTheme && t.meta.id === communityTheme.meta?.id
+      );
 
       if (installedTheme && communityTheme.meta?.version && installedTheme.meta.version) {
         const comparison = compareVersions(
@@ -365,15 +376,23 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
         );
 
         if (comparison > 0) {
-          themesToUpdate.push(communityTheme);
+          triedUpdatesRef.current.add(communityTheme);
+          themesToUpdate.push({ theme: communityTheme, fileVersion: installedTheme.fileVersion });
         }
       }
     }
 
     if (themesToUpdate.length > 0) {
       let successCount = 0;
-      for (const theme of themesToUpdate) {
-        const success = await updateThemeSilently(theme);
+      for (const [index, { theme, fileVersion }] of themesToUpdate.entries()) {
+        // Demo Mode refuses the rest, so they count as not tried and the next check sends them
+        if (ApiService.mockMode) {
+          themesToUpdate
+            .slice(index)
+            .forEach((unsent) => triedUpdatesRef.current.delete(unsent.theme));
+          break;
+        }
+        const success = await updateThemeSilently(theme, fileVersion);
         if (success) successCount++;
       }
 
@@ -386,7 +405,10 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
     }
   };
 
-  const updateThemeSilently = async (theme: CommunityTheme): Promise<boolean> => {
+  const updateThemeSilently = async (
+    theme: CommunityTheme,
+    fileVersion: string | undefined
+  ): Promise<boolean> => {
     if (!isAdmin) return false;
 
     setUpdatingThemes((prev) => new Set([...prev, theme.fileName]));
@@ -395,24 +417,22 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
       // Add isCommunityTheme flag to the TOML content
       const modifiedContent = addCommunityFlag(theme.content);
 
-      const blob = new Blob([modifiedContent], { type: 'application/toml' });
-      const file = new File([blob], theme.fileName, { type: 'application/toml' });
-
-      const formData = new FormData();
-      formData.append('file', file);
-
+      const body = uploadBody(modifiedContent, theme.fileName);
+      // Refused when the file changed after the list was read, such as in another window
+      if (fileVersion) body.append('expectedVersion', fileVersion);
       const response = await fetch(
         `${API_BASE}/themes/upload`,
         ApiService.getFetchOptions({
           method: 'POST',
-          body: formData
+          body
         })
       );
 
       await assertOk(response);
+      const { themeId } = (await response.json()) as { themeId: string };
 
       if (onThemeImported) {
-        onThemeImported();
+        void onThemeImported(themeId);
       }
 
       return true;
@@ -445,11 +465,9 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
   };
 
   // Count themes that would be visible
-  const visibleThemesCount = communityThemes.filter((theme) => {
-    const isInstalled = isThemeInstalled(theme.meta?.id || '');
-    const isImported = importedThemes.has(theme.fileName);
-    return showImported || (!isInstalled && !isImported);
-  }).length;
+  const visibleThemesCount = communityThemes.filter(
+    (theme) => showImported || !isThemeInstalled(theme.meta?.id || '')
+  ).length;
 
   const allImported = communityThemes.length > 0 && visibleThemesCount === 0 && !showImported;
 
@@ -560,11 +578,10 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {communityThemes.map((theme) => {
             const isInstalled = isThemeInstalled(theme.meta?.id || '');
-            const isImported = importedThemes.has(theme.fileName);
             const isImporting = importing === theme.fileName;
             const isUpdating = updatingThemes.has(theme.fileName);
             const colorPreview = getColorPreview(theme.colors);
-            const shouldHide = !showImported && (isInstalled || isImported);
+            const shouldHide = !showImported && isInstalled;
 
             if (shouldHide) return null;
 
@@ -572,7 +589,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
               <div
                 key={theme.fileName}
                 className={`rounded-lg border p-3 transition hover:border-themed-primary bg-themed-secondary ${
-                  isInstalled || isImported ? 'border-success' : 'border-themed-secondary'
+                  isInstalled ? 'border-success' : 'border-themed-secondary'
                 }`}
               >
                 {/* Theme Header */}
@@ -610,7 +627,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
                       )}
                     </div>
                   </div>
-                  {(isImported || isInstalled) && !isUpdating && (
+                  {isInstalled && !isUpdating && (
                     <div className="flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center bg-themed-success">
                       <Check className="w-3 h-3 icon-success" />
                     </div>
@@ -641,19 +658,26 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
                 </div>
 
                 {/* Import Button */}
-                <Button
-                  variant={isImported || isInstalled ? 'default' : 'filled'}
-                  color={isImported || isInstalled ? 'secondary' : 'run'}
-                  size="xs"
-                  fullWidth
-                  onClick={() => handleImportTheme(theme)}
-                  disabled={!isAdmin || isImported || isInstalled}
-                  loading={isImporting}
+                <DisabledActionGate
+                  disabled={mockMode}
+                  reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                  label={t('management.themes.community.import')}
+                  className="block w-full"
                 >
-                  {isImported || isInstalled
-                    ? t('management.themes.community.installed')
-                    : t('management.themes.community.import')}
-                </Button>
+                  <Button
+                    variant={isInstalled ? 'default' : 'filled'}
+                    color={isInstalled ? 'secondary' : 'run'}
+                    size="xs"
+                    fullWidth
+                    onClick={() => handleImportTheme(theme)}
+                    disabled={!isAdmin || isInstalled || mockMode}
+                    loading={isImporting}
+                  >
+                    {isInstalled
+                      ? t('management.themes.community.installed')
+                      : t('management.themes.community.import')}
+                  </Button>
+                </DisabledActionGate>
               </div>
             );
           })}

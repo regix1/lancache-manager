@@ -14,11 +14,8 @@ const i18nStub = moduleUrl('export default { t: (key) => key };');
 const { ApiError } = await import(
   await compileTree('../src/services/apiError.ts', { '@/i18n': i18nStub })
 );
-const { isAbortError } = await import(
+const { isAbortError, isTimeoutError } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': i18nStub })
-);
-const { isConfirmedScanRefusalStatus } = await import(
-  await compileTree('../src/components/features/management/game-detection/scanAdmission.ts')
 );
 
 test('a detection start the server fails with a server error shows the person an error', async () => {
@@ -46,7 +43,7 @@ test('a detection start the server fails with a server error shows the person an
       },
       ApiError,
       isAbortError,
-      isConfirmedScanRefusalStatus,
+      isTimeoutError,
       console: { ...console, error: () => undefined, warn: () => undefined }
     }
   );

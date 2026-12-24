@@ -45,7 +45,7 @@ const { default: authService, isAccountHolder } = await import(
       'export const hasRecentUserInteraction = () => false;'
     ),
     './apiError': moduleUrl(
-      'export class ApiError extends Error {} export const assertOk = async (response) => response;'
+      'export class ApiError extends Error {} export const assertOk = async (response) => response; export const assertOkOrGone = assertOk;'
     )
   })
 );

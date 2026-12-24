@@ -52,6 +52,9 @@ public class OperationStatusResponse
 
     /// <summary>The database error that stopped that datasource, when there was one.</summary>
     public string? DatabaseError { get; set; }
+
+    /// <summary>The values the error key's text names; null when the failure carries none.</summary>
+    public IReadOnlyDictionary<string, object?>? Context { get; set; }
 }
 
 /// <summary>

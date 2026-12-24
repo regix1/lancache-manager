@@ -3,7 +3,6 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Npgsql;
 
 namespace LancacheManager.Tests;
 
@@ -74,7 +73,9 @@ public sealed class NoLogServiceRemovalCommitWindowTests
                     : Task.CompletedTask;
                 // The import either commits while the removal is held, or waits on a lock the removal holds
                 // and so commits after the removal does.
-                await WaitUntilCommittedOrWaitingOnLogEntriesAsync(database.ConnectionString, import);
+                await Task.WhenAny(
+                    import,
+                    DownloadHistoryUpgradeTests.WaitForWaitingLockAsync(database.ConnectionString, "LogEntries"));
                 importedBeforeRemovalCommit = held.Task.IsCompleted && import.IsCompletedSuccessfully;
                 release.TrySetResult();
                 await removal.WaitAsync(TimeSpan.FromSeconds(10));
@@ -107,33 +108,6 @@ public sealed class NoLogServiceRemovalCommitWindowTests
 
         Assert.True(wrong.Count == 0,
             "A no-log service removal deleted a service that was logged before it committed: " + string.Join("; ", wrong));
-    }
-
-    private static async Task WaitUntilCommittedOrWaitingOnLogEntriesAsync(string connectionString, Task import)
-    {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        using CancellationTokenSource timeout = new();
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        while (!import.IsCompleted)
-        {
-            await using var command = new NpgsqlCommand("""
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM pg_locks l
-                    JOIN pg_class c ON c.oid = l.relation
-                    JOIN pg_namespace n ON n.oid = c.relnamespace
-                    WHERE n.nspname = current_schema()
-                      AND c.relname = 'LogEntries'
-                      AND NOT l.granted)
-                """, connection);
-            if ((bool)(await command.ExecuteScalarAsync(timeout.Token))!)
-            {
-                return;
-            }
-
-            await Task.Delay(5, timeout.Token);
-        }
     }
 
     private enum ImportPoint

@@ -128,6 +128,7 @@ test(
           .getByRole('combobox', { name: translator('en')('common.languageSelector.title') })
           .first()
           .click();
+        await page.evaluate(settle);
         await page.getByRole('option', { name: '中文（简体）' }).first().click();
         await page.getByText(translator('zh')('nav.events'), { exact: true }).first().waitFor();
         await page.evaluate(settle);

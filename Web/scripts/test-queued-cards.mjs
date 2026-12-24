@@ -476,6 +476,7 @@ test('bulk card status lifecycle, progress-before-answer, and Remove All reason 
       SERVICE_REMOVE_NO_LOG_REFUSED_KEY: 'signalr.serviceRemove.noLogRefused',
       ApiService: { removeServiceFromCache: async () => ({ operationId: 'op' }) },
       classifyGameFromCacheInfo: () => ({ kind: 'service' }),
+      formatServiceLabel: (name) => name,
       FAILED_TO_REMOVE_GAME_I18N_KEY: 'common.error',
       t: en
     });

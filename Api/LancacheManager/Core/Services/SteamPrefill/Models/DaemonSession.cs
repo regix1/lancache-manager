@@ -72,6 +72,13 @@ public class DaemonSession
     public bool PreserveLoginExpiry { get; set; }
     public SemaphoreSlim RecoveryWork { get; } = new(1, 1);
     public DateTime NextRecoveryAtUtc { get; set; }
+
+    /// <summary>
+    /// How many status reads in a row found this always-on session's container stopped, under <see cref="PrefillLock"/>.
+    /// At the limit the session is failed, and the sweep goes on reading it until its daemon answers again.
+    /// </summary>
+    internal int StoppedContainerReads { get; set; }
+
     /// <summary>1 while a 10 s check of this session's reconnecting runs is running; changed only with <see cref="Interlocked"/>.</summary>
     public int RecoveryChecksRunning;
 
@@ -99,24 +106,31 @@ public class DaemonSession
     public DaemonAuthState AuthState { get; set; } = DaemonAuthState.NotAuthenticated;
 
     /// <summary>
-    /// The daemon's own failure text, from a push carrying the <c>login-failed</c> error code, from the most recent
-    /// <see cref="PrefillDaemonServiceBase.StartLoginAsync(string, TimeSpan?, CancellationToken)"/> attempt,
-    /// captured via the fail-fast <c>OnStatusUpdate</c> race. Null when the last attempt had no observed
-    /// failure (success, still pending, or never attempted). Reset to null at the start of every attempt
-    /// so stale text from a previous failure never leaks into a later one. Transient - not persisted, not
-    /// part of <see cref="DaemonSessionDto"/> (only the persistent-login endpoint reads it directly).
+    /// The failure text of the most recent sign-in: the daemon's own, from a push carrying the <c>login-failed</c> error
+    /// code, or the app's when the app refused it (a banned account, a cancel the daemon left unanswered) or the daemon
+    /// never answered it (no prompt in time, a lost connection). Null when the
+    /// last attempt had no observed failure (success, still pending, or never attempted). Reset to null at the start of
+    /// every attempt so stale text from a previous failure never leaks into a later one. Transient - not persisted, not
+    /// part of <see cref="DaemonSessionDto"/>. Both start-login routes, for a persistent container and for a daemon
+    /// session, answer with it, and the sign-in's ending reads from it that the sign-in failed.
     /// </summary>
     public string? LastLoginFailureMessage { get; set; }
 
     /// <summary>
-    /// The reason key of a sign-in failure that was not the daemon refusing the details (a saved login that timed out,
-    /// a daemon connection that dropped). Null for a refusal, which reads as one.
+    /// The reason key and substitution values of a sign-in failure that was not the daemon refusing the details
+    /// (a saved login that timed out, a daemon connection that dropped, or a keyed refusal). Null for an unkeyed
+    /// refusal, which reads as one.
     /// </summary>
-    public string? LastLoginFailureKey { get; set; }
+    public RunWarning? LastLoginFailure { get; set; }
+
+    /// <summary>
+    /// The reason key of <see cref="LastLoginFailure"/>, or null when no keyed failure is recorded.
+    /// </summary>
+    public string? LastLoginFailureKey => LastLoginFailure?.StageKey;
 
     /// <summary>
     /// The credential challenge most recently handed back to a caller of
-    /// <see cref="PrefillDaemonServiceBase.StartLoginAsync(string, TimeSpan?, CancellationToken)"/> for this
+    /// <see cref="PrefillDaemonServiceBase.StartPersistentLoginAsync"/> for this
     /// session, retained so a SECOND login request arriving while the daemon is still mid-flow (e.g. the
     /// frontend closed/reopened the login modal) can be answered with the SAME challenge instead of issuing
     /// another daemon <c>login</c> command - the daemon replies "already in progress" without re-emitting a
@@ -198,8 +212,8 @@ public class DaemonSession
     public long LoginAttempt { get; set; }
 
     /// <summary>
-    /// The retry that signs a persistent session in again after a dropped Steam connection, running or
-    /// finished. Set and cleared under <see cref="PrefillLock"/>; any applied sign-in clears it.
+    /// The retry that signs a persistent session in again after a dropped Steam connection or a refused log-on,
+    /// running or finished. Set and cleared under <see cref="PrefillLock"/>; any applied sign-in clears it.
     /// </summary>
     internal Task? SignInAgainAfterDrop { get; set; }
 
@@ -211,7 +225,7 @@ public class DaemonSession
     internal CancellationTokenSource? SignInAgainCancel { get; set; }
 
     /// <summary>
-    /// The automatic sign-in a container start sends with the saved login, running or finished. Set under
+    /// The automatic sign-in a container start or a scheduled run sends with the saved login, running or finished. Set under
     /// <see cref="PrefillLock"/> together with the <see cref="SignInAgainCancel"/> it runs under, so a person's
     /// sign-in that reads one also reads the other and can stop it.
     /// </summary>
@@ -221,7 +235,9 @@ public class DaemonSession
     /// A person canceled a running sign-in, or a Log in of theirs that the server recorded and had not refused or
     /// ended, so the <c>auth-lost</c> code the daemon writes for that cancel starts no automatic sign-in. Set and read
     /// under <see cref="PrefillLock"/>; only the next applied sign-in or the person's next accepted Log in clears it.
-    /// A persistent session stores it on its row, so a manager restart or a recreate keeps it.
+    /// Only a persistent session keeps the mark, and stores it on its row, so a manager restart or a recreate keeps it.
+    /// A page session has no saved login that could sign it in later, and nothing logs its account out, so a sign-in
+    /// that finishes beside its cancel counts.
     /// </summary>
     internal bool LoginCanceledByPerson { get; set; }
 
@@ -301,7 +317,7 @@ public class DaemonSession
     public volatile bool SuppressLoginChallengePublication;
 
     /// <summary>
-    /// Serializes login attempts on this session (<c>PrefillDaemonServiceBase.StartLoginAsync</c>).
+    /// Serializes login attempts on this session (<c>PrefillDaemonServiceBase.StartLoginEntryAsync</c>).
     /// Overlapping calls would race the daemon's single challenge/status stream, clobber each other's
     /// <see cref="LastLoginFailureMessage"/>/<see cref="AuthState"/> writes, and stack duplicate
     /// <c>OnStatusUpdate</c> subscriptions. A second concurrent attempt is rejected outright (try-acquire,

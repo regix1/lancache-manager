@@ -136,9 +136,28 @@ public class ScheduleController : ControllerBase
             }
         }
 
-        if (!_registry.SetCustomSchedule(info.Key, request.CustomSchedule))
+        try
         {
-            return BadRequest("This service runs on a fixed interval and cannot take a custom schedule.");
+            if (!_registry.SetCustomSchedule(info.Key, request.CustomSchedule, request.Expected))
+            {
+                return BadRequest("This service runs on a fixed interval and cannot take a custom schedule.");
+            }
+        }
+        catch (ConflictException)
+        {
+            ServiceScheduleInfo? current = _registry.Get(info.Key);
+            if (current is null)
+            {
+                return NotFound(ApiResponse.NotFound("Schedule"));
+            }
+            return Conflict(new ChangedElsewhereResponse<StoredTiming>
+            {
+                Current = new StoredTiming
+                {
+                    IntervalHours = current.IntervalHours,
+                    CustomSchedule = current.CustomSchedule
+                }
+            });
         }
 
         await _registry.BroadcastSchedulesAsync();

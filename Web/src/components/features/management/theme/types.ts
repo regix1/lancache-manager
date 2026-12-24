@@ -36,6 +36,14 @@ export interface Theme {
   };
   colors: ThemeColors;
   css?: { content?: string };
+  /** Version hash of the theme file on the server; built-in themes have none. */
+  fileVersion?: string;
+}
+
+/** A theme file as held on the server, paired with the version hash of its text. */
+export interface ThemeFile {
+  version?: string;
+  content: string;
 }
 
 export interface ColorGroup {

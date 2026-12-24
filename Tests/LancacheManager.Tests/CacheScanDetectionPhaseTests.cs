@@ -15,10 +15,8 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
-using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -596,7 +594,7 @@ public sealed class CacheScanDetectionPhaseTests
             Assert.Equal(
                 new Dictionary<string, long> { ["access.log"] = 0 },
                 ctx.State.GetLogSourcePositions(source.Name));
-            Assert.Equal(0, ctx.State.GetLogTotalLines(source.Name));
+            Assert.Equal(17, ctx.State.GetLogTotalLines(source.Name));
             await AssertRemovalRowsAsync(database, removed: false);
 
             nginx.ReleaseSecondReopen.SetResult();
@@ -609,7 +607,7 @@ public sealed class CacheScanDetectionPhaseTests
             Assert.Equal(
                 new Dictionary<string, long> { ["access.log"] = 0 },
                 ctx.State.GetLogSourcePositions(source.Name));
-            Assert.Equal(0, ctx.State.GetLogTotalLines(source.Name));
+            Assert.Equal(13, ctx.State.GetLogTotalLines(source.Name));
             Assert.Equal(2, rust.Runs);
             Assert.Equal(2, rust.PublicationCount);
             Assert.Equal(2, nginx.SignalCalls);
@@ -920,7 +918,7 @@ public sealed class CacheScanDetectionPhaseTests
         const string evictionKey = "cacheReconciliation";
         var tracker = new UnifiedOperationTracker(new ProcessManager(NullLogger<ProcessManager>.Instance),
             NullLogger<UnifiedOperationTracker>.Instance);
-        using var loop = new EvictionLoopProbe();
+        using var loop = new IdleScheduledService(evictionKey, TimeSpan.FromHours(1));
         var schedules = new ServiceScheduleRegistry([loop], VisibleClientsStateService(),
             DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>(),
             ScheduleExecutionTestService.Create(), tracker);
@@ -967,15 +965,6 @@ public sealed class CacheScanDetectionPhaseTests
 
         tracker.CompleteOperation(heldId, success: false, canceled: true);
         Assert.Equal(OperationStatus.Canceled, await terminal.Task.WaitAsync(TimeSpan.FromSeconds(5)));
-    }
-
-    private sealed class EvictionLoopProbe() : LancacheManager.Infrastructure.Services.Base.ScheduledBackgroundService(
-        NullLogger<EvictionLoopProbe>.Instance, new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build())
-    {
-        public override string ServiceKey => "cacheReconciliation";
-        protected override string ServiceName => "cacheReconciliation";
-        protected override TimeSpan Interval => TimeSpan.FromHours(1);
-        protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     [Fact]
@@ -1163,6 +1152,32 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Null(tracker.GetOperation(removalId)!.ErrorDetail);
         var row = Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == removalId);
         Assert.Equal(refusalKey, row.Error);
+    }
+
+    [Theory]
+    [InlineData(EvictionScope.Service, "steam", "signalr.evictionRemove.starting.service")]
+    [InlineData(EvictionScope.Steam, "123", "signalr.evictionRemove.starting.entity")]
+    public async Task AScopedEvictedRecordRemovalWithoutAGameNameStartsOnTheKeyOfItsScopeAsync(
+        EvictionScope scope, string key, string startKey)
+    {
+        using var ctx = new PhaseContext();
+        var tracker = new UnifiedOperationTracker(new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        PhaseContext.SetField(ctx.Scan, "_operationTracker", tracker);
+        // With no log file the removal ends on its capability check, so only its start is under test.
+        ResolvedDatasource source = Assert.Single(ctx.Datasources.GetDatasources());
+        File.Delete(Path.Combine(source.LogPath, "access.log"));
+
+        Guid removalId = await ctx.Scan.StartScopedEvictionRemovalAsync(scope, key, null, null, CancellationToken.None);
+        await ctx.Notifications.WaitForAsync(
+            SignalREvents.EvictionRemovalComplete,
+            value => value is EvictionRemovalComplete { OperationId: var operationId } && operationId == removalId);
+        EvictionRemovalStarted started = Assert.IsType<EvictionRemovalStarted>(await ctx.Notifications.WaitForAsync(
+            SignalREvents.EvictionRemovalStarted,
+            value => value is EvictionRemovalStarted { OperationId: var operationId } && operationId == removalId));
+
+        Assert.Equal(startKey, started.StageKey);
+        Assert.Equal(key, started.Context!["key"]);
     }
 
     [Fact]
@@ -3033,7 +3048,7 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Equal(
             new Dictionary<string, long> { ["access.log"] = 0 },
             run.State.GetLogSourcePositions("alpha"));
-        Assert.Equal(0, run.State.GetLogTotalLines("alpha"));
+        Assert.Equal(16, run.State.GetLogTotalLines("alpha"));
         if (datasourceCount == 2)
         {
             Assert.False(secondStartedWhenRedone);
@@ -4249,9 +4264,15 @@ public sealed class CacheScanDetectionPhaseTests
         string url,
         long? depotId = null)
     {
-        await using var seed = new AppDbContext(database.Options);
         var download = ClearedDownload(url, datasource, DateTime.UtcNow.AddHours(-2), isEvicted: true);
         download.DepotId = depotId;
+        await SeedDownloadAsync(database, download, url);
+    }
+
+    /// <summary>Stores a download and the one log entry that requested <paramref name="url"/> for it.</summary>
+    internal static async Task SeedDownloadAsync(TestDatabase database, Download download, string url)
+    {
+        await using var seed = new AppDbContext(database.Options);
         seed.Downloads.Add(download);
         await seed.SaveChangesAsync();
         seed.LogEntries.Add(new LogEntryRecord
@@ -4262,7 +4283,7 @@ public sealed class CacheScanDetectionPhaseTests
             Method = "GET",
             Url = url,
             StatusCode = 200,
-            Datasource = datasource,
+            Datasource = download.Datasource,
             DownloadId = download.Id
         });
         await seed.SaveChangesAsync();
@@ -4317,7 +4338,7 @@ public sealed class CacheScanDetectionPhaseTests
             DepotId = 731,
             ManifestId = 12345,
             AppName = "Counter-Strike 2",
-            CachedAtUtc = DateTime.UtcNow,
+            CachedAtUtc = DateTime.UtcNow.AddHours(-1),
             TotalBytes = 1024
         });
         context.PrefillCachedApps.Add(new PrefillCachedApp
@@ -4325,7 +4346,7 @@ public sealed class CacheScanDetectionPhaseTests
             Platform = PrefillPlatform.Steam,
             AppId = "730",
             AppName = "Counter-Strike 2",
-            CachedAtUtc = DateTime.UtcNow
+            CachedAtUtc = DateTime.UtcNow.AddHours(-1)
         });
     }
 
@@ -4338,6 +4359,7 @@ public sealed class CacheScanDetectionPhaseTests
         Type = OperationType.CacheClearing,
         Name = "Cache Clearing",
         StartedAt = startedAt,
+        RunEndedAt = DateTime.UtcNow,
         Outcome = outcome,
         CacheClearing = new CacheClearingRepair { EntityKey = "all" },
         Sources = [.. sources]
@@ -4612,6 +4634,13 @@ public sealed class CacheScanDetectionPhaseTests
         /// <summary>Runs when a cache_cleaner run starts, with its cache path and its operation.</summary>
         public Func<string, Guid, Task>? OnClear { get; set; }
 
+        /// <summary>What the purges of one datasource's logs were told to remove: its "urls" or its "depot_ids".</summary>
+        public List<string> PurgedFrom(string datasource, string list = "urls") => Runs
+            .Where(purge => Path.GetFileName(Path.TrimEndingDirectorySeparator(purge.Logs)) == datasource)
+            .SelectMany(purge => JsonDocument.Parse(purge.Input).RootElement.GetProperty(list).EnumerateArray()
+                .Select(entry => entry.ToString()))
+            .ToList();
+
         public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
             ProcessStartInfo start,
             Guid? operationId,
@@ -4806,6 +4835,7 @@ public sealed class CacheScanDetectionPhaseTests
         public CacheReconciliationService Scan => _services.GetRequiredService<CacheReconciliationService>();
         public CacheClearingService Clearing => _services.GetRequiredService<CacheClearingService>();
         public DatasourceService Datasources => _services.GetRequiredService<DatasourceService>();
+        public RustLogProcessorService LogProcessor => _services.GetRequiredService<RustLogProcessorService>();
 
         public static async Task<RepairRun> CreateAsync(
             params (string Name, string[] LogFiles, bool CacheFiles)[] datasources)
@@ -5061,12 +5091,8 @@ public sealed class CacheScanDetectionPhaseTests
 
             var pathResolver = new TempDirPathResolver(_root);
             var configuration = new ConfigurationBuilder().Build();
-            var apiKeyService = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver);
-            var dataProtection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-            var encryption = new SecureStateEncryptionService(
-                dataProtection, apiKeyService, NullLogger<SecureStateEncryptionService>.Instance);
-            var steamAuthStorage = new SteamAuthStorageService(
-                NullLogger<SteamAuthStorageService>.Instance, pathResolver, encryption);
+            (_, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuthStorage) =
+                OperationRepairTests.StateParts(_root);
             // Writes like the real one until a test asks a repair write to fail.
             var stateService = new OperationRepairTests.FailingStateService(
                 NullLogger<StateService>.Instance, pathResolver, encryption, steamAuthStorage);
@@ -5478,7 +5504,7 @@ public sealed class CacheScanDetectionPhaseTests
     /// The scan's Rust step answering with a finished scan that found nothing newly evicted and
     /// nothing back on disk, so the scan goes on to its Remove-mode cleanup.
     /// </summary>
-    private sealed class ScanResultRustProcessHelper : RustProcessHelper
+    internal sealed class ScanResultRustProcessHelper : RustProcessHelper
     {
         private readonly Func<Guid, CancellationToken, Task> _complete;
         private readonly string _resultJson;
@@ -5772,6 +5798,118 @@ public sealed class CacheScanDetectionPhaseTests
             {
                 return _sent.Count(item => item.Event == eventName &&
                     (matches is null || matches(item.Payload)));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task FinishedSizeScanIsSavedWhenUsedSpaceQuestionGetsNoAnswerAsync()
+    {
+        string shmRoot = Path.Combine("/dev/shm", "lm-scan-stall-" + Guid.NewGuid().ToString("N"));
+        string cachePath = Path.Combine(shmRoot, "cache");
+        string tempRoot = Path.Combine(Path.GetTempPath(), "lm-scan-stall-" + Guid.NewGuid().ToString("N"));
+        string logPath = Path.Combine(tempRoot, "logs");
+        string statePath = Path.Combine(tempRoot, "state");
+        Directory.CreateDirectory(cachePath);
+        Directory.CreateDirectory(logPath);
+        Directory.CreateDirectory(statePath);
+        await File.WriteAllBytesAsync(Path.Combine(cachePath, "chunk.bin"), new byte[64 * 1024]);
+
+        TaskCompletionSource<bool>? mountStall = null;
+        TaskCompletionSource<bool>? cacheStall = null;
+        try
+        {
+            var paths = new AuthCredentialFormatTests.TempDirPathResolver(tempRoot);
+            string rustBinary = paths.GetRustCacheSizePath();
+            Directory.CreateDirectory(Path.GetDirectoryName(rustBinary)!);
+            await File.WriteAllTextAsync(rustBinary, string.Empty);
+            Directory.CreateDirectory(paths.GetOperationsDirectory());
+
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["LanCache:DataSources:0:Name"] = "shm",
+                    ["LanCache:DataSources:0:CachePath"] = cachePath,
+                    ["LanCache:DataSources:0:LogPath"] = logPath,
+                    ["LanCache:DataSources:0:Enabled"] = "true"
+                })
+                .Build();
+            var datasources = new DatasourceService(configuration, paths, NullLogger<DatasourceService>.Instance);
+            using var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
+            await using OperationRepairTests.RepairHarness repairs =
+                await OperationRepairTests.RepairHarness.CreateAsync(statePath, processManager: processes, start: false);
+            var rust = new CacheFileCountBackgroundTests.RecordingRustProcessHelper(processes, paths, repairs.Tracker)
+            {
+                OnLaunch = async (launch, _, cancellationToken) =>
+                {
+                    Match match = Regex.Match(launch.Arguments, "^\"[^\"]+\" \"([^\"]+)\"");
+                    Assert.True(match.Success, $"unexpected cache_size arguments: {launch.Arguments}");
+                    string outputFile = match.Groups[1].Value;
+                    await File.WriteAllTextAsync(
+                        outputFile,
+                        """{"totalBytes":4096,"totalFiles":2,"totalDirectories":1,"hexDirectories":1,"scanDurationMs":10,"formattedSize":"4.00 KB","estimatedDeletionTimes":{"preserveSeconds":1,"fullSeconds":1,"rsyncSeconds":1,"preserveFormatted":"1 second","fullFormatted":"1 second","rsyncFormatted":"1 second"}}""",
+                        cancellationToken);
+                    mountStall = await StalledCacheMountReasonTests.StallAsync("/dev/shm");
+                    cacheStall = await StalledCacheMountReasonTests.StallAsync(cachePath);
+                    return new ProcessExecutionResult { ExitCode = 0 };
+                }
+            };
+            ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+            CacheManagementService service = CacheFileCountContractTests.NewServiceForCountState(
+                tracker: repairs.Tracker,
+                notifications: notifications,
+                pathResolver: paths,
+                rustProcessHelper: rust,
+                stateService: repairs.StateService,
+                operationStateService: repairs.Owner,
+                datasourceService: datasources);
+
+            CacheSizeResponse? scan = await service.GetCacheSizeAsync(force: true);
+            Assert.NotNull(scan);
+            Assert.False(scan.IsCached);
+            Assert.Equal(4096L, scan.TotalBytes);
+
+            CacheSizeResponse? stored = await service.GetStaleCachedSizeResultAsync();
+            Assert.NotNull(stored);
+            Assert.Equal(4096L, stored.TotalBytes);
+
+            mountStall?.TrySetResult(true);
+            cacheStall?.TrySetResult(true);
+            // LogMount clears released stalls on a ThreadPool continuation, so wait until both paths accept reads again.
+            using CancellationTokenSource releaseTimeout = new();
+            releaseTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            foreach (string releasedPath in new[] { "/dev/shm", cachePath })
+            {
+                while (true)
+                {
+                    try
+                    {
+                        await LogMount.AskAsync(() => true, releasedPath, MountKind.Cache, releaseTimeout.Token);
+                        break;
+                    }
+                    catch (ServiceUnavailableException)
+                    {
+                        await Task.Delay(10, releaseTimeout.Token);
+                    }
+                }
+            }
+
+            CacheInfo cacheStatus = await service.GetCacheInfoAsync();
+            Assert.True(cacheStatus.HasCacheScan);
+            Assert.Equal(4096L, cacheStatus.CacheScanTotalBytes);
+            Assert.True(cacheStatus.ScanStale);
+        }
+        finally
+        {
+            mountStall?.TrySetResult(true);
+            cacheStall?.TrySetResult(true);
+            if (Directory.Exists(shmRoot))
+            {
+                Directory.Delete(shmRoot, recursive: true);
+            }
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
             }
         }
     }

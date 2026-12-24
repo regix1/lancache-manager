@@ -39,6 +39,7 @@ public sealed class SteamSignOutAtDepotRunEndTests
             var disposed = new CancellationTokenSource();
             disposed.Dispose();
             CacheScanGateHarness.SetField(host.Service, "_rebuildActive", 1);
+            CacheScanGateHarness.SetField(host.Service, "_picsCrawlRunning", true);
             CacheScanGateHarness.SetField(host.Service, "_currentRebuildCts", disposed);
         }
         else
@@ -84,7 +85,7 @@ public sealed class SteamSignOutAtDepotRunEndTests
             $"After the Steam sign-out ({order}) the saved Steam sign-in is still there");
     }
 
-    private static void SignIn(SteamAuthStorageService storage) => storage.SaveAuthData(new SteamAuthData
+    internal static void SignIn(SteamAuthStorageService storage) => storage.SaveAuthData(new SteamAuthData
     {
         OwnerAccountId = Guid.NewGuid(),
         Mode = "authenticated",

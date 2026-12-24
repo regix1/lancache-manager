@@ -113,10 +113,11 @@ export const ClientHostnameProvider: React.FC<ClientHostnameProviderProps> = ({ 
       if (mockModeRef.current) return false;
       const result = await ApiService.setClientHostnameLookup(enabled);
       if (!result.enabled) {
-        // Dropping the names locally is enough - the rows fall back to raw addresses on the next
-        // render and no table has to be refetched. Retiring any fetch still in flight keeps an
-        // older response from putting the names straight back, and because that retired fetch
-        // will no longer clear the spinner itself, this branch clears it.
+        // Labels built from this map fall back to raw addresses on the next render. The client
+        // tables carry names the server wrote, so the ClientHostnamesChanged push refetches those.
+        // Retiring any fetch still in flight keeps an older response from putting the names
+        // straight back, and because that retired fetch will no longer clear the spinner itself,
+        // this branch clears it.
         attemptRef.current++;
         setLoading(false);
         setHostnameLookup((previous) => ({

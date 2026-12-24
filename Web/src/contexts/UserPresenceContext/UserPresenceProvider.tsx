@@ -26,7 +26,7 @@ interface UserPresenceProviderProps {
  *
  * Both gated on hasSession (true for guest and admin alike): with no session there is nothing to keep
  * alive and nothing to attribute client info to. These come from AuthContext rather than the
- * authService fields, which are plain mutable properties that do not re-render on change.
+ * authService fields, which are plain properties that do not re-render on change.
  */
 export const UserPresenceProvider: React.FC<UserPresenceProviderProps> = ({ children }) => {
   const { hasSession, sessionId } = useAuth();

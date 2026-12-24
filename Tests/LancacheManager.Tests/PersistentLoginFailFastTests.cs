@@ -4,14 +4,13 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using static LancacheManager.Tests.TestableSteamDaemonService;
 
 namespace LancacheManager.Tests;
 
@@ -66,15 +65,15 @@ public class PersistentLoginFailFastTests
     }
 
     [Fact]
-    public async Task StartLoginAsync_DaemonGenuinelySilent_PreservesNullResultAndNoFailureText()
+    public async Task StartLoginAsync_DaemonGenuinelySilent_PreservesNullResult()
     {
         var (daemon, session) = CreateSessionWithClient(new SilentLoginDaemonClient());
 
         var challenge = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
 
         Assert.Null(challenge);
-        // No failure was ever observed, so the route answers with its login timeout key.
-        Assert.Null(session.LastLoginFailureMessage);
+        // Nobody canceled this sign-in, so it keeps the same reason the route answers with.
+        Assert.Equal("prefill.persistent.loginTimedOut", session.LastLoginFailureKey);
     }
 
     /// <summary>
@@ -214,117 +213,6 @@ public class PersistentLoginFailFastTests
         public object? GetService(Type serviceType) => serviceType.IsInstanceOfType(daemon) ? daemon : null;
     }
 
-    private static (PrefillDaemonServiceBase Daemon, DaemonSession Session) CreateSessionWithClient(IDaemonClient client)
-    {
-        var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"login_fail_fast_{Guid.NewGuid():N}")
-            .Options;
-        var dbFactory = new TestDbContextFactory(dbOptions);
-        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-        var cacheService = new PrefillCacheService(dbFactory, NullLogger<PrefillCacheService>.Instance);
-        var notifications = (ISignalRNotificationService)DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
-        var configuration = new ConfigurationBuilder().Build();
-        var pathResolver = (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>();
-        var stateService = (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>();
-        var networkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions());
-
-        var daemon = new TestableSteamDaemonService(
-            NullLogger<SteamDaemonService>.Instance, notifications, configuration, pathResolver,
-            stateService, sessionService, cacheService, networkOptions);
-
-        var session = new DaemonSession
-        {
-            Id = Guid.NewGuid().ToString("N")[..16],
-            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
-            Status = DaemonSessionStatus.Active,
-            IsPersistent = true,
-            AuthState = DaemonAuthState.NotAuthenticated,
-            CreatedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddDays(30),
-            Client = client
-        };
-        daemon.InjectSession(session);
-
-        return (daemon, session);
-    }
-
-    // Test-only seam: _sessions is `protected` on PrefillDaemonServiceBase so production code never
-    // exposes a way to inject a session without going through real Docker container creation. Mirrors
-    // TestableBattleNetDaemonService/TestableRiotDaemonService in ScheduledPrefillAnonymousRunPathTests.cs.
-    /// <summary>
-    /// Base fake <see cref="IDaemonClient"/> exposing the same event surface as the real transports;
-    /// every member outside a scenario's login-flow scope throws <see cref="NotSupportedException"/> so
-    /// an unexpected call fails loudly (mirrors FakeAnonymousDaemonClient in
-    /// ScheduledPrefillAnonymousRunPathTests.cs). Scenario subclasses override only the members their
-    /// happy path touches.
-    /// </summary>
-    private abstract class TestDaemonClientBase : IDaemonClient
-    {
-        public event Func<CredentialChallenge, Task>? OnCredentialChallenge { add { } remove { } }
-        public event Func<DaemonStatus, Task>? OnStatusUpdate;
-        public event Func<SocketPrefillProgress, Task>? OnProgressUpdate { add { } remove { } }
-        public event Func<string, Task>? OnError { add { } remove { } }
-        public event Func<Task>? OnDisconnected { add { } remove { } }
-
-        /// <summary>The invoker the test scenarios use to raise the daemon's status broadcast.</summary>
-        protected Task RaiseStatusUpdateAsync(DaemonStatus status)
-            => OnStatusUpdate?.Invoke(status) ?? Task.CompletedTask;
-
-        public Task ConnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        // A status the daemon did not answer, as the real client returns it: a Log in reads it before it signs in.
-        public virtual Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult<DaemonStatus?>(null);
-
-        public Task<CommandResponse> SendCommandAsync(
-            string type, Dictionary<string, string>? parameters = null, TimeSpan? timeout = null,
-            CancellationToken cancellationToken = default)
-            => throw new NotSupportedException($"Unexpected SendCommandAsync({type}) in this test.");
-
-        public abstract Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default);
-
-        public Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideAutoLoginAsync(string sessionId, string username, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideEpicAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideXboxAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public virtual Task<CredentialChallenge?> WaitForChallengeAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("Unexpected WaitForChallengeAsync in this scenario.");
-
-        public Task CancelLoginAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public Task<bool> LogoutAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("Unexpected LogoutAsync in this scenario.");
-
-        public Task<List<OwnedGame>> GetOwnedGamesAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task SetSelectedAppsAsync(List<string> appIds, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task ShutdownAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public void ClearPendingChallenges() { }
-
-        public void Dispose() { }
-    }
-
     /// <summary>
     /// Scenario: the daemon broadcasts a <c>login-failed</c> failure ~50ms after <c>StartLoginAsync</c> is called,
     /// while the ack task itself deliberately blocks for <see cref="BlindWaitDelay"/> (simulating the
@@ -332,15 +220,20 @@ public class PersistentLoginFailFastTests
     /// <c>WaitForChallengeAsync</c>/<c>GetStatusAsync</c> are left throwing (inherited) so this also
     /// proves the fail-fast path never reaches the second 10s wait or the status-fallback calls.
     /// </summary>
-    private sealed class FailFastLoginDaemonClient : TestDaemonClientBase
+    private sealed class FailFastLoginDaemonClient : LoginDaemonClientBase
     {
         public static readonly TimeSpan BlindWaitDelay = TimeSpan.FromSeconds(5);
         private readonly string _failureMessage;
+
+        public override event Func<DaemonStatus, Task>? OnStatusUpdate;
 
         public FailFastLoginDaemonClient(string failureMessage)
         {
             _failureMessage = failureMessage;
         }
+
+        private Task RaiseStatusUpdateAsync(DaemonStatus status)
+            => OnStatusUpdate?.Invoke(status) ?? Task.CompletedTask;
 
         public override async Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
         {
@@ -360,7 +253,7 @@ public class PersistentLoginFailFastTests
     /// Scenario: the daemon returns a real challenge promptly and never broadcasts a failure - proves
     /// the fail-fast race wiring adds no regression to the ordinary success path.
     /// </summary>
-    private sealed class ChallengeArrivesDaemonClient : TestDaemonClientBase
+    private sealed class ChallengeArrivesDaemonClient : LoginDaemonClientBase
     {
         public static readonly CredentialChallenge Challenge = new()
         {
@@ -374,10 +267,10 @@ public class PersistentLoginFailFastTests
 
     /// <summary>
     /// Scenario: the daemon never broadcasts anything and never produces a challenge (genuinely
-    /// silent) - proves the route's login timeout answer (<c>prefill.persistent.loginTimedOut</c>, with
-    /// session.LastLoginFailureMessage staying null) is kept for the case nothing was ever heard from the daemon.
+    /// silent) - proves the route's login timeout answer (<c>prefill.persistent.loginTimedOut</c>) is given, and kept
+    /// as the sign-in's reason, when nothing was ever heard from the daemon.
     /// </summary>
-    private sealed class SilentLoginDaemonClient : TestDaemonClientBase
+    private sealed class SilentLoginDaemonClient : LoginDaemonClientBase
     {
         public override async Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
         {
@@ -399,7 +292,7 @@ public class PersistentLoginFailFastTests
     /// Scenario: <c>StartLoginAsync</c> blocks until the test releases it, letting a test hold one
     /// login call "in flight" while asserting a second concurrent call is rejected.
     /// </summary>
-    private sealed class BlockingLoginDaemonClient : TestDaemonClientBase
+    private sealed class BlockingLoginDaemonClient : LoginDaemonClientBase
     {
         public readonly TaskCompletionSource<object?> EnteredStartLogin = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<CredentialChallenge?> ReleaseGate = new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -9,7 +9,7 @@ const credentialFields = new Map([
   ['components/initialization/steps/AdminAccountStep.tsx', ['form.username']],
   ['components/initialization/steps/DatabaseSetupStep.tsx', ['form.username']],
   ['components/features/user/AccountDialogs.tsx', ['shownEditor.username', 'shownEditor.password']],
-  ['components/modals/auth/SteamAuthModal.tsx', ['username', 'password']],
+  ['components/modals/auth/SteamAuthModal.tsx', ['shown.username', 'shown.password']],
   ['components/ui/CredentialFields.tsx', ['username', 'password']],
   ['components/ui/PostgresConnectionFields.tsx', ['values.username', 'values.password']],
   ['contexts/ConfigContext.tsx', ['username', 'password']]

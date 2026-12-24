@@ -17,6 +17,8 @@ interface CacheGrowthTrendProps {
   usedCacheSize: number;
   /** Total cache capacity in bytes (from cacheInfo) */
   totalCacheSize: number;
+  /** Shown beside the sizes when a cache disk did not answer. */
+  diskNote?: string;
   /** Whether to use glassmorphism style */
   glassmorphism?: boolean;
   /** The dashboard's range chip, shown beside the title. */
@@ -28,7 +30,7 @@ interface CacheGrowthTrendProps {
  * Reads the cache snapshot slice of the batched dashboard response
  */
 const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
-  ({ usedCacheSize, totalCacheSize, glassmorphism = false, badge }) => {
+  ({ usedCacheSize, totalCacheSize, diskNote, glassmorphism = false, badge }) => {
     const { t } = useTranslation();
     const { timeRange } = useTimeFilter();
     const { cacheSnapshot, loading, error, failed, refetch } = useCacheSnapshot();
@@ -95,14 +97,16 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
 
         {hasCurrentCapacity && (
           <>
-            <div className="flex items-baseline gap-2 mb-3">
+            <div className="flex flex-wrap items-baseline gap-x-2 mb-3">
               <span className="text-xl font-bold text-themed-primary">
                 {formatBytes(displayUsedSize)}
               </span>
               {totalCacheSize > 0 && (
                 <span className="text-sm text-themed-muted">/ {formatBytes(totalCacheSize)}</span>
               )}
-              <span className="text-xs text-themed-muted">{t('dashboard.cards.onDiskNow')}</span>
+              <span className="text-xs text-themed-muted">
+                {diskNote !== undefined ? diskNote : t('dashboard.cards.onDiskNow')}
+              </span>
             </div>
 
             {totalCacheSize > 0 && (

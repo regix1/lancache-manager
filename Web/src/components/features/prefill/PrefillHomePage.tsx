@@ -4,6 +4,8 @@ import { Button } from '../../ui/Button';
 import { CollapsibleRegion } from '../../ui/CollapsibleRegion';
 import { Shield, ChevronDown } from 'lucide-react';
 import { useMediaQuery } from '@hooks/useMediaQuery';
+import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import type { GameServiceId } from '@/types/gameService';
 import { PREFILL_SERVICES, type PrefillServiceConfig } from './hooks/prefillServiceConfig';
 import './PrefillHomePage.css';
@@ -66,6 +68,7 @@ export function PrefillHomePage({
   xboxPrefillEnabled
 }: PrefillHomePageProps) {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
 
   // The caller still passes one flag per service; fold them into a lookup so the cards
   // below stay driven by PREFILL_SERVICES rather than by a fixed list of props.
@@ -118,14 +121,22 @@ export function PrefillHomePage({
                   <Shield size={14} />
                   {t(service.homeLoginNoteKey)}
                 </span>
-                <Button
-                  variant="filled"
-                  color="run"
-                  size="md"
-                  onClick={() => onServiceStart(service.id)}
+                <DisabledActionGate
+                  disabled={mockMode}
+                  reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                  label={t('prefill.home.startSession')}
+                  className="block w-full"
                 >
-                  {t('prefill.home.startSession')}
-                </Button>
+                  <Button
+                    variant="filled"
+                    color="run"
+                    size="md"
+                    disabled={mockMode}
+                    onClick={() => onServiceStart(service.id)}
+                  >
+                    {t('prefill.home.startSession')}
+                  </Button>
+                </DisabledActionGate>
               </div>
             </div>
           );

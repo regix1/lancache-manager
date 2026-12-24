@@ -7,13 +7,21 @@ import {
   bindLifted,
   collectNodes,
   compileToUrl,
+  compileTree,
   declaredValue,
   findSoleNode,
   liftConstArrow,
   liftHookCallback,
+  moduleUrl,
   parseSource
 } from './transpile-module.mjs';
 import { failedAttempt, shownText, slot } from './failure-attempt.mjs';
+
+const { isTimeoutError, isUnansweredError } = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
 
 /**
  * A field stays editable while its form saves, so a change can land between the click and the
@@ -128,8 +136,7 @@ test('client nickname: addresses changed during the save stay unsaved in the pan
     mockMode: false,
     savingRef: { current: false },
     reviewNeeded: false,
-    nickname: 'Den',
-    description: '',
+    nicknameEdit: { nickname: 'Den', description: '' },
     separateMemberRows: false,
     groupDirty: true,
     savedGroupId: 7,
@@ -153,28 +160,27 @@ test('client nickname: addresses changed during the save stay unsaved in the pan
         })
     },
     editsRef,
-    expectedUpdatedAtRef: { current: 'a' },
-    updateClientGroup: async () => ({ status: 'saved', updatedAtUtc: 'b' }),
-    setMembers: () => members.promise,
+    startedFromRef: { current: { id: 7 } },
+    saveNickname: () => members.promise,
     createClientGroup: async () => {
       throw new Error('not a create');
     },
     setCreatedGroupId: () => undefined,
     setWritten: () => undefined,
-    reseedFromServerCopy: () => undefined,
     setRemovedIps: removed.set,
     setFailure: () => undefined,
     setSaving: () => undefined,
     // No rule change rides on this save.
     ruleListChanged: () => false,
     ruleChangesFor: () => [],
+    rules: [],
     drafts: {},
-    pickedMode: null,
+    kindEdits: {},
     saveRules: async () => {
       throw new Error('no rule change was made');
     },
     setDrafts: () => undefined,
-    setPickedMode: () => undefined,
+    setKindEdits: () => undefined,
     getErrorMessage: (error) => String(error),
     onSaved: () => {
       calls.moved += 1;
@@ -184,7 +190,7 @@ test('client nickname: addresses changed during the save stay unsaved in the pan
   await settle();
   // While the membership request waits: the new chip is taken back off and .1 is marked removed.
   editsRef.current = { removedIps: ['10.0.0.1'], chosen: [] };
-  members.resolve({ status: 'saved', group: { updatedAtUtc: 'c' }, rejectedIps: [] });
+  members.resolve({ status: 'saved', saved: { group: { id: 7 }, rejectedIps: [] } });
   await running;
 
   assert.equal(calls.moved, 0, 'an existing nickname keeps its pane');
@@ -207,6 +213,8 @@ test('user accounts: Disable on a second account while the first one runs sends 
         return pending.promise;
       },
       API_BASE: '/api',
+      SAVE_TIMEOUT_MS: 30000,
+      isTimeoutError: () => false,
       ApiService: {
         getJsonFetchOptions: () => ({}),
         handleResponse: async () => ({ id: 'x' })
@@ -243,6 +251,8 @@ test('user accounts: a Disable ending on another account leaves the running dele
       return answer.promise;
     },
     API_BASE: '/api',
+    SAVE_TIMEOUT_MS: 30000,
+    isTimeoutError: () => false,
     ApiService: {
       getJsonFetchOptions: (_body, options) => options,
       getFetchOptions: (options) => options,
@@ -252,6 +262,8 @@ test('user accounts: a Disable ending on another account leaves the running dele
     onConfirmationClose: () => undefined,
     setDeleteError: () => undefined,
     getErrorMessage: (error) => String(error),
+    getChangeErrorMessage: (error) => String(error),
+    assertOkOrGone: async () => undefined,
     notifyError: () => undefined,
     t: (key) => key
   };
@@ -408,6 +420,7 @@ const guestHarness = () => {
       prefillConfigs: state.configs.value,
       fetch,
       ApiService: { getJsonFetchOptions: (body, options) => ({ body, ...options }) },
+      SAVE_TIMEOUT_MS: 30000,
       assertOk: async () => undefined,
       prefillChangedRef,
       setPrefillConfigs: state.configs.set,
@@ -601,6 +614,7 @@ const guestDefaultsHarness = () => {
     {
       fetch,
       ApiService: { getJsonFetchOptions: (body, options) => ({ body, ...options }) },
+      SAVE_TIMEOUT_MS: 30000,
       assertOk,
       ...replyBindings
     }
@@ -608,6 +622,7 @@ const guestDefaultsHarness = () => {
   const saveClock = bindLifted(liftConstArrow(guestConfiguration, 'updateDefaultTimeFormat'), {
     fetch,
     ApiService: { getJsonFetchOptions: (body, options) => ({ body, ...options }) },
+    SAVE_TIMEOUT_MS: 30000,
     clockFromTimeSetting: (format) => ({ format }),
     assertOk,
     ...replyBindings
@@ -618,6 +633,7 @@ const guestDefaultsHarness = () => {
       attempt: bindLifted(liftConstArrow(guestConfiguration, 'attempt'), {}),
       fetch,
       ApiService: { getJsonFetchOptions: (body, options) => ({ body, ...options }) },
+      SAVE_TIMEOUT_MS: 30000,
       assertOk,
       getCurrentDefaultFormat: () => 'server-24h',
       updateDefaultTimeFormat: saveClock,
@@ -1271,13 +1287,14 @@ test('scheduled prefill schedule: an edit made while Save runs keeps the dialog 
       writes: { current: new Map() },
       setSaving: () => undefined,
       setError: () => undefined,
-      ApiService: { updateScheduledPrefillSchedule: () => update.promise },
+      saveRefused: async () => ({ status: 'saved', saved: await update.promise }),
+      isSamePrefillSchedule: (left, right) => JSON.stringify(left) === JSON.stringify(right),
       getPersistentServiceId: () => 'steam',
       t: (key) => key,
       baseKey: 'base',
       confirmed: { current: { onSaved: () => undefined } },
       current: { current: { opening: 1 } },
-      baseline: { current: JSON.stringify(sent) },
+      baseline: { current: sent },
       dirty,
       setConfig: (value) => calls.shown.push(value),
       onClose: () => {
@@ -1285,7 +1302,8 @@ test('scheduled prefill schedule: an edit made while Save runs keeps the dialog 
       },
       getErrorMessage: (error) => String(error),
       configRef,
-      createdOpening: { current: null }
+      createdOpening: { current: null },
+      saveUnanswered: { current: false }
     }
   );
   const running = commitSave();
@@ -1322,12 +1340,13 @@ test('scheduled prefill schedule: the Save after an edit during a create updates
             calls.created += 1;
             configRef.current = { ...sent, name: 'New run' };
             return { steam: { schedules: [sent] } };
-          },
-          updateScheduledPrefillSchedule: async (_service, record) => {
-            calls.updated += 1;
-            return { steam: { schedules: [record] } };
           }
         },
+        saveRefused: async () => {
+          calls.updated += 1;
+          return { status: 'saved', saved: { steam: { schedules: [config] } } };
+        },
+        isSamePrefillSchedule: (left, right) => JSON.stringify(left) === JSON.stringify(right),
         getPersistentServiceId: () => 'steam',
         t: (key) => key,
         baseKey: 'base',
@@ -1339,7 +1358,9 @@ test('scheduled prefill schedule: the Save after an edit during a create updates
         onClose: () => undefined,
         getErrorMessage: (error) => String(error),
         configRef,
-        createdOpening
+        createdOpening,
+        unansweredCreate: { current: null },
+        saveUnanswered: { current: false }
       }
     );
   await bind(sent)();
@@ -1434,6 +1455,7 @@ for (const [label, contains, request, setOpen, setError, failedKey] of [
       },
       t: (key) => key,
       getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message,
       setResetting: () => undefined,
       setRunningAll: () => undefined,
       [setOpen]: (value) => opened.push(value),
@@ -1472,6 +1494,8 @@ const depotHarness = (status) => {
     setDownloadStatus: (value) => {
       state.downloadStatus = value;
     },
+    setProgress: () => undefined,
+    completeTimeoutRef: { current: undefined },
     selectedMethodRef: { current: null },
     importRequestRef: { current: false },
     importFailedRef: { current: false },
@@ -1576,4 +1600,212 @@ test('database recovery form: a key or password edited during the request is kep
 
   assert.equal(password.value, 'password-2', 'the correction stays in the box');
   assert.equal(apiKey.value, '', 'the unchanged key is cleared as before');
+});
+
+test('scheduled prefill schedule: after a timed-out create, the next Save updates if found and creates if absent', async () => {
+  const timeout = new DOMException('timed out', 'TimeoutError');
+  const sent = { id: 's3', name: 'New', enabled: true };
+  for (const listedSchedules of [[sent], []]) {
+    const calls = { created: 0, updated: 0, errors: [] };
+    const createdOpening = { current: null };
+    const unansweredCreate = { current: null };
+    const baseline = { current: null };
+    const bind = () =>
+      bindLifted(
+        liftConstArrow(
+          'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillConfigModal.tsx',
+          'commitSave'
+        ),
+        {
+          target: { serviceKey: 'steam', opening: 9, create: true },
+          config: sent,
+          saving: false,
+          missing: false,
+          writes: { current: new Map() },
+          setSaving: () => undefined,
+          setError: (value) => {
+            if (value) calls.errors.push(shownText(value));
+          },
+          ApiService: {
+            getScheduledPrefillConfig: async () => ({ steam: { schedules: listedSchedules } }),
+            createScheduledPrefillSchedule: async () => {
+              calls.created += 1;
+              if (calls.created === 1) throw timeout;
+              return { steam: { schedules: [sent] } };
+            }
+          },
+          saveRefused: async (from) => {
+            calls.updated += 1;
+            assert.deepEqual(from, sent);
+            return { status: 'saved', saved: { steam: { schedules: [sent] } } };
+          },
+          isSamePrefillSchedule: (left, right) => JSON.stringify(left) === JSON.stringify(right),
+          getPersistentServiceId: () => 'steam',
+          SAVE_TIMEOUT_MS: 30000,
+          isTimeoutError,
+          isUnansweredError,
+          saveUnanswered: { current: false },
+          failedAttempt,
+          t: (key) => key,
+          baseKey: 'base',
+          confirmed: { current: { onSaved: () => undefined } },
+          current: { current: { opening: 9 } },
+          baseline,
+          dirty: { current: true },
+          setConfig: () => undefined,
+          onClose: () => undefined,
+          getErrorMessage: (error) => String(error),
+          configRef: { current: sent },
+          createdOpening,
+          unansweredCreate
+        }
+      );
+    await bind()();
+    assert.deepEqual(calls.errors, ['common.errors.changeNoAnswer']);
+    await bind()();
+    if (listedSchedules.length > 0) {
+      assert.equal(calls.created, 1);
+      assert.equal(calls.updated, 1);
+    } else {
+      assert.equal(calls.created, 2);
+      assert.equal(calls.updated, 0);
+    }
+  }
+});
+
+test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', async () => {
+  const timeout = new DOMException('timed out', 'TimeoutError');
+  const intervalNotices = [];
+  const flushTurns = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+  const intervalRead = deferred();
+  const handleIntervalChange = bindLifted(
+    liftHookCallback(
+      'src/components/features/management/schedules/SchedulesSection.tsx',
+      'useCallback',
+      'ApiService.updateSchedule(key, intervalHours)'
+    ),
+    {
+      t: (key) => key,
+      schedulesRef: { current: [{ key: 'steam', customSchedule: { expression: '0 2 * * *' } }] },
+      ApiService: {
+        updateSchedule: async () => {
+          throw timeout;
+        }
+      },
+      fetchSchedules: () => intervalRead.promise,
+      isTimeoutError,
+      notifyError: (message, err) => intervalNotices.push({ message, hasErr: err !== undefined })
+    }
+  );
+  const intervalRun = handleIntervalChange('steam', 12);
+  await flushTurns();
+  try {
+    assert.deepEqual(intervalNotices, [{ message: 'common.errors.changeNoAnswer', hasErr: false }]);
+  } finally {
+    intervalRead.resolve(undefined);
+    await intervalRun;
+  }
+
+  for (const [needle, apiStub, args] of [
+    [
+      'ApiService.setScheduleRunOnStartup(key, runOnStartup)',
+      {
+        setScheduleRunOnStartup: async () => {
+          throw timeout;
+        }
+      },
+      ['steam', true]
+    ],
+    [
+      'ApiService.setScheduleNotificationMode(key, mode)',
+      {
+        setScheduleNotificationMode: async () => {
+          throw timeout;
+        }
+      },
+      ['steam', 'all']
+    ],
+    [
+      'ApiService.setScheduleNotificationDisplayMode(key, mode)',
+      {
+        setScheduleNotificationDisplayMode: async () => {
+          throw timeout;
+        },
+        clearScheduleNotificationDisplayMode: async () => {
+          throw timeout;
+        }
+      },
+      ['steam', 'condensed']
+    ],
+    [
+      'ApiService.setScheduleScanMode(key, mode)',
+      {
+        setScheduleScanMode: async () => {
+          throw timeout;
+        }
+      },
+      ['steam', 'full']
+    ]
+  ]) {
+    const notices = [];
+    const read = deferred();
+    const handler = bindLifted(
+      liftHookCallback(
+        'src/components/features/management/schedules/SchedulesSection.tsx',
+        'useCallback',
+        needle
+      ),
+      {
+        t: (key) => key,
+        defaultMode: 'full',
+        dropScheduleReads: () => undefined,
+        setSchedules: () => undefined,
+        ApiService: apiStub,
+        fetchSchedules: () => read.promise,
+        isTimeoutError,
+        notifyError: (message, err) => notices.push({ message, hasErr: err !== undefined })
+      }
+    );
+    const run = handler(...args);
+    await flushTurns();
+    try {
+      assert.deepEqual(
+        notices,
+        [{ message: 'common.errors.changeNoAnswer', hasErr: false }],
+        needle
+      );
+    } finally {
+      read.resolve(undefined);
+      await run;
+    }
+  }
+
+  const detailNotices = [];
+  const saveServiceConfig = bindLifted(
+    liftConstArrow(
+      'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillScheduleDetail.tsx',
+      'saveServiceConfig'
+    ),
+    {
+      pending: { current: new Set() },
+      disabled: false,
+      schedule: [{ scheduleId: 's1', serviceId: 'Steam', intervalHours: 12, customSchedule: null }],
+      getPersistentServiceId: () => 'Steam',
+      setPendingKeys: () => undefined,
+      setPatches: () => undefined,
+      baseKey: 'base',
+      t: (key) => key,
+      isTimeoutError,
+      notifyError: (message, err) => detailNotices.push({ message, hasErr: err !== undefined }),
+      ApiService: {
+        setScheduledPrefillScheduleTiming: async () => {
+          throw timeout;
+        }
+      }
+    }
+  );
+  await saveServiceConfig('steam', 's1', { intervalHours: 24 });
+  assert.deepEqual(detailNotices, [{ message: 'common.errors.changeNoAnswer', hasErr: false }]);
 });

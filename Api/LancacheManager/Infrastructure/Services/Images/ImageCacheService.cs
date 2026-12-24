@@ -55,6 +55,8 @@ public class ImageCacheService : IImageCacheService
             return cached;
         }
 
+        CancellationToken evictionToken = _evictionTokenSource.Token;
+
         try
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -73,7 +75,7 @@ public class ImageCacheService : IImageCacheService
             var entryOptions = new MemoryCacheEntryOptions()
                 .SetSlidingExpiration(_slidingExpiration)
                 .SetSize(image.ImageData.Length)
-                .AddExpirationToken(new CancellationChangeToken(_evictionTokenSource.Token));
+                .AddExpirationToken(new CancellationChangeToken(evictionToken));
 
             _memoryCache.Set(cacheKey, result, entryOptions);
 
@@ -105,8 +107,7 @@ public class ImageCacheService : IImageCacheService
     /// <inheritdoc />
     public void EvictMemoryCache()
     {
-        var oldTokenSource = _evictionTokenSource;
-        _evictionTokenSource = new CancellationTokenSource();
+        CancellationTokenSource oldTokenSource = Interlocked.Exchange(ref _evictionTokenSource, new CancellationTokenSource());
 
         // Canceling the old token evicts every cache entry that was linked to it. The old source is
         // canceled but never disposed: CancellationTokenSource.Token throws ObjectDisposedException once

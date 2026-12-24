@@ -6,6 +6,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Models;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -190,6 +191,15 @@ internal static class CacheScanGateHarness
             nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
             _ => null
         });
+
+    /// <summary>The services a metrics service reads while it is built: the stored update interval.</summary>
+    internal static ServiceProvider MetricsServices() => new ServiceCollection()
+        .AddSingleton(CreateProxy<IStateService>((method, _) => method.Name switch
+        {
+            nameof(IStateService.GetMetricsUpdateInterval) => 15,
+            _ => throw new NotSupportedException(method.Name)
+        }))
+        .BuildServiceProvider();
 
     /// <summary>A prefill rule for one address; an empty address and no services mean every address and every service.</summary>
     internal static ClientExclusionRule PrefillRule(string ip, string mode, params PrefillPlatform[] services) => new()

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using LancacheManager.Models;
 
 namespace LancacheManager.Infrastructure.Services;
 
@@ -127,4 +128,7 @@ public sealed class LogProcessingBatchState
 
     /// <summary>The database error that stopped the first failed child, named on the batch's failure.</summary>
     public string? DatabaseError { get; set; }
+
+    /// <summary>The refusal key and context that stopped the first failed child, when it failed with one.</summary>
+    public RunWarning? FailureReason { get; set; }
 }

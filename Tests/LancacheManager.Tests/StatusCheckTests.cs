@@ -1,12 +1,16 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
+using DnsClient;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.StatusCheck;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -987,12 +991,14 @@ public class StatusCheckTests
         Assert.True(status.IncludeDnsContainerIp);
         Assert.False(status.IncludeGateway);
         Assert.False(status.IncludeHostDockerInternal);
+        Assert.True(status.SkipDockerAfterTimeout);
 
         var prefill = LancacheServerLocator.CacheCandidateProfile.Prefill;
         Assert.True(prefill.InspectContainers);
         Assert.True(prefill.IncludeDnsContainerIp);
         Assert.True(prefill.IncludeGateway);
         Assert.True(prefill.IncludeHostDockerInternal);
+        Assert.False(prefill.SkipDockerAfterTimeout);
     }
 
     [Fact]
@@ -1040,7 +1046,7 @@ public class StatusCheckTests
     {
         // H1: the monolithic co-location dns IPs are candidates only when IncludeDnsContainerIp is set.
         var profile = new LancacheServerLocator.CacheCandidateProfile(
-            InspectContainers: true, IncludeDnsContainerIp: false, IncludeGateway: false, IncludeHostDockerInternal: false);
+            InspectContainers: true, IncludeDnsContainerIp: false, IncludeGateway: false, IncludeHostDockerInternal: false, SkipDockerAfterTimeout: true);
 
         var result = LancacheServerLocator.BuildCacheCandidates(
             profile,
@@ -1190,7 +1196,7 @@ public class StatusCheckTests
             tracker,
             notifications,
             state,
-            new FixedOptionsMonitor(new PrefillNetworkOptions()));
+            new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()));
 
         var operationId = service.StartSweep();
         Assert.NotNull(operationId);
@@ -1236,6 +1242,7 @@ public class StatusCheckTests
     public class KeptResultState : DispatchProxy
     {
         public StatusCheckResult? Result { get; set; }
+        public Exception? WriteFailure { get; set; }
         public int Writes { get; private set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
@@ -1246,6 +1253,10 @@ public class StatusCheckTests
                     return Result;
                 case nameof(IStateService.SetStatusCheckResult):
                     Writes++;
+                    if (WriteFailure is not null)
+                    {
+                        throw WriteFailure;
+                    }
                     return null;
                 default:
                     return NullReturningProxy.DefaultFor(targetMethod?.ReturnType);
@@ -1253,23 +1264,317 @@ public class StatusCheckTests
         }
     }
 
-    private static LancacheServerLocator CreateLocator(PrefillNetworkOptions options) =>
-        new(NullLogger<LancacheServerLocator>.Instance,
-            new FixedOptionsMonitor(options),
+    // ===== Failure reasons and server logging =====
+
+    [Fact]
+    public async Task AnUnknownNameAnswersItsKeyAsync()
+    {
+        using CancellationTokenSource timeoutCts = new();
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        await using LoopbackDnsServer dnsServer = new(responseFlags: 0x8003);
+        LookupClient client = new(new IPEndPoint(IPAddress.Loopback, dnsServer.Port));
+        StatusCheckService service = CreateService(new CapturingLogger<StatusCheckService>());
+
+        (DomainCheckResult result, string? logReason) = await service.ResolveDomainAsync(
+            "missing.example.test", "steam", ["10.0.0.5"], client, timeoutCts.Token);
+
+        Assert.Equal("signalr.statusCheck.nameNotFound", result.Error);
+        Assert.Equal("Non-Existent Domain", logReason);
+    }
+
+    [Fact]
+    public async Task ADnsServerErrorAnswersItsKeyAsync()
+    {
+        using CancellationTokenSource timeoutCts = new();
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        await using LoopbackDnsServer dnsServer = new(responseFlags: 0x8002);
+        LookupClient client = new(new IPEndPoint(IPAddress.Loopback, dnsServer.Port));
+        StatusCheckService service = CreateService(new CapturingLogger<StatusCheckService>());
+
+        (DomainCheckResult result, string? logReason) = await service.ResolveDomainAsync(
+            "failing.example.test", "steam", ["10.0.0.5"], client, timeoutCts.Token);
+
+        Assert.Equal("signalr.statusCheck.dnsFailed", result.Error);
+        Assert.Equal("Server Failure", logReason);
+    }
+
+    [Fact]
+    public async Task AnUnknownNameOfTheSystemResolverAnswersItsKeyAsync()
+    {
+        using CancellationTokenSource timeoutCts = new();
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        CapturingLogger<StatusCheckService> logger = new();
+        StatusCheckService service = CreateService(logger);
+
+        (DomainCheckResult result, _) = await service.TestDomainAsync("a..example.test", timeoutCts.Token);
+
+        Assert.Equal("signalr.statusCheck.nameNotFound", result.Error);
+        LogEntry warning = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Contains("a..example.test", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("NXDOMAIN", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("signalr.statusCheck.nameNotFound", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACutOffDnsAnswerAnswersItsKeyAsync()
+    {
+        using CancellationTokenSource timeoutCts = new();
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        await using LoopbackDnsServer dnsServer = new(responseFlags: 0x8200);
+        LookupClient client = new(new IPEndPoint(IPAddress.Loopback, dnsServer.Port));
+        StatusCheckService service = CreateService(new CapturingLogger<StatusCheckService>());
+
+        (DomainCheckResult result, string? logReason) = await service.ResolveDomainAsync(
+            "truncated.example.test", "steam", ["10.0.0.5"], client, timeoutCts.Token);
+
+        Assert.Equal("signalr.statusCheck.dnsFailed", result.Error);
+        Assert.Equal("Unknown Error (Unassigned)", logReason);
+    }
+
+    [Fact]
+    public async Task ASilentDnsServerAnswersTheTimeoutKeyAsync()
+    {
+        using CancellationTokenSource timeoutCts = new();
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        using UdpClient silentServer = new(new IPEndPoint(IPAddress.Loopback, 0));
+        int port = ((IPEndPoint)silentServer.Client.LocalEndPoint!).Port;
+        LookupClient client = new(new IPEndPoint(IPAddress.Loopback, port));
+        StatusCheckService service = CreateService(new CapturingLogger<StatusCheckService>());
+
+        (DomainCheckResult result, string? logReason) = await service.ResolveDomainAsync(
+            "silent.example.test", "steam", ["10.0.0.5"], client, timeoutCts.Token);
+
+        Assert.Equal("signalr.statusCheck.dnsTimeout", result.Error);
+        Assert.Equal("Unknown Error (ConnectionTimeout)", logReason);
+    }
+
+    [Fact]
+    public async Task ANameTooLongForTheResolverAnswersItsKeyAsync()
+    {
+        using CancellationTokenSource timeoutCts = new();
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        string longName = string.Join('.', Enumerable.Repeat(new string('a', 50), 5)) + ".test";
+        CapturingLogger<StatusCheckService> logger = new();
+        StatusCheckService service = CreateService(logger);
+
+        (DomainCheckResult result, _) = await service.TestDomainAsync(longName, timeoutCts.Token);
+
+        Assert.Equal("signalr.statusCheck.dnsFailed", result.Error);
+        LogEntry warning = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(longName, warning.Message, StringComparison.Ordinal);
+        Assert.Contains("ArgumentOutOfRangeException", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("signalr.statusCheck.dnsFailed", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnotherServerAtTheCacheAddressAnswersItsKeyAsync()
+    {
+        using CancellationTokenSource timeoutCts = new();
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient client = await listener.AcceptTcpClientAsync(timeoutCts.Token);
+            using NetworkStream stream = client.GetStream();
+            byte[] buffer = new byte[1024];
+            _ = await stream.ReadAsync(buffer, timeoutCts.Token);
+            byte[] response = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(response, timeoutCts.Token);
+            await stream.FlushAsync(timeoutCts.Token);
+        }, timeoutCts.Token);
+        CapturingLogger<LancacheServerLocator> logger = new();
+        LancacheServerLocator locator = CreateLocator(new PrefillNetworkOptions(), logger);
+
+        HeartbeatResult result = await locator.ProbeHeartbeatAsync($"127.0.0.1:{port}", timeoutCts.Token);
+        await serverTask;
+
+        Assert.False(result.Reachable);
+        Assert.Equal("errors.statusCheck.heartbeatWrongAnswer", result.Error);
+        LogEntry entry = Assert.Single(logger.Entries, log => log.Level >= LogLevel.Information);
+        Assert.Contains("HTTP 404 did not match the LANCache heartbeat contract", entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("errors.statusCheck.heartbeatWrongAnswer", entry.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NoServerAtTheCacheAddressAnswersItsKeyAsync()
+    {
+        using CancellationTokenSource timeoutCts = new();
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        CapturingLogger<LancacheServerLocator> logger = new();
+        LancacheServerLocator locator = CreateLocator(new PrefillNetworkOptions(), logger);
+
+        HeartbeatResult result = await locator.ProbeHeartbeatAsync($"127.0.0.1:{port}", timeoutCts.Token);
+
+        Assert.False(result.Reachable);
+        Assert.Equal("errors.statusCheck.heartbeatNoAnswer", result.Error);
+        LogEntry entry = Assert.Single(logger.Entries, log => log.Level >= LogLevel.Information);
+        Assert.Contains("probe failed (HttpRequestException)", entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("errors.statusCheck.heartbeatNoAnswer", entry.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ASweepLogsWhatTheResolverSaidAsync()
+    {
+        string longName = string.Join('.', Enumerable.Repeat(new string('a', 50), 5)) + ".test";
+        CacheDomainsList list = new()
+        {
+            Services =
+            [
+                new CacheDomainService
+                {
+                    Name = "steam",
+                    Description = "Steam",
+                    Domains = ["a..example.test", longName]
+                }
+            ]
+        };
+        ICacheDomainsService domains = CacheScanGateHarness.CreateProxy<ICacheDomainsService>((method, _) =>
+            method.Name switch
+            {
+                nameof(ICacheDomainsService.GetDomainsAsync) => Task.FromResult((list, new DomainsSource())),
+                nameof(ICacheDomainsService.GetAddedDatesAsync) => Task.FromResult(new Dictionary<string, DateTime>()),
+                _ => NullReturningProxy.DefaultFor(method.ReturnType)
+            });
+        ISignalRNotificationService notifications =
+            DispatchProxy.Create<ISignalRNotificationService, CacheScanDetectionPhaseTests.RecordingNotifications>();
+        CacheScanDetectionPhaseTests.RecordingNotifications recorded =
+            (CacheScanDetectionPhaseTests.RecordingNotifications)(object)notifications;
+        CapturingLogger<StatusCheckService> logger = new();
+        StatusCheckService service = CreateService(logger, domains, notifications);
+
+        Guid? operationId = service.StartSweep();
+        Assert.NotNull(operationId);
+        await recorded.WaitForAsync(SignalREvents.StatusCheckComplete, _ => true);
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => !service.IsRunning);
+
+        StatusCheckResult? lastResult = service.GetLastResult();
+        Assert.NotNull(lastResult);
+        List<DomainCheckResult> domainResults = lastResult.Services.SelectMany(item => item.Domains).ToList();
+        Assert.Equal("signalr.statusCheck.nameNotFound",
+            Assert.Single(domainResults, item => item.OriginalEntry == "a..example.test").Error);
+        Assert.Equal("signalr.statusCheck.dnsFailed",
+            Assert.Single(domainResults, item => item.OriginalEntry == longName).Error);
+
+        IReadOnlyList<LogEntry> warnings = logger.Entries.Where(entry => entry.Level == LogLevel.Warning).ToArray();
+        Assert.Contains(warnings, entry =>
+            entry.Message.Contains("a..example.test", StringComparison.Ordinal) &&
+            entry.Message.Contains("NXDOMAIN", StringComparison.Ordinal) &&
+            !entry.Message.Contains("signalr.statusCheck.nameNotFound", StringComparison.Ordinal));
+        Assert.Contains(warnings, entry =>
+            entry.Message.Contains(longName, StringComparison.Ordinal) &&
+            entry.Message.Contains("ArgumentOutOfRangeException", StringComparison.Ordinal) &&
+            !entry.Message.Contains("signalr.statusCheck.dnsFailed", StringComparison.Ordinal));
+        LogEntry summary = Assert.Single(warnings, entry =>
+            entry.Message.Contains("finished with 2/2 domains unresolved", StringComparison.Ordinal));
+        Assert.Contains("NXDOMAIN x1", summary.Message, StringComparison.Ordinal);
+        Assert.Contains("ArgumentOutOfRangeException", summary.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("signalr.statusCheck.nameNotFound", summary.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("signalr.statusCheck.dnsFailed", summary.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class LoopbackDnsServer : IAsyncDisposable
+    {
+        private readonly UdpClient _socket = new(new IPEndPoint(IPAddress.Loopback, 0));
+        private readonly CancellationTokenSource _cts = new();
+        private readonly ushort _responseFlags;
+        private readonly Task _loop;
+
+        public LoopbackDnsServer(ushort responseFlags)
+        {
+            _responseFlags = responseFlags;
+            _loop = ServeAsync();
+        }
+
+        public int Port => ((IPEndPoint)_socket.Client.LocalEndPoint!).Port;
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    UdpReceiveResult received = await _socket.ReceiveAsync(_cts.Token);
+                    byte[] query = received.Buffer;
+                    ushort queryFlags = (ushort)((query[2] << 8) | query[3]);
+                    ushort flags = (ushort)(_responseFlags | (queryFlags & 0x0100));
+                    byte[] response = BuildResponse(query, flags);
+                    await _socket.SendAsync(response, received.RemoteEndPoint, _cts.Token);
+                }
+            }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+            {
+            }
+        }
+
+        private static byte[] BuildResponse(byte[] query, ushort flags)
+        {
+            int index = 12;
+            while (index < query.Length && query[index] != 0)
+            {
+                index += 1 + query[index];
+            }
+
+            int questionEnd = Math.Min(index + 5, query.Length);
+            byte[] response = new byte[questionEnd];
+            response[0] = query[0];
+            response[1] = query[1];
+            response[2] = (byte)(flags >> 8);
+            response[3] = (byte)(flags & 0xFF);
+            response[4] = query[4];
+            response[5] = query[5];
+            Buffer.BlockCopy(query, 12, response, 12, questionEnd - 12);
+            return response;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _cts.CancelAsync();
+            await _loop;
+            _cts.Dispose();
+            _socket.Dispose();
+        }
+    }
+
+    internal static StatusCheckService CreateService(
+        CapturingLogger<StatusCheckService> logger,
+        ICacheDomainsService? domains = null,
+        ISignalRNotificationService? notifications = null,
+        IStateService? state = null)
+    {
+        var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
+        return new StatusCheckService(
+            logger,
+            domains ?? DispatchProxy.Create<ICacheDomainsService, NullReturningProxy>(),
+            new TestLancacheServerLocator(),
+            new NullEnvironmentSource(),
+            DispatchProxy.Create<IContentPathCheckService, NullReturningProxy>(),
+            new UnifiedOperationTracker(processes, NullLogger<UnifiedOperationTracker>.Instance),
+            notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            state ?? DispatchProxy.Create<IStateService, KeptResultState>(),
+            new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()));
+    }
+
+    private static LancacheServerLocator CreateLocator(
+        PrefillNetworkOptions options,
+        ILogger<LancacheServerLocator>? logger = null) =>
+        new(logger ?? NullLogger<LancacheServerLocator>.Instance,
+            new StaticOptionsMonitor<PrefillNetworkOptions>(options),
             new NullEnvironmentSource(),
             (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>()!);
-
-    private sealed class FixedOptionsMonitor : IOptionsMonitor<PrefillNetworkOptions>
-    {
-        public FixedOptionsMonitor(PrefillNetworkOptions value) => CurrentValue = value;
-        public PrefillNetworkOptions CurrentValue { get; }
-        public PrefillNetworkOptions Get(string? name) => CurrentValue;
-        public IDisposable? OnChange(Action<PrefillNetworkOptions, string?> listener) => null;
-    }
 
     private sealed class NullEnvironmentSource : ILancacheEnvironmentSource
     {
         public Task<EnvValueResult> GetValueAsync(string key, CancellationToken cancellationToken) =>
             Task.FromResult(new EnvValueResult { Value = null, Source = EnvValueSource.EnvFile });
+
+        public Task<EnvValueResult> GetValueAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken) =>
+            GetValueAsync(key, cancellationToken);
     }
 }

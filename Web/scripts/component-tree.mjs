@@ -81,12 +81,17 @@ export const ModalScrollLayout = make(
   }
 );
 
+/** What a drawn file reads of Demo Mode unless a test gives its own `useMockMode`. */
+const DEMO_MODE_OFF = { useMockMode: () => ({ mockMode: false }) };
+
 /**
  * Every name `file` imports draws nothing unless `bindings` gives it. `standIn(name)` gives what an
- * imported name the bindings leave out reads instead, when a test needs another stand-in.
+ * imported name the bindings leave out reads instead, when a test needs another stand-in. Demo Mode
+ * is off.
  */
 export const withStubs = (file, bindings, standIn = inert) => ({
   ...Object.fromEntries(importsOf(file).map(({ local }) => [local, standIn(local)])),
+  ...DEMO_MODE_OFF,
   ...bindings
 });
 
@@ -192,12 +197,16 @@ const hooksOf = (shared) =>
  *
  * @param {string} path The root component file, relative to `Web/`.
  * @param {string} name The name the file declares the root component under.
- * @param {Record<string, unknown>} shared Values bound by import name in every drawn file: the hook
- *   store's hooks, `React`, contexts, services and the `ui/` stubs a test reads.
+ * @param {Record<string, unknown>} given Values bound by import name in every drawn file: the hook
+ *   store's hooks, `React`, contexts, services and the `ui/` stubs a test reads. Demo Mode is off
+ *   unless they give `useMockMode`.
+ * @param {Record<string, string>} [aliasUrls] What `compileTree` replaces in the plain modules. A
+ *   test that compiles a module with the same aliases holds the instance the drawn files read.
  * @returns {Promise<{ Root: Function, draw: (node: unknown) => unknown }>} The root component, and
  *   the step that draws the feature components in a tree the root returned.
  */
-export const featureTree = async (path, name, shared) => {
+export const featureTree = async (path, name, given, aliasUrls = {}) => {
+  const shared = { ...DEMO_MODE_OFF, ...given };
   const compiled = new Map();
   const components = new Set();
   const compile = async (file, declared) => {
@@ -213,7 +222,7 @@ export const featureTree = async (path, name, shared) => {
           exported === 'default' ? defaultExportName(source) : exported
         );
       else if (source?.endsWith('.ts'))
-        bindings[local] = (await import(await compileTree(`../${source}`)))[exported];
+        bindings[local] = (await import(await compileTree(`../${source}`, aliasUrls)))[exported];
       else bindings[local] = inert(local);
     }
     const component = make(file, declared, {

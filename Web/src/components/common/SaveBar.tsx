@@ -1,6 +1,8 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@components/ui/Button';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
+import { useMockMode } from '@contexts/useMockMode';
 
 interface SaveBarProps {
   dirty: boolean;
@@ -14,6 +16,7 @@ interface SaveBarProps {
 /** The footer of a form whose settings save together: the last failure, "Unsaved changes" and Save. */
 const SaveBar: React.FC<SaveBarProps> = ({ dirty, saving, failure, label, onSave }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
   return (
     <div className="save-bar">
       {failure}
@@ -21,16 +24,23 @@ const SaveBar: React.FC<SaveBarProps> = ({ dirty, saving, failure, label, onSave
         {dirty && (
           <span className="text-sm text-themed-secondary">{t('user.panes.unsavedChanges')}</span>
         )}
-        <Button
-          variant="filled"
-          color="primary"
-          className="pane-btn"
-          loading={saving}
-          disabled={!dirty}
-          onClick={onSave}
+        <DisabledActionGate
+          disabled={mockMode}
+          reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+          label={label}
+          className="block"
         >
-          {label}
-        </Button>
+          <Button
+            variant="filled"
+            color="primary"
+            className="pane-btn"
+            loading={saving}
+            disabled={!dirty || mockMode}
+            onClick={onSave}
+          >
+            {label}
+          </Button>
+        </DisabledActionGate>
       </div>
     </div>
   );

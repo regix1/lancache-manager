@@ -22,9 +22,10 @@ public class UpdateClientGroupRequest
     public bool? SeparateMemberRows { get; set; }
 
     /// <summary>
-    /// The group's stamp as the caller last read it. The write is turned down when the group has
-    /// moved on since. Null means the caller is not tracking the stamp and the write goes through
-    /// unconditionally, which is how clients written before this existed keep working.
+    /// The group's stamp as the caller last read it (its creation time if it has never been edited).
+    /// The write is turned down when the group has moved on since. Null means the caller is not
+    /// tracking the stamp and the write goes through unconditionally, which is how clients written
+    /// before this existed keep working.
     /// </summary>
     public DateTime? ExpectedUpdatedAtUtc { get; set; }
 }
@@ -38,9 +39,10 @@ public class SetMembersRequest
     public List<string> ClientIps { get; set; } = new();
 
     /// <summary>
-    /// The group's stamp as the caller last read it. The save is turned down when the group has moved
-    /// on since. Null means the caller is not tracking the stamp and the save goes through
-    /// unconditionally, which is how clients written before this existed keep working.
+    /// The group's stamp as the caller last read it (its creation time if it has never been edited).
+    /// The save is turned down when the group has moved on since. Null means the caller is not
+    /// tracking the stamp and the save goes through unconditionally, which is how clients written
+    /// before this existed keep working.
     /// </summary>
     public DateTime? ExpectedUpdatedAtUtc { get; set; }
 }

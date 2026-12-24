@@ -188,6 +188,27 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
     }
 
     [Fact]
+    public async Task CancelMarkedBeforePromotionClaimsWaiter_EndsCanceledWithoutCallingStartAsync()
+    {
+        var harness = new PromotionHarness();
+        OperationStartResponse waitingRun = await harness.EnqueueBehindBlockerAsync();
+        Task<OperationInfo> ended = harness.WaitForTerminal(waitingRun.OperationId);
+
+        // Matches the latch state CancelOperation writes before its thread-pool RemoveWaiter runs.
+        OperationInfo waiting = harness.Tracker.GetOperation(waitingRun.OperationId)!;
+        waiting.Status = OperationStatus.Canceling;
+        waiting.Canceled = true;
+
+        harness.ReleaseBlocker();
+
+        OperationInfo terminal = await ended.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.WaitForPromotionPassAsync();
+
+        Assert.Equal(OperationStatus.Canceled, terminal.Status);
+        Assert.False(harness.StartEntered.IsCompleted);
+    }
+
+    [Fact]
     public async Task ARequestDoesNotJoinAWaiterThatIsBeingCanceledAsync()
     {
         var harness = new PromotionHarness();

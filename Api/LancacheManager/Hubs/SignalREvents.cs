@@ -58,6 +58,9 @@ public static class SignalREvents
     /// </summary>
     public const string AccountsChanged = "AccountsChanged";
 
+    // A sign-in connection was added, replaced or removed. Carries no payload: the receiver re-reads GET /api/auth/status.
+    public const string SignInConnectionsChanged = "SignInConnectionsChanged";
+
     // User Preferences
     public const string UserPreferencesUpdated = "UserPreferencesUpdated";
     public const string UserPreferencesReset = "UserPreferencesReset";
@@ -69,6 +72,8 @@ public static class SignalREvents
     public const string CorruptionRemovalStarted = "CorruptionRemovalStarted";
     public const string CorruptionRemovalProgress = "CorruptionRemovalProgress";
     public const string CorruptionRemovalComplete = "CorruptionRemovalComplete";
+    // An admin deleted a saved corruption scan. Payload: { scanId }.
+    public const string CorruptionScanDeleted = "CorruptionScanDeleted";
     public const string CacheClearingStarted = "CacheClearingStarted";
     public const string CacheClearingProgress = "CacheClearingProgress";
     public const string CacheClearingComplete = "CacheClearingComplete";
@@ -130,6 +135,9 @@ public static class SignalREvents
     /// </summary>
     public const string PrefillCacheChanged = "PrefillCacheChanged";
 
+    // A prefill user was banned or a ban was lifted. Carries no payload: the receiver re-reads GET /api/prefill-admin/bans.
+    public const string PrefillBansChanged = "PrefillBansChanged";
+
     // Database Operations
     public const string DatabaseResetStarted = "DatabaseResetStarted";
     public const string DatabaseResetProgress = "DatabaseResetProgress";
@@ -142,9 +150,13 @@ public static class SignalREvents
 
     // Metrics Security
     public const string MetricsSecurityUpdated = "MetricsSecurityUpdated";
+    // Carries no payload: the receiver re-reads GET /api/metrics/interval and GET /api/metrics/game-limit.
+    public const string MetricsSettingsChanged = "MetricsSettingsChanged";
 
     // Schedules
     public const string SchedulesUpdated = "SchedulesUpdated";
+    // Carries no payload: the receiver re-reads GET /api/depots/rebuild/progress.
+    public const string DepotCrawlModeChanged = "DepotCrawlModeChanged";
 
     /// <summary>
     /// Single unified activity/presence broadcast: carries the per-entity active/running state for
@@ -163,10 +175,16 @@ public static class SignalREvents
     public const string AllowedTimeFormatsChanged = "AllowedTimeFormatsChanged";
     public const string DefaultGuestPreferencesChanged = "DefaultGuestPreferencesChanged";
     public const string DefaultGuestThemeChanged = "DefaultGuestThemeChanged";
+    // Carries no payload: the receiver re-reads GET /api/themes.
+    public const string ThemesChanged = "ThemesChanged";
     // Carries no payload: the receiver re-reads GET /api/system/cache-slice-size.
     public const string CacheSliceSizeChanged = "CacheSliceSizeChanged";
     // Carries no payload: the receiver re-reads GET /api/system/cache-removal-mode.
     public const string CacheRemovalModeChanged = "CacheRemovalModeChanged";
+    // Carries no payload: the receiver re-reads GET /api/system/config.
+    public const string CacheDeleteModeChanged = "CacheDeleteModeChanged";
+    // Carries no payload: the receiver re-reads GET /api/system/config, and the dashboard its cache total.
+    public const string DatasourceCacheSizeChanged = "DatasourceCacheSizeChanged";
     // Carries no payload: the receiver re-reads GET /api/system/config when the background nginx reopen check changes.
     public const string NginxReopenAvailabilityChanged = "NginxReopenAvailabilityChanged";
 
@@ -291,6 +309,9 @@ public static class SignalREvents
     public const string SteamAutoLogout = "SteamAutoLogout";
     public const string AutomaticScanSkipped = "AutomaticScanSkipped";
 
+    // The Steam Web API key was saved or removed. Carries no payload: the receiver re-reads GET /api/steam-api-keys/status.
+    public const string SteamWebApiKeyChanged = "SteamWebApiKeyChanged";
+
     // Scheduled Prefill
     public const string ScheduledPrefillStarted = "ScheduledPrefillStarted";
     public const string ScheduledPrefillProgress = "ScheduledPrefillProgress";
@@ -320,4 +341,14 @@ public static class SignalREvents
     public const string StatusCheckProgress = "StatusCheckProgress";
     public const string StatusCheckComplete = "StatusCheckComplete";
     public const string CacheDomainsRefreshed = "CacheDomainsRefreshed";
+    // Payload: { resolverMode }, the DNS resolver mode an admin just saved.
+    public const string StatusCheckResolverModeChanged = "StatusCheckResolverModeChanged";
+
+    // Integration Auth
+    // Carries no payload: the receiver re-reads GET /api/steam-auth/status.
+    public const string SteamAuthStatusChanged = "SteamAuthStatusChanged";
+    // Carries no payload: the receiver re-reads GET /api/epic/game-mappings/auth-status.
+    public const string EpicAuthStatusChanged = "EpicAuthStatusChanged";
+    // Carries no payload: the receiver re-reads GET /api/xbox/game-mappings/auth-status.
+    public const string XboxAuthStatusChanged = "XboxAuthStatusChanged";
 }

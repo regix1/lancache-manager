@@ -4,7 +4,8 @@ import { API_BASE } from '../utils/constants';
 import { isAbortError } from '../utils/error';
 import { getEffectiveTimezone } from '../utils/timezone';
 import { hasRecentUserInteraction } from '../utils/userInteractionTracker';
-import { ApiError, assertOk, buildApiError } from './apiError';
+import { LONG_CHANGE_TIMEOUT_MS, SAVE_TIMEOUT_MS } from '../utils/saveQueue';
+import { ApiError, assertOk, assertOkOrGone, buildApiError } from './apiError';
 import type { OperationStatusResponse } from '@contexts/notifications/recoveryStatusResponses';
 import type {
   OperationStatus,
@@ -42,11 +43,13 @@ import {
   type EventCompareResponse,
   type CreateEventRequest,
   type UpdateEventRequest,
+  type SaveResult,
   type CacheScanBlockedResponse,
   type Download,
   type DownloadSpeedSnapshot,
   type SpeedHistorySnapshot,
   type ClientGroup,
+  type ClientGroupConflict,
   type CreateClientGroupRequest,
   type CreateClientGroupResponse,
   type CreateClientGroupResult,
@@ -67,7 +70,9 @@ import {
   type IntegrationLoginRequest,
   type PicsStatus,
   type OrphanedDownloadsResponse,
-  type PrefillLoginEnding
+  type CredentialChallenge,
+  type PrefillLoginEnding,
+  type VersionResponse
 } from '../types';
 import type { StructuralScanMode } from '../types/corruptionScan';
 import type { ImportResult, ValidationResult } from '../types/migration';
@@ -87,7 +92,8 @@ import type {
   ScheduledPrefillServiceId,
   ScheduledPrefillSchedule,
   ScheduledPrefillPersistenceMode,
-  ScheduledPrefillServiceScheduleDto
+  ScheduledPrefillServiceScheduleDto,
+  StoredTiming
 } from '../components/features/management/schedules/scheduled-prefill/types';
 import type { PersistentLoginWaitKey } from '../components/features/management/schedules/scheduled-prefill/persistentLoginStore';
 import type {
@@ -96,14 +102,17 @@ import type {
 } from '../components/features/prefill/hooks/prefillTypes';
 import type { CacheAppResponse } from '../components/features/prefill/cacheStatus';
 import type { PrefillDefaults } from '../components/features/prefill/types';
+import { splitLoginKey } from '../components/features/prefill/persistentPrefillConstants';
+import { persistentPrefillServiceToEventKey } from '../components/features/management/schedules/scheduled-prefill/persistentPrefillSignalREvents';
+import { prefillServiceConfig } from '../components/features/prefill/hooks/prefillServiceConfig';
 import type {
+  LoginKey,
   PersistentIntegrationLoginAvailability,
   PersistentPrefillContainerDto,
   PersistentPrefillServiceId,
   PersistentPrefillValiditySettings,
   PersistentSessionNotFoundState
 } from '../components/features/prefill/persistentPrefillTypes';
-import type { CredentialChallenge } from '../hooks/usePrefillSteamAuth';
 import type { MetricsSecurityResponse } from '../components/features/management/grafana/GrafanaEndpoints.types';
 import type { GuestDurationResponse } from '../components/features/user/types';
 
@@ -324,12 +333,22 @@ export interface RetroDownloadQueryParams {
   eventId?: number;
 }
 
+interface ApiFetchOptions extends RequestInit {
+  /**
+   * Sends the request in Demo Mode too. For a POST that only reads, the session's own reports and a
+   * person's own display settings; every other change is refused there.
+   */
+  allowedInMockMode?: boolean;
+  /** A GET that starts work on the server, which Demo Mode refuses like a change. */
+  startsWork?: boolean;
+}
+
 /**
  * Request options accepted alongside a JSON body. `body` is excluded because getJsonFetchOptions
  * serializes it from its first argument - passing a second, raw one would silently win or lose
  * depending on spread order.
  */
-type JsonFetchOptions = Omit<RequestInit, 'body'>;
+type JsonFetchOptions = Omit<ApiFetchOptions, 'body'>;
 
 /**
  * Declared removal scope the backend requires on every route that unlinks cache files. Sending it
@@ -384,7 +403,33 @@ function normalizeScheduledPrefillConfig(
     riot: normalizeService(config.riot)
   };
 }
+
+/**
+ * Runs `send` with a signal that ends when `signal` ends or at the save limit, and throws the reason
+ * of whichever came first. `AbortSignal.any` is missing in some browsers the app is built for, and
+ * `fetch` in Chrome before 124 ends every abort as an `AbortError`, so a time-out would read as a
+ * closed dialog.
+ */
+async function withSaveLimit<T>(
+  signal: AbortSignal,
+  send: (limited: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  for (const source of [signal, AbortSignal.timeout(SAVE_TIMEOUT_MS)]) {
+    if (source.aborted) controller.abort(source.reason);
+    source.addEventListener('abort', () => controller.abort(source.reason), { once: true });
+  }
+  try {
+    return await send(controller.signal);
+  } catch (error: unknown) {
+    throw controller.signal.aborted ? controller.signal.reason : error;
+  }
+}
+
 class ApiService {
+  /** True while Demo Mode is on. MockModeProvider writes it. */
+  static mockMode = false;
+
   static async handleResponse<T>(response: Response): Promise<T> {
     // Cancellation (499 / client-closed request) is a distinct terminal outcome, NOT a failure:
     // it stays the AbortError path so isAbortError() catches it. Never fold this into ApiError.
@@ -429,10 +474,22 @@ class ApiService {
     };
   }
 
-  // Helper to get fetch options with credentials for session cookies
-  static getFetchOptions(options: RequestInit = {}): RequestInit {
+  // Helper to get fetch options with credentials for session cookies. A request that changes something
+  // ends by itself after the save limit, so a page never waits for it without end. A caller whose
+  // request takes longer brings its own signal, or `null` for no limit.
+  static getFetchOptions({
+    allowedInMockMode = false,
+    startsWork = false,
+    ...options
+  }: ApiFetchOptions = {}): RequestInit {
+    const changes = options.method !== undefined && options.method !== 'GET';
+    if (this.mockMode && (changes || startsWork) && !allowedInMockMode) {
+      throw new Error(i18n.t('management.sections.settings.mockModeActive'));
+    }
+    const needsLimit = changes && options.signal === undefined;
     return {
       ...options,
+      ...(needsLimit ? { signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) } : {}),
       credentials: 'include', // Important: include HttpOnly session cookies
       headers: {
         ...this.getHeaders(),
@@ -604,7 +661,7 @@ class ApiService {
           `${API_BASE}/downloads/by-ids`,
           this.getJsonFetchOptions(
             { downloadIds: downloadIds.slice(start, start + idsPerRequest) },
-            { signal, method: 'POST' }
+            { signal, method: 'POST', allowedInMockMode: true }
           )
         );
         rows.push(...(await this.handleResponse<Download[]>(res)));
@@ -754,7 +811,7 @@ class ApiService {
           {
             evictedDataMode
           },
-          { method: 'PUT' }
+          { method: 'PUT', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
         )
       );
       return await this.handleResponse<{
@@ -792,7 +849,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/stats/eviction/orphans/remove`,
-        this.getJsonFetchOptions({ downloadIds }, { method: 'POST' })
+        this.getJsonFetchOptions(
+          { downloadIds },
+          { method: 'POST', signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS) }
+        )
       );
       return await this.handleResponse<{ removed: number }>(res);
     } catch (error: unknown) {
@@ -832,7 +892,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/stats/eviction/reset`,
-        this.getFetchOptions({ method: 'POST' })
+        this.getFetchOptions({
+          method: 'POST',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
+        })
       );
       return await this.handleResponse<{ reset: number }>(res);
     } catch (error: unknown) {
@@ -903,8 +966,8 @@ class ApiService {
         `${API_BASE}/cache`,
         this.getFetchOptions({
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' }
-          // No timeout - Rust backend handles efficiently
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
         })
       );
       return await this.handleResponse<ClearCacheResponse>(res);
@@ -942,7 +1005,8 @@ class ApiService {
       const res = await fetch(
         `${API_BASE}/game-images/cache`,
         this.getFetchOptions({
-          method: 'DELETE'
+          method: 'DELETE',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
         })
       );
       await assertOk(res);
@@ -959,7 +1023,8 @@ class ApiService {
         `${API_BASE}/cache/datasources/${encodeURIComponent(datasourceName)}`,
         this.getFetchOptions({
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' }
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
         })
       );
       return await this.handleResponse<ClearCacheResponse>(res);
@@ -976,7 +1041,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/database/tables`,
-        this.getJsonFetchOptions({ tables: tableNames }, { method: 'DELETE' })
+        this.getJsonFetchOptions(
+          { tables: tableNames },
+          { method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+        )
       );
       return await this.handleResponse<OperationResponse>(res);
     } catch (error: unknown) {
@@ -990,10 +1058,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/logs/position`,
-        // No timeout - may need to read entire log file to count lines
+        // No limit: the server counts whole log files and may wait for a running log pass.
         this.getJsonFetchOptions(
           { reset: true, position: position === 'top' ? 0 : null },
-          { method: 'PATCH' }
+          { method: 'PATCH', signal: null }
         )
       );
       return await this.handleResponse<OperationResponse>(res);
@@ -1011,7 +1079,11 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/logs/position/${encodeURIComponent(datasourceName)}`,
-        this.getJsonFetchOptions({ position: position === 'top' ? 0 : null }, { method: 'PATCH' })
+        // No limit, as in resetLogPosition.
+        this.getJsonFetchOptions(
+          { position: position === 'top' ? 0 : null },
+          { method: 'PATCH', signal: null }
+        )
       );
       return await this.handleResponse<OperationResponse>(res);
     } catch (error: unknown) {
@@ -1044,8 +1116,8 @@ class ApiService {
         `${API_BASE}/logs/process`,
         this.getFetchOptions({
           method: 'POST',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS),
           headers: { 'Content-Type': 'application/json' }
-          // No timeout - Rust log processor handles large files efficiently
         })
       );
       return await this.handleResponse<OperationResponse>(res);
@@ -1062,6 +1134,7 @@ class ApiService {
         `${API_BASE}/logs/process/${encodeURIComponent(datasourceName)}`,
         this.getFetchOptions({
           method: 'POST',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS),
           headers: { 'Content-Type': 'application/json' }
         })
       );
@@ -1115,7 +1188,8 @@ class ApiService {
         `${API_BASE}/logs/datasources/${encodeURIComponent(datasourceName)}/services/${encodeURIComponent(service)}`,
         this.getFetchOptions({
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' }
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
         })
       );
       return await this.handleResponse<OperationResponse>(res);
@@ -1132,6 +1206,8 @@ class ApiService {
         `${API_BASE}/logs/datasources/${encodeURIComponent(datasourceName)}/file`,
         this.getFetchOptions({
           method: 'DELETE',
+          // No limit: the server may hold the delete for a whole log pass, and the dialog closes freely.
+          signal: null,
           headers: { 'Content-Type': 'application/json' }
         })
       );
@@ -1197,7 +1273,10 @@ class ApiService {
   static async saveSteamApiKey(apiKey: string): Promise<void> {
     const response = await fetch(
       `${API_BASE}/steam-api-keys`,
-      this.getJsonFetchOptions({ apiKey }, { method: 'POST' })
+      this.getJsonFetchOptions(
+        { apiKey },
+        { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     await assertOk(response);
   }
@@ -1208,7 +1287,10 @@ class ApiService {
   static async setSteamAuthMode(mode: 'anonymous' | 'authenticated'): Promise<void> {
     const response = await fetch(
       `${API_BASE}/steam-auth/mode`,
-      this.getJsonFetchOptions({ mode }, { method: 'PUT' })
+      this.getJsonFetchOptions(
+        { mode },
+        { method: 'PUT', signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS) }
+      )
     );
     await assertOk(response);
   }
@@ -1272,7 +1354,7 @@ class ApiService {
 
   static async triggerSteamKitRebuild(
     incremental = false,
-    signal?: AbortSignal
+    signal: AbortSignal = AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
   ): Promise<OperationResponse> {
     try {
       const res = await fetch(
@@ -1313,7 +1395,8 @@ class ApiService {
         `${API_BASE}/depots/rebuild/check-incremental`,
         this.getFetchOptions({
           method: 'GET',
-          signal
+          signal,
+          startsWork: true
         })
       );
       return await this.handleResponse<IncrementalViabilityCheck>(res);
@@ -1348,7 +1431,8 @@ class ApiService {
         `${API_BASE}/depots/import?source=github`,
         this.getFetchOptions({
           method: 'POST',
-          signal
+          // No limit of its own: the server answers once the whole import has ended.
+          signal: signal ?? null
         })
       );
       return await this.handleResponse<OperationResponse>(res);
@@ -1416,7 +1500,10 @@ class ApiService {
   static async setCacheRemovalMode(mode: 'thorough' | 'fast'): Promise<void> {
     const res = await fetch(
       `${API_BASE}/system/cache-removal-mode`,
-      this.getJsonFetchOptions({ mode }, { method: 'PATCH' })
+      this.getJsonFetchOptions(
+        { mode },
+        { method: 'PATCH', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     await this.handleResponse<void>(res);
   }
@@ -1449,7 +1536,7 @@ class ApiService {
       const url = queryString ? `${API_BASE}/cache/size?${queryString}` : `${API_BASE}/cache/size`;
       // No timeout - cache size calculation can take a very long time for large caches. The
       // optional signal lets a caller abort an in-flight request (e.g. superseded by a newer one).
-      const res = await fetch(url, this.getFetchOptions(signal ? { signal } : {}));
+      const res = await fetch(url, this.getFetchOptions({ signal, startsWork: force }));
       return await this.handleResponse<
         CacheSizeInfo | CacheSizeScanningInfo | CacheSizeUnavailableInfo | CacheSizeScanStartInfo
       >(res);
@@ -1543,8 +1630,8 @@ class ApiService {
         `${API_BASE}/cache/services/${encodeURIComponent(service)}/corruption?${params.toString()}`,
         this.getFetchOptions({
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' }
-          // No timeout - Rust corruption remover handles large operations efficiently
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
         })
       );
       return await this.handleResponse<{
@@ -1574,7 +1661,8 @@ class ApiService {
         `${API_BASE}/cache/corruption?${params.toString()}`,
         this.getFetchOptions({
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' }
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
         })
       );
       // 202 Accepted = an operation was started or is waiting. Its body carries that
@@ -1747,7 +1835,8 @@ class ApiService {
       const res = await fetch(
         `${API_BASE}/games/${steamAppId}?${CACHE_FILE_REMOVAL_SCOPE}`,
         this.getFetchOptions({
-          method: 'DELETE'
+          method: 'DELETE',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
           // Returns immediately with 202 Accepted - removal happens in background
         })
       );
@@ -1780,7 +1869,8 @@ class ApiService {
       const res = await fetch(
         `${API_BASE}/games/epic/${encodeURIComponent(gameName)}?${CACHE_FILE_REMOVAL_SCOPE}&epicAppId=${encodeURIComponent(epicAppId)}`,
         this.getFetchOptions({
-          method: 'DELETE'
+          method: 'DELETE',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
           // Returns immediately with 202 Accepted - removal happens in background
         })
       );
@@ -1815,7 +1905,8 @@ class ApiService {
       const res = await fetch(
         `${API_BASE}/games/named/${encodeURIComponent(service)}/${encodeURIComponent(gameName)}?${CACHE_FILE_REMOVAL_SCOPE}${keyQuery}`,
         this.getFetchOptions({
-          method: 'DELETE'
+          method: 'DELETE',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
           // Returns immediately with 202 Accepted - removal happens in background
         })
       );
@@ -1868,7 +1959,8 @@ class ApiService {
       const res = await fetch(
         `${API_BASE}/cache/services/${encodeURIComponent(serviceName)}?${CACHE_FILE_REMOVAL_SCOPE}${limitsQuery}`,
         this.getFetchOptions({
-          method: 'DELETE'
+          method: 'DELETE',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
           // Returns immediately with 202 Accepted - removal happens in background
         })
       );
@@ -1893,7 +1985,7 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/cache/unmapped?${CACHE_FILE_REMOVAL_SCOPE}&maxFiles=${maxFiles}&maxBytes=${maxBytes}`,
-        this.getFetchOptions({ method: 'DELETE' })
+        this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
       );
       return await this.handleResponse<{ operationId: string }>(res);
     } catch (error: unknown) {
@@ -2034,7 +2126,7 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/cache/evicted`,
-        this.getFetchOptions({ method: 'DELETE' })
+        this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
       );
       return await this.handleResponse<{ operationId: string }>(res);
     } catch (error: unknown) {
@@ -2053,7 +2145,7 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/cache/evicted/steam?key=${steamAppId}`,
-        this.getFetchOptions({ method: 'DELETE' })
+        this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
       );
       return await this.handleResponse<{
         operationId: string;
@@ -2077,7 +2169,7 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/cache/evicted/epic?key=${encodeURIComponent(epicAppId)}`,
-        this.getFetchOptions({ method: 'DELETE' })
+        this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
       );
       return await this.handleResponse<{
         operationId: string;
@@ -2101,7 +2193,7 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/cache/evicted/service?key=${encodeURIComponent(serviceName)}`,
-        this.getFetchOptions({ method: 'DELETE' })
+        this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
       );
       return await this.handleResponse<{
         operationId: string;
@@ -2134,7 +2226,7 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/cache/evicted/named/${encodeURIComponent(service)}/${encodeURIComponent(gameName)}${keyQuery}`,
-        this.getFetchOptions({ method: 'DELETE' })
+        this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
       );
       return await this.handleResponse<{
         operationId: string;
@@ -2181,7 +2273,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/auth/guest/config/duration`,
-        this.getJsonFetchOptions({ durationHours }, { method: 'POST' })
+        this.getJsonFetchOptions(
+          { durationHours },
+          { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+        )
       );
       return await this.handleResponse<GuestDurationResponse>(res);
     } catch (error: unknown) {
@@ -2229,7 +2324,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/events`,
-        this.getJsonFetchOptions(data, { method: 'POST' })
+        this.getJsonFetchOptions(data, {
+          method: 'POST',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+        })
       );
       return await this.handleResponse<Event>(res);
     } catch (error: unknown) {
@@ -2239,13 +2337,23 @@ class ApiService {
   }
 
   // Update an existing event
-  static async updateEvent(id: number, data: UpdateEventRequest): Promise<Event> {
+  static async updateEvent(
+    id: number,
+    data: UpdateEventRequest
+  ): Promise<SaveResult<Event, Event>> {
     try {
       const res = await fetch(
         `${API_BASE}/events/${id}`,
-        this.getJsonFetchOptions(data, { method: 'PUT' })
+        this.getJsonFetchOptions(data, {
+          method: 'PUT',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+        })
       );
-      return await this.handleResponse<Event>(res);
+      const current = await this.readRefusedSave<Event>(res);
+      if (current !== null) {
+        return { status: 'stale', current };
+      }
+      return { status: 'saved', saved: await this.handleResponse<Event>(res) };
     } catch (error: unknown) {
       console.error('updateEvent error:', error);
       throw error;
@@ -2258,10 +2366,11 @@ class ApiService {
       const res = await fetch(
         `${API_BASE}/events/${id}`,
         this.getFetchOptions({
-          method: 'DELETE'
+          method: 'DELETE',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
         })
       );
-      await assertOk(res);
+      await assertOkOrGone(res);
     } catch (error: unknown) {
       console.error('deleteEvent error:', error);
       throw error;
@@ -2296,7 +2405,7 @@ class ApiService {
           `${API_BASE}/downloads/batch-download-events`,
           this.getJsonFetchOptions(
             { downloadIds: downloadIds.slice(start, start + idsPerRequest) },
-            { signal, method: 'POST' }
+            { signal, method: 'POST', allowedInMockMode: true }
           )
         );
         Object.assign(
@@ -2419,6 +2528,42 @@ class ApiService {
     return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : null;
   }
 
+  /**
+   * Reads a refused save (`409` with `error: "changed-elsewhere"`), returning the stored row
+   * sent back by the server, or null for any other status or conflict code.
+   */
+  static async readRefusedSave<TCurrent>(response: Response): Promise<TCurrent | null> {
+    if (response.status !== 409) {
+      return null;
+    }
+    const body = await this.readConflictBody(response);
+    const current = body?.current;
+    if (body?.error === 'changed-elsewhere' && typeof current === 'object' && current !== null) {
+      return current as TCurrent;
+    }
+    return null;
+  }
+
+  private static async readRefusedGroupSave(
+    response: Response
+  ): Promise<({ status: 'stale' } & ClientGroupConflict) | null> {
+    if (response.status !== 409) {
+      return null;
+    }
+    // The nickname moved on after the editor loaded it, so nothing was written and the
+    // server sent back its own copy to re-seed from.
+    const body = await this.readConflictBody(response);
+    const currentGroup = body?.currentGroup;
+    if (
+      typeof body?.error === 'string' &&
+      typeof currentGroup === 'object' &&
+      currentGroup !== null
+    ) {
+      return { status: 'stale', error: body.error, currentGroup: currentGroup as ClientGroup };
+    }
+    return null;
+  }
+
   // Create a new client group
   static async createClientGroup(data: CreateClientGroupRequest): Promise<CreateClientGroupResult> {
     try {
@@ -2457,18 +2602,9 @@ class ApiService {
         `${API_BASE}/client-groups/${id}`,
         this.getJsonFetchOptions(data, { method: 'PUT' })
       );
-      if (res.status === 409) {
-        // The nickname moved on after the editor loaded it, so nothing was written and the
-        // server sent back its own copy to re-seed from.
-        const body = await this.readConflictBody(res);
-        const currentGroup = body?.currentGroup;
-        if (
-          typeof body?.error === 'string' &&
-          typeof currentGroup === 'object' &&
-          currentGroup !== null
-        ) {
-          return { status: 'stale', error: body.error, currentGroup: currentGroup as ClientGroup };
-        }
+      const refused = await this.readRefusedGroupSave(res);
+      if (refused !== null) {
+        return refused;
       }
       const saved = await this.handleResponse<ClientGroup>(res);
       return { status: 'saved', ...saved };
@@ -2484,10 +2620,11 @@ class ApiService {
       const res = await fetch(
         `${API_BASE}/client-groups/${id}`,
         this.getFetchOptions({
-          method: 'DELETE'
+          method: 'DELETE',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
         })
       );
-      await assertOk(res);
+      await assertOkOrGone(res);
     } catch (error: unknown) {
       console.error('deleteClientGroup error:', error);
       throw error;
@@ -2507,18 +2644,9 @@ class ApiService {
         `${API_BASE}/client-groups/${groupId}/members`,
         this.getJsonFetchOptions({ clientIps, expectedUpdatedAtUtc }, { method: 'PUT' })
       );
-      if (res.status === 409) {
-        // The nickname moved on after the editor loaded it, so nothing was written and the
-        // server sent back its own copy to re-seed from.
-        const body = await this.readConflictBody(res);
-        const currentGroup = body?.currentGroup;
-        if (
-          typeof body?.error === 'string' &&
-          typeof currentGroup === 'object' &&
-          currentGroup !== null
-        ) {
-          return { status: 'stale', error: body.error, currentGroup: currentGroup as ClientGroup };
-        }
+      const refused = await this.readRefusedGroupSave(res);
+      if (refused !== null) {
+        return refused;
       }
       const saved = await this.handleResponse<SetMembersResponse>(res);
       return { status: 'saved', group: saved.group, rejectedIps: saved.rejectedIps };
@@ -2563,9 +2691,7 @@ class ApiService {
         signal: AbortSignal.timeout(5000)
       })
     );
-    if (!res.ok && res.status !== 404) {
-      await this.handleResponse<void>(res);
-    }
+    await assertOkOrGone(res);
   }
 
   static async retryRepair(operationId: string): Promise<void> {
@@ -2606,12 +2732,13 @@ class ApiService {
   // =====================
 
   // Get prefill sessions (paginated)
+  // A dialog can wait for this read, so it ends by itself when the caller brings no signal.
   static async getPrefillSessions(
     page = 1,
     pageSize = 20,
     status?: PrefillSessionStatus,
     platform?: string,
-    signal?: AbortSignal
+    signal: AbortSignal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
   ): Promise<PrefillSessionsResponse> {
     try {
       const params = new URLSearchParams({ page: page.toString(), pageSize: pageSize.toString() });
@@ -2629,7 +2756,9 @@ class ApiService {
   }
 
   // Get active prefill sessions (in-memory)
-  static async getActivePrefillSessions(signal?: AbortSignal): Promise<DaemonSessionDto[]> {
+  static async getActivePrefillSessions(
+    signal: AbortSignal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
+  ): Promise<DaemonSessionDto[]> {
     try {
       const res = await fetch(
         `${API_BASE}/prefill-admin/sessions/active`,
@@ -2668,7 +2797,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/prefill-admin/sessions/${sessionId}/terminate`,
-        this.getJsonFetchOptions({ reason, force }, { method: 'POST' })
+        this.getJsonFetchOptions(
+          { reason, force },
+          { method: 'POST', signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS) }
+        )
       );
       return await this.handleResponse<{ message: string }>(res);
     } catch (error: unknown) {
@@ -2685,7 +2817,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/prefill-admin/sessions/terminate-all`,
-        this.getJsonFetchOptions({ reason, force }, { method: 'POST' })
+        this.getJsonFetchOptions(
+          { reason, force },
+          { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+        )
       );
       return await this.handleResponse<{ count: number }>(res);
     } catch (error: unknown) {
@@ -2697,7 +2832,7 @@ class ApiService {
   // Get prefill user bans
   static async getPrefillBans(
     includeLifted = false,
-    signal?: AbortSignal
+    signal: AbortSignal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
   ): Promise<BannedPrefillUserDto[]> {
     try {
       const res = await fetch(
@@ -2714,13 +2849,15 @@ class ApiService {
   // Ban a prefill user by session ID
   static async banPrefillUserBySession(
     sessionId: string,
-    reason?: string,
-    expiresAt?: string
+    reason?: string
   ): Promise<BannedPrefillUserDto> {
     try {
       const res = await fetch(
         `${API_BASE}/prefill-admin/bans/by-session/${sessionId}`,
-        this.getJsonFetchOptions({ reason, expiresAt }, { method: 'POST' })
+        this.getJsonFetchOptions(
+          { reason },
+          { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+        )
       );
       return await this.handleResponse<BannedPrefillUserDto>(res);
     } catch (error: unknown) {
@@ -2730,15 +2867,16 @@ class ApiService {
   }
 
   // Lift a prefill user ban
-  static async liftPrefillBan(banId: number): Promise<{ message: string }> {
+  static async liftPrefillBan(banId: number): Promise<void> {
     try {
       const res = await fetch(
         `${API_BASE}/prefill-admin/bans/${banId}/lift`,
         this.getFetchOptions({
-          method: 'POST'
+          method: 'POST',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
         })
       );
-      return await this.handleResponse<{ message: string }>(res);
+      await assertOkOrGone(res);
     } catch (error: unknown) {
       console.error('liftPrefillBan error:', error);
       throw error;
@@ -2781,7 +2919,8 @@ class ApiService {
           { appIds, operatingSystems },
           {
             method: 'POST',
-            signal
+            signal,
+            allowedInMockMode: true
           }
         )
       );
@@ -2792,13 +2931,67 @@ class ApiService {
     }
   }
 
+  // Cancel one run of a Prefill page session
+  static async cancelPrefillRun(
+    sessionId: string,
+    runId: string,
+    serviceBasePath: string
+  ): Promise<void> {
+    try {
+      const res = await fetch(
+        `${API_BASE}/${serviceBasePath}/sessions/${sessionId}/runs/${runId}/cancel`,
+        this.getFetchOptions({ method: 'POST' })
+      );
+      await this.handleResponse<void>(res);
+    } catch (error: unknown) {
+      console.error('cancelPrefillRun error:', error);
+      throw error;
+    }
+  }
+
+  // End one run of a Prefill page session that is still reconnecting
+  static async endReconnectingPrefillRun(
+    sessionId: string,
+    runId: string,
+    serviceBasePath: string
+  ): Promise<void> {
+    try {
+      const res = await fetch(
+        `${API_BASE}/${serviceBasePath}/sessions/${sessionId}/runs/${runId}/end-reconnecting`,
+        this.getFetchOptions({ method: 'POST' })
+      );
+      await this.handleResponse<void>(res);
+    } catch (error: unknown) {
+      console.error('endReconnectingPrefillRun error:', error);
+      throw error;
+    }
+  }
+
+  // End a Prefill page session and remove its container
+  static async endPrefillSession(sessionId: string, serviceBasePath: string): Promise<void> {
+    try {
+      const res = await fetch(
+        `${API_BASE}/${serviceBasePath}/sessions/${sessionId}`,
+        this.getFetchOptions({
+          method: 'DELETE',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
+        })
+      );
+      await this.handleResponse<void>(res);
+    } catch (error: unknown) {
+      console.error('endPrefillSession error:', error);
+      throw error;
+    }
+  }
+
   // Clear entire prefill cache
   static async clearAllPrefillCache(service: string): Promise<{ message: string }> {
     try {
       const res = await fetch(
         `${API_BASE}/prefill-admin/cache?service=${encodeURIComponent(service)}`,
         this.getFetchOptions({
-          method: 'DELETE'
+          method: 'DELETE',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
         })
       );
       return await this.handleResponse<{ message: string }>(res);
@@ -2840,7 +3033,10 @@ class ApiService {
   static async validateMigrationConnection(connectionString: string): Promise<ValidationResult> {
     const res = await fetch(
       `${API_BASE}/migration/validate-connection`,
-      this.getJsonFetchOptions({ connectionString }, { method: 'POST' })
+      this.getJsonFetchOptions(
+        { connectionString },
+        { method: 'POST', signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS) }
+      )
     );
     return this.handleResponse<ValidationResult>(res);
   }
@@ -2853,9 +3049,10 @@ class ApiService {
   ): Promise<ImportResult> {
     const res = await fetch(
       `${API_BASE}/migration/import-lancache-manager`,
+      // No limit: the server answers once the whole import has ended and shows its progress meanwhile.
       this.getJsonFetchOptions(
         { connectionString, batchSize, overwriteExisting },
-        { method: 'POST' }
+        { method: 'POST', signal: null }
       )
     );
     return this.handleResponse<ImportResult>(res);
@@ -2942,7 +3139,7 @@ class ApiService {
   }
 
   static async startXboxMappingLogin(
-    signal?: AbortSignal,
+    signal: AbortSignal,
     login?: IntegrationLoginRequest
   ): Promise<{
     userCode: string;
@@ -2951,17 +3148,13 @@ class ApiService {
     attemptId: string;
     expiresAtUtc: string;
   }> {
-    const response = await fetch(
-      `${API_BASE}/xbox/game-mappings/auth/login`,
-      this.getJsonFetchOptions(login ?? {}, { method: 'POST', signal })
-    );
-    return ApiService.handleResponse<{
-      userCode: string;
-      verificationUri: string;
-      interval: number;
-      attemptId: string;
-      expiresAtUtc: string;
-    }>(response);
+    return withSaveLimit(signal, async (limited) => {
+      const response = await fetch(
+        `${API_BASE}/xbox/game-mappings/auth/login`,
+        this.getJsonFetchOptions(login ?? {}, { method: 'POST', signal: limited })
+      );
+      return ApiService.handleResponse(response);
+    });
   }
 
   static async logoutXboxMapping(): Promise<void> {
@@ -3003,7 +3196,8 @@ class ApiService {
   static async getEpicMappingAuthStatus(attemptId?: string | null): Promise<EpicMappingAuthStatus> {
     const response = await fetch(
       `${API_BASE}/epic/game-mappings/auth-status${attemptId ? `?attemptId=${encodeURIComponent(attemptId)}` : ''}`,
-      this.getFetchOptions()
+      // A sign-in whose code got no answer waits for this read, so it ends by itself.
+      this.getFetchOptions({ signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
     );
     const status = await ApiService.handleResponse<EpicMappingAuthStatus>(response);
     this.assertIntegrationAccess(status, 'login', response.status);
@@ -3015,26 +3209,17 @@ class ApiService {
     return ApiService.handleResponse<EpicScheduleStatus>(response);
   }
 
-  static async setEpicRefreshInterval(intervalHours: number): Promise<void> {
-    await fetch(
-      `${API_BASE}/epic/game-mappings/schedule/interval`,
-      this.getJsonFetchOptions(intervalHours, { method: 'PUT' })
-    );
-  }
-
   static async startEpicMappingLogin(
-    signal?: AbortSignal,
+    signal: AbortSignal,
     login?: IntegrationLoginRequest
   ): Promise<{ authorizationUrl: string; attemptId: string; expiresAtUtc: string }> {
-    const response = await fetch(
-      `${API_BASE}/epic/game-mappings/auth/login`,
-      this.getJsonFetchOptions(login ?? {}, { method: 'POST', signal })
-    );
-    return ApiService.handleResponse<{
-      authorizationUrl: string;
-      attemptId: string;
-      expiresAtUtc: string;
-    }>(response);
+    return withSaveLimit(signal, async (limited) => {
+      const response = await fetch(
+        `${API_BASE}/epic/game-mappings/auth/login`,
+        this.getJsonFetchOptions(login ?? {}, { method: 'POST', signal: limited })
+      );
+      return ApiService.handleResponse(response);
+    });
   }
 
   static async logoutEpicMapping(): Promise<void> {
@@ -3047,14 +3232,19 @@ class ApiService {
 
   static async completeEpicMappingAuth(
     authorizationCode: string,
-    signal?: AbortSignal,
+    signal: AbortSignal,
     attemptId?: string
   ): Promise<void> {
-    const response = await fetch(
-      `${API_BASE}/epic/game-mappings/auth/complete`,
-      this.getJsonFetchOptions({ authorizationCode, attemptId }, { method: 'POST', signal })
-    );
-    await ApiService.handleResponse(response);
+    await withSaveLimit(signal, async (limited) => {
+      const response = await fetch(
+        `${API_BASE}/epic/game-mappings/auth/complete`,
+        this.getJsonFetchOptions(
+          { authorizationCode, attemptId },
+          { method: 'POST', signal: limited }
+        )
+      );
+      await ApiService.handleResponse(response);
+    });
   }
 
   static async cancelEpicMappingLogin(attemptId: string): Promise<void> {
@@ -3094,17 +3284,17 @@ class ApiService {
   static async revokeSession(sessionId: string): Promise<void> {
     const response = await fetch(
       `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/revoke`,
-      this.getFetchOptions({ method: 'PATCH' })
+      this.getFetchOptions({ method: 'PATCH', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
     );
-    await ApiService.handleResponse(response);
+    await assertOkOrGone(response);
   }
 
   static async deleteSession(sessionId: string): Promise<void> {
     const response = await fetch(
       `${API_BASE}/sessions/${encodeURIComponent(sessionId)}`,
-      this.getFetchOptions({ method: 'DELETE' })
+      this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
     );
-    await ApiService.handleResponse(response);
+    await assertOkOrGone(response);
   }
 
   static async getSessionPreferences<T>(sessionId: string): Promise<T> {
@@ -3122,7 +3312,10 @@ class ApiService {
   ): Promise<void> {
     const response = await fetch(
       `${API_BASE}/user-preferences/session/${encodeURIComponent(sessionId)}/${encodeURIComponent(key)}`,
-      this.getJsonFetchOptions(value, { method: 'PATCH' })
+      this.getJsonFetchOptions(value, {
+        method: 'PATCH',
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+      })
     );
     await ApiService.handleResponse(response);
   }
@@ -3130,7 +3323,10 @@ class ApiService {
   static async setSessionRefreshRate(sessionId: string, refreshRate: string): Promise<void> {
     const response = await fetch(
       `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/refresh-rate`,
-      this.getJsonFetchOptions({ refreshRate }, { method: 'PATCH' })
+      this.getJsonFetchOptions(
+        { refreshRate },
+        { method: 'PATCH', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     await ApiService.handleResponse(response);
   }
@@ -3142,7 +3338,7 @@ class ApiService {
   }): Promise<void> {
     const response = await fetch(
       `${API_BASE}/sessions/me/client-info`,
-      this.getJsonFetchOptions(payload, { method: 'POST' })
+      this.getJsonFetchOptions(payload, { method: 'POST', allowedInMockMode: true })
     );
     await ApiService.handleResponse(response);
   }
@@ -3154,7 +3350,10 @@ class ApiService {
   ): Promise<void> {
     const response = await fetch(
       `${API_BASE}/auth/guest/prefill/toggle/${encodeURIComponent(sessionId)}?service=${service}`,
-      this.getJsonFetchOptions({ enabled }, { method: 'POST' })
+      this.getJsonFetchOptions(
+        { enabled },
+        { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     await ApiService.handleResponse(response);
   }
@@ -3162,7 +3361,7 @@ class ApiService {
   static async bulkResetSessionsToDefaults<T>(): Promise<T> {
     const response = await fetch(
       `${API_BASE}/sessions/bulk/reset-to-defaults`,
-      this.getFetchOptions({ method: 'POST' })
+      this.getFetchOptions({ method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
     );
     return ApiService.handleResponse<T>(response);
   }
@@ -3170,17 +3369,7 @@ class ApiService {
   static async bulkClearGuestSessions<T>(): Promise<T> {
     const response = await fetch(
       `${API_BASE}/sessions/bulk/clear-guests`,
-      this.getFetchOptions({ method: 'DELETE' })
-    );
-    return ApiService.handleResponse<T>(response);
-  }
-
-  static async getGuestPrefillConfig<T>(
-    service: 'prefill' | 'epic-prefill' | 'battlenet-prefill' | 'riot-prefill' | 'xbox-prefill'
-  ): Promise<T> {
-    const response = await fetch(
-      `${API_BASE}/auth/guest/${service}/config`,
-      this.getFetchOptions()
+      this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
     );
     return ApiService.handleResponse<T>(response);
   }
@@ -3195,7 +3384,10 @@ class ApiService {
   static async setGuestConfigLock(isLocked: boolean): Promise<void> {
     const response = await fetch(
       `${API_BASE}/auth/guest/config/lock`,
-      this.getJsonFetchOptions({ isLocked }, { method: 'POST' })
+      this.getJsonFetchOptions(
+        { isLocked },
+        { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     await ApiService.handleResponse(response);
   }
@@ -3233,7 +3425,10 @@ class ApiService {
   static async setGuestThemePreference(themeId: string): Promise<void> {
     const response = await fetch(
       `${API_BASE}/themes/preferences/guest`,
-      this.getJsonFetchOptions({ themeId }, { method: 'PUT' })
+      this.getJsonFetchOptions(
+        { themeId },
+        { method: 'PUT', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     await ApiService.handleResponse(response);
   }
@@ -3249,7 +3444,10 @@ class ApiService {
   static async setDefaultGuestRefreshRate(refreshRate: string): Promise<void> {
     const response = await fetch(
       `${API_BASE}/system/default-guest-refresh-rate`,
-      this.getJsonFetchOptions({ refreshRate }, { method: 'PATCH' })
+      this.getJsonFetchOptions(
+        { refreshRate },
+        { method: 'PATCH', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     await ApiService.handleResponse(response);
   }
@@ -3257,54 +3455,12 @@ class ApiService {
   static async setGuestRefreshRateLock(locked: boolean): Promise<void> {
     const response = await fetch(
       `${API_BASE}/system/guest-refresh-rate-lock`,
-      this.getJsonFetchOptions({ locked }, { method: 'PATCH' })
+      this.getJsonFetchOptions(
+        { locked },
+        { method: 'PATCH', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     await ApiService.handleResponse(response);
-  }
-
-  // ── Default Guest Preferences ─────────────────────────────────────────────
-
-  static async getDefaultGuestPreferences<T>(): Promise<T> {
-    const response = await fetch(
-      `${API_BASE}/system/default-guest-preferences`,
-      this.getFetchOptions()
-    );
-    return ApiService.handleResponse<T>(response);
-  }
-
-  static async setDefaultGuestPreference(key: string, value: boolean): Promise<void> {
-    const response = await fetch(
-      `${API_BASE}/system/default-guest-preferences/${key}`,
-      this.getJsonFetchOptions({ value }, { method: 'PATCH' })
-    );
-    await ApiService.handleResponse(response);
-  }
-
-  static async setDefaultGuestAllowedTimeFormats(formats: string[]): Promise<void> {
-    const response = await fetch(
-      `${API_BASE}/system/default-guest-preferences/allowed-time-formats`,
-      this.getJsonFetchOptions({ formats }, { method: 'PATCH' })
-    );
-    await ApiService.handleResponse(response);
-  }
-
-  static async setDefaultGuestTimeFormat(key: string, value: boolean): Promise<void> {
-    const response = await fetch(
-      `${API_BASE}/system/default-guest-preferences/${key}`,
-      this.getJsonFetchOptions({ value }, { method: 'PATCH' })
-    );
-    await ApiService.handleResponse(response);
-  }
-
-  static async updateGuestPrefillConfig<T>(
-    service: 'prefill' | 'epic-prefill' | 'battlenet-prefill' | 'riot-prefill' | 'xbox-prefill',
-    body: Record<string, unknown>
-  ): Promise<T> {
-    const response = await fetch(
-      `${API_BASE}/auth/guest/${service}/config`,
-      this.getJsonFetchOptions(body, { method: 'POST' })
-    );
-    return ApiService.handleResponse<T>(response);
   }
 
   // ── Prefill Defaults ──────────────────────────────────────────────────────
@@ -3321,38 +3477,10 @@ class ApiService {
     const response = await fetch(
       `${API_BASE}/system/prefill-defaults`,
       // Later picks on the same control wait behind this save, so it cannot be left unanswered.
-      this.getJsonFetchOptions(body, { method: 'PATCH', signal: AbortSignal.timeout(10000) })
-    );
-    await ApiService.handleResponse(response);
-  }
-
-  // ── Themes ────────────────────────────────────────────────────────────────
-
-  static async uploadTheme<T>(formData: FormData): Promise<T> {
-    const response = await fetch(
-      `${API_BASE}/themes/upload`,
-      this.getFetchOptions({ method: 'POST', body: formData })
-    );
-    return ApiService.handleResponse<T>(response);
-  }
-
-  static async deleteTheme(themeId: string): Promise<void> {
-    const response = await fetch(
-      `${API_BASE}/themes/${themeId}`,
-      this.getFetchOptions({ method: 'DELETE' })
-    );
-    // 404 is acceptable - theme might already be deleted
-    if (!response.ok && response.status !== 404) {
-      await ApiService.handleResponse(response);
-    }
-  }
-
-  // ── Depot Mapping Config ──────────────────────────────────────────────────
-
-  static async importDepotsFromLocal(): Promise<void> {
-    const response = await fetch(
-      `${API_BASE}/depots/import?source=local`,
-      this.getFetchOptions({ method: 'POST' })
+      this.getJsonFetchOptions(body, {
+        method: 'PATCH',
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+      })
     );
     await ApiService.handleResponse(response);
   }
@@ -3362,7 +3490,10 @@ class ApiService {
   static async clearSteamAuth(): Promise<void> {
     const response = await fetch(
       `${API_BASE}/steam-auth`,
-      this.getFetchOptions({ method: 'DELETE' })
+      this.getFetchOptions({
+        method: 'DELETE',
+        signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
+      })
     );
     await ApiService.handleResponse(response);
   }
@@ -3377,24 +3508,23 @@ class ApiService {
     await ApiService.handleResponse(response);
   }
 
-  static async clearSteamApiKey(): Promise<void> {
-    const response = await fetch(
-      `${API_BASE}/steam-api-keys/current`,
-      this.getFetchOptions({ method: 'DELETE' })
-    );
-    await ApiService.handleResponse(response);
-  }
-
   // ── Version ───────────────────────────────────────────────────────────────
 
-  static async getVersion(): Promise<string> {
+  static async getVersionResponse(): Promise<VersionResponse> {
     const response = await fetch(`${API_BASE}/version`, this.getFetchOptions());
-    const data = await ApiService.handleResponse<{ version: string }>(response);
+    return await ApiService.handleResponse<VersionResponse>(response);
+  }
+
+  static async getVersion(): Promise<string> {
+    const data = await this.getVersionResponse();
     // handleResponse returns undefined on an empty 2xx body; default to '' rather than deref.
     return data?.version ?? '';
   }
 
-  static async getSchedules(signal?: AbortSignal): Promise<ServiceScheduleInfo[]> {
+  // The Schedules page waits for this read, so it ends by itself when the caller brings no signal.
+  static async getSchedules(
+    signal: AbortSignal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
+  ): Promise<ServiceScheduleInfo[]> {
     try {
       const res = await fetch(`${API_BASE}/system/schedules`, this.getFetchOptions({ signal }));
       return await this.handleResponse<ServiceScheduleInfo[]>(res);
@@ -3443,14 +3573,23 @@ class ApiService {
    * untouched on the server for exactly that purpose. */
   static async setScheduleCustomSchedule(
     serviceKey: string,
-    customSchedule: CustomSchedule | null
-  ): Promise<void> {
+    customSchedule: CustomSchedule | null,
+    expected?: StoredTiming
+  ): Promise<SaveResult<void, StoredTiming>> {
     try {
       const res = await fetch(
         `${API_BASE}/system/schedules/${serviceKey}/customSchedule`,
-        this.getJsonFetchOptions({ customSchedule }, { method: 'PUT' })
+        this.getJsonFetchOptions(
+          { customSchedule, expected },
+          { method: 'PUT', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+        )
       );
+      const current = await this.readRefusedSave<StoredTiming>(res);
+      if (current !== null) {
+        return { status: 'stale', current };
+      }
       await this.handleResponse<void>(res);
+      return { status: 'saved', saved: undefined };
     } catch (error: unknown) {
       console.error('setScheduleCustomSchedule error:', error);
       throw error;
@@ -3560,7 +3699,7 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/system/schedules/reset`,
-        this.getFetchOptions({ method: 'POST' })
+        this.getFetchOptions({ method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
       );
       await this.handleResponse<void>(res);
     } catch (error: unknown) {
@@ -3587,39 +3726,37 @@ class ApiService {
     }
   }
 
-  static async updateScheduledPrefillConfig(config: ScheduledPrefillConfigDto): Promise<void> {
-    try {
-      const res = await fetch(
-        `${API_BASE}/system/schedules/scheduledPrefill/config`,
-        this.getJsonFetchOptions(config, { method: 'PUT' })
-      );
-      await this.handleResponse<void>(res);
-    } catch (error: unknown) {
-      console.error('updateScheduledPrefillConfig error:', error);
-      throw error;
-    }
-  }
-
   static async createScheduledPrefillSchedule(
     platform: ScheduledPrefillServiceId,
     schedule: ScheduledPrefillSchedule
   ): Promise<ScheduledPrefillConfigDto> {
     const res = await fetch(
       `${API_BASE}/system/schedules/scheduledPrefill/services/${platform}/schedules`,
-      this.getJsonFetchOptions(schedule, { method: 'POST' })
+      this.getJsonFetchOptions(schedule, {
+        method: 'POST',
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+      })
     );
     return this.handleResponse<ScheduledPrefillConfigDto>(res);
   }
 
   static async updateScheduledPrefillSchedule(
     platform: ScheduledPrefillServiceId,
-    schedule: ScheduledPrefillSchedule
-  ): Promise<ScheduledPrefillConfigDto> {
+    schedule: ScheduledPrefillSchedule,
+    expected: ScheduledPrefillSchedule
+  ): Promise<SaveResult<ScheduledPrefillConfigDto, ScheduledPrefillSchedule>> {
     const res = await fetch(
       `${API_BASE}/system/schedules/scheduledPrefill/services/${platform}/schedules/${encodeURIComponent(schedule.id)}`,
-      this.getJsonFetchOptions(schedule, { method: 'PUT' })
+      this.getJsonFetchOptions(
+        { ...schedule, expected },
+        { method: 'PUT', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
-    return this.handleResponse<ScheduledPrefillConfigDto>(res);
+    const current = await this.readRefusedSave<ScheduledPrefillSchedule>(res);
+    if (current !== null) {
+      return { status: 'stale', current };
+    }
+    return { status: 'saved', saved: await this.handleResponse<ScheduledPrefillConfigDto>(res) };
   }
 
   static async setScheduledPrefillScheduleEnabled(
@@ -3638,24 +3775,32 @@ class ApiService {
     platform: ScheduledPrefillServiceId,
     scheduleId: string,
     intervalHours: number,
-    customSchedule: CustomSchedule | null
-  ): Promise<ScheduledPrefillConfigDto> {
+    customSchedule: CustomSchedule | null,
+    expected?: StoredTiming
+  ): Promise<SaveResult<ScheduledPrefillConfigDto, StoredTiming>> {
     const res = await fetch(
       `${API_BASE}/system/schedules/scheduledPrefill/services/${platform}/schedules/${encodeURIComponent(scheduleId)}/timing`,
-      this.getJsonFetchOptions({ intervalHours, customSchedule }, { method: 'PUT' })
+      this.getJsonFetchOptions(
+        { intervalHours, customSchedule, expected },
+        { method: 'PUT', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
-    return this.handleResponse<ScheduledPrefillConfigDto>(res);
+    const current = await this.readRefusedSave<StoredTiming>(res);
+    if (current !== null) {
+      return { status: 'stale', current };
+    }
+    return { status: 'saved', saved: await this.handleResponse<ScheduledPrefillConfigDto>(res) };
   }
 
   static async deleteScheduledPrefillSchedule(
     platform: ScheduledPrefillServiceId,
     scheduleId: string
-  ): Promise<ScheduledPrefillConfigDto> {
+  ): Promise<void> {
     const res = await fetch(
       `${API_BASE}/system/schedules/scheduledPrefill/services/${platform}/schedules/${encodeURIComponent(scheduleId)}`,
-      this.getFetchOptions({ method: 'DELETE' })
+      this.getFetchOptions({ method: 'DELETE', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
     );
-    return this.handleResponse<ScheduledPrefillConfigDto>(res);
+    await assertOkOrGone(res);
   }
 
   static async setScheduledPrefillSchedulesEnabled(
@@ -3673,7 +3818,10 @@ class ApiService {
   ): Promise<ScheduledPrefillConfigDto> {
     const res = await fetch(
       `${API_BASE}/system/schedules/scheduledPrefill/settings`,
-      this.getJsonFetchOptions({ mode }, { method: 'PUT' })
+      this.getJsonFetchOptions(
+        { mode },
+        { method: 'PUT', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
     return this.handleResponse<ScheduledPrefillConfigDto>(res);
   }
@@ -3826,19 +3974,31 @@ class ApiService {
     }
   }
 
+  private static pageSessionRoot(key: LoginKey): string | null {
+    const { service, sessionId } = splitLoginKey(key);
+    if (sessionId === null) {
+      return null;
+    }
+    const basePath = prefillServiceConfig(
+      persistentPrefillServiceToEventKey(service)
+    ).serviceBasePath;
+    return `${API_BASE}/${basePath}/sessions/${encodeURIComponent(sessionId)}`;
+  }
+
   static async startPersistentLogin(
-    service: PersistentPrefillServiceId,
+    service: LoginKey,
     sessionId?: string,
     reuseIntegration = false,
     loginId?: string
   ): Promise<PersistentChallengeResponse> {
     try {
+      const root = this.pageSessionRoot(service);
+      const url = root ? `${root}/login` : `${API_BASE}/system/prefill/persistent/login`;
+      const body = root ? { loginId } : { service, sessionId, reuseIntegration, loginId };
+      // No limit here: the sign-in runs on its own clock and has a Cancel.
       const res = await fetch(
-        `${API_BASE}/system/prefill/persistent/login`,
-        this.getJsonFetchOptions(
-          { service, sessionId, reuseIntegration, loginId },
-          { method: 'POST' }
-        )
+        url,
+        this.getJsonFetchOptions(body, { method: 'POST', signal: null })
       );
       return await this.handleResponse<PersistentChallengeResponse>(res);
     } catch (error: unknown) {
@@ -3880,17 +4040,21 @@ class ApiService {
   }
 
   static async providePersistentCredential(
-    service: PersistentPrefillServiceId,
+    service: LoginKey,
     challenge: CredentialChallenge,
     credential: string,
     sessionId: string
   ): Promise<void> {
     try {
+      const root = this.pageSessionRoot(service);
+      const url = root ? `${root}/credential` : `${API_BASE}/system/prefill/persistent/credential`;
+      const body = root ? { challenge, credential } : { service, challenge, credential, sessionId };
+      // No limit here: the sign-in runs on its own clock and has a Cancel.
       const res = await fetch(
-        `${API_BASE}/system/prefill/persistent/credential`,
-        this.getJsonFetchOptions({ service, challenge, credential, sessionId }, { method: 'POST' })
+        url,
+        this.getJsonFetchOptions(body, { method: 'POST', signal: null })
       );
-      if (res.status === 409) {
+      if (!root && res.status === 409) {
         throw await this.buildPersistentSessionConflictError(res);
       }
       await this.handleResponse<void>(res);
@@ -3901,18 +4065,20 @@ class ApiService {
   }
 
   static async getPersistentChallenge(
-    service: PersistentPrefillServiceId,
+    service: LoginKey,
     sessionId: string,
     loginAttempt?: number | null
   ): Promise<PersistentChallengeResponse> {
     try {
-      const params = new URLSearchParams({ service, sessionId });
+      const root = this.pageSessionRoot(service);
+      const params = root ? new URLSearchParams() : new URLSearchParams({ service, sessionId });
       if (typeof loginAttempt === 'number') params.set('loginAttempt', loginAttempt.toString());
-      const res = await fetch(
-        `${API_BASE}/system/prefill/persistent/challenge?${params.toString()}`,
-        this.getFetchOptions()
-      );
-      if (res.status === 404) {
+      const query = params.toString();
+      const url = root
+        ? `${root}/challenge${query ? `?${query}` : ''}`
+        : `${API_BASE}/system/prefill/persistent/challenge?${query}`;
+      const res = await fetch(url, this.getFetchOptions());
+      if (!root && res.status === 404) {
         // Handled here, not by the generic handleResponse below: ResolveRunningPersistentSession's
         // typed NotFound body has an `error` field, so handleResponse's structured-error branch
         // would throw that message with no "HTTP 404" prefix. Parse the typed body ourselves and
@@ -3937,7 +4103,7 @@ class ApiService {
         notFoundError.cause = { status: 404, state };
         throw notFoundError;
       }
-      if (res.status === 409) {
+      if (!root && res.status === 409) {
         // sessionId no longer matches the active session (RC3) - never serve another session's
         // challenge. See buildPersistentSessionConflictError.
         throw await this.buildPersistentSessionConflictError(res);
@@ -3950,19 +4116,24 @@ class ApiService {
   }
 
   static async cancelPersistentLogin(
-    service: PersistentPrefillServiceId,
+    service: LoginKey,
     sessionId: string,
     identity: PersistentLoginCancelIdentity,
     stopReason?: string
   ): Promise<void> {
     try {
-      const body = stopReason
-        ? { service, sessionId, ...identity, stopReason }
-        : { service, sessionId, ...identity };
-      const res = await fetch(
-        `${API_BASE}/system/prefill/persistent/cancel-login`,
-        this.getJsonFetchOptions(body, { method: 'POST' })
-      );
+      const root = this.pageSessionRoot(service);
+      const url = root
+        ? `${root}/cancel-login`
+        : `${API_BASE}/system/prefill/persistent/cancel-login`;
+      const body = root
+        ? stopReason
+          ? { ...identity, stopReason }
+          : { ...identity }
+        : stopReason
+          ? { service, sessionId, ...identity, stopReason }
+          : { service, sessionId, ...identity };
+      const res = await fetch(url, this.getJsonFetchOptions(body, { method: 'POST' }));
       // A sessionId or loginAttempt mismatch here is an idempotent 200 no-op (it must NOT cancel a
       // replacement session's or a newer attempt's login). A 409 means the daemon did not confirm
       // the cancel, and the caller reports that.
@@ -3980,7 +4151,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/system/prefill/persistent/logout`,
-        this.getJsonFetchOptions({ service, sessionId }, { method: 'POST' })
+        this.getJsonFetchOptions(
+          { service, sessionId },
+          { method: 'POST', signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS) }
+        )
       );
       return await this.handleResponse<PersistentLogoutResponse>(res);
     } catch (error: unknown) {
@@ -3999,7 +4173,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/system/prefill/persistent/clear-logins`,
-        this.getFetchOptions({ method: 'POST' })
+        this.getFetchOptions({
+          method: 'POST',
+          signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
+        })
       );
       return await this.handleResponse<unknown>(res);
     } catch (error: unknown) {
@@ -4014,7 +4191,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/system/prefill/persistent/start`,
-        this.getJsonFetchOptions({ service }, { method: 'POST' })
+        this.getJsonFetchOptions(
+          { service },
+          { method: 'POST', signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS) }
+        )
       );
       return await this.handleResponse<DaemonSessionDto>(res);
     } catch (error: unknown) {
@@ -4061,7 +4241,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/system/prefill/persistent/stop`,
-        this.getJsonFetchOptions({ sessionId }, { method: 'POST' })
+        this.getJsonFetchOptions(
+          { sessionId },
+          { method: 'POST', signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS) }
+        )
       );
       await this.handleResponse<void>(res);
     } catch (error: unknown) {
@@ -4095,7 +4278,10 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/system/prefill/persistent/validity`,
-        this.getJsonFetchOptions(settings, { method: 'PUT' })
+        this.getJsonFetchOptions(settings, {
+          method: 'PUT',
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+        })
       );
       await this.handleResponse<void>(res);
     } catch (error: unknown) {
@@ -4135,7 +4321,7 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/system/schedules/run-all`,
-        this.getFetchOptions({ method: 'POST' })
+        this.getFetchOptions({ method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
       );
       return await this.handleResponse<TriggerAllResponse>(res);
     } catch (error: unknown) {
@@ -4145,7 +4331,10 @@ class ApiService {
   }
 
   // Status Check (Management > Status Check DNS diagnostics)
-  static async getStatusCheck(signal?: AbortSignal): Promise<StatusCheckStatusResponse> {
+  // A failed Run waits for this read before it says so, so it ends by itself when the caller brings no signal.
+  static async getStatusCheck(
+    signal: AbortSignal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
+  ): Promise<StatusCheckStatusResponse> {
     const response = await fetch(`${API_BASE}/status-check`, this.getFetchOptions({ signal }));
     return this.handleResponse<StatusCheckStatusResponse>(response);
   }
@@ -4161,7 +4350,7 @@ class ApiService {
   static async testStatusCheckDomain(domain: string): Promise<StatusCheckTestDomainResponse> {
     const response = await fetch(
       `${API_BASE}/status-check/test-domain`,
-      this.getJsonFetchOptions({ domain }, { method: 'POST' })
+      this.getJsonFetchOptions({ domain }, { method: 'POST', allowedInMockMode: true })
     );
     return this.handleResponse<StatusCheckTestDomainResponse>(response);
   }
@@ -4169,7 +4358,10 @@ class ApiService {
   static async refreshCacheDomains(): Promise<StatusCheckRefreshDomainsResponse> {
     const response = await fetch(
       `${API_BASE}/status-check/refresh-domains`,
-      this.getFetchOptions({ method: 'POST' })
+      this.getFetchOptions({
+        method: 'POST',
+        signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS)
+      })
     );
     return this.handleResponse<StatusCheckRefreshDomainsResponse>(response);
   }
@@ -4230,7 +4422,7 @@ class ApiService {
   ): Promise<ResolveClientAddressResponse> {
     const response = await fetch(
       `${API_BASE}/clients/hostnames/resolve`,
-      this.getJsonFetchOptions({ hostname }, { method: 'POST', signal })
+      this.getJsonFetchOptions({ hostname }, { method: 'POST', signal, allowedInMockMode: true })
     );
     return this.handleResponse<ResolveClientAddressResponse>(response);
   }
@@ -4431,6 +4623,10 @@ export interface StatusCheckDomainsSource {
   fromCache: boolean;
   /** Set when the last fetch attempt failed or NOFETCH blocked a fetch with no disk copy. */
   error: string | null;
+  /** i18n key for {@link error}, so the browser draws the reason in the reader's language. */
+  stageKey?: string | null;
+  /** Substitution values for {@link stageKey}. */
+  context?: Record<string, string | number | boolean | null> | null;
 }
 
 /** Forces which DNS-resolution strategy the next sweep uses. "auto" probes every
@@ -4607,7 +4803,6 @@ export interface BannedPrefillUserDto {
   banReason?: string;
   bannedAtUtc: string;
   bannedBy?: string;
-  expiresAtUtc?: string;
   isLifted: boolean;
   liftedAtUtc?: string;
   liftedBy?: string;

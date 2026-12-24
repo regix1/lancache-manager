@@ -56,7 +56,8 @@ test('a progress read out before a depot scan mode change never draws the old mo
         dropProgressReads: progress.dropProgressReads,
         toDepotScheduledScanModePayload: modeOnWire,
         ApiService: { setDepotScheduledScanMode: () => save.promise },
-        notifyError: () => undefined
+        notifyError: () => undefined,
+        isTimeoutError: () => false
       });
 
       let changing = null;

@@ -4,16 +4,27 @@ import test from 'node:test';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { failedAttempt, failedWith, shownTexts } from './failure-attempt.mjs';
-
+import { failedAttempt, failedWith, isUnansweredError, shownTexts } from './failure-attempt.mjs';
 import {
+  component,
+  containerSignalRSource,
+  containerSource,
+  flush,
+  h,
+  hooks,
+  mountContainers,
+  order,
+  refreshThrottleSource,
+  steamContainer
+} from './scheduled-containers.mjs';
+import {
+  appTranslator,
   bindLifted,
   compileToUrl,
   findSoleNode,
   liftConstArrow,
   liftHookCallback,
-  parseSource,
-  transpile
+  parseSource
 } from './transpile-module.mjs';
 
 const detailSource = parseSource(
@@ -213,6 +224,7 @@ const runNowOnce = async (key, answer) => {
     },
     addNotification: (notice) => notifications.push(notice),
     getErrorMessage: (error) => error.message,
+    isTimeoutError: () => false,
     t: (key, options) => (options ? `${key}(${options.service})` : key)
   });
   await run(key);
@@ -274,6 +286,7 @@ test('a platform Run draws no popup when it starts or is already running', async
       },
       addNotification: (notice) => notifications.push(notice),
       notifyError: (message, error) => notifications.push([message, error.message]),
+      isTimeoutError: () => false,
       t: (key, options) => (options ? `${key}(${options.service})` : key),
       SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY: { Steam: 'steam' }
     });
@@ -632,9 +645,6 @@ function getComponent(source, name) {
   );
 }
 
-const containerSource = parseSource(
-  'src/components/features/management/schedules/scheduled-prefill/useScheduledPrefillContainers.ts'
-);
 const sharedSource = parseSource(
   'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillSharedSettingsModal.tsx',
   ts.ScriptKind.TSX
@@ -661,10 +671,6 @@ const persistentPlatformSources = [
     ts.ScriptKind.TSX
   )
 }));
-const containerSignalRSource = parseSource(
-  'src/components/features/management/schedules/scheduled-prefill/usePersistentPrefillContainerSignalR.ts'
-);
-const refreshThrottleSource = parseSource('src/hooks/useRefreshThrottle.ts');
 const challengeSignalRSource = parseSource(
   'src/components/features/management/schedules/scheduled-prefill/usePersistentLoginChallengeSignalR.ts'
 );
@@ -676,7 +682,6 @@ const persistentPlatformUiSource = parseSource(
   'src/components/features/management/schedules/scheduled-prefill/scheduledPrefillPlatformUi.ts'
 );
 const baseKey = 'management.schedules.services.scheduledPrefill.config';
-const order = ['steam', 'epic', 'xbox', 'battleNet', 'riot'];
 const record = (id = '00000000-0000-4000-8000-000000000001', patch = {}) => ({
   id,
   name: 'Evening',
@@ -694,7 +699,7 @@ const record = (id = '00000000-0000-4000-8000-000000000001', patch = {}) => ({
   ...patch
 });
 const configuration = (records = [record()]) => ({
-  version: 6,
+  version: 7,
   maxServiceRuntime: '01:00:00',
   stallTimeout: '00:05:00',
   persistenceMode: 'keepAcrossRestart',
@@ -709,11 +714,6 @@ const configuration = (records = [record()]) => ({
     ])
   )
 });
-const flush = async () => {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-};
 const arrow = (source, name, bindings) => {
   assert.ok(source.statements.length > 0);
   assert.equal(source.parseDiagnostics.length, 0);
@@ -729,42 +729,12 @@ const arrow = (source, name, bindings) => {
 };
 const effect = (source, token, bindings) =>
   bindLifted(liftHookCallback(source.fileName, 'useEffect', token), bindings);
-const h = (type, props, ...children) =>
-  typeof type === 'function'
-    ? type({ ...props, children: children.flat(Infinity) })
-    : {
-        type,
-        props: props ?? {},
-        children: children.flat(Infinity).filter((child) => child != null && child !== false)
-      };
 const walk = (node, type) => [
   ...(node?.type === type ? [node] : []),
   ...(node?.children ?? []).flatMap((child) => walk(child, type))
 ];
 const textOf = (node) =>
   typeof node === 'string' ? node : (node?.children ?? []).map(textOf).join('');
-function component(source, name, bindings) {
-  const declaration = findSoleNode(
-    source,
-    `${name} component`,
-    (node) =>
-      (ts.isFunctionDeclaration(node) && node.name?.text === name) ||
-      (ts.isVariableDeclaration(node) && node.name.getText(source) === name)
-  );
-  const componentText = ts.isFunctionDeclaration(declaration)
-    ? declaration.getText(source).replace(/^export /, '')
-    : `const ${name} = ${declaration.initializer.getText(source)};`;
-  const compiled = transpile(componentText, ts.ModuleKind.CommonJS, {
-    jsx: ts.JsxEmit.React,
-    jsxFactory: 'h',
-    jsxFragmentFactory: 'Fragment'
-  });
-  return new Function(...Object.keys(bindings), 'h', 'Fragment', compiled + '\nreturn ' + name)(
-    ...Object.values(bindings),
-    h,
-    'fragment'
-  );
-}
 let actionId = 0;
 const actionMenuGroup = component(actionMenuSource, 'ActionMenuGroup', {
   useId: () => `action-group-${++actionId}`
@@ -804,6 +774,7 @@ test('ActionMenu optional semantics preserve default consumers and native comman
     resolveDropdownWidthToPx: () => 160,
     getFocusable: () => [],
     MENU_GUTTER_PX,
+    ActionMenuFocusContext: { Provider: ({ children }) => children },
     createPortal: (node) => node,
     document: { body: {} }
   });
@@ -833,19 +804,17 @@ test('ActionMenu optional semantics preserve default consumers and native comman
     )
   );
 
-  const item = component(
-    actionMenuSource,
-    'ActionMenuItem',
-    {}
-  )({
+  const item = component(actionMenuSource, 'ActionMenuItem', {
+    ActionMenuFocusContext: {},
+    useContext: () => null
+  })({
     onClick: () => undefined,
     children: 'Command'
   });
-  const danger = component(
-    actionMenuSource,
-    'ActionMenuDangerItem',
-    {}
-  )({
+  const danger = component(actionMenuSource, 'ActionMenuDangerItem', {
+    ActionMenuFocusContext: {},
+    useContext: () => null
+  })({
     onClick: () => undefined,
     children: 'Delete'
   });
@@ -1032,7 +1001,8 @@ function createGamePicker(overrides = {}) {
     LoadingSpinner: 'LoadingSpinner',
     ConfirmationModal: 'ConfirmationModal',
     EmptyState: 'EmptyState',
-    resolveCacheStatus
+    resolveCacheStatus,
+    isTimeoutError: () => false
   });
   const props = {
     opened: true,
@@ -1254,6 +1224,29 @@ test('ordinary picker policy keeps direct dismissal and its independent cache co
   assert.deepEqual(clearCalls, [true]);
 });
 
+test('the picker shows a game without a name by its app id, on one line', () => {
+  const picker = createGamePicker({
+    games: [
+      { appId: 'Zed-ID', name: 'Zed' },
+      { appId: 'Hidden-ID', name: '' },
+      { appId: 'Ace-ID', name: 'Ace' }
+    ],
+    selectedAppIds: []
+  });
+  assert.equal(textOf(picker.row('Hidden-ID')), 'prefill.progress.appId');
+  assert.equal(textOf(picker.row('Zed-ID')).includes('prefill.gameSelection.appId'), true);
+  const order = () =>
+    walk(picker.tree(), 'Button')
+      .map((node) => node.props['data-game-app-id'])
+      .filter(Boolean);
+  assert.deepEqual(order(), ['Ace-ID', 'Hidden-ID', 'Zed-ID']);
+
+  walk(picker.tree(), 'SearchInput')[0].props.onChange({ target: { value: 'progress.APPID' } });
+  picker.draw();
+  picker.draw();
+  assert.deepEqual(order(), ['Hidden-ID']);
+});
+
 const rowContainers = (patch = {}) => ({
   containersByServiceKey: new Map(),
   persistentContainers: [],
@@ -1281,7 +1274,6 @@ const rowBindings = {
     next: 'manage'
   }),
   getScheduledPrefillStatusFact: (status) => ({ busy: false, tone: null, label: status }),
-  getScheduleIntervalOptions: () => [],
   formatIntervalLabel: (hours) => `${hours}h`,
   SCHEDULED_PREFILL_BUTTON_SIZE: 'md'
 };
@@ -1555,7 +1547,10 @@ function modalSession() {
     gameSelectionRef: { current: null },
     gameRequestRef: { current: null },
     confirmed: { current: { onSaved: () => undefined, onLoaded: () => undefined } },
-    writes: { current: new Map() }
+    writes: { current: new Map() },
+    createdOpening: { current: null },
+    unansweredCreate: { current: null },
+    saveUnanswered: { current: false }
   };
   const setters = Object.fromEntries(
     [
@@ -1584,9 +1579,13 @@ function modalSession() {
     baseKey,
     t: (key) => key,
     isAbortError: (error) => error.name === 'AbortError',
+    isTimeoutError: () => false,
+    isUnansweredError,
     getErrorMessage: (error) => error.message,
     failedAttempt,
     failedWith,
+    startOverRef: { current: () => undefined },
+    isSamePrefillSchedule: (left, right) => JSON.stringify(left) === JSON.stringify(right),
     ApiService: {
       getScheduledPrefillConfig: () => {
         const read = deferred();
@@ -1687,6 +1686,8 @@ test('editor read failure survives edits and a pending same-record reopen until 
   arrow(configModalSource, 'change', {
     baseline: f.refs.baseline,
     dirty: f.refs.dirty,
+    saveUnanswered: f.refs.saveUnanswered,
+    isSamePrefillSchedule: f.bindings.isSamePrefillSchedule,
     setConfig: f.bindings.setConfig,
     setError: f.bindings.setError
   })({ ...record(), name: 'Draft' });
@@ -1726,7 +1727,7 @@ test('save confirms only its record and an old completion cannot close a later o
     missing: false,
     getPersistentServiceId: () => 'Steam',
     onClose: () => calls.push('close'),
-    ApiService: { updateScheduledPrefillSchedule: () => write.promise }
+    saveRefused: async () => ({ status: 'saved', saved: await write.promise })
   });
   const saving = commit();
   f.refs.current.current = { ...target, opening: 2 };
@@ -1846,6 +1847,8 @@ test('partial settings save retains only the failed dirty field for retry', asyn
     },
     onClose: () => closes++,
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
+    isUnansweredError,
     failedAttempt,
     containers: { loadPersistentContainers: () => undefined },
     ApiService: {
@@ -1901,6 +1904,7 @@ test('clearing stored logins waits for Save and runs before the other settings',
     setDiscardOpen: (value) => calls.push(['discard', value]),
     onClose: () => calls.push(['close']),
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
     failedWith,
     containers: {
       clearLogins: async () => {
@@ -1964,6 +1968,7 @@ test('unread shared settings never write the other field', async () => {
     setSaveErrors: () => undefined,
     onClose: () => undefined,
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
     containers: { loadPersistentContainers: () => undefined },
     ApiService: {
       setScheduledPrefillPersistence: async () => {
@@ -2297,6 +2302,7 @@ test('shared successful writes cannot be replaced by their delayed opening reads
     SCHEDULED_PREFILL_SERVICE_RUN_ORDER: order,
     isAbortError: () => false,
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
     onClose: () => undefined,
     containers: { loadPersistentContainers: () => undefined },
     ApiService: {
@@ -2363,6 +2369,8 @@ test('a closed settings save reloads containers and reports a failure on the pag
         dialogErrors = update(dialogErrors);
       },
       getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message,
+      isUnansweredError,
       t: (key, values) => (values && values.error ? `${key}:${values.error}` : key),
       baseKey,
       notifyError: (message) => seen.push(message),
@@ -2429,6 +2437,7 @@ test('a validity read that started before the write stored does not present the 
     SCHEDULED_PREFILL_SERVICE_RUN_ORDER: order,
     isAbortError: () => false,
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
     onClose: () => undefined,
     containers: { loadPersistentContainers: () => undefined },
     ApiService: {}
@@ -2538,6 +2547,7 @@ test('a persistence read that started before the write stored does not present t
     SCHEDULED_PREFILL_SERVICE_RUN_ORDER: order,
     isAbortError: () => false,
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
     onClose: () => undefined,
     containers: { loadPersistentContainers: () => undefined },
     ApiService: {}
@@ -2663,7 +2673,6 @@ test('bulk confirmation changes only returned record enablement and preserves ne
     disabled: false,
     setPendingKeys: () => undefined,
     ApiService: {
-      updateScheduledPrefillConfig: () => assert.fail('legacy full-config write'),
       setScheduledPrefillSchedulesEnabled: async (...args) => {
         calls.push(args);
         return configuration([record()]);
@@ -2689,52 +2698,6 @@ test('bulk confirmation changes only returned record enablement and preserves ne
   assert.deepEqual(calls, [[true]]);
   assert.deepEqual(rows[1], { ...second, serviceId: 'Steam', scheduleId: second.id });
 });
-
-function hooks() {
-  const base = hookStore({ effects: false });
-  const slots = new Set();
-  let effects = [];
-  let idCount = 0;
-  const changed = (previous, next) =>
-    !previous ||
-    !next ||
-    previous.length !== next.length ||
-    next.some((value, index) => value !== previous[index]);
-  const runtime = {
-    ...base.hooks,
-    useId() {
-      const slot = base.hooks.useRef(null);
-      slot.current ??= `test-id-${++idCount}`;
-      return slot.current;
-    },
-    useEffect(callback, dependencies) {
-      const slot = base.hooks.useRef(null);
-      slots.add(slot);
-      if (changed(slot.current?.dependencies, dependencies)) {
-        effects.push(() => {
-          slot.current?.cleanup?.();
-          slot.current = { dependencies, cleanup: callback() };
-        });
-      }
-    },
-    flushEffects() {
-      const pending = effects;
-      effects = [];
-      pending.forEach((effect) => effect());
-    },
-    render(render, props, commit, flushPending = true) {
-      const tree = base.draw(() => render(props));
-      commit?.(tree);
-      if (flushPending) runtime.flushEffects();
-      return tree;
-    },
-    unmount() {
-      slots.forEach((slot) => slot.current?.cleanup?.());
-      base.unmount();
-    }
-  };
-  return runtime;
-}
 
 class ModalNode {
   constructor(document, name) {
@@ -2777,7 +2740,10 @@ function createModalDocument(activeElement) {
   return {
     activeElement,
     body: {},
-    documentElement: { classList: { add: () => undefined, remove: () => undefined } },
+    documentElement: {
+      clientWidth: 1440,
+      classList: { add: () => undefined, remove: () => undefined }
+    },
     getElementById: () => root,
     contains: (node) => node.connected
   };
@@ -2805,6 +2771,7 @@ function createModalHarness(document, onClose = () => undefined) {
     X: 'X',
     CustomScrollbar: 'CustomScrollbar',
     getFocusable: (node) => node.focusables,
+    useDialogFocus: () => undefined,
     MODAL_EXIT_MS,
     document,
     Node: ModalNode,
@@ -2822,6 +2789,7 @@ function createModalHarness(document, onClose = () => undefined) {
     }),
     holdScrollLock: bindLifted(liftConstArrow('src/utils/appRoot.ts', 'holdScrollLock'), {
       document,
+      window: { innerWidth: 1440 },
       scrollHolds: 0
     }),
     setTimeout: (callback, delay) => {
@@ -3167,14 +3135,13 @@ test('record enabled and timing mutations use exact narrow methods and preserve 
       getErrorMessage: (error) => error.message,
       confirmRecord: (...args) => confirmed.push(args),
       ApiService: {
-        updateScheduledPrefillConfig: () => assert.fail('legacy full-config write'),
         setScheduledPrefillScheduleEnabled: async (...args) => {
           calls.push(['enabled', ...args]);
           return configuration([{ ...record(), ...patch }, sibling]);
         },
         setScheduledPrefillScheduleTiming: async (...args) => {
           calls.push(['timing', ...args]);
-          return configuration([{ ...record(), ...patch }, sibling]);
+          return { status: 'saved', saved: configuration([{ ...record(), ...patch }, sibling]) };
         }
       }
     })('steam', record().id, patch);
@@ -3182,7 +3149,7 @@ test('record enabled and timing mutations use exact narrow methods and preserve 
       calls,
       patch.enabled !== undefined
         ? [['enabled', 'Steam', record().id, false]]
-        : [['timing', 'Steam', record().id, 12, null]]
+        : [['timing', 'Steam', record().id, 12, null, undefined]]
     );
     assert.deepEqual(confirmed, [['steam', { ...record(), ...patch }, true]]);
     assert.deepEqual(root, snapshot);
@@ -3205,12 +3172,9 @@ test('editor and shared persistence commits never write the full configuration',
     missing: false,
     getPersistentServiceId: () => 'Steam',
     onClose: () => undefined,
-    ApiService: {
-      updateScheduledPrefillConfig: () => assert.fail('legacy full-config write'),
-      updateScheduledPrefillSchedule: async (...args) => {
-        calls.push(['record', ...args]);
-        return root;
-      }
+    saveRefused: async (from) => {
+      calls.push(['record', 'Steam', record(), from]);
+      return { status: 'saved', saved: root };
     }
   })();
   await arrow(sharedSource, 'save', {
@@ -3230,9 +3194,9 @@ test('editor and shared persistence commits never write the full configuration',
     setSaveErrors: () => undefined,
     onClose: () => undefined,
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
     containers: { loadPersistentContainers: () => undefined },
     ApiService: {
-      updateScheduledPrefillConfig: () => assert.fail('legacy full-config write'),
       updatePersistentPrefillValidity: () => assert.fail('unrelated validity write'),
       setScheduledPrefillPersistence: async (...args) => {
         calls.push(['mode', ...args]);
@@ -3241,7 +3205,7 @@ test('editor and shared persistence commits never write the full configuration',
     }
   })();
   assert.deepEqual(calls, [
-    ['record', 'Steam', record()],
+    ['record', 'Steam', record(), record()],
     ['mode', 'fullPersistence']
   ]);
   assert.deepEqual(root, snapshot);
@@ -3294,6 +3258,15 @@ test('outer editor composes record controls and selection save and clear remain 
     useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
     useReconnectRefetch: () => undefined,
     useConnectionLost: () => false,
+    useRefusedSave: () => ({
+      save: () => undefined,
+      refusal: null,
+      putBack: () => undefined,
+      startOver: () => undefined
+    }),
+    ChangedElsewhereAlert: 'ChangedElsewhereAlert',
+    isSameSchedule: (left, right) => JSON.stringify(left) === JSON.stringify(right),
+    isSamePrefillSchedule: (left, right) => JSON.stringify(left) === JSON.stringify(right),
     Modal: 'Modal',
     Button: 'Button',
     Alert: 'Alert',
@@ -3434,7 +3407,7 @@ test('retained login callback refuses a changed account before any mutation', as
 test('passive Manage leaves cached persistent login state untouched', async () => {
   const reconciled = [];
   const targets = [];
-  const login = { current: null };
+  const login = { current: new Map() };
   const run = bindLifted(
     liftHookCallback(
       'src/components/features/management/schedules/scheduled-prefill/useScheduledPrefillContainers.ts',
@@ -3471,12 +3444,12 @@ test('passive Manage leaves cached persistent login state untouched', async () =
   assert.deepEqual(reconciled, []);
   assert.deepEqual(targets, []);
 
-  login.current = {
+  login.current.set('epic', {
     serviceKey: 'epic',
     sessionId: 'epic-session',
     identity: 'owner',
     visible: false
-  };
+  });
   const reopenedCleanup = run();
   await flush();
   reopenedCleanup?.();
@@ -3491,7 +3464,7 @@ test('account and container session replacement revoke the matching admission', 
     identity: 'owner-a',
     visible: true
   };
-  const accountLogin = { current: accountAdmission };
+  const accountLogin = { current: new Map([['epic', accountAdmission]]) };
   const accountResets = [];
   let accountTarget = 'epic';
   effect(containerSource, 'privateAvailabilityIdentityAppliedRef.current ===', {
@@ -3510,7 +3483,7 @@ test('account and container session replacement revoke the matching admission', 
     isScheduledPrefillAccountService: () => true
   })();
   assert.equal(accountAdmission.visible, false);
-  assert.equal(accountLogin.current, null);
+  assert.equal(accountLogin.current.size, 0);
   assert.deepEqual(accountResets, ['Epic']);
   assert.equal(accountTarget, null);
 
@@ -3520,11 +3493,12 @@ test('account and container session replacement revoke the matching admission', 
     identity: 'owner-b',
     visible: true
   };
-  const sessionLogin = { current: sessionAdmission };
+  const sessionLogin = { current: new Map([['steam', sessionAdmission]]) };
   const sessionResets = [];
   let sessionTarget = 'steam';
   effect(containerSource, 'const timers = stopCleanupTimersRef.current', {
     opened: true,
+    persistentContainers: [{ sessionId: 'new-steam', isRunning: true, isAuthenticated: false }],
     stopCleanupTimersRef: { current: new Map() },
     login: sessionLogin,
     persistentContainerByService: new Map([
@@ -3546,7 +3520,7 @@ test('account and container session replacement revoke the matching admission', 
     clearTimeout
   })();
   assert.equal(sessionAdmission.visible, false);
-  assert.equal(sessionLogin.current, null);
+  assert.equal(sessionLogin.current.size, 0);
   assert.deepEqual(sessionResets, ['Steam']);
   assert.equal(sessionTarget, null);
 });
@@ -3557,12 +3531,17 @@ test('an account change drops the leaving account sign-in failure that no sessio
     privateAvailabilityIdentityAppliedRef: { current: 'owner-a' },
     privateAvailabilityIdentity: 'owner-b',
     login: {
-      current: {
-        serviceKey: 'steam',
-        sessionId: 'steam-session',
-        identity: 'owner-a',
-        visible: true
-      }
+      current: new Map([
+        [
+          'steam',
+          {
+            serviceKey: 'steam',
+            sessionId: 'steam-session',
+            identity: 'owner-a',
+            visible: true
+          }
+        ]
+      ])
     },
     getPersistentServiceId: () => 'Steam',
     // The open-tab clock ended the sign-in: the store is at rest with its failure and no session.
@@ -3584,12 +3563,13 @@ test('same-session authenticated status completes the admitted login without ret
     identity: 'owner',
     visible: true
   };
-  const login = { current: admission };
+  const login = { current: new Map([['steam', admission]]) };
   const authenticated = [];
   const resets = [];
   let target = 'steam';
   effect(containerSource, 'const timers = stopCleanupTimersRef.current', {
     opened: true,
+    persistentContainers: [{ sessionId: 'steam-session', isRunning: true, isAuthenticated: true }],
     stopCleanupTimersRef: { current: new Map() },
     login,
     persistentContainerByService: new Map([
@@ -3614,7 +3594,7 @@ test('same-session authenticated status completes the admitted login without ret
     clearTimeout
   })();
   assert.equal(admission.visible, false);
-  assert.equal(login.current, null);
+  assert.equal(login.current.size, 0);
   assert.deepEqual(authenticated, ['Steam']);
   assert.deepEqual(resets, []);
   assert.equal(target, null);
@@ -3666,7 +3646,8 @@ test('logout keeps the shared container running on refusal and succeeds on retry
       errorActions = update(errorActions);
     },
     loadPersistentContainers: async () => calls.push(['load']),
-    getErrorMessage: (error) => error.message
+    getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message
   });
   const bindings = {
     containersByServiceKey,
@@ -3676,12 +3657,13 @@ test('logout keeps the shared container running on refusal and succeeds on retry
     endPersistentLogin: async () => true,
     ApiService,
     t: (key) => key,
-    login: { current: null },
+    login: { current: new Map() },
     resetPersistentLoginState: (service) => calls.push(['reset', service]),
     setPersistentLoginTarget: (update) => {
       target = update(target);
     },
     setStoppedSessions: () => undefined,
+    signedInLogoutsRef: { current: new Set() },
     persistentContainerByServiceRef
   };
   const logout = arrow(containerSource, 'handleLogoutPersistent', bindings);
@@ -3749,7 +3731,8 @@ test('a failed Stop keeps its error when a list reload no longer holds the stopp
         errorActions = update(errorActions);
       },
       loadPersistentContainers: async () => undefined,
-      getErrorMessage: (error) => error.message
+      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message
     });
     await act('steam', action, async () => {
       persistentContainerByServiceRef.current = reloaded;
@@ -3767,113 +3750,6 @@ test('a failed Stop keeps its error when a list reload no longer holds the stopp
     { error: undefined, errorAction: undefined }
   );
   assert.deepEqual(await run('logout', new Map()), { error: undefined, errorAction: undefined });
-});
-
-// Mounts the whole container hook over a list the test controls and a SignalR stub it can emit on.
-const mountContainers = (initial) => {
-  const runtime = hooks();
-  const listeners = new Map();
-  let listed = initial;
-  // The refetches the latest render registered, which a SignalR reconnect runs.
-  let reconnectRefetches = [];
-  const common = {
-    ...runtime,
-    useTranslation: () => ({ t: (key) => key }),
-    useSignalR: () => ({
-      on: (event, handler) => {
-        if (!listeners.has(event)) listeners.set(event, new Set());
-        listeners.get(event).add(handler);
-      },
-      off: (event, handler) => listeners.get(event)?.delete(handler),
-      isConnected: true
-    }),
-    useReconnectRefetch: (_isConnected, refetch) => {
-      reconnectRefetches.push(refetch);
-    }
-  };
-  const api = {
-    getPersistentPrefillContainers: async () => listed,
-    getPersistentIntegrationLoginAvailability: async () => ({
-      available: false,
-      reason: 'not-signed-in'
-    }),
-    startPersistentPrefillContainer: async () => undefined,
-    stopPersistentPrefillContainer: async () => {
-      throw new Error('removal failed');
-    }
-  };
-  const serviceIds = ['Steam', 'Epic', 'Xbox', 'BattleNet', 'Riot'];
-  const getPersistentServiceId = (key) => serviceIds[order.indexOf(key)];
-  const hook = component(containerSource, 'useScheduledPrefillContainers', {
-    ...common,
-    ApiService: api,
-    useAuth: () => ({ authenticationEnabled: false, isLoading: false }),
-    useSteamAuth: () => ({ revision: 0 }),
-    getPersistentServiceId,
-    SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS: ['steam', 'epic', 'xbox'],
-    SCHEDULED_PREFILL_SERVICE_RUN_ORDER: order,
-    PERSISTENT_PREFILL_SERVICES: order.map((key) => ({
-      key,
-      service: getPersistentServiceId(key)
-    })),
-    hasActivePersistentLogin: () => false,
-    isPersistentLoginDismissed: () => true,
-    resetPersistentLoginState: () => undefined,
-    usePersistentLoginStoreVersion: () => undefined,
-    usePersistentPrefillContainerSignalR: component(
-      containerSignalRSource,
-      'usePersistentPrefillContainerSignalR',
-      {
-        ...common,
-        useRefreshRate: () => ({ getRefreshInterval: () => 500 }),
-        useRefreshThrottle: component(refreshThrottleSource, 'useRefreshThrottle', {
-          ...common,
-          MIN_REFRESH_INTERVAL_MS: 500
-        }),
-        PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS: []
-      }
-    ),
-    usePersistentLoginChallengeSignalR: () => undefined,
-    isAbortError: () => false,
-    getErrorMessage: (error) => error.message,
-    failedAttempt
-  });
-  const draw = () => {
-    reconnectRefetches = [];
-    const drawn = runtime.render(() => hook(null));
-    return { ...drawn, errors: shownTexts(drawn.errors) };
-  };
-  return {
-    api,
-    draw,
-    settle: async () => {
-      draw();
-      await flush();
-      draw();
-      return draw();
-    },
-    reload: async (state, next) => {
-      listed = next;
-      await state.loadPersistentContainers();
-      draw();
-      return draw();
-    },
-    reconnect: async (next) => {
-      listed = next;
-      for (const refetch of reconnectRefetches) refetch();
-      await flush();
-      draw();
-      return draw();
-    },
-    emit: (event, body) => listeners.get(event)?.forEach((handler) => handler(body)),
-    unmount: runtime.unmount
-  };
-};
-const steamContainer = (sessionId) => ({
-  service: 'Steam',
-  sessionId,
-  isRunning: true,
-  isAuthenticated: false
 });
 
 test('a kept Stop error leaves once another session is listed for its service', async () => {
@@ -4132,7 +4008,7 @@ test('persistent popup close routes revoke only their bound visible admission sy
       identity: 'owner',
       visible: true
     };
-    const login = { current: admitted };
+    const login = { current: new Map([['epic', admitted]]) };
     let state = { pendingChallenge: { challengeId: 'challenge' }, dismissed: false };
     let target = 'epic';
     const dismiss = arrow(containerSource, 'handleDismissPersistentLogin', {
@@ -4143,6 +4019,7 @@ test('persistent popup close routes revoke only their bound visible admission sy
         current: new Map([['Epic', { sessionId: 'epic-session' }]])
       },
       getPersistentServiceId: () => 'Epic',
+      hasActivePersistentLogin: () => true,
       updatePersistentLoginState: (_service, update) => {
         state = update(state);
       },
@@ -4172,7 +4049,7 @@ test('an old bound popup close cannot revoke an account, session, or explicit-cl
     identity: 'owner-b',
     visible: true
   };
-  const login = { current: successor };
+  const login = { current: new Map([['xbox', successor]]) };
   const writes = [];
   const dismiss = arrow(containerSource, 'handleDismissPersistentLogin', {
     renderedLogin: admitted,
@@ -4182,6 +4059,7 @@ test('an old bound popup close cannot revoke an account, session, or explicit-cl
       current: new Map([['Xbox', { sessionId: 'new-session' }]])
     },
     getPersistentServiceId: () => 'Xbox',
+    hasActivePersistentLogin: () => true,
     updatePersistentLoginState: () => writes.push('store'),
     setPersistentLoginTarget: () => writes.push('target')
   });
@@ -4198,7 +4076,7 @@ test('a later explicit login click resumes its owned attempt with a new presenta
     identity: 'owner',
     visible: false
   };
-  const login = { current: prior };
+  const login = { current: new Map([['epic', prior]]) };
   const calls = [];
   const handleLogin = arrow(containerSource, 'handlePersistentLogin', {
     act: async (_serviceKey, _action, run) => run(() => true),
@@ -4224,8 +4102,8 @@ test('a later explicit login click resumes its owned attempt with a new presenta
   });
 
   await handleLogin('epic', false);
-  assert.notEqual(login.current, prior);
-  assert.deepEqual(login.current, {
+  assert.notEqual(login.current.get('epic'), prior);
+  assert.deepEqual(login.current.get('epic'), {
     serviceKey: 'epic',
     sessionId: 'epic-session',
     identity: 'owner',
@@ -4500,7 +4378,10 @@ test('feature owner keeps actual container and challenge subscriptions balanced 
     LOGIN_REQUIRED_SERVICE_IDS: ['Steam', 'Epic', 'Xbox'],
     getPersistentPrefillCredentialChallengeEvent: (service) => service + 'CredentialChallenge',
     getPersistentPrefillAuthStateChangedEvent: (service) => service + 'AuthStateChanged',
-    getPersistentPrefillSessionUpdatedEvent: (service) => service + 'LoginSessionUpdated'
+    getPersistentPrefillSessionUpdatedEvent: (service) => service + 'LoginSessionUpdated',
+    handleLoginChallenge: () => undefined,
+    handleLoginAuthState: () => undefined,
+    handleLoginSession: () => undefined
   });
   const bulkCalls = [];
   const ApiService = {
@@ -4534,6 +4415,8 @@ test('feature owner keeps actual container and challenge subscriptions balanced 
     })),
     hasActivePersistentLogin: () => false,
     isPersistentLoginDismissed: () => true,
+    restorePersistentLoginClock: () => false,
+    persistentLoginMessages: () => ({}),
     resetPersistentLoginState: () => undefined,
     usePersistentLoginStoreVersion: () => undefined,
     usePersistentPrefillContainerSignalR: containerSignalR,
@@ -4733,6 +4616,9 @@ test('a persistent session update from a validity save reloads the shown re-logi
     })),
     hasActivePersistentLogin: () => false,
     isPersistentLoginDismissed: () => true,
+    readPersistentLoginClock: () => null,
+    restorePersistentLoginClock: () => false,
+    persistentLoginMessages: () => ({}),
     resetPersistentLoginState: () => undefined,
     usePersistentLoginStoreVersion: () => undefined,
     usePersistentPrefillContainerSignalR: component(
@@ -4768,32 +4654,25 @@ test('a persistent session update from a validity save reloads the shown re-logi
   runtime.unmount();
 });
 
-test('Actions Escape closes only the menu and restores focus to its trigger', () => {
-  const escapeHandler = findSoleNode(
+test('Actions delegates Escape to useAnchoredPanel and restores focus to its trigger', () => {
+  const anchoredCall = findSoleNode(
     actionMenuSource,
-    'ActionMenu capture Escape handler',
+    'ActionMenu useAnchoredPanel call',
     (node) =>
-      ts.isVariableDeclaration(node) &&
-      node.name.getText(actionMenuSource) === 'handleEscape' &&
-      node.initializer !== undefined &&
-      ts.isArrowFunction(node.initializer)
-  ).initializer.getText(actionMenuSource);
-  const closeCalls = [];
-  const stopCalls = [];
-  const focusCalls = [];
-  const handleEscape = bindLifted(escapeHandler, {
-    onClose: () => closeCalls.push(true),
-    requestAnimationFrame: (callback) => callback(),
-    focusTrigger: () => focusCalls.push(true)
-  });
-
-  handleEscape({ key: 'Escape', stopPropagation: () => stopCalls.push(true) });
-  assert.deepEqual(stopCalls, [true]);
-  assert.deepEqual(closeCalls, [true]);
-  assert.deepEqual(focusCalls, [true]);
-
-  handleEscape({ key: 'Enter', stopPropagation: () => stopCalls.push(true) });
-  assert.deepEqual(closeCalls, [true]);
+      ts.isCallExpression(node) && node.expression.getText(actionMenuSource) === 'useAnchoredPanel'
+  );
+  const anchoredArgument = anchoredCall.arguments[0];
+  assert.ok(ts.isObjectLiteralExpression(anchoredArgument));
+  const escaped = anchoredArgument.properties.find(
+    (property) => property.name?.getText(actionMenuSource) === 'onEscape'
+  );
+  assert.ok(escaped, 'ActionMenu supplies onEscape to useAnchoredPanel');
+  assert.equal(escaped.initializer.getText(actionMenuSource), 'focusTrigger');
+  assert.equal(
+    actionMenuSource.text.includes("addEventListener('keydown'"),
+    false,
+    'ActionMenu must not keep a duplicate document keydown listener'
+  );
 });
 
 test('Actions Tab traverses nested native-button groups and exits without stranding focus', () => {
@@ -4944,7 +4823,7 @@ test('scheduled prefill status facts render shared status words for containers w
     ['en', en],
     ['zh', zh]
   ]) {
-    const t = (key) => key.split('.').reduce((acc, part) => acc?.[part], locale) ?? key;
+    const t = appTranslator.getFixedT(lang);
     assert.equal(
       statusFact('checking', undefined, t, 'container').label,
       locale.management.schedules.services.scheduledPrefill.config.serviceStatus.checking,
@@ -4967,7 +4846,7 @@ test('scheduled prefill status facts render shared status words for containers w
     );
     assert.equal(
       statusFact('stopped', undefined, t, 'container').label,
-      locale.status.words.canceled,
+      locale.prefill.persistent.stopped,
       `${lang}: container stopped`
     );
     assert.equal(

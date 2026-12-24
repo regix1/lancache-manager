@@ -1,21 +1,17 @@
 using System.Reflection;
 using System.Text.Json;
 using LancacheManager.Controllers;
-using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
-using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using static LancacheManager.Tests.TestableSteamDaemonService;
 
 namespace LancacheManager.Tests;
 
@@ -201,44 +197,6 @@ public class PersistentLogoutTests
         Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains("Daemon reported logout failed"));
     }
 
-    private static (PrefillDaemonServiceBase Daemon, DaemonSession Session) CreateSessionWithClient(
-        IDaemonClient client, bool isPersistent = true, ILogger<SteamDaemonService>? logger = null)
-    {
-        var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"persistent_logout_{Guid.NewGuid():N}")
-            .Options;
-        var dbFactory = new TestDbContextFactory(dbOptions);
-        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-        var cacheService = new PrefillCacheService(dbFactory, NullLogger<PrefillCacheService>.Instance);
-        var notifications = (ISignalRNotificationService)DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
-        var configuration = new ConfigurationBuilder().Build();
-        var pathResolver = (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>();
-        var stateService = (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>();
-        var networkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions());
-
-        var daemon = new TestableSteamDaemonService(
-            logger ?? NullLogger<SteamDaemonService>.Instance, notifications, configuration, pathResolver,
-            stateService, sessionService, cacheService, networkOptions);
-
-        var session = new DaemonSession
-        {
-            Id = Guid.NewGuid().ToString("N")[..16],
-            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
-            Status = DaemonSessionStatus.Active,
-            IsPersistent = isPersistent,
-            AuthState = DaemonAuthState.NotAuthenticated,
-            CreatedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddDays(30),
-            Client = client
-        };
-        daemon.InjectSession(session);
-
-        return (daemon, session);
-    }
-
-    // Test-only seam: _sessions is protected on PrefillDaemonServiceBase, so production code never
-    // exposes a way to inject a session without a real daemon round-trip. Mirrors the InjectSession
-    // seam in PersistentLoginChallengeResumeTests.cs / PersistentLoginFailFastTests.cs.
     /// <summary>
     /// Records the order in which <see cref="ClearPendingChallenges"/> and <see cref="LogoutAsync"/>
     /// are invoked, and snapshots whether the session's cached <c>PendingLoginChallenge</c> was already

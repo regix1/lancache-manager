@@ -3,14 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import type { EventHandler } from '@contexts/SignalRContext/types';
 import type {
+  LoginKey,
   PersistentPrefillContainerDto,
   PersistentPrefillServiceId
 } from '@components/features/prefill/persistentPrefillTypes';
-import type { CredentialChallenge } from '@hooks/usePrefillSteamAuth';
+import type { TFunction } from 'i18next';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import ApiService from '@services/api.service';
-import type { PrefillLoginEnding } from '@/types';
-import { getErrorMessage } from '@utils/error';
+import type { CredentialChallenge, PrefillLoginEnding } from '@/types';
 import { SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS } from './constants';
 import { getPersistentServiceId } from './scheduledPrefillPlatformUi';
 import {
@@ -18,30 +18,30 @@ import {
   getPersistentPrefillCredentialChallengeEvent,
   getPersistentPrefillSessionUpdatedEvent
 } from './persistentPrefillSignalREvents';
+import { splitLoginKey } from '@components/features/prefill/persistentPrefillConstants';
 import {
   applyPersistentLoginChallenge,
+  dropIfForeignPersistentOperation,
+  endPersistentLoginOnEnding,
   getPersistentLoginSessionId,
+  getPersistentLoginStartPromise,
   getPersistentLoginStartRequest,
   getPersistentLoginState,
   hasPersistentLoginIntent,
   isPersistentLoginAuthenticatedResponse,
   isPersistentLoginCredentialChallenge,
   markPersistentLoginAuthenticated,
-  resetPersistentLoginSessionReplaced,
+  notePageLoginAttempt,
+  persistentLoginMessages,
+  readPersistentLoginClock,
+  resetPersistentLoginState,
+  sessionPushCounts,
   updatePersistentLoginState,
   type PersistentLoginWaitKey
 } from './persistentLoginStore';
 
 const LOGIN_REQUIRED_SERVICE_IDS: readonly PersistentPrefillServiceId[] =
   SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS.map(getPersistentServiceId);
-
-// The device-confirmation ack ('confirm') must be sent exactly once per challenge. Tracked at module
-// scope so a listener re-registration (containersByService change) cannot re-send it.
-const acknowledgedDeviceConfirmationIds = new Set<string>();
-
-// Session pushes seen per service. A reconnect read that was sent before a later push is older than
-// that push, so its answer must not overwrite what the push wrote.
-const sessionPushCounts = new Map<PersistentPrefillServiceId, number>();
 
 // Shared sessionId fence: only act on an event whose session matches the currently known
 // container for the service AND the login store's pinned session (when pinned). Drops a stale
@@ -55,80 +55,18 @@ function sessionMatches(
   if (!container || container.sessionId !== eventSessionId) {
     return false;
   }
-  if (!hasPersistentLoginIntent(serviceId)) {
+  const saved = readPersistentLoginClock(serviceId);
+  if (!hasPersistentLoginIntent(serviceId) && saved?.sessionId !== eventSessionId) {
     return false;
   }
   const pinnedSessionId = getPersistentLoginSessionId(serviceId);
   const requestedSessionId = getPersistentLoginStartRequest(serviceId)?.sessionId;
-  return (pinnedSessionId ?? requestedSessionId) === eventSessionId;
+  return (pinnedSessionId ?? requestedSessionId ?? saved?.sessionId) === eventSessionId;
 }
 
-// Sends the device-confirmation ack ('confirm') once per challenge id. A failed send frees the id, so
-// the next push or reconnect read of the same challenge sends it again, and shows the error in the
-// sign-in while that challenge still waits. A send that succeeds while that challenge still waits
-// clears the error a failed send of it wrote, since the approval wait goes on; any other failure
-// written since stays.
-function acknowledgeDeviceConfirmation(
-  serviceId: PersistentPrefillServiceId,
-  challenge: CredentialChallenge,
-  sessionId: string
-): void {
-  if (
-    challenge.credentialType !== 'device-confirmation' ||
-    acknowledgedDeviceConfirmationIds.has(challenge.challengeId)
-  )
-    return;
-  acknowledgedDeviceConfirmationIds.add(challenge.challengeId);
-  void ApiService.providePersistentCredential(serviceId, challenge, 'confirm', sessionId).then(
-    () => {
-      const state = getPersistentLoginState(serviceId);
-      // A sign-in whose clock is gone keeps its error: it no longer waits on this approval.
-      if (
-        state.pendingChallenge?.challengeId !== challenge.challengeId ||
-        state.loginDeadline === null ||
-        state.confirmationErrorChallengeId !== challenge.challengeId
-      )
-        return;
-      updatePersistentLoginState(serviceId, (current) => ({
-        ...current,
-        error: null,
-        confirmationErrorChallengeId: null
-      }));
-    },
-    (error: unknown) => {
-      acknowledgedDeviceConfirmationIds.delete(challenge.challengeId);
-      if (
-        getPersistentLoginState(serviceId).pendingChallenge?.challengeId !== challenge.challengeId
-      )
-        return;
-      updatePersistentLoginState(serviceId, (current) => ({
-        ...current,
-        error: getErrorMessage(error),
-        confirmationErrorChallengeId: challenge.challengeId
-      }));
-    }
-  );
-}
-
-function writeLoginWaitKey(
-  serviceId: PersistentPrefillServiceId,
-  loginWaitKey: PersistentLoginWaitKey | null
-): void {
+function writeLoginWaitKey(serviceId: LoginKey, loginWaitKey: PersistentLoginWaitKey | null): void {
   if (getPersistentLoginState(serviceId).loginWaitKey !== loginWaitKey)
     updatePersistentLoginState(serviceId, (current) => ({ ...current, loginWaitKey }));
-}
-
-// A sign-in ending, pushed with the session or read after a reconnect, ends the dialog only when it belongs to the attempt
-// the dialog waits on: success closes it signed in, any other ending clears the prompt and shows its reason.
-function endPersistentLoginOnEnding(
-  serviceId: PersistentPrefillServiceId,
-  ending: PrefillLoginEnding,
-  reason: string
-): void {
-  if (getPersistentLoginState(serviceId).pendingChallenge?.loginAttempt !== ending.loginAttempt)
-    return;
-  if (ending.status === 'completed') markPersistentLoginAuthenticated(serviceId);
-  else resetPersistentLoginSessionReplaced(serviceId, reason);
 }
 
 interface CredentialChallengePayload {
@@ -139,12 +77,105 @@ interface CredentialChallengePayload {
 interface AuthStateChangedPayload {
   sessionId: string;
   authState: string;
+  loginAttempt: number;
 }
 
 interface UpdatedSession {
   id: string;
+  authState?: string;
+  loginAttempt: number;
   loginEnding?: PrefillLoginEnding;
-  loginWaitKey: PersistentLoginWaitKey | null;
+  loginWaitKey?: PersistentLoginWaitKey | null;
+}
+
+/** Handles one pushed credential challenge for a sign-in key after session matching. */
+export function handleLoginChallenge(
+  key: LoginKey,
+  event: CredentialChallengePayload,
+  t: TFunction
+): void {
+  if (notePageLoginAttempt(key, event.challenge.loginAttempt)) {
+    return;
+  }
+  if (splitLoginKey(key).sessionId !== null) {
+    sessionPushCounts.set(key, (sessionPushCounts.get(key) ?? 0) + 1);
+  }
+  if (dropIfForeignPersistentOperation(key, event.challenge)) {
+    return;
+  }
+  applyPersistentLoginChallenge(
+    key,
+    event.challenge,
+    persistentLoginMessages(t, key),
+    event.sessionId
+  );
+}
+
+/** Handles one pushed auth-state change for a sign-in key after session matching. */
+export function handleLoginAuthState(key: LoginKey, event: AuthStateChangedPayload): void {
+  if (notePageLoginAttempt(key, event.loginAttempt, event.authState === 'Authenticated')) {
+    return;
+  }
+  const isPage = splitLoginKey(key).sessionId !== null;
+  if (event.authState === 'Authenticated') {
+    if (isPage) sessionPushCounts.set(key, (sessionPushCounts.get(key) ?? 0) + 1);
+    markPersistentLoginAuthenticated(key, event.sessionId);
+    return;
+  }
+  if (isPage && event.authState === 'NotAuthenticated') {
+    sessionPushCounts.set(key, (sessionPushCounts.get(key) ?? 0) + 1);
+    if (getPersistentLoginState(key).authenticated) {
+      updatePersistentLoginState(key, (current) => ({ ...current, authenticated: false }));
+    }
+  }
+}
+
+/** Handles one pushed session update for a sign-in key after session matching. */
+export function handleLoginSession(key: LoginKey, session: UpdatedSession, t: TFunction): void {
+  const isPage = splitLoginKey(key).sessionId !== null;
+  if (isPage) {
+    if (notePageLoginAttempt(key, session.loginAttempt, session.authState === 'Authenticated')) {
+      return;
+    }
+    if (session.authState === 'Authenticated') {
+      sessionPushCounts.set(key, (sessionPushCounts.get(key) ?? 0) + 1);
+      if (!getPersistentLoginState(key).authenticated) {
+        markPersistentLoginAuthenticated(key, session.id);
+      }
+      return;
+    }
+    if (getPersistentLoginState(key).authenticated) {
+      updatePersistentLoginState(key, (current) => ({ ...current, authenticated: false }));
+    }
+    if (session.authState === 'NotAuthenticated') {
+      sessionPushCounts.set(key, (sessionPushCounts.get(key) ?? 0) + 1);
+      const saved = readPersistentLoginClock(key);
+      const current = getPersistentLoginState(key);
+      if (
+        current.pendingChallenge === null &&
+        ((saved !== null && saved.loginAttempt === null) ||
+          (getPersistentLoginStartPromise(key) === null &&
+            current.loading &&
+            current.loginAttempt === null))
+      ) {
+        resetPersistentLoginState(key);
+        return;
+      }
+    }
+  } else {
+    sessionPushCounts.set(key, (sessionPushCounts.get(key) ?? 0) + 1);
+  }
+  if (session.loginWaitKey !== undefined) {
+    writeLoginWaitKey(key, session.loginWaitKey);
+  }
+  if (!session.loginEnding) {
+    return;
+  }
+  endPersistentLoginOnEnding(
+    key,
+    session.loginEnding,
+    t(session.loginEnding.stageKey, session.loginEnding.context ?? {})
+  );
 }
 
 interface UsePersistentLoginChallengeSignalROptions {
@@ -193,55 +224,28 @@ export function usePersistentLoginChallengeSignalR({
         if (!sessionMatches(containersByService, serviceId, event.sessionId)) {
           return;
         }
-        if (
-          !applyPersistentLoginChallenge(
-            serviceId,
-            event.challenge,
-            {
-              noResult: t('prefill.persistent.errors.noResult'),
-              timedOut: t('prefill.persistent.loginTimedOut')
-            },
-            event.sessionId
-          )
-        )
-          return;
-
-        // Auto-send the device-confirmation acknowledgment here, decoupled from the sequential
-        // handleAuthenticate chain (which breaks when the manager's WaitForChallenge serves a stale
-        // 'password' challenge again after the password was submitted, so it never reaches the
-        // device-confirmation step and never sends this ack - the daemon then sits blocked, never
-        // polls Steam for the phone approval, and the login times out to NotAuthenticated). The
-        // guest/mapping flow has always auto-sent 'confirm' from its own challenge push for exactly
-        // this reason. Sent once per challenge id; the daemon no-ops a duplicate.
-        acknowledgeDeviceConfirmation(serviceId, event.challenge, event.sessionId);
+        handleLoginChallenge(serviceId, event, t);
       };
 
       // AuthStateChanged: Authenticated is the reliable, event-driven completion signal (the daemon
       // logged in - e.g. the user just approved a Steam mobile device-confirmation on their phone).
       // Without this listener the persistent flow had NO event path to completion and relied solely
       // on the REST challenge poll, which could miss the transition, so the modal stayed on
-      // "Waiting for Confirmation" even though the daemon was already logged in. This gives the
-      // persistent flow the same completion path the guest/mapping flow has always had.
+      // "Waiting for Confirmation" even though the daemon was already logged in.
       const authEvent = getPersistentPrefillAuthStateChangedEvent(serviceId);
       const authHandler: EventHandler = (payload) => {
         const event = payload as AuthStateChangedPayload;
-        if (
-          event.authState !== 'Authenticated' ||
-          !sessionMatches(containersByService, serviceId, event.sessionId)
-        ) {
+        if (!sessionMatches(containersByService, serviceId, event.sessionId)) {
           return;
         }
-        markPersistentLoginAuthenticated(serviceId);
+        handleLoginAuthState(serviceId, event);
       };
 
       const sessionUpdatedEvent = getPersistentPrefillSessionUpdatedEvent(serviceId);
       const sessionUpdatedHandler: EventHandler = (message) => {
         const session = message as UpdatedSession;
         if (!sessionMatches(containersByService, serviceId, session.id)) return;
-        sessionPushCounts.set(serviceId, (sessionPushCounts.get(serviceId) ?? 0) + 1);
-        writeLoginWaitKey(serviceId, session.loginWaitKey);
-        if (!session.loginEnding) return;
-        endPersistentLoginOnEnding(serviceId, session.loginEnding, t(session.loginEnding.stageKey));
+        handleLoginSession(serviceId, session, t);
       };
 
       on(challengeEvent, challengeHandler);
@@ -265,27 +269,25 @@ export function usePersistentLoginChallengeSignalR({
   // down is read once. A failed read leaves the dialog to the next push or its own deadline.
   useReconnectRefetch(isConnected, () => {
     if (!enabled) return;
-    const messages = {
-      noResult: t('prefill.persistent.errors.noResult'),
-      timedOut: t('prefill.persistent.loginTimedOut')
-    };
+    const messages = persistentLoginMessages(t);
     for (const serviceId of LOGIN_REQUIRED_SERVICE_IDS) {
       const sessionId = getPersistentLoginSessionId(serviceId);
-      const challenge = getPersistentLoginState(serviceId).pendingChallenge;
-      if (!sessionId || !challenge) continue;
-      void ApiService.getPersistentChallenge(serviceId, sessionId, challenge.loginAttempt).then(
+      const state = getPersistentLoginState(serviceId);
+      const loginAttempt = state.loginAttempt ?? state.pendingChallenge?.loginAttempt ?? null;
+      if (!sessionId || loginAttempt === null) continue;
+      void ApiService.getPersistentChallenge(serviceId, sessionId, loginAttempt).then(
         (response) => {
           if (getPersistentLoginSessionId(serviceId) !== sessionId) return;
           if (isPersistentLoginAuthenticatedResponse(response))
-            markPersistentLoginAuthenticated(serviceId);
+            markPersistentLoginAuthenticated(serviceId, sessionId);
           else if (isPersistentLoginCredentialChallenge(response)) {
-            if (applyPersistentLoginChallenge(serviceId, response, messages, sessionId))
-              acknowledgeDeviceConfirmation(serviceId, response, sessionId);
-          } else if (typeof response === 'object' && 'loginEnding' in response)
+            if (dropIfForeignPersistentOperation(serviceId, response)) return;
+            applyPersistentLoginChallenge(serviceId, response, messages, sessionId);
+          } else if (typeof response === 'object' && response !== null && 'loginEnding' in response)
             endPersistentLoginOnEnding(
               serviceId,
               response.loginEnding,
-              t(response.loginEnding.stageKey)
+              t(response.loginEnding.stageKey, response.loginEnding.context ?? {})
             );
         },
         () => undefined

@@ -112,21 +112,21 @@ const SteamIntegrationCard: React.FC<SteamIntegrationCardProps> = ({
         )
       }
     >
-      {loadError !== null ? (
+      {loadError !== null && (
         <ErrorBlock
           title={t('management.sections.integrations.steamCard.loadError')}
           message={loadError}
           retryLabel={t('common.retry')}
           onRetry={() => refreshSteamAuth()}
         />
-      ) : (
-        <SteamLoginManager
-          authMode={authMode}
-          mockMode={mockMode}
-          onError={onError}
-          onSuccess={onSuccess}
-        />
       )}
+      {/* Drawn during a failure too: it holds the open sign-in dialog and what was typed there. */}
+      <SteamLoginManager
+        authMode={authMode}
+        mockMode={mockMode}
+        onError={onError}
+        onSuccess={onSuccess}
+      />
 
       <div className="integration-subsection">
         <SteamWebApiStatus />

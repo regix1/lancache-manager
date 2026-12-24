@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { hookStore, mount, turns } from './component-hooks.mjs';
 import { elementsIn, passThrough, withStubs } from './component-tree.mjs';
+import { ApiError, assertOk, assertOkOrGone, failedAttempt } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { heldTimers } from './removal-managers.mjs';
 import { bareAnswer, reply } from './sign-out-auth-service.mjs';
 import {
   compileTree,
+  declaredValue,
   loadThemeService,
   make,
   MemoryStorage,
@@ -49,7 +51,7 @@ export const themePage = async (aliases = {}) => {
   const answers = new Map();
   globalThis.__themeStore = store;
   globalThis.fetch = (url) => {
-    const id = String(url).split('/themes/').at(-1);
+    const id = String(url).split('/themes/').at(-1).split('?')[0];
     if (answers.has(id)) return Promise.resolve(themeAnswer(id, answers.get(id)));
     const answer = deferred();
     fetches.push({ id, answer });
@@ -108,16 +110,25 @@ export const themeManagerOn = (hooks, bindings) =>
       colorGroups: [],
       authService: { authMode: 'authenticated' },
       useManagerLoading: make(MANAGER_LOADING, 'useManagerLoading', hooks),
+      useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', {
+        ...hooks,
+        ApiError
+      }),
+      toTheme,
+      uploadBody: make('src/components/features/management/theme/uploadBody.ts', 'uploadBody', {}),
       useTranslation: () => ({ t: (key) => key }),
       useNotifySuccess: () => ({ notifySuccess: () => undefined }),
       useSessionPreferences: () => ({
         currentPreferences: { selectedTheme: 'dark-default' },
         setOptimisticPreference: () => undefined
       }),
-      useSignalR: () => ({ isConnected: true }),
+      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
       useReconnectRefetch: () => undefined,
       useAccordionGroupItem: () => undefined,
       getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
+      isTimeoutError,
+      assertOkOrGone,
+      SAVE_TIMEOUT_MS,
       ...bindings
     })
   );
@@ -197,9 +208,15 @@ const BANNER = 'src/components/ui/ThemePreviewBanner.tsx';
 const CREATE_MODAL = 'src/components/modals/theme/CreateThemeModal.tsx';
 const EDIT_MODAL = 'src/components/modals/theme/EditThemeModal.tsx';
 
-const { PREVIEW_THEME_ID, toPreviewTheme } = await import(
+const { PREVIEW_THEME_ID, toPreviewTheme, toTheme } = await import(
   await compileTree('../src/components/modals/theme/constants.ts')
 );
+const { isTimeoutError } = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
+const SAVE_TIMEOUT_MS = declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS');
 export { PREVIEW_THEME_ID };
 
 // The window is Node's own EventTarget and the events Node's own Event and CustomEvent, so a
@@ -216,6 +233,101 @@ export const withBrowserGlobals = async (run) => {
     delete globalThis.__themeStore;
     Object.assign(globalThis, shipped);
   }
+};
+
+export const cleanupModalIn = (tree) =>
+  elementsIn(tree).find(
+    (el) =>
+      el.type?.name === 'ConfirmationModal' &&
+      elementsIn(el.props.children).some(
+        (child) =>
+          child.type?.name === 'Trans' &&
+          child.props.values?.name === 'modals.theme.delete.allCustomThemes'
+      )
+  );
+
+/** Opens "Delete all custom themes" from the section's menu, in the elements of a drawn theme page. */
+export const openDeleteAll = (elements) => {
+  const menu = elements.find((el) => el.type?.name === 'SectionActionsMenu');
+  elementsIn(menu.props.children(() => undefined))
+    .find((el) => el.type?.name === 'ActionMenuDangerItem')
+    .props.onClick();
+};
+
+export const mountManager = ({
+  page,
+  themes,
+  selectedTheme,
+  previewTheme = null,
+  onSetPreference,
+  onLoadThemes
+}) => {
+  const notified = [];
+  const preferenceSaves = [];
+  let reloads = 0;
+  let listReads = 0;
+  let resyncs = 0;
+  let serverSelected = selectedTheme;
+
+  globalThis.window = Object.assign(new EventTarget(), {
+    location: { reload: () => (reloads += 1) }
+  });
+
+  page.themeService.loadThemes = async () => {
+    listReads += 1;
+    if (onLoadThemes) return onLoadThemes(listReads);
+    return {
+      themes: [...page.themeService.getBuiltInThemes(), ...themes()],
+      loadError: null
+    };
+  };
+
+  const { hooks, draw, unmount } = hookStore();
+  const Manager = themeManagerOn(hooks, {
+    themeService: page.themeService,
+    preferencesService: {
+      setPreference: async (key, value) => {
+        preferenceSaves.push([key, value]);
+        if (onSetPreference) return onSetPreference(key, value);
+        if (key === 'selectedTheme') serverSelected = value;
+        return 'saved';
+      }
+    },
+    ApiService: { getFetchOptions: (options) => options },
+    API_BASE: '/api',
+    assertOk,
+    failedAttempt,
+    useNotifications: () => ({
+      addNotification: (notice) => notified.push(notice.message)
+    }),
+    useErrorHandler: () => ({
+      notifyError: (message) => notified.push(message)
+    }),
+    useSessionPreferences: () => ({
+      currentPreferences: { selectedTheme: serverSelected },
+      setOptimisticPreference: () => undefined,
+      resyncPreferences: () => {
+        resyncs += 1;
+      }
+    }),
+    useThemePreview: () => previewTheme ?? page.themeService.getPreviewTheme()
+  });
+
+  const drawn = () => elementsIn(draw(() => Manager({ isAdmin: true })));
+  const card = (id) =>
+    drawn().find((el) => el.type?.name === 'ThemeCard' && el.props.theme.meta.id === id);
+
+  return {
+    drawn,
+    card,
+    notified,
+    preferenceSaves,
+    getReloads: () => reloads,
+    getListReads: () => listReads,
+    getResyncs: () => resyncs,
+    getServerSelected: () => serverSelected,
+    unmount
+  };
 };
 
 /** Management > Themes with the preference save of each Apply held until the test answers it. */

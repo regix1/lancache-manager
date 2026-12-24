@@ -71,7 +71,13 @@ public sealed partial class PrefillContainerOrchestrationTests
         {
             gateway.ImageExists = false;
             gateway.ImagePullFailures.Enqueue(new InvalidOperationException("The registry refused the pull."));
-            await Assert.ThrowsAsync<DockerImageNotFoundException>(() => PullAsync(daemon, CancellationToken.None));
+            ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+                () => PullAsync(daemon, CancellationToken.None));
+            Assert.Equal("errors.prefill.imageDownloadFailed", failure.StageKey);
+            Assert.NotNull(failure.Context);
+            Assert.Equal("ghcr.io/regix1/steam-prefill-daemon:latest", failure.Context["image"]);
+            Assert.Equal("ghcr.io", failure.Context["registry"]);
+            Assert.IsType<InvalidOperationException>(failure.InnerException);
             gateway.ImageExists = true;
         }
 
@@ -133,6 +139,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             () => client);
 
         await daemon.StartAsync(CancellationToken.None);
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
 
         var successor = Assert.Single(SessionsOf(daemon).Values, session => session.IsPersistent);
         Assert.NotEqual(oldSessionId, successor.Id);
@@ -161,6 +168,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             () => new FakeReconnectDaemonClient { StatusHandler = _ => Task.FromResult<DaemonStatus?>(IdleStatus(Guid.NewGuid().ToString())) });
 
         await daemon.StartAsync(CancellationToken.None);
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
 
         Assert.Same(daemon.GetSession(sessionId), Assert.Single(SessionsOf(daemon).Values));
         Assert.Equal(0, gateway.DestructiveCallCount);
@@ -243,6 +251,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             () => new FakeReconnectDaemonClient { StatusHandler = _ => Task.FromResult<DaemonStatus?>(IdleStatus(Guid.NewGuid().ToString())) });
 
         await daemon.StartAsync(CancellationToken.None);
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
 
         Assert.NotNull(daemon.GetSession(sessionId));
         Assert.Equal(0, gateway.DestructiveCallCount);
@@ -495,6 +504,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var daemon = new TestSteamDaemon(deps, gateway, () => client);
 
         await daemon.StartAsync(CancellationToken.None);
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
 
         var successor = Assert.Single(SessionsOf(daemon).Values, session => session.IsPersistent);
         Assert.NotEqual(oldSessionId, successor.Id);
@@ -665,7 +675,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         }
         await scenario.Sessions.SetLoginStateAsync(scenario.Session.Id, true, false, false,
             scenario.Session.LastLoginAt, scenario.Session.ExpiresAt);
-        await Assert.ThrowsAsync<IOException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<DaemonCommandException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
         var successorId = Assert.Single(scenario.Gateway.CreatedParameters).Labels[SessionIdLabel];
         Assert.True((await GetRowAsync(scenario.Options, successorId))!.LoginCanceledByPerson);
         await daemon.StopAsync(CancellationToken.None);
@@ -718,7 +728,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             mode, new Queue<IDaemonClient>([failedClient, new ScriptedLoginDaemonClient()]));
         using var daemon = scenario.Daemon;
         var expected = scenario.Session.ExpiresAt.AddDays(-23);
-        await Assert.ThrowsAsync<IOException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<DaemonCommandException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
         var attemptId = Assert.Single(scenario.Gateway.CreatedParameters).Labels[SessionIdLabel];
         if (containerGone)
         {
@@ -797,7 +807,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var nextClient = new ScriptedLoginDaemonClient();
         var scenario = await NewPendingImageChangeAsync(mode, new Queue<IDaemonClient>([failedClient, nextClient]));
         using var daemon = scenario.Daemon;
-        await Assert.ThrowsAsync<IOException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<DaemonCommandException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
         var successorId = Assert.Single(scenario.Gateway.CreatedParameters).Labels[SessionIdLabel];
 
         await daemon.StopPersistentSessionAsync(scenario.Session.Id, "admin");
@@ -831,7 +841,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var scenario = await NewPendingImageChangeAsync(
             mode, new Queue<IDaemonClient>([Refusing(), Refusing(), new FakeReconnectDaemonClient()]));
         using var daemon = scenario.Daemon;
-        await Assert.ThrowsAsync<IOException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<DaemonCommandException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
         var removedAttemptId = Assert.Single(scenario.Gateway.CreatedParameters).Labels[SessionIdLabel];
 
         await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
@@ -936,7 +946,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var scenario = await NewPendingImageChangeAsync(
             PersistenceMode.KeepAcrossRestart, new Queue<IDaemonClient>([Refusing()]));
         using var daemon = scenario.Daemon;
-        await Assert.ThrowsAsync<IOException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<DaemonCommandException>(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
         Assert.Null(daemon.GetSession(scenario.Session.Id));
 
         Assert.Same(scenario.Session, daemon.GetFailedTeardownSession(scenario.Session.Id));
@@ -1354,7 +1364,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             ImageId = session.ImageId
         });
 
-        await Assert.ThrowsAsync<IOException>(
+        await Assert.ThrowsAsync<DaemonCommandException>(
             () => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
         var pendingContainer = Assert.Single(gateway.CreatedParameters);
         await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
@@ -1423,7 +1433,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task InteractiveChallengeDefersUntilConfirmedCancelAsync()
     {
-        var challenge = ImageChallenge("interactive-image-login");
+        var challenge = PersistentLoginSessionPinningTests.NewChallenge("interactive-image-login", "username");
         var client = new ScriptedLoginDaemonClient(challengeOnLogin: challenge)
         {
             StatusOverride = IdleStatus(Guid.NewGuid().ToString())
@@ -1448,7 +1458,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task HeldHeadlessLoginAndCancelDeferUntilConfirmedCompletionAsync()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: ImageChallenge("headless-image-login"))
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("headless-image-login", "username"))
         {
             HoldStartLogin = true,
             HoldCancelLogin = true
@@ -1497,7 +1507,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task AnImageUpdateWaitsForASignInCancelTheDaemonHasNotAnsweredAsync()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: ImageChallenge("cancel-wait"))
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("cancel-wait", "username"))
         {
             HoldCancelLogin = true
         };
@@ -1527,7 +1537,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task FailedHeadlessCancelKeepsImageReplacementDeferredAsync()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: ImageChallenge("failed-image-cancel"))
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("failed-image-cancel", "username"))
         {
             CancelAcknowledged = false
         };
@@ -1742,7 +1752,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task InvalidStoredLoginDoesNotStartOrPublishAHeadlessChallengeAsync()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: ImageChallenge("unsolicited-image-challenge"));
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("unsolicited-image-challenge", "username"));
         var notifications = (ISignalRNotificationService)DispatchProxy.Create<ISignalRNotificationService, EventRecordingNotificationsProxy>();
         var recorder = (EventRecordingNotificationsProxy)notifications;
         var scenario = NewImageScenario(client, authenticated: false, notifications: notifications);
@@ -1791,7 +1801,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var successor = Assert.Single(SessionsOf(daemon).Values, current => current.IsPersistent);
         Assert.NotEqual(oldSession.Id, successor.Id);
         Assert.Same(newClient, successor.Client);
-        var challenge = ImageChallenge("stale-old-owner");
+        var challenge = PersistentLoginSessionPinningTests.NewChallenge("stale-old-owner", "username");
         await oldClient.RaiseCredentialChallengeAsync(challenge);
         await oldClient.RaiseStatusAsync(new DaemonStatus { Status = "logged-out" });
         await oldClient.DisconnectAsync();
@@ -1837,11 +1847,194 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var daemon = BuildDaemon(PrefillPlatform.Epic, MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)), gateway);
 
         if (cached) await PullAsync(daemon, CancellationToken.None);
-        else await Assert.ThrowsAsync<DockerImageNotFoundException>(() => PullAsync(daemon, CancellationToken.None));
+        else
+        {
+            ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+                () => PullAsync(daemon, CancellationToken.None));
+            Assert.Equal("errors.prefill.imageDownloadFailed", failure.StageKey);
+            Assert.NotNull(failure.Context);
+            Assert.Equal("ghcr.io/regix1/epic-prefill-daemon:latest", failure.Context["image"]);
+            Assert.Equal("ghcr.io", failure.Context["registry"]);
+            Assert.IsType<DockerApiException>(failure.InnerException);
+        }
 
         Assert.Equal(3, gateway.CountOf("CreateImage"));
         Assert.Equal(2, gateway.CountOf("InspectImage:"));
         Assert.Equal(0, gateway.DestructiveCallCount);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam, "ghcr.io/regix1/steam-prefill-daemon:latest", "ghcr.io")]
+    [InlineData(PrefillPlatform.Epic, "ghcr.io/regix1/epic-prefill-daemon:latest", "ghcr.io")]
+    [InlineData(PrefillPlatform.Xbox, "ghcr.io/regix1/xbox-prefill-daemon:latest", "ghcr.io")]
+    [InlineData(PrefillPlatform.BattleNet, "ghcr.io/regix1/battlenet-prefill-daemon:latest", "ghcr.io")]
+    [InlineData(PrefillPlatform.Riot, "ghcr.io/regix1/riot-prefill-daemon:latest", "ghcr.io")]
+    public async Task MissingImageReportsImageAndHostOnEveryPlatformAsync(
+        PrefillPlatform platform,
+        string expectedImage,
+        string expectedHost)
+    {
+        (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        gateway.ImagePullFailures.Enqueue(new InvalidOperationException("The image could not be downloaded."));
+        using PrefillDaemonServiceBase daemon = BuildDaemon(
+            platform, MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)), gateway);
+
+        ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => PullAsync(daemon, CancellationToken.None));
+
+        Assert.Equal("errors.prefill.imageDownloadFailed", failure.StageKey);
+        Assert.NotNull(failure.Context);
+        Assert.Equal(expectedImage, failure.Context["image"]);
+        Assert.Equal(expectedHost, failure.Context["registry"]);
+        Assert.Contains(expectedImage, failure.Message, StringComparison.Ordinal);
+        Assert.Contains(expectedHost, failure.Message, StringComparison.Ordinal);
+        Assert.IsType<InvalidOperationException>(failure.InnerException);
+    }
+
+    [Theory]
+    [InlineData("example/prefill:stable", "example/prefill:stable", "docker.io")]
+    [InlineData("alpine", "alpine:latest", "docker.io")]
+    [InlineData("localhost:5000/prefill:stable", "localhost:5000/prefill:stable", "localhost:5000")]
+    [InlineData("localhost/prefill", "localhost/prefill:latest", "localhost")]
+    [InlineData(
+        "registry.example:5000/prefill@sha256:0123456789abcdef",
+        "registry.example:5000/prefill@sha256:0123456789abcdef",
+        "registry.example:5000")]
+    public async Task MissingImageReportsHostFromImageNameAsync(
+        string configured,
+        string expectedImage,
+        string expectedHost)
+    {
+        (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true), image: configured),
+            gateway);
+
+        ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => PullAsync(daemon, CancellationToken.None));
+
+        Assert.Equal("errors.prefill.imageDownloadFailed", failure.StageKey);
+        Assert.NotNull(failure.Context);
+        Assert.Equal(expectedImage, failure.Context["image"]);
+        Assert.Equal(expectedHost, failure.Context["registry"]);
+    }
+
+    [Fact]
+    public async Task StalledImagePullWithNoImageReportsKeyAndRetriesNextStartAsync()
+    {
+        (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        gateway.ImagePullFailures.Enqueue(RecordingContainerGateway.NoAnswer());
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway);
+
+        ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => PullAsync(daemon, CancellationToken.None));
+
+        Assert.Equal("errors.prefill.imageDownloadFailed", failure.StageKey);
+        Assert.NotNull(failure.Context);
+        Assert.Equal("ghcr.io/regix1/steam-prefill-daemon:latest", failure.Context["image"]);
+        Assert.Equal("ghcr.io", failure.Context["registry"]);
+        Assert.IsType<DockerTimeoutException>(failure.InnerException);
+        Assert.Single(gateway.ImagePulls);
+
+        gateway.ImageExists = true;
+        await PullAsync(daemon, CancellationToken.None);
+
+        Assert.Equal(2, gateway.ImagePulls.Count);
+    }
+
+    [Fact]
+    public async Task ImagePullStreamFailureWithNoImageReportsKeyAndRetriesNextStartAsync()
+    {
+        (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway);
+
+        ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => PullAsync(daemon, CancellationToken.None));
+
+        Assert.Equal("errors.prefill.imageDownloadFailed", failure.StageKey);
+        Assert.NotNull(failure.Context);
+        Assert.Equal("ghcr.io/regix1/steam-prefill-daemon:latest", failure.Context["image"]);
+        Assert.Equal("ghcr.io", failure.Context["registry"]);
+        Assert.IsType<DockerImageNotFoundException>(failure.InnerException);
+        Assert.Single(gateway.ImagePulls);
+
+        gateway.ImageExists = true;
+        await PullAsync(daemon, CancellationToken.None);
+
+        Assert.Equal(2, gateway.ImagePulls.Count);
+    }
+
+    [Fact]
+    public async Task ImageCheckWhenDockerDoesNotAnswerThrowsTimeoutWithoutPullAsync()
+    {
+        (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway
+        {
+            OnImageInspect = () => throw RecordingContainerGateway.NoAnswer()
+        };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway);
+
+        await Assert.ThrowsAsync<DockerTimeoutException>(() => PullAsync(daemon, CancellationToken.None));
+        Assert.Empty(gateway.ImagePulls);
+    }
+
+    [Fact]
+    public async Task CachedImageStillStartsAfterFailedPullAsync()
+    {
+        (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = true };
+        gateway.ImagePullFailures.Enqueue(RecordingContainerGateway.NoAnswer());
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway);
+
+        Task<string?> call = (Task<string?>)typeof(PrefillDaemonServiceBase)
+            .GetMethod("EnsureImageExistsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(daemon, [CancellationToken.None])!;
+        string? imageId = await call;
+
+        Assert.Equal(gateway.ResolvedImageId, imageId);
+        Assert.Single(gateway.ImagePulls);
+    }
+
+    [Fact]
+    public async Task ImageRemovedAfterCheckPullsAgainWithoutWaitingAsync()
+    {
+        (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = true };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway);
+
+        await PullAsync(daemon, CancellationToken.None);
+        Assert.Single(gateway.ImagePulls);
+
+        gateway.ImageExists = false;
+        ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => PullAsync(daemon, CancellationToken.None));
+        Assert.Equal("errors.prefill.imageDownloadFailed", failure.StageKey);
+        Assert.Equal(2, gateway.ImagePulls.Count);
+
+        gateway.ImageExists = true;
+        await PullAsync(daemon, CancellationToken.None);
+        Assert.Equal(3, gateway.ImagePulls.Count);
     }
 
     // A pull that Docker gave up on after its silence limit already waited that whole limit, so it is not
@@ -2014,14 +2207,6 @@ public sealed partial class PrefillContainerOrchestrationTests
             CompletedAtUtc = DateTime.UtcNow
         };
     }
-
-    private static CredentialChallenge ImageChallenge(string challengeId) => new()
-    {
-        ChallengeId = challengeId,
-        CredentialType = "username",
-        CreatedAt = DateTime.UtcNow,
-        ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-    };
 
     private static Task PullAsync(PrefillDaemonServiceBase daemon, CancellationToken cancellationToken) =>
         (Task)typeof(PrefillDaemonServiceBase).GetMethod("EnsureImageExistsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!

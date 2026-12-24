@@ -1,8 +1,10 @@
 using System.Data;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace LancacheManager.Core.Services;
@@ -19,6 +21,8 @@ public class PrefillCacheService
     // import (SteamKit2Service.Pics) write mapping rows without it. It sits outside the per-app cache
     // keys (0x4C434D0000000000 | appId) so it never collides with them.
     internal const long DepotOwnerLockKey = 0x4C434D4400000000;
+    internal static long SteamAppLockKey(long appId) =>
+        unchecked((long)0x4C434D0000000000UL | (uint)appId);
     private readonly IDbContextFactory<AppDbContext> _contextFactory;
     private readonly ILogger<PrefillCacheService> _logger;
     // Bounds the background mapping loops to one pooled connection while an import holds the advisory lock.
@@ -276,7 +280,7 @@ public class PrefillCacheService
                 : null;
             if (relational)
             {
-                var cacheLock = unchecked((long)0x4C434D0000000000UL | (uint)appId);
+                long cacheLock = SteamAppLockKey(appId);
                 await context.Database.TakeAdvisoryLockAsync(
                     $"SELECT pg_advisory_xact_lock({cacheLock})",
                     cancellationToken);
@@ -587,15 +591,43 @@ public class PrefillCacheService
 
         if (context.Database.IsRelational())
         {
-            int removedApps = await context.PrefillCachedApps
-                .Where(a => a.Platform == platform && a.AppId == appId)
-                .ExecuteDeleteAsync();
-            int removedDepots = platform == PrefillPlatform.Steam && long.TryParse(appId, out long parsedAppId)
-                ? await context.PrefillCachedDepots
-                    .Where(d => d.AppId == parsedAppId)
-                    .ExecuteDeleteAsync()
-                : 0;
-            return (removedApps, removedDepots);
+            try
+            {
+                IExecutionStrategy execution = context.Database.CreateExecutionStrategy();
+                return await execution.ExecuteAsync(async () =>
+                {
+                    await using AppDbContext transactionContext = await _contextFactory.CreateDbContextAsync();
+                    await using IDbContextTransaction transaction = await transactionContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                    long parsedAppId = 0;
+                    bool hasParsedAppId = platform == PrefillPlatform.Steam && long.TryParse(appId, out parsedAppId);
+                    if (hasParsedAppId)
+                    {
+                        long cacheLock = SteamAppLockKey(parsedAppId);
+                        await transactionContext.Database.TakeAdvisoryLockAsync(
+                            $"SELECT pg_advisory_xact_lock({cacheLock})",
+                            default);
+                    }
+
+                    int removedApps = await transactionContext.PrefillCachedApps
+                        .Where(a => a.Platform == platform && a.AppId == appId)
+                        .ExecuteDeleteAsync();
+                    int removedDepots = hasParsedAppId
+                        ? await transactionContext.PrefillCachedDepots
+                            .Where(d => d.AppId == parsedAppId)
+                            .ExecuteDeleteAsync()
+                        : 0;
+                    await transaction.CommitAsync();
+                    return (removedApps, removedDepots);
+                });
+            }
+            catch (LockBusyException)
+            {
+                throw new ConflictException(
+                    "Another operation is touching the same cache files. Wait for it to finish.")
+                {
+                    StageKey = "errors.conflict.overlappingEntity"
+                };
+            }
         }
 
         List<PrefillCachedApp> apps = await context.PrefillCachedApps.Where(a => a.Platform == platform && a.AppId == appId).ToListAsync();
@@ -613,15 +645,21 @@ public class PrefillCacheService
     /// </summary>
     public async Task<(int RemovedApps, int RemovedDepots)> ClearAllCacheAsync(PrefillPlatform platform)
     {
-        await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
-
-        int apps = await context.PrefillCachedApps
-            .Where(a => a.Platform == platform)
-            .ExecuteDeleteAsync();
-        int depots = platform == PrefillPlatform.Steam
-            ? await context.PrefillCachedDepots.ExecuteDeleteAsync()
-            : 0;
-        return (apps, depots);
+        await using AppDbContext retryContext = await _contextFactory.CreateDbContextAsync();
+        IExecutionStrategy execution = retryContext.Database.CreateExecutionStrategy();
+        return await execution.ExecuteAsync(async () =>
+        {
+            await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
+            await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+            int apps = await context.PrefillCachedApps
+                .Where(a => a.Platform == platform)
+                .ExecuteDeleteAsync();
+            int depots = platform == PrefillPlatform.Steam
+                ? await context.PrefillCachedDepots.ExecuteDeleteAsync()
+                : 0;
+            await transaction.CommitAsync();
+            return (apps, depots);
+        });
     }
 
     /// <summary>

@@ -8,6 +8,7 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useEpicMappingAuth } from '@hooks/useEpicMappingAuth';
 import ApiService from '@services/api.service';
 import { type AuthMode } from '@services/auth.service';
+import { isTimeoutError } from '@utils/error';
 import { getIntegrationReasonKey } from '../../../../types';
 
 interface EpicDaemonStatusProps {
@@ -94,7 +95,8 @@ const EpicDaemonStatus: React.FC<EpicDaemonStatusProps> = ({ mockMode, onError, 
     } catch (err) {
       if (identityRef.current !== caller) return;
       console.error('Logout failed:', err);
-      onError?.(t('management.sections.integrations.epicDaemonStatus.logoutError'), err);
+      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      else onError?.(t('management.sections.integrations.epicDaemonStatus.logoutError'), err);
     } finally {
       if (identityRef.current === caller) setLoggingOut(false);
     }
@@ -148,7 +150,7 @@ const EpicDaemonStatus: React.FC<EpicDaemonStatusProps> = ({ mockMode, onError, 
         headline={
           !isAuthenticated
             ? t('management.sections.integrations.epicDaemonStatus.notConnected')
-            : authStatus?.displayName
+            : !mockMode && authStatus?.displayName
               ? t('management.sections.integrations.epicDaemonStatus.connectedAs', {
                   name: authStatus.displayName
                 })

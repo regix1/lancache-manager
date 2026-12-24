@@ -1,10 +1,12 @@
 using System.Reflection;
+using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Services.Scheduling;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 
@@ -95,6 +97,11 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
     // thread-pool task, so two endings of one schedule can reach it at once. Taken before any
     // operation lock and never held across an await or a schedule broadcast.
     private readonly object _keptEndingsLock = new();
+
+    // Orders comparison and write of a service's interval and custom schedule across the state
+    // file and running service, so two saves starting from one version cannot both pass.
+    // Always taken outside service and StateService locks, and never held across a broadcast.
+    private readonly object _timingLock = new();
 
     // Each schedule's recent endings, keyed by operation type and, for scheduled prefill, the
     // schedule id. Read and written only under _keptEndingsLock.
@@ -583,7 +590,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         var value = metadata switch
         {
             IReadOnlyDictionary<string, object?> readOnly when readOnly.TryGetValue(DeclinedRunMetadata.Key, out var v) => v,
-            IDictionary<string, object> mutable when mutable.TryGetValue(DeclinedRunMetadata.Key, out var v) => v,
+            IDictionary<string, object> writable when writable.TryGetValue(DeclinedRunMetadata.Key, out var v) => v,
             _ => null,
         };
 
@@ -767,18 +774,29 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
 
     public void SetInterval(string serviceKey, double intervalHours)
     {
-        if (_scheduledServices.TryGetValue(serviceKey, out var scheduled))
+        // Refused before it is stored: a value too large for a TimeSpan or a date would stop this run and every start.
+        if (!ScheduledPrefillConfigFactory.IsIntervalHoursValid(intervalHours))
         {
-            scheduled.SetInterval(TimeSpan.FromHours(intervalHours));
-            _stateService.SetServiceInterval(serviceKey, intervalHours);
-            return;
+            throw new ValidationException(
+                $"The interval must be -1, 0, or a positive number of hours up to {ScheduledPrefillConfigFactory.MaxIntervalHours}.");
         }
 
-        if (_configurableServices.TryGetValue(serviceKey, out var configurable))
+        TimeSpan interval = TimeSpan.FromHours(intervalHours);
+        lock (_timingLock)
         {
-            ApplyInterval(configurable, TimeSpan.FromHours(intervalHours));
-            _stateService.SetServiceInterval(serviceKey, intervalHours);
-            return;
+            if (_scheduledServices.TryGetValue(serviceKey, out var scheduled))
+            {
+                _stateService.SetServiceInterval(serviceKey, intervalHours);
+                scheduled.SetInterval(interval);
+                return;
+            }
+
+            if (_configurableServices.TryGetValue(serviceKey, out var configurable))
+            {
+                _stateService.SetServiceInterval(serviceKey, intervalHours);
+                ApplyInterval(configurable, interval);
+                return;
+            }
         }
     }
 
@@ -786,15 +804,15 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
     {
         if (_scheduledServices.TryGetValue(serviceKey, out var scheduled))
         {
-            scheduled.SetRunOnStartup(runOnStartup);
             _stateService.SetServiceRunOnStartup(serviceKey, runOnStartup);
+            scheduled.SetRunOnStartup(runOnStartup);
             return;
         }
 
         if (_configurableServices.TryGetValue(serviceKey, out var configurable))
         {
-            configurable.SetRunOnStartup(runOnStartup);
             _stateService.SetServiceRunOnStartup(serviceKey, runOnStartup);
+            configurable.SetRunOnStartup(runOnStartup);
         }
     }
 
@@ -802,15 +820,15 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
     {
         if (_scheduledServices.TryGetValue(serviceKey, out var scheduled))
         {
-            scheduled.SetNotificationMode(mode);
             _stateService.SetServiceNotificationMode(serviceKey, mode);
+            scheduled.SetNotificationMode(mode);
             return;
         }
 
         if (_configurableServices.TryGetValue(serviceKey, out var configurable))
         {
-            configurable.SetNotificationMode(mode);
             _stateService.SetServiceNotificationMode(serviceKey, mode);
+            configurable.SetNotificationMode(mode);
         }
     }
 
@@ -856,7 +874,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         return true;
     }
 
-    public bool SetCustomSchedule(string serviceKey, CustomSchedule? schedule)
+    public bool SetCustomSchedule(string serviceKey, CustomSchedule? schedule, StoredTiming? expected = null)
     {
         // Both loop bases compute their next run through ScheduleTiming, so either kind of service can
         // act on a schedule. The one exception is below.
@@ -883,15 +901,36 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             return false;
         }
 
-        service.UpdateCustomSchedule(schedule);
+        lock (_timingLock)
+        {
+            if (expected is not null)
+            {
+                // Compare against the running values rather than the state file: a service running
+                // on its default interval has no stored interval entry in state.
+                double runningHours = service is ScheduledBackgroundService scheduledService
+                    ? scheduledService.EffectiveInterval.TotalHours
+                    : ((ConfigurableScheduledService)service).ConfiguredInterval.TotalHours;
+                StoredTiming current = new()
+                {
+                    IntervalHours = runningHours,
+                    CustomSchedule = service.ConfiguredCustomSchedule
+                };
+                if (StoredVersion.Of(current) != StoredVersion.Of(expected))
+                {
+                    throw new ConflictException("The service schedule changed.");
+                }
+            }
 
-        if (schedule is null)
-        {
-            _stateService.ClearServiceCustomSchedule(serviceKey);
-        }
-        else
-        {
-            _stateService.SetServiceCustomSchedule(serviceKey, schedule);
+            if (schedule is null)
+            {
+                _stateService.ClearServiceCustomSchedule(serviceKey);
+            }
+            else
+            {
+                _stateService.SetServiceCustomSchedule(serviceKey, schedule);
+            }
+
+            service.UpdateCustomSchedule(schedule);
         }
 
         return true;
@@ -899,36 +938,39 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
 
     public void ResetToDefaults()
     {
-        foreach (var (key, service) in _scheduledServices)
+        lock (_timingLock)
         {
-            service.ResetInterval();
-            service.SetRunOnStartup(null);
-            service.SetNotificationMode(null);
-            // Cleared explicitly rather than by ResetInterval, which only owns the interval: a custom
-            // schedule left behind here would keep overriding the interval the reset just restored,
-            // so "Reset to Defaults" would visibly not reset the one thing the user changed.
-            service.UpdateCustomSchedule(null);
-            _stateService.ClearServiceInterval(key);
-            _stateService.ClearServiceRunOnStartup(key);
-            _stateService.ClearServiceNotificationMode(key);
-            _stateService.ClearServiceNotificationDisplayMode(key);
-            _stateService.ClearServiceCustomSchedule(key);
-        }
+            foreach (var (key, service) in _scheduledServices)
+            {
+                _stateService.ClearServiceInterval(key);
+                service.ResetInterval();
+                _stateService.ClearServiceRunOnStartup(key);
+                service.SetRunOnStartup(null);
+                _stateService.ClearServiceNotificationMode(key);
+                service.SetNotificationMode(null);
+                _stateService.ClearServiceNotificationDisplayMode(key);
+                // Cleared explicitly rather than by ResetInterval, which only owns the interval: a custom
+                // schedule left behind here would keep overriding the interval the reset just restored,
+                // so "Reset to Defaults" would visibly not reset the one thing the user changed.
+                _stateService.ClearServiceCustomSchedule(key);
+                service.UpdateCustomSchedule(null);
+            }
 
-        foreach (var (key, service) in _configurableServices)
-        {
-            service.ResetInterval();
-            service.SetRunOnStartup(null);
-            service.SetNotificationMode(null);
-            // Cleared explicitly rather than by ResetInterval, which only owns the interval: a custom
-            // schedule left behind here would keep overriding the interval the reset just restored,
-            // so "Reset to Defaults" would visibly not reset the one thing the user changed.
-            service.UpdateCustomSchedule(null);
-            _stateService.ClearServiceInterval(key);
-            _stateService.ClearServiceRunOnStartup(key);
-            _stateService.ClearServiceNotificationMode(key);
-            _stateService.ClearServiceNotificationDisplayMode(key);
-            _stateService.ClearServiceCustomSchedule(key);
+            foreach (var (key, service) in _configurableServices)
+            {
+                _stateService.ClearServiceInterval(key);
+                service.ResetInterval();
+                _stateService.ClearServiceRunOnStartup(key);
+                service.SetRunOnStartup(null);
+                _stateService.ClearServiceNotificationMode(key);
+                service.SetNotificationMode(null);
+                _stateService.ClearServiceNotificationDisplayMode(key);
+                // Cleared explicitly rather than by ResetInterval, which only owns the interval: a custom
+                // schedule left behind here would keep overriding the interval the reset just restored,
+                // so "Reset to Defaults" would visibly not reset the one thing the user changed.
+                _stateService.ClearServiceCustomSchedule(key);
+                service.UpdateCustomSchedule(null);
+            }
         }
 
         // Scheduled prefill keeps its cadence per-service in the config DTO + durable last-run map

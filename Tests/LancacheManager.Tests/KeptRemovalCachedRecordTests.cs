@@ -199,8 +199,7 @@ public sealed class KeptRemovalCachedRecordTests
             + "printf '{\"steam_app_id\":0,\"cache_files_deleted\":1,\"total_bytes_freed\":1024}' > \"${values[3]}\"\n";
         foreach (var path in new[] { pathResolver.GetRustNamedGameRemoverPath("xbox"), pathResolver.GetRustEpicRemoverPath() })
         {
-            File.WriteAllText(path, remover);
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(path, remover);
         }
 
         var settings = new Dictionary<string, string?>();

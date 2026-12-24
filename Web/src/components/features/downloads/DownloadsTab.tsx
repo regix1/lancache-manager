@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspens
 
 import { useTranslation } from 'react-i18next';
 import {
-  Database,
   Settings,
   Download as DownloadIcon,
   List,
@@ -18,8 +17,8 @@ import { useClientGroups } from '@contexts/useClientGroups';
 import { useClientHostnames } from '@contexts/useClientHostnames';
 import { storage } from '@utils/storage';
 import ApiService, { type RetroDownloadDto } from '@services/api.service';
-import { getErrorMessage } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith } from '@utils/failureAttempt';
 import { downloadTextFile } from '@utils/downloadTextFile';
 import { useEvictionMode } from '@hooks/useEvictionMode';
 import { useConfig } from '@contexts/useConfig';
@@ -28,18 +27,23 @@ import { useSessionPreferences } from '@contexts/useSessionPreferences';
 import { useMediaQuery, useIsDesktop } from '@hooks/useMediaQuery';
 import { useReaderClock } from '@hooks/useReaderClock';
 import { formatTimestamp, type TimestampSettings } from '@utils/dateTimeFormat';
-import { buildClientFilterOptions, findClientFilterGroup } from '@utils/clientFilterOptions';
+import {
+  activeClientFilter,
+  buildClientFilterOptions,
+  findClientFilterGroup,
+  isClientGroupFilter
+} from '@utils/clientFilterOptions';
 import { Alert } from '@components/ui/Alert';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { Card } from '@components/ui/Card';
 import { Checkbox } from '@components/ui/Checkbox';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { ActionMenuItem } from '@components/ui/ActionMenu';
-import { Pagination } from '@components/ui/Pagination';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { SearchInput } from '@components/ui/SearchInput';
 import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
-import { LoadingState } from '@components/ui/ManagerCard';
+import { EmptyState } from '@components/ui/ManagerCard';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 
@@ -47,8 +51,11 @@ import { useErrorHandler } from '@hooks/useErrorHandler';
 import CompactView from './CompactView';
 import NormalView from './NormalView';
 import type { RetroViewHandle } from './RetroView.types';
+import type { ExpandFailure } from './types';
 const RetroView = lazy(() => import('./RetroView'));
 import DownloadsHeader from './DownloadsHeader';
+import DownloadsListSkeleton from './DownloadsListSkeleton';
+import DownloadsPageBar from './DownloadsPageBar';
 import ActiveDownloadsView from './ActiveDownloadsView';
 import { ALL_ITEMS_PAGE_SIZE, useRetroDownloads } from './useRetroDownloads';
 import { useExpansionScroll } from './useExpansionScroll';
@@ -272,6 +279,7 @@ const detectActivePreset = (settings: {
       settings.hideSmallFiles === presetConfig.hideSmallFiles &&
       settings.hideLocalhost === presetConfig.hideLocalhost &&
       settings.hideUnknownGames === presetConfig.hideUnknownGames &&
+      settings.hideEvicted === presetConfig.hideEvicted &&
       settings.groupUnknownGames === presetConfig.groupUnknownGames &&
       settings.aestheticMode === presetConfig.aestheticMode &&
       settings.fullHeightBanners === presetConfig.fullHeightBanners &&
@@ -374,7 +382,7 @@ const DownloadsTab: React.FC = () => {
   const { t } = useTranslation();
   const { notifyError } = useErrorHandler();
   const {
-    loading,
+    downloadTotals,
     serviceOptions: serviceFilterOptions,
     clientOptions: clientIps
   } = useDownloads();
@@ -382,7 +390,14 @@ const DownloadsTab: React.FC = () => {
   const { detectionLookup, detectionByKey, detectionByService } = useGameDetection();
   const { timeRange, selectedEventIds, getTimeRangeParams, customStartDate, customEndDate } =
     useTimeFilter();
-  const { getGroupForIp, clientGroups } = useClientGroups();
+  const {
+    getGroupForIp,
+    clientGroups,
+    loading: clientGroupsLoading,
+    error: clientGroupsError,
+    nicknamesHidden,
+    refreshGroups
+  } = useClientGroups();
   const { getHostnameForIp } = useClientHostnames();
   const { authMode, sessionType } = useAuth();
   const isGuest = authMode === 'guest';
@@ -480,7 +495,7 @@ const DownloadsTab: React.FC = () => {
     })()
   );
 
-  const [settings, setSettings] = useState(() => {
+  const [pickedSettings, setSettings] = useState(() => {
     const savedViewMode = (storage.getItem(STORAGE_KEYS.VIEW_MODE) || 'normal') as ViewMode;
 
     // Get the appropriate items per page based on view mode
@@ -489,10 +504,10 @@ const DownloadsTab: React.FC = () => {
         const retroSaved = storage.getItem(STORAGE_KEYS.ITEMS_PER_PAGE_RETRO);
         if (retroSaved && retroSaved !== 'unlimited') {
           const parsed = parseInt(retroSaved);
-          // This table is offered 20, 50 and 100 only, but the persist effect writes the size the
-          // page is already showing under this key on the render that switches here - before the
-          // cap below runs. So a 200, or the 0 that means All, can be sitting in storage, and All
-          // here would walk every page of a table whose rows are the widest in the app.
+          // This table is offered 20, 50 and 100 only, but earlier versions stored the size of the
+          // view it was opened from under this key. So a 200, or the 0 that means All, can be
+          // sitting in storage, and All here would walk every page of a table whose rows are the
+          // widest in the app.
           return parsed > 100 || parsed === ALL_ITEMS_PAGE_SIZE ? 100 : parsed;
         }
         return DEFAULT_ITEMS_PER_PAGE.retro;
@@ -540,6 +555,22 @@ const DownloadsTab: React.FC = () => {
     };
   });
 
+  // Every control writes only the fields it changes. Spreading `settings` back would store the client
+  // filter in force over the picked group while the nicknames are hidden.
+  const updateSettings = (changes: Partial<typeof pickedSettings>) => {
+    setSettings((prev) => ({ ...prev, ...changes }));
+  };
+
+  // A group picked before is off while this viewer may not read nicknames. The pick itself stays,
+  // so the filter is back as soon as the nicknames are.
+  const settings = useMemo(
+    () => ({
+      ...pickedSettings,
+      selectedClient: activeClientFilter(pickedSettings.selectedClient, nicknamesHidden)
+    }),
+    [pickedSettings, nicknamesHidden]
+  );
+
   // Keep the debounced retro search trailing the live input by 300ms.
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearchQuery(settings.searchQuery), 300);
@@ -559,6 +590,18 @@ const DownloadsTab: React.FC = () => {
     return memberIps || settings.selectedClient;
   }, [settings.selectedClient, clientGroups]);
 
+  // The group read failed and the picked group is not among the groups on hand. Its error box and
+  // Retry then stand in for the list.
+  const groupReadFailed =
+    clientGroupsError !== null &&
+    isClientGroupFilter(settings.selectedClient) &&
+    findClientFilterGroup(settings.selectedClient, clientGroups) === null;
+
+  // A picked client can name a group, and until the groups are loaded its addresses are not known:
+  // asking then would send the group's own id as an address and answer with no rows.
+  const waitingForGroups =
+    groupReadFailed || (clientGroupsLoading && settings.selectedClient !== 'all');
+
   // One page of grouped rows, filtered, grouped, sorted and sliced in the database. The whole
   // table used to be fetched and all of that done here, so every reader held every row in memory.
   // Switched off while the retro table is showing: that table fetches its own page, and running
@@ -568,7 +611,8 @@ const DownloadsTab: React.FC = () => {
     // Off while the retro table is showing, because that table fetches its own page. Mock mode is
     // the exception: its rows are generated on the client, so there is no second server round trip
     // to save, and the export reads the page's rows rather than the retro table's.
-    enabled: activeTab === 'recent' && (settings.viewMode !== 'retro' || mockMode),
+    enabled:
+      activeTab === 'recent' && (settings.viewMode !== 'retro' || mockMode) && !waitingForGroups,
     page: currentPage,
     pageSize: settings.itemsPerPage,
     sort: settings.sortOrder,
@@ -600,6 +644,15 @@ const DownloadsTab: React.FC = () => {
     eventId: retroEventId
   });
 
+  // Neither an answer nor a failure yet. `isLoading` cannot say this: it is false on the first
+  // commit, before the fetch has started.
+  const awaitingFirstPage = !serverPage.hasResponse && !serverPage.error;
+
+  // The page asked for is past the end of a list that has rows. The clamp below then asks for the
+  // last page, so nothing on screen may call the list empty before that answer.
+  const pastLastPage =
+    serverPage.items.length === 0 && serverPage.totalItems > 0 && !serverPage.error;
+
   // Page size has one owner: `settings.itemsPerPage`, persisted to localStorage by the effect
   // further down. It used to be mirrored into a `pageSize` URL param by a pair of effects, each
   // depending on one side while reading both. With the retro cap below as a third writer they
@@ -618,42 +671,54 @@ const DownloadsTab: React.FC = () => {
   // state change repainted the page.
   const showRetroView = retroEverMounted.current || settings.viewMode === 'retro';
 
-  // Effect to save settings to localStorage
-  useEffect(() => {
-    storage.setItem(STORAGE_KEYS.HIDE_METADATA, settings.hideMetadata.toString());
-    storage.setItem(STORAGE_KEYS.HIDE_SMALL_FILES, settings.hideSmallFiles.toString());
-    storage.setItem(STORAGE_KEYS.HIDE_LOCALHOST, settings.hideLocalhost.toString());
-    storage.setItem(STORAGE_KEYS.HIDE_UNKNOWN_GAMES, settings.hideUnknownGames.toString());
-    storage.setItem(STORAGE_KEYS.HIDE_EVICTED, settings.hideEvicted.toString());
-    storage.setItem(STORAGE_KEYS.HIT_MISS_FILTER, settings.hitMissFilter);
-    storage.setItem(STORAGE_KEYS.SERVICE_FILTER, settings.selectedService);
-    storage.setItem(STORAGE_KEYS.CLIENT_FILTER, settings.selectedClient);
-    storage.setItem(STORAGE_KEYS.SEARCH_QUERY, settings.searchQuery);
-    // Save items per page to the appropriate key based on view mode
-    if (settings.viewMode === 'retro') {
-      storage.setItem(STORAGE_KEYS.ITEMS_PER_PAGE_RETRO, settings.itemsPerPage.toString());
-    } else {
-      storage.setItem(STORAGE_KEYS.ITEMS_PER_PAGE, settings.itemsPerPage.toString());
-    }
-    storage.setItem(STORAGE_KEYS.VIEW_MODE, settings.viewMode);
-    storage.setItem(STORAGE_KEYS.SORT_ORDER, settings.sortOrder);
-    storage.setItem(STORAGE_KEYS.AESTHETIC_MODE, settings.aestheticMode.toString());
-    storage.setItem(STORAGE_KEYS.FULL_HEIGHT_BANNERS, settings.fullHeightBanners.toString());
-    storage.setItem('lancache_downloads_group_by_frequency', settings.groupByFrequency.toString());
-    storage.setItem(STORAGE_KEYS.ENABLE_SCROLL_INTO_VIEW, settings.enableScrollIntoView.toString());
-    storage.setItem(STORAGE_KEYS.GROUP_UNKNOWN_GAMES, settings.groupUnknownGames.toString());
-    storage.setItem(STORAGE_KEYS.CARD_SIZE, settings.cardSize);
-    storage.setItem(STORAGE_KEYS.SHOW_CACHE_HIT_BAR, settings.showCacheHitBar.toString());
-    storage.setItem(STORAGE_KEYS.SHOW_EVENT_BADGES, settings.showEventBadges.toString());
-    storage.setItem(STORAGE_KEYS.SHOW_TIMESTAMPS, settings.showTimestamps.toString());
-    storage.setItem(STORAGE_KEYS.SHOW_BANNER_COLUMN, settings.showBannerColumn.toString());
-    storage.setItem(STORAGE_KEYS.BANNER_ONLY, settings.bannerOnly.toString());
-    storage.setItem(STORAGE_KEYS.GROUP_BY_GAME_RETRO, settings.groupByGameRetro.toString());
-    storage.setItem(STORAGE_KEYS.GROUP_BY_SERVICE_RETRO, settings.groupByServiceRetro.toString());
-  }, [settings]);
-
   // Track previous view mode to detect changes
   const prevViewModeRef = useRef(settings.viewMode);
+
+  // Effect to save settings to localStorage
+  useEffect(() => {
+    storage.setItem(STORAGE_KEYS.HIDE_METADATA, pickedSettings.hideMetadata.toString());
+    storage.setItem(STORAGE_KEYS.HIDE_SMALL_FILES, pickedSettings.hideSmallFiles.toString());
+    storage.setItem(STORAGE_KEYS.HIDE_LOCALHOST, pickedSettings.hideLocalhost.toString());
+    storage.setItem(STORAGE_KEYS.HIDE_UNKNOWN_GAMES, pickedSettings.hideUnknownGames.toString());
+    storage.setItem(STORAGE_KEYS.HIDE_EVICTED, pickedSettings.hideEvicted.toString());
+    storage.setItem(STORAGE_KEYS.HIT_MISS_FILTER, pickedSettings.hitMissFilter);
+    storage.setItem(STORAGE_KEYS.SERVICE_FILTER, pickedSettings.selectedService);
+    storage.setItem(STORAGE_KEYS.CLIENT_FILTER, pickedSettings.selectedClient);
+    storage.setItem(STORAGE_KEYS.SEARCH_QUERY, pickedSettings.searchQuery);
+    // Save items per page to the appropriate key based on view mode. On the render that switches
+    // the view the size is still the old view's, and the effect below has yet to replace it.
+    if (prevViewModeRef.current === pickedSettings.viewMode) {
+      if (pickedSettings.viewMode === 'retro') {
+        storage.setItem(STORAGE_KEYS.ITEMS_PER_PAGE_RETRO, pickedSettings.itemsPerPage.toString());
+      } else {
+        storage.setItem(STORAGE_KEYS.ITEMS_PER_PAGE, pickedSettings.itemsPerPage.toString());
+      }
+    }
+    storage.setItem(STORAGE_KEYS.VIEW_MODE, pickedSettings.viewMode);
+    storage.setItem(STORAGE_KEYS.SORT_ORDER, pickedSettings.sortOrder);
+    storage.setItem(STORAGE_KEYS.AESTHETIC_MODE, pickedSettings.aestheticMode.toString());
+    storage.setItem(STORAGE_KEYS.FULL_HEIGHT_BANNERS, pickedSettings.fullHeightBanners.toString());
+    storage.setItem(
+      'lancache_downloads_group_by_frequency',
+      pickedSettings.groupByFrequency.toString()
+    );
+    storage.setItem(
+      STORAGE_KEYS.ENABLE_SCROLL_INTO_VIEW,
+      pickedSettings.enableScrollIntoView.toString()
+    );
+    storage.setItem(STORAGE_KEYS.GROUP_UNKNOWN_GAMES, pickedSettings.groupUnknownGames.toString());
+    storage.setItem(STORAGE_KEYS.CARD_SIZE, pickedSettings.cardSize);
+    storage.setItem(STORAGE_KEYS.SHOW_CACHE_HIT_BAR, pickedSettings.showCacheHitBar.toString());
+    storage.setItem(STORAGE_KEYS.SHOW_EVENT_BADGES, pickedSettings.showEventBadges.toString());
+    storage.setItem(STORAGE_KEYS.SHOW_TIMESTAMPS, pickedSettings.showTimestamps.toString());
+    storage.setItem(STORAGE_KEYS.SHOW_BANNER_COLUMN, pickedSettings.showBannerColumn.toString());
+    storage.setItem(STORAGE_KEYS.BANNER_ONLY, pickedSettings.bannerOnly.toString());
+    storage.setItem(STORAGE_KEYS.GROUP_BY_GAME_RETRO, pickedSettings.groupByGameRetro.toString());
+    storage.setItem(
+      STORAGE_KEYS.GROUP_BY_SERVICE_RETRO,
+      pickedSettings.groupByServiceRetro.toString()
+    );
+  }, [pickedSettings]);
 
   // Effect to switch items per page when view mode changes
   useEffect(() => {
@@ -859,7 +924,7 @@ const DownloadsTab: React.FC = () => {
   const expandRequestRef = useRef(0);
   // Why the last group expand failed. An expand that answers clears it; the collapse the failure
   // causes does not.
-  const [expandError, setExpandError] = useState<FailureAttempt | null>(null);
+  const [expandError, setExpandError] = useState<ExpandFailure | null>(null);
 
   useEffect(() => {
     const requestId = ++expandRequestRef.current;
@@ -902,7 +967,7 @@ const DownloadsTab: React.FC = () => {
           logLabel: '[DownloadsTab] Failed to load the sessions of the expanded group'
         });
         // Guests have no notification bar, so the page shows them the same reason.
-        setExpandError(failedAttempt(getErrorMessage(err)));
+        setExpandError(failedWith({ text: getErrorMessage(err), groupId: row.id }));
         setExpandedItem((current) => (current === row.id ? null : current));
       });
     return () => controller.abort();
@@ -978,6 +1043,12 @@ const DownloadsTab: React.FC = () => {
   // Floor of 1: an empty result would otherwise report 0 pages and put the pager out of range of
   // its own clamp.
   const totalPages = Math.max(1, serverPage.totalPages);
+
+  // Whether more than one page can come. "All" is always answered as one page, and a group holds at
+  // least one download, so a range with no more downloads than a page holds has one page too.
+  const pageBarExpected =
+    settings.itemsPerPage !== ALL_ITEMS_PAGE_SIZE &&
+    (downloadTotals === null || downloadTotals.count > settings.itemsPerPage);
 
   // Wiping the logs, or any filter that shrinks the set, can leave the view on a page past the end.
   // The pager below only renders while totalPages > 1, so on the way down to a single page it
@@ -1180,9 +1251,13 @@ const DownloadsTab: React.FC = () => {
       // handler has nothing left to wait for or to bump itself.
       await ApiService.clearImageCache();
     } catch (error) {
-      notifyError(t('downloads.tab.errors.clearImageCacheFailed'), error, {
-        logLabel: '[handleClearImageCache] Failed to clear image cache'
-      });
+      if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('downloads.tab.errors.clearImageCacheFailed'), error, {
+          logLabel: '[handleClearImageCache] Failed to clear image cache'
+        });
+      }
     } finally {
       setImageCacheClearing(false);
     }
@@ -1208,48 +1283,10 @@ const DownloadsTab: React.FC = () => {
     setExpandedMembers((current) => (current?.groupId === id ? null : current));
   }, []);
 
-  // Loading state with skeleton loader. The page fetch only reports loading on its first run, so a
-  // background refresh replaces the rows underneath without the skeleton reappearing.
-  if (loading || serverPage.isLoading) {
-    return (
-      <div className="space-y-4" role="status" aria-live="polite" aria-busy="true">
-        <span className="sr-only">{t('common.loading')}</span>
-        {/* Skeleton Controls */}
-        <Card padding="sm">
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-wrap gap-2">
-              <div className="h-10 max-sm:h-11 rounded w-full sm:w-40 skeleton-shimmer" />
-              <div className="h-10 max-sm:h-11 rounded flex-1 sm:flex-initial sm:w-32 min-w-0 skeleton-shimmer" />
-              <div className="h-10 max-sm:h-11 rounded flex-1 sm:flex-initial sm:w-40 min-w-0 skeleton-shimmer" />
-            </div>
-          </div>
-        </Card>
-
-        {/* Skeleton Content */}
-        <div className="space-y-2">
-          {[1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className="h-16 bg-[var(--theme-bg-secondary)] rounded" aria-hidden="true">
-              <div className="p-3 flex items-center gap-3">
-                <div className="h-6 w-16 rounded skeleton-shimmer" />
-                <div className="h-4 rounded flex-1 max-w-[200px] skeleton-shimmer" />
-                <div className="ml-auto flex gap-3">
-                  <div className="h-4 w-20 rounded skeleton-shimmer" />
-                  <div className="h-4 w-12 rounded skeleton-shimmer" />
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
   // The count the server answers with is the count AFTER the toolbar's filters, so an empty result
-  // on its own cannot tell "nothing recorded yet" from "the filters hid everything". Only the first
-  // gets the notice below, because that notice replaces the whole toolbar: shown for the second it
-  // would take away the very controls needed to undo the filter. The stored eviction mode is
-  // deliberately not counted - it defaults to hiding evicted rows, so counting it would replace the
-  // first-run notice with an empty table on a fresh install.
+  // on its own cannot tell "nothing recorded yet" from "the filters hid everything". The stored
+  // eviction mode is deliberately not counted - it defaults to hiding evicted rows, so counting it
+  // would tell a fresh install that its filters hid everything.
   // Whichever fetch is running: the page's own, or the retro table's when that one is showing.
   const visibleTotalItems = settings.viewMode === 'retro' ? retroTotalItems : serverPage.totalItems;
 
@@ -1262,41 +1299,14 @@ const DownloadsTab: React.FC = () => {
     settings.hitMissFilter !== 'all' ||
     settings.selectedService !== 'all' ||
     settings.selectedClient !== 'all' ||
-    settings.searchQuery.trim() !== '';
+    settings.searchQuery.trim() !== '' ||
+    retroEventId !== undefined;
 
-  // Empty state (only show for Recent tab when no data). A failed fetch takes the error branch
-  // instead, so a request that never returned rows is not reported as an empty table.
-  //
-  // The retro table is left out because it is the one view that fetches for itself. Returning here
-  // renders instead of everything below, so it would unmount the table, abort its request and drop
-  // its refresh subscription, and the first download to land would then never clear the notice.
-  // It draws the same message inside its own frame and keeps fetching, so the rows appear by
-  // themselves when they arrive.
-  if (
-    visibleTotalItems === 0 &&
-    !hasNarrowingFilter &&
-    activeTab === 'recent' &&
-    settings.viewMode !== 'retro'
-  ) {
-    return (
-      <div className="space-y-4">
-        <DownloadsHeader activeTab={activeTab} onTabChange={setActiveTab} />
-        {serverPage.error ? (
-          <ErrorBlock
-            title={t('downloads.tab.errors.loadFailed')}
-            message={getErrorMessage(serverPage.error)}
-            retryLabel={t('common.retry')}
-            onRetry={serverPage.reload}
-            retrying={serverPage.isRequesting}
-          />
-        ) : (
-          <Alert color="info" icon={<Database className="w-5 h-5" />}>
-            {t('downloads.tab.emptyRecorded')}
-          </Alert>
-        )}
-      </div>
-    );
-  }
+  // Said in every view's empty list. A picked range with no filter has a text of its own besides.
+  const emptyTitle =
+    hasNarrowingFilter || timeRange !== 'live'
+      ? t('ui.dropdown.noMatches')
+      : t('downloads.tab.emptyRecorded');
 
   // One toolbar menu for both layouts, so a phone gets the same actions a wide screen does.
   const toolbarActions = (
@@ -1305,7 +1315,7 @@ const DownloadsTab: React.FC = () => {
         <>
           <ActionMenuItem
             icon={<DownloadIcon className="w-3.5 h-3.5" />}
-            disabled={exportLoading || visibleTotalItems === 0}
+            disabled={exportLoading || visibleTotalItems === 0 || waitingForGroups}
             onClick={() => {
               handleExport('json');
               close();
@@ -1315,7 +1325,7 @@ const DownloadsTab: React.FC = () => {
           </ActionMenuItem>
           <ActionMenuItem
             icon={<DownloadIcon className="w-3.5 h-3.5" />}
-            disabled={exportLoading || visibleTotalItems === 0}
+            disabled={exportLoading || visibleTotalItems === 0 || waitingForGroups}
             onClick={() => {
               handleExport('csv');
               close();
@@ -1338,18 +1348,28 @@ const DownloadsTab: React.FC = () => {
 
           {/* The image cache is everyone's, so a user-role account does not clear it. */}
           {!isGuest && sessionType !== 'user' && (
-            <ActionMenuItem
-              icon={
-                <RefreshCw className={`w-3.5 h-3.5${imageCacheClearing ? ' animate-spin' : ''}`} />
-              }
-              disabled={imageCacheClearing}
-              onClick={() => {
-                handleClearImageCache();
-                close();
-              }}
+            <DisabledActionGate
+              disabled={mockMode}
+              reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+              label={t('downloads.tab.tooltips.refreshImages')}
+              position="left"
+              className="block w-full"
             >
-              {t('downloads.tab.tooltips.refreshImages')}
-            </ActionMenuItem>
+              <ActionMenuItem
+                icon={
+                  <RefreshCw
+                    className={`w-3.5 h-3.5${imageCacheClearing ? ' animate-spin' : ''}`}
+                  />
+                }
+                disabled={imageCacheClearing || mockMode}
+                onClick={() => {
+                  handleClearImageCache();
+                  close();
+                }}
+              >
+                {t('downloads.tab.tooltips.refreshImages')}
+              </ActionMenuItem>
+            </DisabledActionGate>
           )}
 
           <div data-settings-button="true">
@@ -1391,9 +1411,9 @@ const DownloadsTab: React.FC = () => {
                 <div className="search-input-wrapper">
                   <SearchInput
                     value={settings.searchQuery}
-                    onChange={(e) => setSettings({ ...settings, searchQuery: e.target.value })}
+                    onChange={(e) => updateSettings({ searchQuery: e.target.value })}
                     placeholder={t('downloads.tab.searchPlaceholder')}
-                    onClear={() => setSettings({ ...settings, searchQuery: '' })}
+                    onClear={() => updateSettings({ searchQuery: '' })}
                   />
                 </div>
                 {/* Same menu the wide layout gets. A phone-only settings gear put a control
@@ -1415,14 +1435,14 @@ const DownloadsTab: React.FC = () => {
                     variant="button"
                     options={serviceOptions}
                     value={settings.selectedService}
-                    onChange={(value) => setSettings({ ...settings, selectedService: value })}
+                    onChange={(value) => updateSettings({ selectedService: value })}
                     className="flex-1 min-w-0"
                   />
                   <EnhancedDropdown
                     variant="button"
                     options={clientOptions}
                     value={settings.selectedClient}
-                    onChange={(value) => setSettings({ ...settings, selectedClient: value })}
+                    onChange={(value) => updateSettings({ selectedClient: value })}
                     className="flex-1 min-w-0"
                   />
                 </div>
@@ -1451,9 +1471,7 @@ const DownloadsTab: React.FC = () => {
                       { value: 'service', label: t('downloads.tab.sort.service') }
                     ]}
                     value={settings.sortOrder}
-                    onChange={(value) =>
-                      setSettings({ ...settings, sortOrder: value as SortOrder })
-                    }
+                    onChange={(value) => updateSettings({ sortOrder: value as SortOrder })}
                     prefix={t('downloads.tab.sort.prefix')}
                     className="flex-1 min-w-0"
                   />
@@ -1481,7 +1499,7 @@ const DownloadsTab: React.FC = () => {
                       { value: 'retro', icon: <Table />, tooltip: t('downloads.tab.view.retro') }
                     ]}
                     value={settings.viewMode}
-                    onChange={(value) => setSettings({ ...settings, viewMode: value as ViewMode })}
+                    onChange={(value) => updateSettings({ viewMode: value as ViewMode })}
                     size="md"
                   />
 
@@ -1505,9 +1523,7 @@ const DownloadsTab: React.FC = () => {
                       }
                     ]}
                     value={settings.hitMissFilter}
-                    onChange={(value) =>
-                      setSettings({ ...settings, hitMissFilter: value as HitMissFilter })
-                    }
+                    onChange={(value) => updateSettings({ hitMissFilter: value as HitMissFilter })}
                     size="md"
                   />
                 </div>
@@ -1518,7 +1534,7 @@ const DownloadsTab: React.FC = () => {
                     variant="button"
                     options={serviceOptions}
                     value={settings.selectedService}
-                    onChange={(value) => setSettings({ ...settings, selectedService: value })}
+                    onChange={(value) => updateSettings({ selectedService: value })}
                     className="w-28 md:w-32 lg:w-36"
                   />
 
@@ -1526,7 +1542,7 @@ const DownloadsTab: React.FC = () => {
                     variant="button"
                     options={clientOptions}
                     value={settings.selectedClient}
-                    onChange={(value) => setSettings({ ...settings, selectedClient: value })}
+                    onChange={(value) => updateSettings({ selectedClient: value })}
                     className="w-28 md:w-32 lg:w-36"
                   />
 
@@ -1553,9 +1569,7 @@ const DownloadsTab: React.FC = () => {
                       { value: 'service', label: t('downloads.tab.sort.service') }
                     ]}
                     value={settings.sortOrder}
-                    onChange={(value) =>
-                      setSettings({ ...settings, sortOrder: value as SortOrder })
-                    }
+                    onChange={(value) => updateSettings({ sortOrder: value as SortOrder })}
                     prefix={t('downloads.tab.sort.prefix')}
                     className="downloads-sort-trigger"
                   />
@@ -1594,7 +1608,7 @@ const DownloadsTab: React.FC = () => {
                       }
                     ]}
                     value={settings.viewMode}
-                    onChange={(value) => setSettings({ ...settings, viewMode: value as ViewMode })}
+                    onChange={(value) => updateSettings({ viewMode: value as ViewMode })}
                     size="md"
                     showLabels={wideLabels}
                   />
@@ -1619,9 +1633,7 @@ const DownloadsTab: React.FC = () => {
                       }
                     ]}
                     value={settings.hitMissFilter}
-                    onChange={(value) =>
-                      setSettings({ ...settings, hitMissFilter: value as HitMissFilter })
-                    }
+                    onChange={(value) => updateSettings({ hitMissFilter: value as HitMissFilter })}
                     size="md"
                   />
 
@@ -1665,10 +1677,7 @@ const DownloadsTab: React.FC = () => {
                           value={activePreset}
                           onChange={(value) => {
                             if (value !== 'custom') {
-                              setSettings({
-                                ...settings,
-                                ...PRESETS[value as keyof typeof PRESETS]
-                              });
+                              updateSettings(PRESETS[value as keyof typeof PRESETS]);
                             }
                           }}
                           size="sm"
@@ -1687,37 +1696,27 @@ const DownloadsTab: React.FC = () => {
                       <div className="caps-label mb-2">{t('downloads.tab.sections.filters')}</div>
                       <Checkbox
                         checked={settings.hideMetadata}
-                        onChange={(e) =>
-                          setSettings({ ...settings, hideMetadata: e.target.checked })
-                        }
+                        onChange={(e) => updateSettings({ hideMetadata: e.target.checked })}
                         label={t('downloads.tab.filters.hideMetadata')}
                       />
                       <Checkbox
                         checked={settings.hideSmallFiles}
-                        onChange={(e) =>
-                          setSettings({ ...settings, hideSmallFiles: e.target.checked })
-                        }
+                        onChange={(e) => updateSettings({ hideSmallFiles: e.target.checked })}
                         label={t('downloads.tab.filters.hideSmallFiles')}
                       />
                       <Checkbox
                         checked={settings.hideLocalhost}
-                        onChange={(e) =>
-                          setSettings({ ...settings, hideLocalhost: e.target.checked })
-                        }
+                        onChange={(e) => updateSettings({ hideLocalhost: e.target.checked })}
                         label={t('downloads.tab.filters.hideLocalhost')}
                       />
                       <Checkbox
                         checked={settings.hideUnknownGames}
-                        onChange={(e) =>
-                          setSettings({ ...settings, hideUnknownGames: e.target.checked })
-                        }
+                        onChange={(e) => updateSettings({ hideUnknownGames: e.target.checked })}
                         label={t('downloads.tab.filters.hideUnknownGames')}
                       />
                       <Checkbox
                         checked={settings.hideEvicted}
-                        onChange={(e) =>
-                          setSettings({ ...settings, hideEvicted: e.target.checked })
-                        }
+                        onChange={(e) => updateSettings({ hideEvicted: e.target.checked })}
                         label={t('downloads.tab.filters.hideEvicted')}
                       />
                     </div>
@@ -1729,8 +1728,7 @@ const DownloadsTab: React.FC = () => {
                         <Checkbox
                           checked={settings.aestheticMode}
                           onChange={(e) =>
-                            setSettings({
-                              ...settings,
+                            updateSettings({
                               aestheticMode: e.target.checked,
                               ...(e.target.checked ? { fullHeightBanners: false } : {})
                             })
@@ -1742,8 +1740,7 @@ const DownloadsTab: React.FC = () => {
                         <Checkbox
                           checked={settings.fullHeightBanners}
                           onChange={(e) =>
-                            setSettings({
-                              ...settings,
+                            updateSettings({
                               fullHeightBanners: e.target.checked,
                               ...(e.target.checked ? { aestheticMode: false } : {})
                             })
@@ -1754,9 +1751,7 @@ const DownloadsTab: React.FC = () => {
                       {settings.viewMode === 'retro' && (
                         <Checkbox
                           checked={settings.groupByGameRetro}
-                          onChange={(e) =>
-                            setSettings({ ...settings, groupByGameRetro: e.target.checked })
-                          }
+                          onChange={(e) => updateSettings({ groupByGameRetro: e.target.checked })}
                           label={t('downloads.tab.display.groupByGameRetro')}
                         />
                       )}
@@ -1764,7 +1759,7 @@ const DownloadsTab: React.FC = () => {
                         <Checkbox
                           checked={settings.groupByServiceRetro}
                           onChange={(e) =>
-                            setSettings({ ...settings, groupByServiceRetro: e.target.checked })
+                            updateSettings({ groupByServiceRetro: e.target.checked })
                           }
                           label={t('downloads.tab.display.groupByServiceRetro')}
                         />
@@ -1772,18 +1767,14 @@ const DownloadsTab: React.FC = () => {
                       {['compact', 'card', 'normal'].includes(settings.viewMode) && (
                         <Checkbox
                           checked={settings.groupUnknownGames}
-                          onChange={(e) =>
-                            setSettings({ ...settings, groupUnknownGames: e.target.checked })
-                          }
+                          onChange={(e) => updateSettings({ groupUnknownGames: e.target.checked })}
                           label={t('downloads.tab.behavior.groupUnknown')}
                         />
                       )}
                       {['compact', 'normal'].includes(settings.viewMode) && (
                         <Checkbox
                           checked={settings.groupByFrequency}
-                          onChange={(e) =>
-                            setSettings({ ...settings, groupByFrequency: e.target.checked })
-                          }
+                          onChange={(e) => updateSettings({ groupByFrequency: e.target.checked })}
                           label={t('downloads.tab.behavior.groupByFrequency')}
                         />
                       )}
@@ -1822,8 +1813,7 @@ const DownloadsTab: React.FC = () => {
                                 : 'medium'
                             }
                             onChange={(value) =>
-                              setSettings({
-                                ...settings,
+                              updateSettings({
                                 cardSize: value as 'small' | 'medium' | 'large'
                               })
                             }
@@ -1834,9 +1824,7 @@ const DownloadsTab: React.FC = () => {
                       {settings.viewMode === 'card' && (
                         <Checkbox
                           checked={settings.bannerOnly}
-                          onChange={(e) =>
-                            setSettings({ ...settings, bannerOnly: e.target.checked })
-                          }
+                          onChange={(e) => updateSettings({ bannerOnly: e.target.checked })}
                           label={t('downloads.tab.display.bannerOnly')}
                         />
                       )}
@@ -1852,7 +1840,7 @@ const DownloadsTab: React.FC = () => {
                           <Checkbox
                             checked={settings.enableScrollIntoView}
                             onChange={(e) =>
-                              setSettings({ ...settings, enableScrollIntoView: e.target.checked })
+                              updateSettings({ enableScrollIntoView: e.target.checked })
                             }
                             label={t('downloads.tab.behavior.scrollOnExpand')}
                           />
@@ -1861,9 +1849,7 @@ const DownloadsTab: React.FC = () => {
                           (settings.viewMode === 'card' && !settings.bannerOnly)) && (
                           <Checkbox
                             checked={settings.showCacheHitBar}
-                            onChange={(e) =>
-                              setSettings({ ...settings, showCacheHitBar: e.target.checked })
-                            }
+                            onChange={(e) => updateSettings({ showCacheHitBar: e.target.checked })}
                             label={t('downloads.tab.behavior.showCacheHitBar')}
                           />
                         )}
@@ -1871,27 +1857,21 @@ const DownloadsTab: React.FC = () => {
                           (settings.viewMode === 'card' && !settings.bannerOnly)) && (
                           <Checkbox
                             checked={settings.showEventBadges}
-                            onChange={(e) =>
-                              setSettings({ ...settings, showEventBadges: e.target.checked })
-                            }
+                            onChange={(e) => updateSettings({ showEventBadges: e.target.checked })}
                             label={t('downloads.tab.behavior.showEventBadges')}
                           />
                         )}
                         {settings.viewMode === 'retro' && (
                           <Checkbox
                             checked={settings.showTimestamps}
-                            onChange={(e) =>
-                              setSettings({ ...settings, showTimestamps: e.target.checked })
-                            }
+                            onChange={(e) => updateSettings({ showTimestamps: e.target.checked })}
                             label={t('downloads.tab.behavior.showTimestamps')}
                           />
                         )}
                         {settings.viewMode === 'retro' && (
                           <Checkbox
                             checked={settings.showBannerColumn}
-                            onChange={(e) =>
-                              setSettings({ ...settings, showBannerColumn: e.target.checked })
-                            }
+                            onChange={(e) => updateSettings({ showBannerColumn: e.target.checked })}
                             label={t('downloads.tab.behavior.showBannerColumn')}
                           />
                         )}
@@ -1903,27 +1883,41 @@ const DownloadsTab: React.FC = () => {
             </div>
           </Card>
 
-          {/* Help message for empty time ranges. A failed load leaves only a placeholder count, so
-              its own box below speaks instead. */}
-          {visibleTotalItems === 0 && timeRange !== 'live' && !serverPage.error && (
-            <Alert color="warning" title={t('downloads.tab.emptyRange.title')}>
-              {t('downloads.tab.emptyRange.description')}
-            </Alert>
-          )}
+          {/* Help message for empty time ranges above the retro table; the other views say it in the
+              list's place. With a filter on, the range itself may hold downloads. A failed load of
+              the table reports no count, so its own box speaks instead. */}
+          {visibleTotalItems === 0 &&
+            timeRange !== 'live' &&
+            !hasNarrowingFilter &&
+            settings.viewMode === 'retro' && (
+              <Alert color="warning" title={t('downloads.tab.emptyRange.title')}>
+                {t('downloads.tab.emptyRange.description')}
+              </Alert>
+            )}
 
           {/* A request that failed leaves the rows from the last one that worked on screen, and
               without this there is nothing to tell those apart from a fresh answer. It matters most
               under "All", where the walk can fail on its seventh request of twelve and the rows
-              still showing are a page of fifty. The empty-table branch above returns before this,
-              so only one of the two ever draws. */}
-          {serverPage.error && (
+              still showing are a page of fifty. The retro table loads its own rows and draws its
+              own failure. */}
+          {groupReadFailed ? (
             <ErrorBlock
-              title={t('downloads.tab.errors.loadFailed')}
-              message={getErrorMessage(serverPage.error)}
+              title={t('management.sections.clients.errors.failedToLoadNicknames')}
+              message={clientGroupsError}
               retryLabel={t('common.retry')}
-              onRetry={serverPage.reload}
-              retrying={serverPage.isRequesting}
+              onRetry={refreshGroups}
             />
+          ) : (
+            settings.viewMode !== 'retro' &&
+            serverPage.error && (
+              <ErrorBlock
+                title={t('downloads.tab.errors.loadFailed')}
+                message={getErrorMessage(serverPage.error)}
+                retryLabel={t('common.retry')}
+                onRetry={serverPage.reload}
+                retrying={serverPage.isRequesting}
+              />
+            )
           )}
 
           {/* A guest has no notification bar, so the popup for a failed group expand would never
@@ -1939,21 +1933,17 @@ const DownloadsTab: React.FC = () => {
           )}
 
           {/* Sticky Pagination Controls (above content) - retro view manages its own pagination */}
-          {settings.viewMode !== 'retro' && totalPages > 1 && (
-            <div className="pagination-sticky">
-              <div className="p-2 rounded-lg bg-[var(--theme-bg-secondary)] border border-[var(--theme-border-primary)]">
-                <Pagination
-                  currentPage={currentPage}
-                  totalPages={totalPages}
-                  totalItems={serverPage.totalItems}
-                  totalDownloads={serverPage.totalDownloads}
-                  itemsPerPage={settings.itemsPerPage}
-                  onPageChange={handlePageChange}
-                  itemLabel={t('ui.pagination.items')}
-                  showCard={false}
-                />
-              </div>
-            </div>
+          {settings.viewMode !== 'retro' && (
+            <DownloadsPageBar
+              currentPage={currentPage}
+              totalPages={totalPages}
+              totalItems={serverPage.totalItems}
+              totalDownloads={serverPage.totalDownloads}
+              itemsPerPage={settings.itemsPerPage}
+              onPageChange={handlePageChange}
+              itemLabel={t('ui.pagination.items')}
+              expected={pageBarExpected && awaitingFirstPage && !groupReadFailed}
+            />
           )}
 
           {/* Downloads list */}
@@ -1962,15 +1952,13 @@ const DownloadsTab: React.FC = () => {
               instead of a full remount that refetches from scratch. */}
           <div
             className="space-y-4"
-            style={{ display: settings.viewMode === 'retro' ? 'block' : 'none' }}
+            style={{
+              display: settings.viewMode === 'retro' && !groupReadFailed ? 'block' : 'none'
+            }}
           >
             {showRetroView && (
               <Suspense
-                fallback={
-                  <div className="py-4">
-                    <LoadingState shape="table" rows={5} />
-                  </div>
-                }
+                fallback={<DownloadsListSkeleton view="normal" cardSize={settings.cardSize} />}
               >
                 <RetroView
                   ref={retroViewRef}
@@ -1988,8 +1976,10 @@ const DownloadsTab: React.FC = () => {
                   detectionLookup={detectionLookup}
                   detectionByKey={detectionByKey}
                   detectionByService={detectionByService}
-                  serverMode={settings.viewMode === 'retro'}
+                  serverMode={settings.viewMode === 'retro' && !waitingForGroups}
                   onTotalItemsChange={setRetroTotalItems}
+                  pageBarExpected={pageBarExpected}
+                  emptyTitle={emptyTitle}
                   filterService={settings.selectedService}
                   filterClient={serverClientFilter}
                   filterSearch={debouncedSearchQuery}
@@ -2007,14 +1997,41 @@ const DownloadsTab: React.FC = () => {
             )}
           </div>
 
+          {/* Empty when the first load failed: hidden then, so the page's row gap adds no space
+              below the error box. */}
           <div
-            className="relative overflow-x-hidden page-content-transition"
+            className="relative overflow-x-hidden page-content-transition empty:!hidden"
             ref={nonRetroContentRef}
             style={{ display: settings.viewMode === 'retro' ? 'none' : 'block' }}
           >
+            {settings.viewMode !== 'retro' &&
+              !groupReadFailed &&
+              (awaitingFirstPage || pastLastPage) && (
+                <DownloadsListSkeleton view={settings.viewMode} cardSize={settings.cardSize} />
+              )}
+
+            {serverPage.hasResponse &&
+              serverPage.items.length === 0 &&
+              serverPage.totalItems === 0 &&
+              !serverPage.error &&
+              !groupReadFailed && (
+                <div className="virtual-list-parent virtual-list-parent-normal virtual-list-held">
+                  <Card padding="md" className="h-full flex items-center justify-center">
+                    {timeRange !== 'live' && !hasNarrowingFilter ? (
+                      <EmptyState
+                        title={t('downloads.tab.emptyRange.title')}
+                        subtitle={t('downloads.tab.emptyRange.description')}
+                      />
+                    ) : (
+                      <EmptyState title={emptyTitle} />
+                    )}
+                  </Card>
+                </div>
+              )}
+
             {/* One view renders at a time. Their rows come from this component, so the one being
                 switched to draws from the page already in hand rather than fetching again. */}
-            {settings.viewMode === 'compact' && (
+            {itemsToDisplay.length > 0 && settings.viewMode === 'compact' && (
               <CompactView
                 items={itemsToDisplay}
                 scrollResetKey={scrollResetKey}
@@ -2032,7 +2049,7 @@ const DownloadsTab: React.FC = () => {
               />
             )}
 
-            {settings.viewMode === 'card' && (
+            {itemsToDisplay.length > 0 && settings.viewMode === 'card' && (
               <NormalView
                 items={itemsToDisplay}
                 scrollResetKey={scrollResetKey}
@@ -2040,6 +2057,7 @@ const DownloadsTab: React.FC = () => {
                 membersReadyGroupId={membersReadyGroupId}
                 onItemClick={handleItemClick}
                 onItemExit={handleItemExit}
+                expandError={expandError}
                 aestheticMode={false}
                 fullHeightBanners={false}
                 groupByFrequency={false}
@@ -2056,7 +2074,7 @@ const DownloadsTab: React.FC = () => {
               />
             )}
 
-            {settings.viewMode === 'normal' && (
+            {itemsToDisplay.length > 0 && settings.viewMode === 'normal' && (
               <NormalView
                 items={itemsToDisplay}
                 scrollResetKey={scrollResetKey}

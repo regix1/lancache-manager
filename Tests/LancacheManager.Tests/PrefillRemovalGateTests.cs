@@ -202,6 +202,40 @@ public sealed class PrefillRemovalGateTests
         Assert.NotEqual(before, harness.State.GetCacheGeneration());
     }
 
+    /// <summary>A repair deletes only the Cached records of what its removal removed, so other services' prefills go on.</summary>
+    [Theory]
+    [InlineData(OperationType.ServiceRemoval, "steam", "service", true)]
+    [InlineData(OperationType.ServiceRemoval, "epicgames", "service", false)]
+    [InlineData(OperationType.ServiceRemoval, "wsus", "service", false)]
+    [InlineData(OperationType.GameRemoval, "570", "steam", true)]
+    [InlineData(OperationType.GameRemoval, "Fortnite", "epic", false)]
+    public async Task ASteamStartIsRefusedOnlyWhileARepairOfASteamRemovalRunsAsync(
+        OperationType type, string removedKey, string removedKind, bool refused)
+    {
+        await using RunFixture prefill = await RunFixture.CreateAsync();
+        (UnifiedOperationTracker tracker, OperationWaitlistService queue) = NewQueue();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton(prefill.Daemon)
+            .AddSingleton<IOperationWaitlist>(queue)
+            .BuildServiceProvider();
+        UseGate(prefill.Daemon, tracker, services);
+        using CancellationTokenSource removalStop = new();
+        Guid removalId = tracker.RegisterOperation(type, "Removal", removalStop,
+            metadata: new RemovalMetrics { EntityKey = removedKey, EntityName = removedKey, EntityKind = removedKind });
+        tracker.BeginRepair(removalId);
+        tracker.CompleteOperation(removalId, success: true);
+
+        if (refused)
+        {
+            ConflictException refusal = await Assert.ThrowsAsync<ConflictException>(() => prefill.StartAsync("10").WaitAsync(Bound));
+            Assert.Equal("errors.conflict.overlappingEntity", refusal.StageKey);
+            tracker.EndRepair(removalId, error: null);
+        }
+
+        await prefill.StartAsync("10").WaitAsync(Bound);
+        Assert.True(prefill.Daemon.HasActiveRun());
+    }
+
     private static (UnifiedOperationTracker Tracker, OperationWaitlistService Queue) NewQueue()
     {
         var tracker = new UnifiedOperationTracker(

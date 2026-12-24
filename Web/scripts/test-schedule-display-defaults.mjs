@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { assertOkOrGone } from './failure-attempt.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -9,6 +10,7 @@ import {
   liftHookCallback,
   moduleUrl,
   parseSource,
+  translator,
   transpile
 } from './transpile-module.mjs';
 
@@ -196,10 +198,7 @@ test('failed setting reads retry on a run push or visible tab and stop retrying 
 test('the page offers Default only on rows and clears an override through DELETE', async () => {
   const en = JSON.parse(readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url)));
   const zh = JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url)));
-  const t = (key, values = {}) => {
-    const text = key.split('.').reduce((part, name) => part[name], en);
-    return text.replace('{{style}}', values.style);
-  };
+  const t = translator('en');
   assert.deepEqual(
     getNotificationStyleOptions(t).map((option) => option.value),
     ['full', 'condensed']
@@ -239,7 +238,8 @@ test('the page offers Default only on rows and clears an override through DELETE
     },
     dropScheduleReads: () => undefined,
     fetchSchedules: async () => calls.push(['refresh']),
-    notifyError: (message, error) => calls.push(['error', message, error])
+    notifyError: (message, error) => calls.push(['error', message, error]),
+    isTimeoutError: () => false
   });
   await change('cacheReconciliation', 'default');
   assert.deepEqual(calls, [['delete', 'cacheReconciliation'], ['refresh']]);
@@ -262,7 +262,7 @@ test('the page offers Default only on rows and clears an override through DELETE
   assert.match(text, /value=\{defaultMode\}/);
   assert.match(
     text,
-    /content=\{`\$\{t\('management\.schedules\.defaultNotificationStyle'\)\}: \$\{t\('management\.schedules\.defaultNotificationStyleHelp'\)\}`\}/
+    /content=\{\s*mockMode\s*\? t\('management\.sections\.settings\.mockModeActive'\)\s*: `\$\{t\('management\.schedules\.defaultNotificationStyle'\)\}: \$\{t\('management\.schedules\.defaultNotificationStyleHelp'\)\}`\s*\}/
   );
   assert.match(text, /triggerAriaLabel=\{t\('management\.schedules\.defaultNotificationStyle'\)\}/);
   assert.doesNotMatch(text, /schedules-global-style-label/);
@@ -279,7 +279,6 @@ test('closing a kept run accepts 204 and 404 and rejects other responses', async
     `
     class CloseService {
       static getFetchOptions(options) { return options; }
-      static async handleResponse(response) { throw new Error(String(response.status)); }
       ${method.getText(api)}
     }
   `,
@@ -287,17 +286,24 @@ test('closing a kept run accepts 204 and 404 and rejects other responses', async
   );
   const calls = [];
   const responses = [
-    { ok: true, status: 204 },
-    { ok: false, status: 404 },
-    { ok: false, status: 503 }
+    new Response(null, { status: 204 }),
+    new Response(null, { status: 404 }),
+    new Response(null, { status: 503 })
   ];
-  const close = new Function('fetch', 'API_BASE', 'AbortSignal', `${source}\nreturn CloseService;`)(
+  const close = new Function(
+    'fetch',
+    'API_BASE',
+    'AbortSignal',
+    'assertOkOrGone',
+    `${source}\nreturn CloseService;`
+  )(
     async (url, options) => {
       calls.push({ url, options });
       return responses.shift();
     },
     '/api',
-    AbortSignal
+    AbortSignal,
+    assertOkOrGone
   );
   await close.closeOperation('run-1');
   await close.closeOperation('run-2');

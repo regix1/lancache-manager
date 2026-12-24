@@ -21,6 +21,24 @@ internal static class NginxWriterProbe
         return ReadIdentity(stream.SafeFileHandle);
     }
 
+    internal static bool IsOpenRefused(string path)
+    {
+        try
+        {
+            ReadIdentity(path);
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (IOException)
+        {
+            // Removed by logrotate since the listing; the reopen check skips a missing file too.
+            return false;
+        }
+    }
+
     internal static bool TryAcquire(
         IReadOnlyList<string> paths,
         out IReadOnlyList<NginxHeldProof> proofs,
@@ -73,12 +91,23 @@ internal static class NginxWriterProbe
         }
         catch (Exception ex)
         {
-            foreach (var proof in acquired)
+            List<string>? releaseErrors = null;
+            foreach (NginxHeldProof proof in acquired)
             {
-                proof.Dispose();
+                try
+                {
+                    proof.Dispose();
+                }
+                catch (Exception releaseError)
+                {
+                    releaseErrors ??= [];
+                    releaseErrors.Add(releaseError.Message);
+                }
             }
             proofs = Array.Empty<NginxHeldProof>();
-            error = ex.Message;
+            error = releaseErrors is null
+                ? ex.Message
+                : $"{ex.Message}; failed to release proof(s): {string.Join("; ", releaseErrors)}";
             return false;
         }
     }

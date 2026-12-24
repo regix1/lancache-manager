@@ -192,6 +192,8 @@ export interface OperationStatusResponse {
   failedDatasource?: string | null;
   /** The database error that stopped that datasource, when there was one. */
   databaseError?: string | null;
+  /** The values the error key's text names, when the failure carries any. */
+  context?: StageContext | null;
 }
 
 export interface CacheSizeScanStatusResponse {

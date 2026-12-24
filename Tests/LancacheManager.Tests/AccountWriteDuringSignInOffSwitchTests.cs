@@ -82,8 +82,7 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
     {
         await using var installation = await InstallationAsync(_ => { });
         var hashing = new SwitchWhileHashing(() => SwitchToUnauthenticatedAsync(installation, caller: null));
-        var controller = ActivatorUtilities.CreateInstance<AccountSetupController>(installation.App, (IPasswordHasher<UserAccount>)hashing);
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = installation.App } };
+        AccountSetupController controller = installation.Controller<AccountSetupController>(null, hashing);
 
         var created = await controller.CreateFirstAdminAsync(new AccountCredentialsRequest
         {
@@ -107,10 +106,7 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
         await installation.SeedAsync(ownerAccount);
         var (_, ownerSession) = await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), ownerAccount);
         var hashing = new SwitchWhileHashing(() => SwitchToUnauthenticatedAsync(installation, ownerSession));
-        var controller = ActivatorUtilities.CreateInstance<AccountsController>(installation.App, (IPasswordHasher<UserAccount>)hashing);
-        var request = new DefaultHttpContext { RequestServices = installation.App };
-        request.Items["Session"] = ownerSession;
-        controller.ControllerContext = new ControllerContext { HttpContext = request };
+        AccountsController controller = installation.Controller<AccountsController>(ownerSession, hashing);
 
         var created = await controller.CreateAccountAsync(new CreateAccountRequest
         {

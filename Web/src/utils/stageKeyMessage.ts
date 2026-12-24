@@ -29,17 +29,15 @@ function blankStringValues(context: StageInterpolation | undefined): StageInterp
  * nothing to name, so the caller's translation falls back instead of printing a bare `{{token}}`.
  */
 export function datasourceFailureValues(
-  datasource: string | null | undefined,
-  databaseError: string | null | undefined
+  datasource: string | null | undefined
 ): StageInterpolation | undefined {
   if (!datasource) return undefined;
-  return databaseError ? { datasource, databaseError } : { datasource };
+  return { datasource };
 }
 
 /**
- * Translate a recovery stage without ever exposing an unresolved `{{token}}`.
- * Recovery payloads can come from an older backend with incomplete context, so
- * the caller supplies a placeholder-free fallback for that compatibility edge.
+ * Translate a recovery stage or failed run message without exposing raw text or an unresolved
+ * `{{token}}`. Incomplete context or an unkeyed string returns `fallbackKey` instead.
  */
 export function translateRecoveryStage(
   stageKey: string | undefined | null,
@@ -68,10 +66,8 @@ const API_KEY_PREFIXES = ['signalr.', 'errors.', 'prefill.', 'management.', 'com
 /**
  * Translate a backend stage key, or pass through plain-text status messages.
  *
- * Every key the API sends reaches this function because an operation's status message carries
- * whichever one the producer had. No current producer composes English into a run message. Anything
- * else is a run row or schedule history entry an older version stored with its English sentence in
- * it; there is no key to look up for those, so they pass through as they were stored.
+ * Failed runs use `translateRecoveryStage` so raw server text never reaches the screen. Callers
+ * that need pass-through (such as a skip reason or a repair reason key) call this function.
  */
 export function translateStageKeyMessage(
   stageKeyOrMessage: string | undefined | null,

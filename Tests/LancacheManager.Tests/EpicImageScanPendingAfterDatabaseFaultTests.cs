@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.EpicMapping;
@@ -89,7 +90,7 @@ public sealed class EpicImageScanPendingAfterDatabaseFaultTests
             services.AddSingleton(sp => new EpicMappingService(
                 NullLogger<EpicMappingService>.Instance,
                 epicApiClient: null!,
-                authStorage: null!,
+                (EpicAuthStorageService)RuntimeHelpers.GetUninitializedObject(typeof(EpicAuthStorageService)),
                 notifications,
                 mappingContexts,
                 tracker,
@@ -114,14 +115,21 @@ public sealed class EpicImageScanPendingAfterDatabaseFaultTests
 
             var runPostPasses = typeof(RustLogProcessorService)
                 .GetMethod("RunPostPassesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            SemaphoreSlim postPassLock = Assert.IsType<SemaphoreSlim>(typeof(RustLogProcessorService)
+                .GetField("_postPassLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(processor));
 
             async Task RunOnePostPassAsync()
             {
                 passFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 await ((Task)runPostPasses.Invoke(processor, [0L, false])!).WaitAsync(TimeSpan.FromSeconds(10));
                 await passFinished.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                // Allow the finally block immediately following the banner log to release _postPassLock.
-                await Task.Delay(30);
+                // The banner log is written while the pass still holds this lock, and a pass that finds it held
+                // skips its work, so the next pass starts only after this one gave it back.
+                Assert.True(
+                    await postPassLock.WaitAsync(TimeSpan.FromSeconds(10)),
+                    "The image pass did not give its lock back");
+                postPassLock.Release();
             }
 
             // Pass 1: Download 1 is still unresolved (no CDN pattern yet), so FetchMissingEpicImagesAsync records

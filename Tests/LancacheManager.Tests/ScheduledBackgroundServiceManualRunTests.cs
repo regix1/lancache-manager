@@ -152,6 +152,7 @@ public class ScheduledBackgroundServiceManualRunTests
         await service.StartAsync(CancellationToken.None);
         try
         {
+            if (continuousPass) await service.FirstExecution.WaitAsync(Timeout);
             await Task.Delay(500);
             Assert.Equal(expectedRuns, service.Runs);
         }

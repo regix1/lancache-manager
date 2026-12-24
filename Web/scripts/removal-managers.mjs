@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import React from 'react';
 import { eventHub, heldPage, hookStore, readsSentBy, turn, turns } from './component-hooks.mjs';
-import { elementsIn, inert, passThrough, withStubs } from './component-tree.mjs';
-import { failedAttempt } from './failure-attempt.mjs';
+import { elementsIn, inert, ofType, passThrough, withStubs } from './component-tree.mjs';
+import { ApiError, failedAttempt } from './failure-attempt.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { compileTree, make, operationBusyFor } from './transpile-module.mjs';
@@ -74,6 +74,7 @@ export const bindingsOn = (hooks, timers) => ({
   useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
   useTranslation: () => ({ t }),
   getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
+  getChangeErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
   isAbortError: (error) => error?.name === 'AbortError',
   formatCount: String,
   formatServiceLabel: (service) => service,
@@ -112,18 +113,22 @@ export const corruptionManagerOn = (hooks, timers, bindings) =>
       projectCorruptionCounts,
       rowToggleHandlers: () => ({}),
       sessionStore: { getItem: () => 'true', setItem: () => undefined },
-      useNotifications: () => ({
-        runs: [],
-        addNotification: () => undefined,
-        isAnyRemovalRunning: false
-      }),
       useErrorHandler: () => ({ notifyError: () => undefined }),
       useNotifySuccess: () => ({ notifySuccess: () => undefined }),
       useDiskObjectCapability: () => ({ available: true, denialMessage: '' }),
       useCacheScanBlocked: () => ({ blocked: false, reason: '' }),
       useFormattedDateTime: () => '2026-11-28',
       useRepairEnd: () => undefined,
-      ...bindings
+      ...bindings,
+      // A run goes on until the test ends it.
+      useNotifications: () => ({
+        waitForRunEnd: () => new Promise(() => undefined),
+        ...(bindings.useNotifications?.() ?? {
+          runs: [],
+          addNotification: () => undefined,
+          isAnyRemovalRunning: false
+        })
+      })
     })
   );
 
@@ -155,7 +160,7 @@ export const scanRow = (scanId, completedAtUtc, isCurrent) => ({
  * The saved-scan history list, drawn with every list read and every delete held in `reads` and
  * `deletes` until the test answers it.
  */
-export const mountHistory = () => {
+export const mountHistory = ({ onCurrentSnapshotDeleted = () => undefined } = {}) => {
   const store = hookStore();
   const reads = [];
   const deletes = [];
@@ -169,6 +174,7 @@ export const mountHistory = () => {
   const notifySuccess = () => undefined;
   const Component = make(HISTORY, 'CorruptionScanHistory', {
     ...withStubs(HISTORY, {}),
+    ApiError,
     isTimeoutError: historyUtil('isTimeoutError'),
     React: { ...React, ...store.hooks },
     ...store.hooks,
@@ -205,7 +211,7 @@ export const mountHistory = () => {
     mockMode: false,
     refreshKey: 0,
     deletionLocked: false,
-    onCurrentSnapshotDeleted: () => undefined
+    onCurrentSnapshotDeleted
   };
   const draw = () => store.draw(() => Component(props));
   const settle = async () => {
@@ -351,6 +357,7 @@ export const detectorOn = (hooks, bindings) =>
     getActiveGames: (items) => items,
     getActiveServices: (items) => items,
     getErrorMessage: (err) => String(err),
+    getChangeErrorMessage: (err) => String(err),
     isSkippedRun: () => false,
     failedResetIncludes: () => false,
     ...bindings
@@ -415,28 +422,34 @@ export const readSentOn = async (page, event) => {
   return read;
 };
 
-/** Log Removal: the first counts read answered, then a removal's two events send two reads. */
+/** Log Removal: the first counts read answered, then an event and a reconnect send two reads. */
 export const twoCountReads = async (card) => {
   await card.answer([card.reads[0]], [countsRow(false, 1200)]);
   const older = await readSentOn(card, 'ServiceCountsChanged');
-  return { older, newer: await readSentOn(card, 'LogRemovalComplete') };
+  const [newer] = await readsSentBy(card, () => card.reconnect());
+  assert.ok(newer, 'reconnect sent no read, so this case proves nothing');
+  return { older, newer };
 };
 
 /**
  * The shipped Log Removal card whose counts reads are held until the test answers them.
  *
  * @param {Record<string, unknown>} [bindings] Imported names that replace the mount's stand-ins.
- * @returns {object} The card's `heldPage` (its `reads` are the held counts reads), its `hub`, and
- *   its held `timers`.
+ * @returns {object} The card's `heldPage` (its `reads` are the held counts reads), its `hub`,
+ *   its held `timers`, and its `reconnect` trigger.
  */
 export const mountLogRemoval = (bindings = {}) => {
   const { hooks, draw, unmount } = hookStore();
   const hub = eventHub();
   const timers = heldTimers();
   const timerBindings = { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout };
+  let reconnectCallback = () => undefined;
   let card;
   const Manager = logRemovalManagerOn(hooks, timers, {
     useSignalR: () => hub,
+    useReconnectRefetch: (_connected, callback) => {
+      reconnectCallback = callback;
+    },
     ...timerBindings,
     window: timerBindings,
     useTimeoutCallback: make('src/hooks/useTimeoutCallback.ts', 'useTimeoutCallback', {
@@ -450,8 +463,26 @@ export const mountLogRemoval = (bindings = {}) => {
   });
   const drawOnce = () =>
     draw(() => Manager({ authMode: 'authenticated', mockMode: false, onError: () => undefined }));
-  card = { ...heldPage(drawOnce, unmount), hub, timers };
+  card = { ...heldPage(drawOnce, unmount), hub, timers, reconnect: () => reconnectCallback() };
   return card;
+};
+
+/** Reads the Log Removal card's loading state, Queued badge, total badge, and service rows. */
+export const inspectLogRemoval = (card) => {
+  const tree = card.drawOnce();
+  const [item] = ofType(tree, 'DatasourceListItem');
+  const queuedBadge = item?.props.statusIcons
+    ? ofType(item.props.statusIcons, 'Badge').some(
+        (element) => element.props.children === 'status.words.queued'
+      )
+    : false;
+  const serviceRows = item?.props.children ? ofType(item.props.children, 'ServiceRow') : [];
+  return {
+    loading: ofType(tree, 'LoadingState').length > 0,
+    queuedBadge,
+    statusBadge: item?.props.statusBadge,
+    serviceRows
+  };
 };
 
 /** A removal request held until the test answers it; `calls` counts the requests sent. */

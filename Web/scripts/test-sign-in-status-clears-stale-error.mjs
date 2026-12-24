@@ -125,8 +125,11 @@ const aliases = {
   './useErrorHandler': moduleUrl(
     'const h = { notifyError() {} }; export const useErrorHandler = () => h;'
   ),
-  '@utils/error': moduleUrl('export const getErrorMessage = (error) => error.message;'),
+  '@utils/error': moduleUrl(
+    'export const getErrorMessage = (error) => error.message; export const getChangeErrorMessage = getErrorMessage;'
+  ),
   '@utils/uuid': moduleUrl("let n = 0; export const createUuid = () => 'attempt-' + (++n);"),
+  '@utils/saveQueue': moduleUrl('export const SAVE_TIMEOUT_MS = 30000;'),
   '../types': moduleUrl("export const getIntegrationReasonKey = (reason) => 'reason.' + reason;"),
   './useEpicMappingRun': moduleUrl(
     'const clear = () => {}; const run = { phase: "none", percent: 0, stageKey: null, context: null }; export const useEpicMappingRun = () => ({ run, clear });'

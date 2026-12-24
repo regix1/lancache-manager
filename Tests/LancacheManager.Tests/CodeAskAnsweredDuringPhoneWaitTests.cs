@@ -6,7 +6,7 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// During a Steam phone approval the daemon asks for a code too, and only after the phone wait was answered, so no
 /// wait holds the client's slot: the ask is queued in the client as well as sent as an event. The person types the
-/// code and the page sends it, then waits for the next step. That wait must not hand back the ask the code just
+/// code and the page sends it, then reads the prompt. That read must not hand back the ask the code just
 /// answered, which the page reads as Steam refusing the code and clears the code box.
 /// </summary>
 public sealed class CodeAskAnsweredDuringPhoneWaitTests
@@ -14,7 +14,7 @@ public sealed class CodeAskAnsweredDuringPhoneWaitTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task TheWaitAfterTheCodeDoesNotHandBackTheCodeAskItAnsweredAsync()
+    public async Task TheReadAfterTheCodeDoesNotHandBackTheCodeAskItAnsweredAsync()
     {
         await using var fixture = await RunFixture.CreateAsync();
         var daemon = (TestableSteamDaemonService)fixture.Daemon;
@@ -23,6 +23,7 @@ public sealed class CodeAskAnsweredDuringPhoneWaitTests
         session.Capabilities = fixture.Client.Advertised();
         // The password was answered and the page holds the phone wait.
         session.AuthState = DaemonAuthState.DeviceConfirmationRequired;
+        session.LoginExpiresAtUtc = DateTime.UtcNow.AddMinutes(5);
         using var steam = new DaemonClientConnectionLifecycleTests.ScriptedDaemon(
             _ => new DaemonClientConnectionLifecycleTests.Reply(true));
         session.Client = steam.Client;
@@ -44,10 +45,10 @@ public sealed class CodeAskAnsweredDuringPhoneWaitTests
         Assert.True(codeAsk.DuringPhoneApproval, "the code ask was not taken as part of the phone wait, so this case proves nothing");
 
         await daemon.ProvideCredentialAsync(session.Id, codeAsk, "12345").WaitAsync(Bound);
-        var next = await daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromSeconds(1)).WaitAsync(Bound);
+        (CredentialChallenge? read, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null).WaitAsync(Bound);
 
-        Assert.False(next?.ChallengeId == codeAsk.ChallengeId,
-            $"after the code was sent, the wait for the next step handed back the code ask it answered ({next?.ChallengeId}, "
-            + $"during the phone approval: {next?.DuringPhoneApproval}), which the page reads as Steam refusing the code");
+        string readType = read is null ? "no prompt" : read.CredentialType;
+        Assert.True(read?.CredentialType == "device-confirmation",
+            $"after the code was sent, the read of the prompt answered {readType} in place of the phone wait");
     }
 }

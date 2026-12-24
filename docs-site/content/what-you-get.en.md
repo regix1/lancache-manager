@@ -1,6 +1,6 @@
 # What You Get { #screenshots }
 
-A quick tour of the main pages. All screenshots use the default dark theme.
+This page shows the main screens of LANCache Manager and what each one does. It is for admins who want a preview before installing, or who need to find where a feature lives. All screenshots use the default dark theme.
 
 ### Dashboard
 
@@ -38,7 +38,13 @@ Open it when you want to know which machines pull the most and whether their ins
 <em>Users - sessions, accounts and guest access</em>
 </div>
 
-This is where guest access and signed-in accounts live: one list of sessions and accounts with a detail pane, **Create account**, and the **Guest access** entry, which hands out time-limited guest sessions and can grant Prefill per platform. The **Sign-in** entry sets how users sign in. The **Primary** account and its sessions are visible only to that account.
+The page has one list of sessions and accounts with a detail pane:
+
+- **Create account** adds an account.
+- **Guest access** hands out time-limited guest sessions and can grant **Prefill** per platform.
+- **Sign-in** sets how users sign in.
+
+The **Primary admin** account and its sessions are visible only to that account.
 
 ### Events
 
@@ -58,16 +64,18 @@ Add LAN parties to the calendar to see download activity by date.
 <em>Status Check - verify DNS, cache reachability, and recent download routing</em>
 </div>
 
-The Status Check tab (Management → Status Check) checks whether your LANCache is working, without a terminal. It checks that game domains resolve to your cache, that the cache answers, and that recent downloads really went through it - per domain, in plain language.
+Without opening a terminal, you can use **Management → Status Check** to check whether your LANCache is working. For each domain, it checks that the name resolves to your cache, that the cache answers, and that recent downloads went through it.
 
 <details markdown>
-<summary><strong>Why "From this device" cannot confirm the cache, and how to fix it</strong></summary>
+<summary><strong>Why "This device" cannot confirm the cache, and how to fix it</strong></summary>
 
-Your browser runs that one probe, not the server, so it reports what your client sees. It requests `http://lancache.steamcontent.com/lancache-heartbeat`, and a real cache node answers `204` with an `X-LanCache-Processed-By` header naming itself.
+Your browser runs this probe, not the server, so it reports what your client sees. It requests `http://lancache.steamcontent.com/lancache-heartbeat`, and a LANCache node answers `204` with an `X-LanCache-Processed-By` header naming itself.
 
-Browsers won't let a page read that header across origins unless the cache opts in. Current `lancachenet/monolithic` images have shipped that opt-in for years, so a definitive answer is the normal case. On an older image or a custom nginx config, the card falls back to a request that proves *something* answered but not *what*, reports that result, and logs a CORS error in your browser console. Nothing is broken. Every other Status Check result comes from the server and is unaffected.
+Browsers do not let a page read that header across origins unless the cache opts in. Current `lancachenet/monolithic` images have shipped that opt-in for years, so a definitive answer is the normal case.
 
-To fix an older or custom cache, add these to the heartbeat location in its nginx config:
+On an older image or a custom nginx configuration, the card falls back to a request that proves *something* answered but not *what*. The card reports that result, and the browser console logs a CORS error. Nothing is broken. Every other **Status Check** result comes from the server and is unaffected.
+
+To fix an older or custom cache, add these directives to the heartbeat location in its nginx configuration:
 
 ```nginx
 location /lancache-heartbeat {
@@ -78,11 +86,11 @@ location /lancache-heartbeat {
 }
 ```
 
-`Access-Control-Expose-Headers` is the line most often missed. Without it the request succeeds and the header is still unreadable, so the card stays on that result. `*` is safe here: the probe sends no cookies or credentials, and the response carries nothing but the node name.
+`Access-Control-Expose-Headers` is the line most often missed. Without it, the request succeeds but the header stays unreadable, so the card keeps the fallback result. `*` is safe here because the probe sends no cookies or credentials, and the response carries only the node name.
 
 Two caveats:
 
-- If you serve this manager over **https**, the browser blocks the plain-http probe, and the card cannot work whatever the CORS setup.
+- If you serve LANCache Manager over HTTPS, the browser blocks the plain HTTP probe, and the card cannot work whatever the CORS setup.
 - Any answer that is not a `204` with the cache header, such as a `403`, gives the same "cannot confirm" result.
 
 </details>
@@ -107,9 +115,9 @@ The structural scan has two modes:
 - **Full Scan** checks every eligible file and rebuilds the baseline.
 - **Incremental Scan** checks only new, changed, or previously unresolved files.
 
-To remove anything a scan finds, mount `/cache` without `:ro`.
+To remove anything a scan finds, mount `/cache` without `:ro`. Removing what the repeated-miss scan finds also rewrites the logs, so mount `/logs` without `:ro` too.
 
-That covers the daily surface. Management has more tabs behind it - expand below to see all of them.
+The sections above cover daily use. Expand the section below to see the other **Management** tabs.
 
 <details markdown>
 <summary><strong>See every Management page</strong></summary>
@@ -145,7 +153,7 @@ That covers the daily surface. Management has more tabs behind it - expand below
 <div align="center" markdown>
 <img alt="Schedules tab showing per-service rows" src="../images/management-schedules-system.png" />
 
-<em>Schedules - every background service on its own interval, with **Run Now** on each mapping row. The Scheduled Prefill card at the bottom uses **Run all**.</em>
+<em>Schedules - every background service on its own interval, with **Run Now** on each mapping row. The **Scheduled Prefill** card at the bottom uses **Run all**.</em>
 </div>
 
 #### Theme
@@ -161,10 +169,10 @@ That covers the daily surface. Management has more tabs behind it - expand below
 <div align="center" markdown>
 <img alt="Management Clients page with the client list on the left and the selected client's pane on the right" src="../images/management-client-aliases.png" />
 
-<em>Clients - pick a client from the list to give it a nickname and set its rules (Count, Stats only or Hidden). The Prefill traffic and Hostname lookup rows open their own panes.</em>
+<em>Clients - pick a client from the list to give it a nickname and set its rules (**Count**, **Stats only**, or **Hidden**). The **Prefill traffic** and **Hostname lookup** rows open their own panes.</em>
 </div>
 
-One nickname can cover several IP addresses - handy when a machine dual-boots or moves between wired and wireless and would otherwise show up as separate clients.
+One nickname can cover several IP addresses. Use this when a machine dual-boots or moves between wired and wireless, and would otherwise show up as separate clients.
 
 #### Prefill Sessions
 
@@ -175,5 +183,3 @@ One nickname can cover several IP addresses - handy when a machine dual-boots or
 </div>
 
 </details>
-
------

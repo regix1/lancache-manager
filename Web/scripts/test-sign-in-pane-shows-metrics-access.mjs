@@ -122,6 +122,7 @@ test('the sign-in pane shows whether the metrics endpoint asks for the key and k
     },
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
+    isTimeoutError: () => false,
     LoadingSpinner,
     ErrorBlock,
     HelpPopover,

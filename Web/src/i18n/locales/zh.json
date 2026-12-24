@@ -207,6 +207,10 @@
   "app": {
     "title": "LANCache 管理面板",
     "subtitle": "高性能缓存监控与管理",
+    "databaseUpgrade": {
+      "title": "数据库升级",
+      "running": "LANCache 管理器正在更新数据库。完成后，此页面会自动打开应用。"
+    },
     "loading": {
       "checkingSetup": "检查设置状态...",
       "checkingDepot": "检查仓库状态...",
@@ -286,6 +290,11 @@
     "on": "开",
     "off": "关",
     "moreActions": "更多操作",
+    "changedElsewhere": {
+      "title": "您的更改未保存",
+      "message": "其他人更改了此内容，或者您在另一个标签页中更改了它。表单现在显示较新的版本。",
+      "putBack": "恢复我的更改"
+    },
     "dateRangePicker": {
       "daysSelected": "已选 {{count}} 天",
       "daysSelected_other": "已选 {{count}} 天",
@@ -434,7 +443,7 @@
         "serviceNotStarted": "{{serviceCount}} 个服务中有 {{failedCount}} 个失败。{{service}} 在移除开始前就已失败，因此没有自己的卡片；错误记录在服务器日志中。",
         "servicesNotStarted": "{{serviceCount}} 个服务中有 {{failedCount}} 个失败。{{services}} 在移除开始前就已失败，因此都没有自己的卡片；它们的错误记录在服务器日志中。",
         "datasourcesFailed": "以下数据源未完成：{{datasources}}。其他已完成的工作均已保留。",
-        "databaseErrorAfterSaving": "保存了 {{entriesSaved}} 条记录后，数据库错误中止了本次运行：{{error}}。下一次运行将从中止处继续读取。",
+        "databaseErrorAfterSaving": "保存了 {{entriesSaved}} 条记录后，数据库错误中止了本次运行。下一次运行将从中止处继续读取。详情请查看服务器日志。",
         "logPurgeProgramMissing": "下载记录已删除，但由于此安装缺少日志清理程序，其日志行仍保留在以下数据源中：{{datasources}}。从头重新读取这些日志可能会使其恢复。",
         "nginxReopenFailed": "更改已完成，但无法通知 nginx 重新打开其日志：{{error}}。在此之前，新的日志行可能不会写入日志文件。",
         "logReopenPartlyFailed": "部分 nginx 写入进程已重新打开日志，但以下进程无法收到信号：{{errors}}。在它们重新打开之前，其新的日志行可能不会写入日志文件。",
@@ -720,7 +729,7 @@
     "management": "管理",
     "githubProjects": {
       "trigger": "项目",
-      "tooltip": "GitHub 项目与支持 - 点击有惊喜！",
+      "tooltip": "GitHub 项目与支持",
       "ariaLabel": "GitHub 项目",
       "header": "我的项目",
       "installable": "可安装",
@@ -730,20 +739,25 @@
       "fork": "复刻",
       "supportTitle": "支持开发",
       "supportSubtitle": "请我喝杯咖啡",
+      "star": "在 GitHub 上为 LANCache Manager 点亮星标",
       "repos": {
-        "lancacheManager": "功能强大的游戏 LAN 缓存管理界面，支持实时监控与分析",
-        "monolithic": "增强版复刻，为 LAN 缓存提供更高的性能和更多功能",
-        "lancachePics": "游戏图片资源库，用于将 Steam 仓库下载映射到游戏图标",
-        "steamPrefillDaemon": "用于定时预填充 Steam 游戏和预热缓存的后台守护进程",
-        "epicPrefillDaemon": "用于定时预填充 Epic 游戏和预热缓存的后台守护进程",
-        "battlenetPrefillDaemon": "用于定时预填充 Battle.net 游戏和预热缓存的后台守护进程",
-        "riotPrefillDaemon": "用于定时预填充 Riot 游戏和预热缓存的后台守护进程",
-        "xboxPrefillDaemon": "用于定时预填充 Xbox 游戏和预热缓存的后台守护进程"
+        "lancacheManager": "游戏缓存的管理界面",
+        "monolithic": "功能更多的缓存服务器",
+        "lancachePics": "Steam 仓库名称与图片",
+        "steamPrefillDaemon": "预填充 Steam 游戏",
+        "epicPrefillDaemon": "预填充 Epic 游戏",
+        "battlenetPrefillDaemon": "预填充 Battle.net 游戏",
+        "riotPrefillDaemon": "预填充 Riot 游戏",
+        "xboxPrefillDaemon": "预填充 Xbox 游戏"
       }
     }
   },
   "footer": {
-    "version": "LANCache 管理器 v{{version}}"
+    "name": "LANCache 管理器",
+    "versionNumber": "v{{version}}",
+    "dev": "dev",
+    "updateAvailable": "有可用更新",
+    "updateAvailableVersion": "有可用更新：v{{version}}"
   },
   "dashboard": {
     "done": "完成",
@@ -788,6 +802,7 @@
       "cacheFilesValueFiles": "文件数",
       "cacheFilesValueSize": "大小",
       "onDiskNow": "当前磁盘上",
+      "diskNotAnswering": "{{datasources}} 的磁盘没有响应",
       "fullDiskLimit": "使用整个磁盘",
       "overConfiguredLimit": "已用配置上限的 {{percent}}",
       "downloadsInRange": "{{count}} 次下载",
@@ -946,7 +961,7 @@
       "ipsTooltip": "IP：{{ips}}",
       "ipTooltip": "IP：{{ip}}",
       "noData": "所选时间范围内无客户端数据",
-      "noDataHint": "一旦您的局域网缓存开始提供下载服务，客户端数据将显示在此处。",
+      "noDataHint": "客户端在此范围内有下载后，将显示在此处。",
       "rankedWithinCap": "在此范围内流量最高的 100 个客户端中排序，并非全部客户端。"
     },
     "serviceAnalytics": {
@@ -1064,7 +1079,7 @@
       "busiestHourLabel": "最忙时段",
       "less": "较少",
       "more": "较多",
-      "noDataAvailable": "暂无下载数据",
+      "noDataAvailable": "此范围内还没有下载记录。",
       "noDataTitle": "暂无下载数据",
       "morning": "早上",
       "afternoon": "下午",
@@ -1932,10 +1947,6 @@
           "excellent": "优秀",
           "partial": "部分",
           "miss": "未命中"
-        },
-        "empty": {
-          "title": "暂无下载",
-          "description": "一旦您的 LANCache 开始提供内容，下载活动将显示在此处。"
         }
       },
       "badges": {
@@ -2329,7 +2340,7 @@
         "evictionLoadingSettings": "加载淘汰设置中...",
         "evictionRemoveConfirmTitle": "启用移除模式",
         "evictionRemoveConfirmMessage": "您即将切换到移除模式。任何已从缓存淘汰的游戏数据都将从数据库中永久删除。",
-        "evictionRemoveConfirmWarning": "此操作无法撤销。删除的记录将无法恢复，并将在下次运行淘汰扫描时被移除。",
+        "evictionRemoveConfirmWarning": "此操作无法撤销。删除的记录将无法恢复。这些记录会立即移除；如有任务正在运行，则在该任务结束后移除。之后每次淘汰扫描时也会再次移除。",
         "evictionRemoveConfirmButton": "启用移除模式",
         "evictionRemoveAll": "全部移除",
         "evictionRemoveAllConfirmTitle": "移除所有已淘汰项目？",
@@ -3129,6 +3140,10 @@
           "title": "没有已保存的扫描",
           "structuralSubtitle": "运行结构完整性扫描，以验证 nginx 缓存框架和权威有效负载长度。",
           "repeatedMissSubtitle": "运行扫描以查找仍在磁盘上却反复未命中的缓存文件。"
+        },
+        "hiddenScan": {
+          "title": "已保存的扫描已隐藏",
+          "subtitle": "更改灵敏度或证据回溯会隐藏已保存的结果。选择“加载”可按该次扫描的设置显示结果，或运行新扫描。"
         }
       },
       "notifications": {
@@ -3489,7 +3504,7 @@
       },
       "test": {
         "valid": "Steam Web API 密钥有效且可用",
-        "invalid": "Steam Web API 密钥无效，或 Steam Web API V1 不可用"
+        "invalid": "Steam 拒绝了此 Steam Web API 密钥。请在 https://steamcommunity.com/dev/apikey 核对该密钥"
       },
       "updateApiKey": "编辑密钥",
       "configureApiKey": "添加密钥",
@@ -3532,9 +3547,6 @@
       "switchedToAnonymous": "已切换至匿名 Steam 模式，Depot 映射已保留；所有运行中的 Steam 预填充会话已被结束。",
       "prefillWarning": {
         "description": "预填充使用独立的容器登录。请手动登录，或在可用时明确选择使用您自己的 LANCache 账户保存的登录。"
-      },
-      "autoLogout": {
-        "title": "Steam 会话自动登出"
       },
       "status": {
         "anonymous": "Steam 账户登录不可用",
@@ -3940,7 +3952,6 @@
       "runOnStartupTooltip": "启用后，该服务除了按计划间隔运行外，还会在应用启动时运行一次。",
       "runOnStartupFailed": "更新 {{service}} 的启动时运行设置失败",
       "intervalFailed": "更新 {{service}} 的运行间隔失败",
-      "customScheduleFailed": "更新 {{service}} 的自定义计划失败",
       "toggleOff": "关",
       "toggleOn": "开",
       "notificationsLabel": "通知",
@@ -4092,7 +4103,8 @@
           "notRepresentable": "此表达式将按原样保留。上面的控件无法表示它，因此在您更改其中任何一项之前，它们保持停用状态。"
         },
         "save": "保存",
-        "cancel": "取消"
+        "cancel": "取消",
+        "nowInterval": "其他人更改了此内容，或者您在另一个标签页中更改了它。现在没有设置自定义计划，运行间隔为“{{interval}}”。未保存任何内容，您输入的内容仍保留在表单中。"
       },
       "services": {
         "depotMapping": {
@@ -4125,7 +4137,7 @@
         },
         "scheduledPrefill": {
           "displayName": "计划预填充",
-          "description": "自动运行已保存的计划。每个平台一次只能运行一个计划；重叠的尝试会被跳过，不会留待稍后运行。",
+          "description": "自动运行已保存的计划。同一平台的多个计划可以同时运行，直到其运行名额用完；没有可用名额的尝试会被跳过，不会留待稍后运行。",
           "summary": "按计划自动运行所选预填充服务。",
           "gain": "可以在用户需要前将游戏内容预热到缓存中；配置登录后也支持账号游戏库。",
           "loss": "已禁用的服务或需要登录的服务会被跳过，直到配置完成。",
@@ -4645,7 +4657,7 @@
         "messageSessionsKept": "应用只显示这一次此密钥（它还会在服务器日志中打印一次）。请立即复制，因为再次登录需要它。",
         "copied": "已复制！",
         "copyFailed": "此浏览器不允许页面代为复制。请在关闭前手动选中上方的密钥并复制。",
-        "accountsKept": "无法删除其他用户账户，因此它们仍然可以登录。请在“用户”页面删除它们，或再次重新生成密钥。",
+        "accountsKept": "无法删除其他用户账户，因此它们仍然可以登录，但它们已保存的 Steam、Epic 和 Xbox 登录可能已被清除。请在“用户”页面删除这些账户，或再次重新生成密钥。",
         "loginsKept": "已保存的 Steam、Epic 或 Xbox 登录未能全部清除，因此仍被保存。请在“管理”页面退出这些登录，或再次重新生成密钥。",
         "loginsAndAccountsKept": "已保存的 Steam、Epic 或 Xbox 登录未能全部清除，因此仍被保存；其他用户账户也无法删除，因此它们仍然可以登录。请在“管理”页面退出这些登录并在“用户”页面删除这些账户，或再次重新生成密钥。",
         "sessionsKept": "无法结束所有已登录的会话，因此在更改前登录的用户可能仍保持登录。请再次重新生成密钥。"
@@ -4778,7 +4790,6 @@
         "unknown": "未知",
         "banned": "封禁时间：{{time}}",
         "reason": "原因：{{reason}}",
-        "expires": "过期时间：{{time}}",
         "liftedAt": "解除时间：{{time}}",
         "summary": "被禁止启动新预填会话的用户。"
       },
@@ -5044,6 +5055,7 @@
     },
     "endSession": "结束会话",
     "persistent": {
+      "stopped": "已停止",
       "savedSchedule": {
         "title": "使用已保存的计划",
         "cancel": "取消运行"
@@ -5135,22 +5147,12 @@
       "signInRefused": "登录未通过，请检查您的信息后重试。",
       "deviceCodeExpired": "该登录代码在获得批准前已失效。",
       "errors": {
-        "noActiveSession": "没有活动的会话",
         "twoFactorRequired": "请输入您的两步验证码",
         "emailCodeRequired": "请输入您的邮箱验证码",
-        "epicAuthCodeRequired": "请输入来自 Epic Games 的授权码",
         "authCodeRequired": "请输入授权码",
         "credentialsRequired": "请输入用户名和密码",
         "noChallenge": "未收到来自守护进程的验证请求",
-        "noPasswordChallenge": "未收到密码验证请求",
-        "confirmationSendFailed": "无法将批准发送到登录流程。下次 Steam 请求时将再次发送。",
-        "signInStepFailed": "此登录步骤无法发送到预填充服务。请重试。"
-      },
-      "status": {
-        "twoFactorSent": "两步验证码已发送",
-        "emailCodeSent": "邮箱验证码已发送",
-        "authCodeSent": "授权码已发送，正在验证...",
-        "credentialsSent": "凭据已发送，正在验证..."
+        "confirmationSendFailed": "无法将批准发送到登录流程。下次 Steam 请求时将再次发送。"
       }
     },
     "activityLog": {
@@ -5506,7 +5508,7 @@
       "selectedHiddenBySearch_other": "有 {{count}} 个已选游戏被此搜索隐藏。清除搜索即可找到它们。",
       "libraryEmpty": "此库中没有游戏",
       "libraryEmptyHelp": "运行“重新扫描”以重新加载",
-      "allCachedHidden": "所有匹配的游戏均已缓存",
+      "allCachedHidden": "所有匹配的游戏均已隐藏",
       "allCachedHiddenHelp": "开启“显示已缓存”即可查看",
       "games": "游戏",
       "selected": "已选择",
@@ -5663,6 +5665,7 @@
         "twoFactorRequired": "请输入您的两步验证码",
         "mobileConfirmationTimedOut": "手机确认已超时。请改为输入两步验证码。",
         "codeRejected": "Steam 未接受该验证码。验证码很快过期且每个只能使用一次，请输入身份验证器中当前的验证码。",
+        "emailCodeRejected": "Steam 未接受该邮箱验证码。请查看 Steam 发送的最新邮件，并输入其中的验证码。",
         "codeNotUsed": "与 Steam 的连接在该验证码完成登录前断开。请输入身份验证器中当前的验证码。"
       },
       "success": {
@@ -5692,7 +5695,8 @@
       "authorizationCodePlaceholder": "在此粘贴您的授权码",
       "authenticatingMessage": "正在验证您的授权码",
       "errors": {
-        "loginFailed": "Epic 登录未通过。"
+        "loginFailed": "Epic 登录未通过。",
+        "codeRejected": "该授权码未能让您登录。每个授权码只能使用一次，请从 Epic 登录页面获取新的授权码并粘贴到下方。"
       },
       "actions": {
         "submitCode": "提交代码",
@@ -6368,16 +6372,6 @@
           "label": "浮动图标颜色",
           "description": "页眉浮动控制器图标主体颜色（默认为主色）",
           "affects": ["页眉徽标图标"]
-        },
-        "rocketFlameColor": {
-          "label": "火箭尾焰",
-          "description": "标题栏项目弹出窗口中火箭下方的外层火焰",
-          "affects": ["火箭尾焰", "焰尖"]
-        },
-        "rocketFlameCoreColor": {
-          "label": "火箭尾焰核心",
-          "description": "火箭尾焰内部更炽热的核心",
-          "affects": ["火箭尾焰核心"]
         },
         "progressBg": {
           "label": "进度轨道",
@@ -7302,7 +7296,7 @@
       "savedHeading": "设置完成",
       "savedDescription": "数据库凭据已成功保存。正在跳转...",
       "infoTitle": "首次设置：",
-      "infoBody": "这些凭据将用于连接 PostgreSQL 数据库。用户名已预填为默认值。请选择至少 8 个字符的强密码。",
+      "infoBody": "这些凭据将用于连接 PostgreSQL 数据库。用户名已预填为默认值。请选择至少 12 个字符的密码，并至少包含以下四类中的三类：小写字母、大写字母、数字和其他字符。",
       "errors": {
         "usernameRequired": "用户名是必需的",
         "passwordRequired": "密码是必需的",
@@ -7469,16 +7463,17 @@
     "downloadHistoryUpgrade": {
       "indexing": "正在重建重复检查索引",
       "merging": "正在合并拆分的下载记录",
-      "failed": "下载历史升级失败：{{errorDetail}}",
-      "failedWithRemaining": "下载历史升级失败：{{errorDetail}}。仍有 {{count}} 行等待合并，将在下次启动时重试。",
-      "failedBeforeMerge": "下载历史升级在合并开始前失败：{{errorDetail}}。将在下次启动时重试。"
+      "failed": "下载历史升级失败。详情请查看服务器日志。",
+      "failedWithRemaining": "下载历史升级失败。仍有 {{count}} 行等待合并，将在下次启动时重试。详情请查看服务器日志。",
+      "failedBeforeMerge": "下载历史升级在合并开始前失败。将在下次启动时重试。详情请查看服务器日志。"
     },
     "generic": {
       "unknown": "操作进行中...",
       "starting": "正在启动...",
       "canceling": "正在取消...",
       "failed": "操作失败",
-      "failedWithDetail": "操作失败：{{errorDetail}}",
+      "failedWithDetail": "操作失败。详情请查看服务器日志。",
+      "detailsInLog": "详情请查看服务器日志。",
       "complete": "操作完成",
       "canceled": "操作已取消",
       "skipped": "操作已跳过",
@@ -7502,10 +7497,10 @@
       "datasourceBlocked": "数据源 {{datasource}} 的缓存文件夹不存在或为只读",
       "pathMissing": "没有数据源的缓存文件夹存在",
       "cleanerMissing": "未找到缓存清理程序",
-      "failedAfterClearing": "已清理 {{datasources}} 后缓存清理失败：{{errorDetail}}",
+      "failedAfterClearing": "已清理 {{datasources}} 后缓存清理失败。详情请查看服务器日志。",
       "error": {
         "dirNotFound": "缓存目录不存在: {{cachePath}}",
-        "fatal": "缓存清理失败: {{errorDetail}}"
+        "fatal": "缓存清理失败。详情请查看服务器日志。"
       },
       "progressDirectories": "{{base}}（{{processed}}/{{total}} 个目录）"
     },
@@ -7552,7 +7547,7 @@
       "completeStructuralIncremental": "增量结构扫描完成：发现 {{count}} 个无效缓存文件。",
       "completeStructuralBaseline": "初始增量基线已完成：发现 {{count}} 个无效缓存文件。",
       "canceled": "损坏扫描已取消",
-      "failed": "损坏扫描失败：{{errorDetail}}",
+      "failed": "损坏扫描失败。详情请查看服务器日志。",
       "capabilityRefused": "扫描未运行：某个数据源无法将缓存文件对应到下载，或没有启用任何数据源。服务器日志中有原因。"
     },
     "corruptionRemove": {
@@ -7582,7 +7577,7 @@
       "allCanceled": "缓存损坏清理已取消，已处理 {{completedCount}}/{{serviceCount}} 个服务",
       "allCanceledStructural": "无效缓存文件移除已取消，已处理 {{completedCount}}/{{serviceCount}} 个服务",
       "error": {
-        "fatal": "缓存损坏清理失败：{{errorDetail}}"
+        "fatal": "缓存损坏清理失败。详情请查看服务器日志。"
       },
       "failed": {
         "generic": "操作失败。请查看服务器日志了解详情。"
@@ -7593,7 +7588,7 @@
       "complete": "数据库重置成功完成",
       "completeWithActiveLogins": "数据库重置已完成，但部分预填充登录仍然有效",
       "canceled": "数据库重置已被取消",
-      "failed": "数据库重置失败: {{errorDetail}}",
+      "failed": "数据库重置失败。详情请查看服务器日志。",
       "writeBusy": "另一个任务仍在写入本次重置要清除的表，因此重置已停止。请在该任务完成后重试。",
       "startingTables": "开始重置 {{count}} 个表...",
       "noTablesSelected": "未选择有效的表进行重置",
@@ -7616,7 +7611,7 @@
       "completedDetail": "已导入 {{imported}} 条，跳过 {{skipped}} 条，错误 {{errors}} 条",
       "canceled": "数据导入已取消",
       "allRecordsFailed": "导入失败：全部 {{count}} 条记录出错",
-      "failed": "数据导入失败：{{errorDetail}}"
+      "failed": "数据导入失败。详情请查看服务器日志。"
     },
     "depotMapping": {
       "starting": "正在开始 Steam 游戏映射...",
@@ -7626,14 +7621,14 @@
         "downloading": "正在从 GitHub 下载 Steam 游戏映射...",
         "complete": "已从 GitHub 导入 Steam 游戏映射",
         "prefillNamesNotRestored": "Steam 游戏映射已导入，但仅通过预取得知的游戏名称未能恢复。请再次运行导入。",
-        "failed": "Steam 游戏映射导入失败：{{errorDetail}}",
+        "failed": "Steam 游戏映射导入失败。详情请查看服务器日志。",
         "httpFailed": "GitHub 对 Steam 游戏映射下载返回了 HTTP {{errorDetail}}",
         "emptyFile": "下载的 Steam 游戏映射文件为空",
         "invalidJson": "下载的 Steam 游戏映射文件不是有效的 JSON",
         "noMappings": "下载的文件不包含 Steam 游戏映射",
         "olderSnapshot": "下载的 Steam 游戏映射比已保存的旧",
         "timedOut": "Steam 游戏映射下载超时",
-        "networkError": "下载 Steam 游戏映射时出现网络错误：{{errorDetail}}"
+        "networkError": "无法从 GitHub 下载 Steam 游戏映射。请检查容器的 DNS 和互联网连接，然后重试。"
       },
       "canceled": "Steam 游戏映射已取消",
       "saving": "正在保存 Steam 游戏映射...",
@@ -7664,7 +7659,7 @@
       "resolvedWithoutSignIn": "已使用已存储的目录命名 Epic 下载 - 未登录 Epic 账户",
       "skippedNotSignedIn": "Epic 目录刷新已跳过 - 未登录 Epic 账户",
       "canceled": "Epic 游戏目录刷新已取消",
-      "failed": "Epic 游戏目录刷新失败: {{errorDetail}}",
+      "failed": "Epic 游戏目录刷新失败。详情请查看服务器日志。",
       "mappingFailed": "Epic 游戏映射失败"
     },
     "steamWebApi": {
@@ -7690,7 +7685,7 @@
       "completed": "Xbox 游戏目录解析完成",
       "skippedNotSignedIn": "Xbox 游戏目录解析已跳过 - 未登录 Microsoft 账户",
       "canceled": "Xbox 游戏目录解析已取消",
-      "failed": "Xbox 目录解析失败: {{errorDetail}}"
+      "failed": "Xbox 目录解析失败。详情请查看服务器日志。"
     },
     "battleNetMapping": {
       "starting": "正在开始 Battle.net 游戏映射...",
@@ -7716,7 +7711,9 @@
         "canceled": "Xbox 登录已取消",
         "failed": "Xbox 登录失败",
         "errors": {
+          "accountBanned": "此帐户已被 Xbox Live 封禁。",
           "noXboxProfile": "此 Microsoft 帐户没有 Xbox 个人资料。请先在 xbox.com 登录一次以创建个人资料，然后重试。",
+          "termsNotAccepted": "此帐户尚未接受当前的 Xbox 条款。请在 xbox.com 登录并接受条款，然后重试。",
           "regionUnavailable": "Xbox Live 在此帐户所在的国家或地区不可用。",
           "ageVerificationRequired": "此帐户需要在其所在国家/地区完成年龄验证才能使用 Xbox Live。",
           "childAccount": "这是一个儿童帐户。必须由成年人将其添加到 Microsoft 家庭组后才能使用 Xbox Live。",
@@ -7736,7 +7733,7 @@
       "complete": "已为 Epic 游戏 '{{gameName}}' 移除 {{files}} 个缓存文件 ({{gb}} GB)、{{logEntries}} 条日志条目",
       "canceled": "Epic 游戏 '{{gameName}}' 的移除已被取消。",
       "error": {
-        "fatal": "Epic 游戏移除失败: {{errorDetail}}"
+        "fatal": "Epic 游戏移除失败。详情请查看服务器日志。"
       },
       "db": {
         "querying": "正在查询数据库获取游戏URL",
@@ -7762,7 +7759,8 @@
     "evictionRemove": {
       "starting": {
         "bulk": "正在从数据库移除已淘汰记录...",
-        "entity": "正在移除 {{scope}} '{{key}}' 的已淘汰记录..."
+        "service": "正在移除 {{key}} 的已淘汰记录...",
+        "entity": "正在移除游戏 '{{key}}' 的已淘汰记录..."
       },
       "failedToStart": "淘汰移除启动失败。",
       "removingDetectionRows": "正在移除已淘汰的检测记录...",
@@ -7776,7 +7774,7 @@
       "failed": "淘汰移除失败。",
       "refreshingDetection": "正在刷新缓存检测数据...",
       "error": {
-        "fatal": "淘汰移除失败: {{errorDetail}}"
+        "fatal": "淘汰移除失败。详情请查看服务器日志。"
       }
     },
     "evictionScan": {
@@ -7796,7 +7794,7 @@
       "noFolderChecked": "没有可检查的缓存文件夹。每个文件夹都缺失、为空或无法读取。",
       "capabilityRefused": "扫描未运行：某个数据源无法将缓存文件对应到下载，或没有启用任何数据源。服务器日志中有原因。",
       "error": {
-        "fatal": "淘汰扫描失败: {{errorDetail}}"
+        "fatal": "淘汰扫描失败。详情请查看服务器日志。"
       }
     },
     "cacheSizeScan": {
@@ -7810,7 +7808,7 @@
       "rootUnavailable": "缓存文件夹 {{cachePath}} 不可用或已被替换",
       "failed": "缓存文件扫描失败。请查看服务器日志。",
       "error": {
-        "fatal": "缓存大小扫描失败: {{errorDetail}}"
+        "fatal": "缓存大小扫描失败。详情请查看服务器日志。"
       }
     },
     "scheduledRun": {
@@ -7827,7 +7825,8 @@
       "cacheSnapshot": {
         "starting": "正在启动缓存快照...",
         "running": "正在捕获缓存快照...",
-        "complete": "缓存快照完成"
+        "complete": "缓存快照完成",
+        "diskNotAnswering": "未记录任何内容，因为有一个缓存磁盘没有响应。"
       },
       "operationHistoryCleanup": {
         "starting": "正在启动操作历史清理...",
@@ -7893,7 +7892,7 @@
       "rescanningWithMappings": "正在使用 {{count}} 个新映射重新扫描...",
       "staleCleanedUp": "已结束：此检测是之前启动遗留的",
       "error": {
-        "fatal": "游戏缓存检测失败: {{errorDetail}}",
+        "fatal": "游戏缓存检测失败。详情请查看服务器日志。",
         "timedOut": "游戏缓存检测已停止，因为某个步骤未能及时完成。请重试；详情请查看服务器日志。"
       }
     },
@@ -7909,7 +7908,7 @@
       "complete": "已为游戏 '{{gameName}}'（AppID {{steamAppId}}）移除 {{files}} 个缓存文件 ({{gb}} GB)、{{logEntries}} 条日志条目",
       "canceled": "游戏 '{{gameName}}' 的移除已被取消。",
       "error": {
-        "fatal": "游戏移除失败: {{errorDetail}}"
+        "fatal": "游戏移除失败。详情请查看服务器日志。"
       },
       "db": {
         "querying": "正在查询数据库获取仓库ID和URL",
@@ -7942,14 +7941,14 @@
       "recoveryDetail": "已处理 {{entriesProcessed}} 条条目",
       "failed": "日志处理失败",
       "failedForDatasource": "数据源 {{datasource}} 的日志处理失败",
-      "failedForDatasourceWithError": "数据源 {{datasource}} 的日志处理失败：{{databaseError}}"
+      "failedForDatasourceWithError": "数据源 {{datasource}} 的日志处理失败。详情请查看服务器日志。"
     },
     "logProcessor": {
       "starting": "开始日志处理...",
       "complete": "处理完成",
       "canceled": "日志处理已取消",
       "error": {
-        "fatal": "日志处理失败: {{errorDetail}}"
+        "fatal": "日志处理失败。详情请查看服务器日志。"
       }
     },
     "logPurge": {
@@ -7958,7 +7957,7 @@
       "rewrote": "已重写日志 - 删除了 {{linesRemoved}} 行",
       "complete": "在所有 access.log 文件中清理了 {{linesRemoved}} 行日志（{{permissionErrors}} 个权限错误）",
       "error": {
-        "fatal": "日志清理失败: {{errorDetail}}"
+        "fatal": "日志清理失败。详情请查看服务器日志。"
       }
     },
     "logRemoval": {
@@ -7977,7 +7976,7 @@
       "processingDatasource": "正在从数据源 '{{datasourceName}}' 移除 {{service}} 条目...",
       "cleaningDatabase": "正在清理 {{service}} 的数据库记录...",
       "error": {
-        "fatal": "日志移除失败: {{errorDetail}}",
+        "fatal": "日志移除失败。详情请查看服务器日志。",
         "exitCode": "从 {{datasource}} 移除 {{service}} 条目失败（退出代码 {{exitCode}}）",
         "noEnding": "日志移除未完成即停止"
       }
@@ -7989,13 +7988,13 @@
       },
       "delete": {
         "deleting": "正在删除日志文件...",
-        "failed": "日志文件删除失败: {{errorDetail}}"
+        "failed": "日志文件删除失败。详情请查看服务器日志。"
       },
       "progress": "正在统计日志条目...",
       "complete": "服务统计完成",
       "canceled": "服务统计已被取消",
       "error": {
-        "fatal": "服务统计失败: {{errorDetail}}"
+        "fatal": "服务统计失败。详情请查看服务器日志。"
       }
     },
     "serviceRemove": {
@@ -8013,8 +8012,8 @@
       "success": "已成功从缓存移除 {{name}} 服务",
       "canceled": "服务 {{name}} 的移除已被取消。",
       "error": {
-        "default": "移除 {{name}} 时出错: {{errorDetail}}",
-        "fatal": "服务移除失败: {{errorDetail}}"
+        "default": "移除 {{name}} 时出错。详情请查看服务器日志。",
+        "fatal": "服务移除失败。详情请查看服务器日志。"
       },
       "failed": {
         "generic": "移除服务 {{name}} 失败。请查看服务器日志了解详情。"
@@ -8057,8 +8056,9 @@
       "skippedNoDaemon": "此服务没有注册的守护进程",
       "skippedNoContainer": "没有正在运行的持久容器。请先启动持久容器，再设置计划。",
       "skippedContainerBusy": "持久容器正忙",
-      "skippedOverlap": "另一个计划正在使用此平台。本次尝试已跳过，不会稍后运行。",
+      "skippedOverlap": "此计划已在运行。本次尝试已跳过，不会稍后运行。",
       "skippedCacheRemoval": "缓存移除或缓存清除正在运行。本次尝试已跳过，计划将在下一次计划时间再次运行。",
+      "skippedNothingToDownload": "所选内容没有可下载的项目。",
       "needsPersistentContainer": "没有正在运行的持久容器。请先启动持久容器并在其中登录，再设置计划。",
       "needsPersistentLogin": "持久容器正在运行，但尚未登录。请登录后再次运行，或等待下一次计划尝试。",
       "reusingContainer": "正在复用持久容器",
@@ -8108,11 +8108,19 @@
     "statusCheck": {
       "dnsTimeout": "DNS 查询超时",
       "noARecords": "未返回 A 记录",
-      "failed": "检查失败:{{errorDetail}}",
+      "nameNotFound": "DNS 服务器找不到此域名",
+      "dnsFailed": "DNS 查询失败。详情请查看服务器日志。",
+      "failed": "检查失败。详情请查看服务器日志。",
       "canceled": "检查已取消。"
     }
   },
   "errors": {
+    "databaseUpgrade": {
+      "outOfSpace": "数据库的磁盘空间不足。请释放一些空间，然后重启容器。",
+      "noAnswer": "数据库没有响应。请确认它正在运行，然后重启容器。",
+      "notAllowed": "数据库用户无权更改数据表。请让它成为数据库的所有者，然后重启容器。",
+      "unexpected": "升级因意外问题而停止。详情见容器日志。请重启容器再试一次。"
+    },
     "unmappedRemoval": {
       "noFullScan": "请先运行全面检测扫描。",
       "downloadInProgress": "有客户端正在向缓存写入下载内容。请在其完成后重试。",
@@ -8138,6 +8146,7 @@
       "mainOwnerRequired": "只有安装所有者可以更改此设置。",
       "signInRequired": "请先登录此集成，再使用其已保存的登录。",
       "noSavedLogin": "没有可用的已保存登录。请手动登录。",
+      "loginFileUnreadable": "无法读取已保存的登录信息。请检查服务器日志以及数据目录的权限。",
       "notSupported": "此平台不支持使用集成的已保存登录。",
       "statusUnavailable": "无法检查集成权限。请刷新后重试。",
       "recovery": "重新登录会替换共享登录，并将此集成关联到您的账户。只有登录成功后，才会替换现有登录。",
@@ -8266,7 +8275,8 @@
       "invalidParameters": "请求参数无效",
       "unexpected": "发生意外错误",
       "fileSystem": "发生文件系统错误",
-      "timeout": "请求超时"
+      "timeout": "请求超时",
+      "hostUnreachable": "LANCache Manager 无法连接到 {{host}}。请检查容器的 DNS 和互联网连接，然后重试。"
     },
     "login": {
       "invalidCredentials": "API 密钥、用户名或密码无效。"
@@ -8321,6 +8331,7 @@
       "prefillRunning": "此容器正在运行预填充。请等待其完成后再登录。",
       "loginInProgress": "此会话已有一次登录尝试正在进行中。",
       "dockerUnavailable": "Docker 未运行或无法连接。请启动 Docker，或将 /var/run/docker.sock 挂载到 LANCache Manager 容器中，然后重试。",
+      "imageDownloadFailed": "无法从 {{registry}} 下载预填充镜像 {{image}}。请检查容器主机的互联网连接和镜像名称，然后重试。",
       "accessEnded": "会话访问权限已失效。",
       "sessionStopped": "此预填充会话已被停止。",
       "cleanupInProgress": "预填充清理正在进行中。请在完成后重试。",
@@ -8386,22 +8397,29 @@
     "statusCheck": {
       "sweepRunning": "状态检查已在运行中。",
       "nofetchEnabled": "LANCache .env 文件中已启用 NOFETCH，刷新已禁用。请设置 NOFETCH=false（或将其删除）以允许获取更新的域名列表。",
-      "noCacheIp": "无法确定缓存服务器 IP（请设置 Prefill__LancacheIp，或确保 LANCache 容器可被发现）。"
+      "noCacheIp": "无法确定缓存服务器 IP（请设置 Prefill__LancacheIp，或确保 LANCache 容器可被发现）。",
+      "heartbeatNoAnswer": "该地址没有任何响应。",
+      "heartbeatWrongAnswer": "该地址的响应并非来自 LANCache 服务器。",
+      "domainsNotSaved": "尚未保存域名列表，因此没有可检查的内容。",
+      "domainsDownloadFailed": "无法从已配置的仓库下载该列表。"
     },
     "steam": {
-      "apiKeyInvalid": "提供的 API 密钥无效，或 Steam Web API V1 不可用。请在 https://steamcommunity.com/dev/apikey 核对您的密钥",
+      "apiKeyInvalid": "Steam 拒绝了此 Steam Web API 密钥。请在 https://steamcommunity.com/dev/apikey 核对该密钥",
       "signInInProgress": "Steam 登录已在进行中。",
       "signInLost": "Steam 已退出登录。请重新登录，然后重试。",
       "gameDetailsUnavailable": "Steam 未返回游戏详情。请重试。",
       "signInCanceled": "登录已取消。",
       "serversBusy": "Steam 服务器当前繁忙。这是暂时的，请稍候片刻再试。",
       "mobileConfirmationRequired": "需要在手机上确认",
-      "connectionFailed": "连接失败：{{detail}}"
+      "connectionFailed": "Steam 连接失败。请重试。"
     },
     "themes": {
       "notFound": "在服务器上找不到主题 '{{id}}'",
+      "nameTaken": "已存在同名主题。请编辑或删除该主题，或以其他名称创建新主题。",
       "deleteFailed": "删除主题失败",
-      "deletePermission": "权限被拒绝，无法删除主题文件"
+      "deletePermission": "权限被拒绝，无法删除主题文件",
+      "readPermission": "权限被拒绝，无法读取主题文件",
+      "savePermission": "权限被拒绝，无法保存主题文件"
     },
     "validation": {
       "failed": "验证失败"

@@ -1,4 +1,6 @@
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Extensions;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using SteamKit2;
 
@@ -83,13 +85,7 @@ public partial class SteamKit2Service
     {
         await RetryOnBusyCmLockedAsync(async () =>
         {
-            if (_steamClient?.IsConnected != true)
-            {
-                _connectedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _logger.LogInformation("Connecting to Steam...");
-                _steamClient!.Connect();
-                await WaitWithTimeoutAsync(_connectedTcs, TimeSpan.FromSeconds(60), cancellationToken, "Connecting to Steam");
-            }
+            await ConnectToSteamAsync(TimeSpan.FromSeconds(60), cancellationToken);
 
             _loggedOnTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             if (details != null)
@@ -112,6 +108,35 @@ public partial class SteamKit2Service
             Interlocked.Increment(ref _sessionVersion);
             return true;
         }, "Steam logon", cancellationToken);
+    }
+
+    /// <summary>
+    /// Opens a Steam CM connection if needed and waits up to <paramref name="timeout"/> for it.
+    /// A timeout or disconnect before connecting becomes a keyed unreachable failure; logon
+    /// rejections and caller cancellations pass through unchanged.
+    /// </summary>
+    private async Task ConnectToSteamAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (_steamClient?.IsConnected == true)
+        {
+            return;
+        }
+
+        _connectedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _logger.LogInformation("Connecting to Steam...");
+        _steamClient!.Connect();
+        try
+        {
+            await WaitWithTimeoutAsync(_connectedTcs, timeout, cancellationToken, "Connecting to Steam");
+        }
+        catch (Exception ex) when (ex is TimeoutException or SteamConnectionLostException)
+        {
+            throw new ServiceUnavailableException("LANCache Manager could not reach Steam.", ex)
+            {
+                StageKey = HttpClientExtensions.HostUnreachableStageKey,
+                Context = new Dictionary<string, object?> { ["host"] = "Steam" }
+            };
+        }
     }
 
     /// <summary>
@@ -144,7 +169,8 @@ public partial class SteamKit2Service
     private static bool IsTransientSessionFailure(Exception ex) =>
         ex is SteamConnectionLostException
             or AsyncJobFailedException
-            or SteamLogonException { IsTransient: true };
+            or SteamLogonException { IsTransient: true }
+            or ServiceUnavailableException { StageKey: HttpClientExtensions.HostUnreachableStageKey, InnerException: SteamConnectionLostException };
 
     /// <summary>
     /// True when an exception from a PICS operation means the Steam session could not be
@@ -153,7 +179,8 @@ public partial class SteamKit2Service
     /// rethrow these instead of logging-and-continuing.
     /// </summary>
     private static bool IsSessionFatal(Exception ex) =>
-        ex is SteamLogonException or SteamConnectionLostException or TimeoutException;
+        ex is SteamLogonException or SteamConnectionLostException or AsyncJobFailedException or TimeoutException
+            or ServiceUnavailableException { StageKey: HttpClientExtensions.HostUnreachableStageKey };
 
     /// <summary>
     /// Drops the current connection (if any) so the next connect picks a different CM server.
@@ -177,8 +204,8 @@ public partial class SteamKit2Service
     /// <summary>
     /// Emits the SteamSessionError toast for a failed session transition. Called once per
     /// operation at the point we give up - never from the SteamKit2 callbacks, so retries
-    /// don't spam the frontend. Timeouts and cancellations surface through the calling
-    /// operation's own error path instead (matching the old behavior, which never toasted them).
+    /// don't spam the frontend. Connect timeouts emit the unreachable toast; logon timeouts
+    /// and cancellations surface through the calling operation's own error path instead.
     /// </summary>
     private void NotifySessionError(Exception ex)
     {
@@ -204,6 +231,18 @@ public partial class SteamKit2Service
                 titleStageKey = SessionErrorTitleKey("ConnectionFailed"),
                 stageKey = "signalr.steamSession.reconnectFailed",
                 context = new Dictionary<string, object?> { ["maxAttempts"] = MaxLogonAttempts },
+                timestamp = DateTime.UtcNow,
+                wasRebuildActive = IsRebuildRunning
+            });
+        }
+        else if (ex is ServiceUnavailableException { StageKey: HttpClientExtensions.HostUnreachableStageKey } unreachable)
+        {
+            _notifications.NotifyAllFireAndForget(SignalREvents.SteamSessionError, new
+            {
+                errorType = "ConnectionFailed",
+                titleStageKey = SessionErrorTitleKey("ConnectionFailed"),
+                stageKey = HttpClientExtensions.HostUnreachableStageKey,
+                context = unreachable.Context,
                 timestamp = DateTime.UtcNow,
                 wasRebuildActive = IsRebuildRunning
             });
@@ -316,17 +355,6 @@ public partial class SteamKit2Service
         _connectedTcs?.TrySetResult();
     }
 
-    // Mirrors the Steam integration's authenticated state (logged on AND in authenticated mode, matching
-    // the IsLoggedOn value the status DTO reports) into the unified activity registry so the Steam
-    // integration status dot reads the one ActivityUpdated event. Fire-and-forget: the registry swallows
-    // its own broadcast failures, so this never disrupts the SteamKit2 callback thread.
-    private void ReportSteamIntegrationAuthenticated()
-    {
-        if (!HasCurrentSteamSession()) return;
-        _ = _activityRegistry?.ReportAsync(
-            ActivityDomains.Integration, "steam", ActivityAspects.Authenticated, _isLoggedOn && IsSteamAuthenticated);
-    }
-
     private void OnDisconnected(SteamClient.DisconnectedCallback callback)
     {
         if (!HasCurrentSteamSession()) return;
@@ -344,7 +372,6 @@ public partial class SteamKit2Service
         {
             _isLoggedOn = false;
         }
-        ReportSteamIntegrationAuthenticated();
 
         // Fault any pending session waits so their owner reacts: LogonLockedAsync treats this as
         // a transient failure and rotates CM servers; a PICS batch re-establishes the session via
@@ -366,15 +393,15 @@ public partial class SteamKit2Service
             if (callback.Result == EResult.OK)
             {
                 _isLoggedOn = true;
-                ReportSteamIntegrationAuthenticated();
                 _loggedOnTcs?.TrySetResult();
                 _logger.LogInformation("Successfully logged onto Steam!");
-                _logger.LogInformation("Steam login succeeded. Active LoginID: {LoginID} (0x{LoginIDHex:X8}), IsAuthenticated: {IsAuth}", _steamLoginId, _steamLoginId, IsSteamAuthenticated);
+                _logger.LogInformation("Steam login succeeded. Active LoginID: {LoginID} (0x{LoginIDHex:X8}), IsAuthenticated: {IsAuth}", _steamLoginId, _steamLoginId, HasReadableSteamLogin);
             }
             else
             {
                 _isLoggedOn = false;
-                if (callback.Result is EResult.InvalidPassword or EResult.AccountLogonDenied or EResult.Expired)
+                if (callback.Result is EResult.InvalidPassword or EResult.AccountLogonDenied or EResult.Expired
+                    or EResult.AccessDenied or EResult.Revoked or EResult.InvalidSignature)
                 {
                     if (ClearSteamCredentials(invalidateSavedLogin: true))
                     {
@@ -409,7 +436,7 @@ public partial class SteamKit2Service
                         "RateLimited",
                         "Too many login attempts. Please wait a few minutes before trying again."
                     ),
-                    EResult.Expired => (
+                    EResult.Expired or EResult.AccessDenied or EResult.Revoked or EResult.InvalidSignature => (
                         "SessionExpired",
                         "Your Steam session has expired. Please re-authenticate with your Steam account."
                     ),
@@ -455,7 +482,6 @@ public partial class SteamKit2Service
             if (!HasCurrentSteamSession()) return;
             _logger.LogWarning("Logged off of Steam: {Result}", result);
             _isLoggedOn = false;
-            ReportSteamIntegrationAuthenticated();
 
             // Handle specific logoff reasons with user-friendly messages
             var (errorType, errorMessage, shouldCancelRebuild, isSessionReplaced) = result switch
@@ -522,12 +548,12 @@ public partial class SteamKit2Service
                 result.ToString(), result.ToString(), false));
 
             // Send SignalR notification for significant errors
-            // Skip if rebuild is running - DepotMappingComplete will convey the error to avoid duplicate notifications
+            // Skip if a crawl is running - DepotMappingComplete will convey the error to avoid duplicate notifications
             if (shouldCancelRebuild)
             {
                 _lastErrorMessage = errorMessage;
 
-                if (!IsRebuildRunning)
+                if (!_picsCrawlRunning)
                 {
                     _notifications.NotifyAllFireAndForget(SignalREvents.SteamSessionError, new
                     {
@@ -541,8 +567,8 @@ public partial class SteamKit2Service
                     });
                 }
 
-                // Cancel the rebuild if one is active
-                if (IsRebuildRunning)
+                // Cancel the crawl if one is active; the other depot runs do not use the session
+                if (_picsCrawlRunning)
                 {
                     _logger.LogError("Steam session error during active rebuild: {ErrorType} - {Message}", errorType, errorMessage);
                     var operationId = _currentPicsOperationId;

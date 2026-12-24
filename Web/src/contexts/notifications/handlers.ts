@@ -24,7 +24,7 @@ import type {
 } from './types';
 import type { RunDetail } from './runStore';
 import i18n from '@/i18n';
-import { translateStageKeyMessage } from '@utils/stageKeyMessage';
+import { translateRecoveryStage } from '@utils/stageKeyMessage';
 import {
   FULL_PROGRESS_PERCENT,
   GENERIC_CANCELED_I18N_KEY,
@@ -99,13 +99,17 @@ function terminalDetail(
           : i18n.t(GENERIC_CANCELED_I18N_KEY)))
     : failed
       ? // An error the server sent as a key (a restart that cut the run short) reads in the
-        // reader's language; plain text passes through as it is. A server that sends its stage key
-        // as the error sends the sentence's values in the event's context.
+        // reader's language; unkeyed text falls back to the generic log sentence so raw server text
+        // never shows. A server that sends its stage key as the error sends the sentence's values
+        // in the event's context.
         error !== undefined
-        ? translateStageKeyMessage(
-            error,
-            error === event.stageKey ? (event.context ?? undefined) : undefined
-          )
+        ? error === event.stageKey && complete.getFailureMessage
+          ? complete.getFailureMessage(event)
+          : translateRecoveryStage(
+              error,
+              error === event.stageKey ? (event.context ?? undefined) : undefined,
+              'signalr.generic.failedWithDetail'
+            )
         : complete.getFailureMessage
           ? complete.getFailureMessage(event)
           : event.stageKey

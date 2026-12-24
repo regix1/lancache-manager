@@ -872,8 +872,12 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             notificationService);
     }
 
-    /// <summary>A log processor over this harness's datasources and state, for its position resets.</summary>
-    internal RustLogProcessorService CreateLogProcessor()
+    /// <summary>
+    /// A log processor over this harness's datasources and state, for its position resets. Given a process helper and a
+    /// service provider with the repair owner, its import passes run too.
+    /// </summary>
+    internal RustLogProcessorService CreateLogProcessor(
+        RustProcessHelper? rustProcessHelper = null, IServiceProvider? services = null)
     {
         var paths = DispatchProxy.Create<IPathResolver, Paths>();
         ((Paths)(object)paths).Root = _root;
@@ -883,8 +887,8 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
             paths,
             NotificationService,
             _state,
-            _services,
-            rustProcessHelper: null!,
+            services ?? _services,
+            rustProcessHelper!,
             _datasources,
             Tracker,
             TimeProvider.System);

@@ -36,4 +36,11 @@ public class UserAccount
     // Timestamps - all in UTC
     public DateTime CreatedAtUtc { get; set; }
     public DateTime? LastLoginAtUtc { get; set; }
+
+    /// <summary>
+    /// When the name or password was last changed by an edit or by the person. Null until then,
+    /// and <see cref="CreatedAtUtc"/> stands in. A sign-in and a switch do not move it because the
+    /// edit form shows neither.
+    /// </summary>
+    public DateTime? UpdatedAtUtc { get; set; }
 }

@@ -5,6 +5,7 @@ import { useDownloads } from '@contexts/DashboardDataContext/hooks';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useSpeed } from '@contexts/SpeedContext/useSpeed';
 import { useActivityStatus } from '@contexts/ActivityContext/useActivityStatus';
+import { useMockMode } from '@contexts/useMockMode';
 import { useTimeFilter } from '@contexts/useTimeFilter';
 import { buildTrafficKey } from './liveDownloadPreviews';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
@@ -12,6 +13,7 @@ import Badge from '@components/ui/Badge';
 import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
 import { formatBytes, formatPercent, formatSpeedWithSeparatedUnit } from '@utils/formatters';
 import ApiService from '@services/api.service';
+import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useRefreshThrottle } from '@hooks/useRefreshThrottle';
 import { useRefreshRate } from '@contexts/useRefreshRate';
@@ -25,15 +27,25 @@ interface DownloadsHeaderProps {
 
 const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChange }) => {
   const { t } = useTranslation();
-  const { downloadTotals } = useDownloads();
+  const { downloadTotals, loading } = useDownloads();
   const signalR = useSignalR();
-  const { speedSnapshot, gameSpeeds, activeDownloadCount, totalActiveClients } = useSpeed();
+  const {
+    speedSnapshot,
+    gameSpeeds,
+    activeDownloadCount,
+    totalActiveClients,
+    isLoading: speedLoading
+  } = useSpeed();
   const activity = useActivityStatus();
+  const connectionLost = useConnectionLost();
+  const { mockMode } = useMockMode();
   const { timeRange } = useTimeFilter();
   const { getRefreshInterval } = useRefreshRate();
   const isHistoricalView = timeRange !== 'live';
 
   const [historySnapshot, setHistorySnapshot] = useState<SpeedHistorySnapshot | null>(null);
+  // Read only while there is no snapshot, so a later success needs no reset.
+  const [historyFailed, setHistoryFailed] = useState(false);
   // The mount, refresh events and a reconnect can overlap; only the newest read is drawn.
   const historyRequestRef = useRef(0);
 
@@ -43,6 +55,8 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
   // while this needs aggregated historical data (totalBytes over 24 hours) - a fundamentally
   // different concern that doesn't belong in the real-time speed context.
   const fetchHistory = useCallback(async () => {
+    // The total is the real server's, which demo mode never shows.
+    if (mockMode) return;
     const request = ++historyRequestRef.current;
     try {
       const data = await ApiService.getSpeedHistory(1440); // 24 hours
@@ -52,8 +66,9 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
       // Background refresh - retried on the next SignalR refresh event; the header's speed/count
       // stats still come from the live SpeedContext, so this only affects the 24h history figures.
       console.error('Failed to fetch history:', getErrorMessage(err));
+      if (request === historyRequestRef.current) setHistoryFailed(true);
     }
-  }, []);
+  }, [mockMode]);
 
   const scheduleHistoryRefresh = useRefreshThrottle(getRefreshInterval);
   // A live pass sends these events about once a second. The history uses the same cadence as the
@@ -85,13 +100,13 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
 
   // Use speedSnapshot from SpeedContext (single source of truth for real-time data)
   const isActive = speedSnapshot?.hasActiveDownloads ?? false;
+  const speedUnknown = !speedSnapshot || (!isActive && !speedSnapshot.isAvailable);
   const isDownloadingDot = gameSpeeds.some((game) =>
     activity.isActive('download', buildTrafficKey(game), 'downloading')
   );
   const totalSpeed = isActive ? (speedSnapshot?.totalBytesPerSecond ?? 0) : 0;
   const activeGamesCount = activeDownloadCount;
   const activeClientsCount = totalActiveClients;
-  const todayTotal = historySnapshot?.totalBytes || 0;
   const { value: speedValue, unit: speedUnit } = formatSpeedWithSeparatedUnit(totalSpeed);
 
   // Overall cache hit rate, counted server-side over every visible row rather than the recent slice
@@ -112,8 +127,20 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
           <div className="speed-content">
             <span className="speed-label caps-label">{t('downloads.header.transferSpeed')}</span>
             <div className="speed-value">
-              <span className={`speed-number ${isActive ? 'active' : ''}`}>{speedValue}</span>
-              <span className="speed-unit">{speedUnit}</span>
+              <span className={`speed-number ${isActive ? 'active' : ''}`}>
+                {!speedSnapshot && speedLoading ? (
+                  <span
+                    className="inline-block h-[0.75em] w-20 rounded skeleton-shimmer"
+                    aria-hidden="true"
+                  />
+                ) : speedUnknown ? (
+                  '—'
+                ) : (
+                  speedValue
+                )}
+              </span>
+              {/* A blank unit keeps the line as tall as it is with one. */}
+              <span className="speed-unit">{speedUnknown ? '\u00a0' : speedUnit}</span>
             </div>
             <div className="stats-row">
               {activeGamesCount > 0 && (
@@ -127,7 +154,23 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
                 </span>
               )}
               {!isActive && (
-                <span className="text-themed-muted">{t('downloads.header.noActive')}</span>
+                <span className="text-themed-muted">
+                  {!speedSnapshot && speedLoading ? (
+                    <span
+                      className="inline-block h-3 w-32 rounded skeleton-shimmer"
+                      aria-hidden="true"
+                    />
+                  ) : speedUnknown ? (
+                    // The Active tab words an outage the same way.
+                    t(
+                      speedSnapshot && connectionLost
+                        ? 'downloads.activity.unavailableTitle'
+                        : 'downloads.activity.waitingTitle'
+                    )
+                  ) : (
+                    t('downloads.header.noActive')
+                  )}
+                </span>
               )}
             </div>
           </div>
@@ -166,7 +209,17 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
             <div className="stat-pair">
               <span className="stat-pair__label">{t('downloads.header.todayLabel')}</span>
               <span className="stat-pair__value">
-                {isHistoricalView ? t('downloads.header.disabled') : formatBytes(todayTotal)}
+                {isHistoricalView ? (
+                  t('downloads.header.disabled')
+                ) : mockMode ? (
+                  '—'
+                ) : historySnapshot ? (
+                  formatBytes(historySnapshot.totalBytes)
+                ) : historyFailed ? (
+                  '—'
+                ) : (
+                  <span className="h-4 w-10 rounded skeleton-shimmer" aria-hidden="true" />
+                )}
                 <HelpPopover position="left" width={320} aria-label={t('common.help')}>
                   <HelpSection title={t('downloads.header.help.totalBytes.title')} variant="subtle">
                     {t('downloads.header.help.totalBytes.description')}
@@ -178,9 +231,15 @@ const DownloadsHeader: React.FC<DownloadsHeaderProps> = ({ activeTab, onTabChang
             <div className="stat-pair">
               <span className="stat-pair__label">{t('downloads.header.hitRateLabel')}</span>
               <span className="stat-pair__value">
-                {isHistoricalView
-                  ? t('downloads.header.disabled')
-                  : formatPercent(overallHitPercent)}
+                {isHistoricalView ? (
+                  t('downloads.header.disabled')
+                ) : loading ? (
+                  <span className="h-4 w-10 rounded skeleton-shimmer" aria-hidden="true" />
+                ) : downloadTotals ? (
+                  formatPercent(overallHitPercent)
+                ) : (
+                  '—'
+                )}
                 <HelpPopover position="left" width={320} aria-label={t('common.help')}>
                   <HelpSection title={t('downloads.header.help.hitRate.title')} variant="subtle">
                     {t('downloads.header.help.hitRate.description')}

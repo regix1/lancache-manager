@@ -25,7 +25,7 @@ public sealed class CacheDomainsSourceChangeEdgeTests : IDisposable
     private readonly CacheDomainsAddedDatesTests.GitHubHandler _handler = new();
     private readonly CacheDomainsTestEnvironment _environment = new();
     private readonly CapturingLogger<CacheDomainsService> _logger = new();
-    private readonly MutableClock _clock = new(new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero));
+    private readonly TestClock _clock = new(new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero));
 
     public void Dispose()
     {

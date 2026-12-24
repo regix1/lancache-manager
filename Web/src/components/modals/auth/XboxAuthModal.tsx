@@ -5,7 +5,7 @@ import { Button } from '@components/ui/Button';
 import { XboxIcon } from '@components/ui/XboxIcon';
 import { LoginSteps } from './LoginSteps';
 import { LoginAttemptStatus } from './LoginAttemptStatus';
-import { cancelAuthModalLogin } from './authModalCancel';
+import { cancelAuthModalLogin, cancelHiddenLogin } from './authModalCancel';
 import { useCopyFeedback } from '@hooks/useCopyFeedback';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { copyText } from '@utils/clipboard';
@@ -45,13 +45,13 @@ interface XboxAuthModalProps {
    * 'cancel' (default, the manager's own mapping-login flow): any close - X, backdrop, Escape, or
    * the footer button - cancels the in-flight login. 'keep-pending' (the persistent-container
    * flow): X, Escape and the footer button cancel the daemon login (including mid device-code); a
-   * backdrop click does nothing.
+   * backdrop click does nothing. 'hide' (the Prefill page): X, Escape and a backdrop click hide
+   * the dialog without canceling; only the Cancel button ends the sign-in.
    */
-  dismissBehavior?: 'cancel' | 'keep-pending';
-  /** Milliseconds since 1970-01-01 UTC at which this login attempt expires, from whichever timer
-   *  governs THIS mount: the persistent-container store, or `usePrefillSteamAuth`'s device-code wait. `null`/unset renders
-   *  no countdown, which is the honest answer where nothing client-side is counting - the
-   *  manager-side mapping login is polled by the backend and has no timer here. */
+  dismissBehavior?: 'cancel' | 'keep-pending' | 'hide';
+  /** Milliseconds since 1970-01-01 UTC at which this login attempt expires, from the login store.
+   *  `null`/unset renders no countdown, which is the honest answer where nothing client-side is
+   *  counting - the manager-side mapping login is polled by the backend and has no timer here. */
   loginDeadline?: number | null;
   /** Persistent-container flow only: set when the attempt ended before Microsoft sent a device
    *  code. The prompt keeps its error on screen and offers a new attempt in place of Continue. */
@@ -63,7 +63,7 @@ interface XboxAuthModalProps {
  *
  * No password ever enters the daemon container: the user opens the verification URL in
  * their own browser and enters the short user code shown here. The modal stays open while
- * the daemon polls Microsoft; AuthStateChanged drives success (handled in usePrefillSteamAuth).
+ * the daemon polls Microsoft; AuthStateChanged drives success through the login store.
  * This is the closest sibling to Steam's device-confirmation, NOT Epic's code-paste flow.
  */
 export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
@@ -78,6 +78,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const isKeepPending = dismissBehavior === 'keep-pending';
+  const isHide = dismissBehavior === 'hide';
   const { loading, needsDeviceCode, deviceUserCode, deviceVerificationUri } = state;
   // A sign-in that ends clears its step in the same update that closes the dialog, so the dialog
   // draws what it showed when it was closed until it has faded out.
@@ -97,11 +98,12 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
   const isConnecting = (shown.loading || isSubmitting) && !shown.needsDeviceCode;
 
   const handleCloseModal = () => {
-    if (loading || isSubmitting || needsDeviceCode) {
-      cancelPendingRequest();
-      actions.resetAuthForm();
-      onCancelLogin?.();
+    if (isHide) {
       onClose();
+      return;
+    }
+    if (loading || isSubmitting || needsDeviceCode) {
+      handleExplicitCancel();
       return;
     }
 
@@ -116,6 +118,8 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
       onClose
     });
   };
+
+  const cancelHidden = () => cancelHiddenLogin({ setIsSubmitting, onCancelLogin, onClose });
 
   const handleSubmit = async () => {
     if (state.canAuthenticate === false || isSubmitting || loading) return;
@@ -180,7 +184,9 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
           <div className="confirmation-modal__actions">
             <Button
               variant="default"
-              onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
+              onClick={
+                isHide ? cancelHidden : isKeepPending ? handleExplicitCancel : handleCloseModal
+              }
               className="min-h-[44px] sm:min-h-10"
             >
               {t('common.cancel')}

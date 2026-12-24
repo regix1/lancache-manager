@@ -25,7 +25,7 @@ const connection = () => {
 };
 
 test('each run of the listener effect leaves one set of preference listeners on the connection', async () => {
-  const preferencesService = await loadPreferencesService();
+  const { preferencesService } = await loadPreferencesService();
   const effect = liftHookCallback(
     'src/App.tsx',
     'useEffect',

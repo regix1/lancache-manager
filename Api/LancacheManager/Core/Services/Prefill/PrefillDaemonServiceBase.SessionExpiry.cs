@@ -32,8 +32,10 @@ public abstract partial class PrefillDaemonServiceBase
         // A session with no runs still needs a pass while it is recovering or a pass skipped its read. The reads
         // run together because one whose daemon cannot be reached waits out the client's connect bound, and the
         // host's stop ends them so the services that stop guest containers on shutdown are not held behind them.
-        var recovering = _sessions.Values.Where(session => (!session.Runs.IsEmpty || session.Recovering || session.RecoveryRequested)
-            && session.Status == DaemonSessionStatus.Active).ToList();
+        // A session failed because its container stopped is read too, so one started again in Docker comes back.
+        List<DaemonSession> recovering = _sessions.Values.Where(session => ((!session.Runs.IsEmpty || session.Recovering || session.RecoveryRequested)
+                && session.Status == DaemonSessionStatus.Active)
+            || session.StoppedContainerReads >= StoppedContainerReadLimit).ToList();
         // A session whose 10 s check runs is read by that check; a second read here would count a second failed check.
         await Task.WhenAll(recovering.Where(session => session.NextRecoveryAtUtc <= nowUtc
                 && Volatile.Read(ref session.RecoveryChecksRunning) == 0)

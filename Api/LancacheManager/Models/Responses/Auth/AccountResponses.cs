@@ -22,6 +22,12 @@ public class AccountResponse
 
     /// <summary>Null until the account signs in for the first time.</summary>
     public DateTime? LastLoginAtUtc { get; set; }
+
+    /// <summary>
+    /// When the name or password was last changed by an edit or by the person. Null until then,
+    /// and <see cref="CreatedAtUtc"/> stands in.
+    /// </summary>
+    public DateTime? UpdatedAtUtc { get; set; }
 }
 
 /// <summary>Body of <c>POST /api/accounts</c>.</summary>
@@ -44,6 +50,12 @@ public class EditAccountRequest
     /// the recovery endpoint resets that one account and no other.
     /// </summary>
     public string? Password { get; set; }
+
+    /// <summary>
+    /// The time the caller last read (<c>updatedAtUtc</c>, or <c>createdAtUtc</c> when null).
+    /// Null writes without a version check so other callers keep working.
+    /// </summary>
+    public DateTime? ExpectedUpdatedAtUtc { get; set; }
 }
 
 /// <summary>Body of <c>PUT /api/accounts/{id}/disabled</c>.</summary>

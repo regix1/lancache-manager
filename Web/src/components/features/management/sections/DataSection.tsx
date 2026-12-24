@@ -15,7 +15,7 @@ import { TabPanel } from '@components/features/management/TabPanel';
 import { type AuthMode } from '@services/auth.service';
 import ApiService from '@services/api.service';
 import { APP_EVENTS } from '@utils/constants';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { type ManagementSection } from '../ManagementNav';
 import DataImporter from '../data/DataImporter';
@@ -369,7 +369,7 @@ const DataSection: React.FC<DataSectionProps> = ({
     } catch (err: unknown) {
       console.error('Failed to clear selected tables:', err);
       if (showClearModalRef.current) {
-        setClearError(failedAttempt(getErrorMessage(err)));
+        setClearError(failedAttempt(getChangeErrorMessage(err)));
       } else {
         onError(t('management.database.errors.failedToClear'), err);
       }

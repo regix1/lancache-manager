@@ -14,11 +14,13 @@ import {
 import { ordersOf } from './transpile-module.mjs';
 
 /**
- * Management > Logs & Cache. The Log sources section and the Log Removal card each send a new read
- * when the server announces a change, so two or three of their reads can be out at once and end in
- * any order. A "totals unknown" or "queued" answer stands in for numbers the server could not read
- * yet: it never hides the failure of a read sent after it, and the failure of a read sent before it
- * never hides that answer. Once every read has ended, the Log Removal card's scanning state is down.
+ * Management > Logs & Cache. The Log sources section sends a new read when the server announces a
+ * change; the Log Removal card keeps one event read open at a time and starts another open read on
+ * reconnect, so two or three reads can be out at once and end in any order. A "totals unknown" or
+ * "queued" answer stands in for numbers the server could not read yet: it never hides the failure
+ * of a read sent after it, and the failure of a read sent before it never hides that answer. A
+ * queued Log Removal row waits for ServiceCountsChanged instead of starting a timer. Once every
+ * read has ended, the Log Removal card's scanning state is down.
  *
  * Each case runs every order of its reads' endings on the shipped component, with each read held
  * until the test ends it.
@@ -163,8 +165,12 @@ test('an older read that fails never hides a newer totals-unknown or queued answ
       wrongIn: async (card) => {
         if (logRemovalScreen(card).errorBox)
           return 'the error box shows although the newest read answered queued';
-        const asked = await readsSentBy(card, () => card.timers.fireAll());
-        return asked.length === 0 ? 'the queued row is never asked again' : null;
+        const onTimer = await readsSentBy(card, () => card.timers.fireAll());
+        if (onTimer.length !== 0) return 'the queued row started a read on a timer';
+        const onEvent = await readsSentBy(card, () => card.hub.deliver('ServiceCountsChanged', {}));
+        return onEvent.length !== 1
+          ? 'ServiceCountsChanged did not send one read for the queued row'
+          : null;
       }
     }))
   ];
@@ -214,7 +220,9 @@ test('the Log Removal scanning state is down once every counts read has ended', 
         steps: {
           'the newer read answers its counts': ({ newer }) => newer.resolve(COUNTED),
           'counts change again and send a third read': async (reads, card) => {
-            reads.third = await readSentOn(card, 'ServiceCountsChanged');
+            const [third] = await readsSentBy(card, () => card.reconnect());
+            assert.ok(third, 'reconnect sent no third read, so this case proves nothing');
+            reads.third = third;
           },
           [thirdEnds]: (reads, card) => end(reads.third, card),
           'the older read answers its counts': ({ older }) => older.resolve(COUNTED)

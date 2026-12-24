@@ -45,7 +45,7 @@ export function detectionErrorDetail(event: {
   if (typeof stageKey === 'string' && stageKey.trim()) return i18n.t(stageKey);
   const error = event.context?.detectionError;
   if (typeof error !== 'string' || !error.trim()) return undefined;
-  return i18n.t('signalr.gameDetect.error.fatal', { errorDetail: error });
+  return i18n.t('signalr.gameDetect.error.fatal');
 }
 
 /** Merge SignalR/API context with top-level detection counts for i18n interpolation. */
@@ -430,7 +430,7 @@ export const formatCorruptionDetectionFailureMessage = (
 ): string => {
   return event.stageKey
     ? i18n.t(event.stageKey, event.context ?? {})
-    : i18n.t('signalr.corruptionDetect.failed', { errorDetail: event.error ?? '' });
+    : i18n.t('signalr.corruptionDetect.failed');
 };
 
 // ============================================================================
@@ -474,8 +474,9 @@ export const labelClearedTable = (
 };
 
 /**
- * The server sends service keys (`service`, or the `services` list of a bulk run's warning); the reader's
- * language names them here. A bulk run's own `all` is a scope, not a service, and stays as sent.
+ * The server sends service keys (`service`, the `services` list of a bulk run's warning, or the `key` of an
+ * eviction removal whose `scope` is a service); the reader's language names them here. A bulk run's own `all`
+ * is a scope, not a service, and stays as sent, and so does the `key` of any other scope, which is an app id.
  */
 export const labelService = (
   context: Readonly<Record<string, unknown>>
@@ -485,7 +486,11 @@ export const labelService = (
     context.service !== 'all' && { service: formatServiceLabel(context.service) }),
   ...(Array.isArray(context.services) && {
     services: (context.services as readonly string[]).map(formatServiceLabel).join(', ')
-  })
+  }),
+  // The live event writes the scope as "Service", the active removals list as "service".
+  ...(typeof context.key === 'string' &&
+    typeof context.scope === 'string' &&
+    context.scope.toLowerCase() === 'service' && { key: formatServiceLabel(context.key) })
 });
 
 /**

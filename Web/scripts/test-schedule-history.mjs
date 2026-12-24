@@ -56,7 +56,7 @@ const page = (number, operationId, overrides = {}) => ({
   ...overrides
 });
 
-const start = () => {
+const start = ({ mockMode = false } = {}) => {
   const initialQuery = query();
   const state = {
     confirmed: null,
@@ -107,6 +107,8 @@ const start = () => {
     state.expanded = typeof value === 'function' ? value(state.expanded) : value;
   };
   const fetchHistory = bindLifted(fetchSource, {
+    mockMode,
+    SCHEDULE_HISTORY_PAGE_SIZE: 20,
     requestRef: state.requestRef,
     pageRef: state.pageRef,
     mountedRef: state.mountedRef,
@@ -196,6 +198,17 @@ test('history API sends every nonblank query field and omits blank optional fiel
     serviceKey: 'epicMapping',
     status: 'failed'
   });
+});
+
+test('in Demo Mode the history reads nothing and shows as an empty list, not as loading', async () => {
+  const { state, fetchHistory, changeQuery } = start({ mockMode: true });
+  void fetchHistory();
+  changeQuery(query({ status: 'failed' }));
+  await settle();
+  assert.equal(state.requests.length, 0);
+  assert.equal(state.loaded, true);
+  assert.deepEqual(state.confirmed.items, []);
+  assert.equal(state.confirmed.totalPages, 0);
 });
 
 test('ignored stale success drains one latest query and never overlaps requests', async () => {
@@ -514,7 +527,7 @@ test('a failed row with its reason prints the sentence with its value in the rea
   assert.doesNotMatch(html, /\{\{/);
 });
 
-test('a failed row stored before reasons were kept still prints its stored detail', () => {
+test('a failed row with a plain-text detail shows the server log sentence', () => {
   const items = [
     {
       id: 1,
@@ -530,9 +543,30 @@ test('a failed row stored before reasons were kept still prints its stored detai
   ];
   const response = { items, page: 1, pageSize: 20, totalCount: 1, totalPages: 1 };
   const { html } = renderHistory(response, query(), new Set([1]), 'zh');
+  assert.match(html, /schedule-history-terminal-detail">The server log has the details\.</);
+  assert.doesNotMatch(html, /Depot mapping download failed with HTTP 503/);
+  assert.doesNotMatch(html, /\{\{/);
+});
+
+test('a failed row whose detail is a key shows that key sentence', () => {
+  const items = [
+    {
+      id: 1,
+      operationId: 'log-processing-restarted',
+      serviceKey: 'logProcessing',
+      status: 'failed',
+      startedAt: '2026-09-27T10:00:00Z',
+      completedAt: '2026-09-27T10:00:05Z',
+      workerStarted: true,
+      actorKind: 'server',
+      detail: 'signalr.generic.interruptedByRestart'
+    }
+  ];
+  const response = { items, page: 1, pageSize: 20, totalCount: 1, totalPages: 1 };
+  const { html } = renderHistory(response, query(), new Set([1]));
   assert.match(
     html,
-    /schedule-history-terminal-detail">Depot mapping download failed with HTTP 503</
+    /schedule-history-terminal-detail">Operation interrupted by application restart</
   );
   assert.doesNotMatch(html, /\{\{/);
 });
@@ -593,7 +627,8 @@ test('the exact endpoint response renders all raw items without sanitizing omitt
   assert.match(html, /Cache File Scan/);
   assert.match(html, /Log Rotation/);
   assert.match(html, /Canceled after the active download stopped\./);
-  assert.match(html, /The database did not answer before the backup deadline\./);
+  assert.match(html, /schedule-history-terminal-detail">The server log has the details\.</);
+  assert.doesNotMatch(html, /The database did not answer before the backup deadline\./);
   assert.doesNotMatch(html, /schedule-history-name"><\/span>|\.undefined/);
   assert.equal((html.match(/schedule-history-terminal-detail/g) ?? []).length, 2);
   assert.equal((html.match(/>Steam</g) ?? []).length, 1);

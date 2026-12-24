@@ -3,7 +3,7 @@ import { HardDrive } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { DatabaseImportForm } from '@components/features/management/data/DatabaseImportForm';
 import { StepHeader } from '@components/initialization/StepHeader';
-import type { ImportResult } from '@/types/migration';
+import { IMPORT_CANCELED_STAGE_KEY, type ImportResult } from '@/types/migration';
 
 interface ImportHistoricalDataStepProps {
   onComplete: () => void;
@@ -16,7 +16,9 @@ export const ImportHistoricalDataStep: React.FC<ImportHistoricalDataStepProps> =
 }) => {
   const { t } = useTranslation();
 
-  const handleImportComplete = (_result: ImportResult) => {
+  const handleImportComplete = (result: ImportResult) => {
+    // A canceled import can be tried again here.
+    if (result.stageKey === IMPORT_CANCELED_STAGE_KEY) return;
     setTimeout(() => onComplete(), 2000);
   };
 

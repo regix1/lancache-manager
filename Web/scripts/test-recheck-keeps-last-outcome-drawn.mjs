@@ -19,7 +19,7 @@ const SCHEDULES = 'src/components/features/management/schedules/SchedulesSection
 const DEPOT = 'management.schedules.services.depotMapping';
 
 /** The shipped Steam depot "Check incremental" row, its checks held until the test answers. */
-const mountIncrementalCheck = () => {
+const mountIncrementalCheck = (translateStageKeyMessage = (key) => key ?? '') => {
   const checks = [];
   const { hooks, draw, unmount } = hookStore();
   const Row = make(
@@ -31,6 +31,7 @@ const mountIncrementalCheck = () => {
       memo: React.memo,
       useTranslation: () => ({ t: (key) => key }),
       formatCount: String,
+      translateStageKeyMessage,
       ApiService: {
         checkIncrementalViability: () => {
           const answer = deferred();
@@ -49,6 +50,7 @@ const mountIncrementalCheck = () => {
       const answer = checks.at(-1);
       if (ending === 'answers')
         answer.resolve({ isViable: true, willTriggerFullScan: false, estimatedAppsToScan: 4 });
+      else if (typeof ending === 'object' && ending !== null) answer.resolve(ending);
       else answer.reject(new Error('offline'));
       await turn();
       await turn();
@@ -82,6 +84,85 @@ test('the Check incremental row keeps its last outcome drawn while a re-check ru
       }
     }
   assert.deepEqual(wrong, [], 'a Check incremental press removed the outcome it showed');
+});
+
+test('a failed Check incremental row draws one sentence based on the reason key and no figures', async () => {
+  const formatStageKey = (key, context) =>
+    context?.result ? `${key}:${context.result}` : String(key ?? '');
+  const cases = [
+    {
+      name: 'host unreachable',
+      response: {
+        isViable: false,
+        willTriggerFullScan: true,
+        changeGap: 99,
+        estimatedAppsToScan: 500,
+        error: 'errors.http.hostUnreachable',
+        stageKey: 'errors.http.hostUnreachable',
+        context: { host: 'Steam' }
+      },
+      expected: `${DEPOT}.incrementalUnreachable`,
+      absent: ['errors.http.hostUnreachable']
+    },
+    {
+      name: 'connection failed',
+      response: {
+        isViable: false,
+        willTriggerFullScan: true,
+        changeGap: 99,
+        estimatedAppsToScan: 500,
+        error: 'errors.steam.connectionFailed',
+        stageKey: 'errors.steam.connectionFailed',
+        context: {}
+      },
+      expected: 'errors.steam.connectionFailed',
+      absent: [`${DEPOT}.incrementalUnreachable`]
+    },
+    {
+      name: 'refused login',
+      response: {
+        isViable: false,
+        willTriggerFullScan: true,
+        changeGap: 99,
+        estimatedAppsToScan: 500,
+        error: 'signalr.steamSession.loginFailed',
+        stageKey: 'signalr.steamSession.loginFailed',
+        context: { result: 'InvalidPassword' }
+      },
+      expected: 'signalr.steamSession.loginFailed:InvalidPassword',
+      absent: [`${DEPOT}.incrementalUnreachable`]
+    }
+  ];
+
+  for (const item of cases) {
+    const row = mountIncrementalCheck(formatStageKey);
+    try {
+      row.check();
+      await row.end(item.response);
+      const shown = row.lines();
+      assert.ok(
+        shown.includes(item.expected),
+        `${item.name}: expected ${item.expected} in ${JSON.stringify(shown)}`
+      );
+      for (const forbidden of item.absent)
+        assert.ok(
+          !shown.includes(forbidden),
+          `${item.name}: unexpected ${forbidden} in ${JSON.stringify(shown)}`
+        );
+      for (const figure of [
+        `${DEPOT}.steamWideChanges`,
+        `${DEPOT}.appsWorthChecking`,
+        '99',
+        '~500'
+      ])
+        assert.ok(
+          !shown.includes(figure),
+          `${item.name}: unexpected figure ${figure} in ${JSON.stringify(shown)}`
+        );
+    } finally {
+      row.unmount();
+    }
+  }
 });
 
 const STATUS_CHECK = 'src/components/features/management/status-check/StatusCheckSection.tsx';

@@ -13,7 +13,7 @@ import { useAuth } from '@contexts/useAuth';
 import ApiService from '@services/api.service';
 import { API_BASE } from '@utils/constants';
 import { validateAccountCredentials } from '@utils/accountCredentials';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface FormState {
@@ -152,7 +152,7 @@ export const AdminAccountStep: React.FC = () => {
         );
       }
     } catch (error: unknown) {
-      setSubmitError(failedAttempt(getErrorMessage(error)));
+      setSubmitError(failedAttempt(getChangeErrorMessage(error)));
     } finally {
       setIsSubmitting(false);
     }

@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  type Dispatch,
-  type MutableRefObject,
-  type SetStateAction
-} from 'react';
+import { useCallback, useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import ApiService from '@services/api.service';
 import {
   FAILED_TO_REMOVE_GAME_I18N_KEY,
@@ -40,6 +34,7 @@ interface FinalizeBulkRemovalNotificationArgs {
   id: string;
   succeeded: number;
   failed: number;
+  unanswered: number;
   total: number;
   canceled: boolean;
   failedAfterCancel: boolean;
@@ -69,7 +64,7 @@ interface RunTrackedServiceRemovalArgs extends SharedRemovalHelpers {
 interface UseCompletedRemovalPruningArgs {
   setGames: Dispatch<SetStateAction<GameCacheInfo[]>>;
   setServices: Dispatch<SetStateAction<ServiceCacheInfo[]>>;
-  removalTargetRef?: MutableRefObject<CacheRemovalTarget | null>;
+  removalTargetRef?: RefObject<CacheRemovalTarget | null>;
   /**
    * Runs before a prune writes. A list read still out answers with the removed entry, so the page
    * drops that answer here and ends the loading and failure it would have ended; the reload each
@@ -199,6 +194,7 @@ export const finalizeBulkRemovalNotification = ({
   id,
   succeeded,
   failed,
+  unanswered,
   total,
   canceled,
   failedAfterCancel,
@@ -211,7 +207,9 @@ export const finalizeBulkRemovalNotification = ({
   // Items that finished with a warning stay named on every ending, canceled and partly failed included.
   const warnedDetail =
     warned > 0 ? t('common.notifications.warnings.bulkItemsWarned', { count: warned }) : undefined;
-  const detailMessage = [failureDetail, warnedDetail]
+  // So do items without an answer: the server may still remove them.
+  const unansweredDetail = unanswered > 0 ? t('common.errors.changeNoAnswer') : undefined;
+  const detailMessage = [failureDetail, unansweredDetail, warnedDetail]
     .filter((part): part is string => part !== undefined)
     .join(' ');
 
@@ -236,17 +234,24 @@ export const finalizeBulkRemovalNotification = ({
                 total
               }),
         ...(detailMessage ? { detailMessage } : {}),
-        details: { ...card.details, canceled: !holdsFailure, canceling: false }
+        details: {
+          ...card.details,
+          canceled: !holdsFailure,
+          canceling: false,
+          // Keeps the card until it is closed when nothing failed, so the no-answer text can be read.
+          ...(!holdsFailure && unanswered > 0 ? { notificationType: 'warning' as const } : {})
+        }
       };
     });
     return;
   }
 
-  // Some items removed and some failed is an amber card that stays until closed; every item failed
-  // is a red one.
+  // Some items failed and others were removed, or may still be, is an amber card that stays until
+  // closed; every item failed is a red one.
   if (failed > 0) {
+    const partly = succeeded > 0 || unanswered > 0;
     updateNotification(id, (card) => ({
-      status: succeeded > 0 ? 'completed' : 'failed',
+      status: partly ? 'completed' : 'failed',
       progress: FULL_PROGRESS_PERCENT,
       message: t(text.partialFailureKey, {
         count: succeeded,
@@ -254,13 +259,13 @@ export const finalizeBulkRemovalNotification = ({
         total
       }),
       ...(detailMessage ? { detailMessage } : {}),
-      details:
-        succeeded > 0 ? { ...card.details, notificationType: 'warning' as const } : card.details
+      details: partly ? { ...card.details, notificationType: 'warning' as const } : card.details
     }));
     return;
   }
 
-  // An item that finished with a warning draws its own amber card, and the batch ends amber and counts it.
+  // An item that finished with a warning draws its own amber card, and the batch ends amber and counts
+  // it. An item without an answer turns the batch amber too.
   updateNotification(id, (card) => ({
     status: 'completed',
     progress: FULL_PROGRESS_PERCENT,
@@ -268,9 +273,9 @@ export const finalizeBulkRemovalNotification = ({
       count: succeeded,
       total
     }),
-    ...(warnedDetail
+    ...(warnedDetail || unansweredDetail
       ? {
-          detailMessage: warnedDetail,
+          detailMessage,
           details: { ...card.details, notificationType: 'warning' as const }
         }
       : {})

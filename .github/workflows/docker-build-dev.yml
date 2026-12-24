@@ -9,6 +9,9 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+concurrency:
+  group: docker-build-dev
+
 jobs:
   lint:
     name: Lint
@@ -97,6 +100,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.version.outputs.VERSION }}
+            CHANNEL=dev
+            COMMIT=${{ github.sha }}
             INSTALL_POSTGRES=${{ matrix.install_postgres }}
             IMAGE_VARIANT=${{ matrix.variant }}
           cache-from: |

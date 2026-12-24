@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
+use chrono::{DateTime, NaiveDateTime, Timelike, Utc};
+use chrono_tz::Tz;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,13 +15,16 @@ use lancache_processor::log_layout;
 use lancache_processor::log_purge;
 use lancache_processor::log_reader;
 use lancache_processor::log_resume;
+use lancache_processor::parser;
 use lancache_processor::progress_events;
 use lancache_processor::progress_utils;
 // The production binary does not use riot_hosts; it is compiled only for the test build, where the
 // shared parser_http_detailed test suite resolves a Riot CDN host through `crate::riot_hosts`.
 use lancache_processor::service_utils;
 use log_discovery::{discover_log_files, LogFile};
-use log_layout::{discover_log_sources, kind_for_stem, LogSource, SourceKind};
+use log_layout::{
+    discover_log_sources, kind_for_stem, logical_stem, LogSource, SourceKind, SourceSet,
+};
 use log_reader::LogFileReader;
 use progress_events::ProgressReporter;
 
@@ -45,6 +50,9 @@ struct ProgressData {
     /// The host uses these to seed per-stem positions on reset-to-end.
     #[serde(skip_serializing_if = "Option::is_none")]
     source_line_counts: Option<HashMap<String, u64>>,
+    /// Complete records at or after --since per logical source stem (count-lines --since only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_lines_since: Option<HashMap<String, u64>>,
     /// Complete-record counts per file name (count-lines only). A log delete keeps the read lines of
     /// the files it leaves, so it needs them per file, not per series.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +69,11 @@ struct ProgressData {
     /// authoritative total. Omitted (and treated as zero) when every member read cleanly.
     #[serde(skip_serializing_if = "Option::is_none")]
     files_with_errors: Option<u64>,
+    /// Sources whose CURRENT file could not be opened or read (count-lines only), so their count is no
+    /// position to start from. A damaged rotation is not listed: the importer reads it up to the same place.
+    /// Nor is the fallback log, whose lines are never imported.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unreadable_sources: Vec<String>,
     /// Removed-line counts per stem for the REWRITTEN (monolithic) sources only; deleted
     /// per-service series report nothing here because the host clears those stems outright.
     /// The host subtracts the on-disk total-line count by this map.
@@ -103,12 +116,14 @@ impl ProgressData {
             bytes_deleted: 0,
             service_counts,
             source_line_counts: None,
+            source_lines_since: None,
             file_line_counts: None,
             stale_read_records: None,
             lines_removed_by_stem: None,
             lines_removed_before_position_by_stem: None,
             fallback_lines: None,
             files_with_errors: None,
+            unreadable_sources: Vec::new(),
             datasource_name,
             stage_key: String::new(),
             timestamp: progress_utils::current_timestamp(),
@@ -127,6 +142,11 @@ impl ProgressData {
 
     fn with_source_line_counts(mut self, counts: HashMap<String, u64>) -> Self {
         self.source_line_counts = Some(counts);
+        self
+    }
+
+    fn with_source_lines_since(mut self, counts: HashMap<String, u64>) -> Self {
+        self.source_lines_since = Some(counts);
         self
     }
 
@@ -153,6 +173,11 @@ impl ProgressData {
         } else {
             None
         };
+        self
+    }
+
+    fn with_unreadable_sources(mut self, sources: Vec<String>) -> Self {
+        self.unreadable_sources = sources;
         self
     }
 
@@ -249,15 +274,7 @@ struct CompleteRecordCount {
     ended_incomplete: bool,
     canceled: bool,
     read_error: Option<String>,
-}
-
-impl CompleteRecordCount {
-    fn into_lines(self) -> Result<u64> {
-        match self.read_error {
-            Some(error) => Err(anyhow::Error::msg(error)),
-            None => Ok(self.lines),
-        }
-    }
+    first_since_line: Option<u64>,
 }
 
 /// What one member adds to its source's line count, the problem to report for it, and whether
@@ -313,10 +330,15 @@ fn member_count(rotated: bool, result: Result<CompleteRecordCount>) -> MemberCou
 /// enumerates EVERY source series (access.log AND per-service *-access.log files, with the
 /// bare-metal logs/ -> logs/http descent); an explicit file resolves to that one stem's
 /// rotation series, exactly as before.
-fn resolve_sources(log_path: &str) -> Result<Vec<LogSource>> {
+fn resolve_sources(log_path: &str) -> Result<SourceSet> {
     let path = Path::new(log_path);
-    if path.is_dir() {
-        return Ok(discover_log_sources(path)?.sources);
+    // `is_dir` answers false for a folder behind one this user may not enter, too, and its logs would
+    // count as no logs.
+    let exists = path
+        .try_exists()
+        .with_context(|| format!("Failed to check log path: {}", path.display()))?;
+    if exists && path.is_dir() {
+        return discover_log_sources(path);
     }
 
     // Do not require the explicit current file itself to exist. Rotation may have moved
@@ -328,15 +350,21 @@ fn resolve_sources(log_path: &str) -> Result<Vec<LogSource>> {
         .file_name()
         .and_then(|name| name.to_str())
         .context("Failed to get file name")?;
-    let files = discover_log_files(directory, base_name)?;
-    if files.is_empty() {
-        return Ok(Vec::new());
+    let mut unreadable = BTreeMap::new();
+    let files = discover_log_files(directory, base_name, &mut unreadable)?;
+    let mut sources = Vec::new();
+    if !files.is_empty() {
+        sources.push(LogSource {
+            stem: base_name.to_string(),
+            kind: kind_for_stem(base_name),
+            files,
+        });
     }
-    Ok(vec![LogSource {
-        stem: base_name.to_string(),
-        kind: kind_for_stem(base_name),
-        files,
-    }])
+    Ok(SourceSet {
+        dir: directory.to_path_buf(),
+        sources,
+        unreadable,
+    })
 }
 
 /// Count complete (newline-terminated) records in one file. The unterminated final record
@@ -347,6 +375,7 @@ fn count_complete_records<R>(
     bytes_processed: &mut u64,
     is_canceled: &dyn Fn() -> bool,
     tick: &mut dyn FnMut(u64, u64) -> Result<()>,
+    since: Option<(NaiveDateTime, Tz)>,
     mut read_until_newline: R,
 ) -> Result<CompleteRecordCount>
 where
@@ -355,6 +384,7 @@ where
     let mut line: Vec<u8> = Vec::with_capacity(1024);
     let mut file_lines = 0u64;
     let mut ended_incomplete = false;
+    let mut first_since_line: Option<u64> = None;
     loop {
         if is_canceled() {
             return Ok(CompleteRecordCount {
@@ -362,6 +392,7 @@ where
                 ended_incomplete,
                 canceled: true,
                 read_error: None,
+                first_since_line,
             });
         }
         line.clear();
@@ -373,6 +404,7 @@ where
                     ended_incomplete: false,
                     canceled: false,
                     read_error: Some(format!("{error:#}")),
+                    first_since_line,
                 });
             }
         };
@@ -385,6 +417,16 @@ where
             break;
         }
         file_lines += 1;
+        if let Some((cutoff, local_tz)) = since {
+            if first_since_line.is_none() {
+                let lossy = String::from_utf8_lossy(&line);
+                if let Some(record_dt) = parser::record_time(lossy.trim(), local_tz) {
+                    if record_dt >= cutoff {
+                        first_since_line = Some(file_lines - 1);
+                    }
+                }
+            }
+        }
         tick(file_lines, *bytes_processed)?;
     }
     Ok(CompleteRecordCount {
@@ -392,6 +434,7 @@ where
         ended_incomplete,
         canceled: false,
         read_error: None,
+        first_since_line,
     })
 }
 
@@ -400,9 +443,10 @@ fn count_complete_records_in_file(
     bytes_processed: &mut u64,
     is_canceled: &dyn Fn() -> bool,
     tick: &mut dyn FnMut(u64, u64) -> Result<()>,
+    since: Option<(NaiveDateTime, Tz)>,
 ) -> Result<CompleteRecordCount> {
     let mut reader = LogFileReader::open(path)?;
-    count_complete_records(bytes_processed, is_canceled, tick, |line| {
+    count_complete_records(bytes_processed, is_canceled, tick, since, |line| {
         reader.read_until_newline(line)
     })
 }
@@ -470,9 +514,11 @@ where
         is_canceled,
         count_complete_records_in_file,
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn count_log_lines_with<F, C>(
     log_path: &str,
     progress_path: &Path,
@@ -481,6 +527,7 @@ fn count_log_lines_with<F, C>(
     is_canceled: F,
     count_file: C,
     resume_path: Option<&Path>,
+    since_utc: Option<NaiveDateTime>,
 ) -> Result<LineCountOutcome>
 where
     F: Fn() -> bool,
@@ -489,6 +536,44 @@ where
         &mut u64,
         &dyn Fn() -> bool,
         &mut dyn FnMut(u64, u64) -> Result<()>,
+        Option<(NaiveDateTime, Tz)>,
+    ) -> Result<CompleteRecordCount>,
+{
+    count_listed_log_lines(
+        log_path,
+        progress_path,
+        reporter,
+        datasource_name,
+        is_canceled,
+        count_file,
+        resume_path,
+        since_utc,
+        2,
+    )
+}
+
+/// Counts the files of one listing, and again when logrotate moved a log during the read. The last
+/// of `recounts_left` stands: some network mounts give a file a new number each time.
+#[allow(clippy::too_many_arguments)]
+fn count_listed_log_lines<F, C>(
+    log_path: &str,
+    progress_path: &Path,
+    reporter: &ProgressReporter,
+    datasource_name: Option<&str>,
+    is_canceled: F,
+    count_file: C,
+    resume_path: Option<&Path>,
+    since_utc: Option<NaiveDateTime>,
+    recounts_left: u8,
+) -> Result<LineCountOutcome>
+where
+    F: Fn() -> bool,
+    C: Fn(
+        &Path,
+        &mut u64,
+        &dyn Fn() -> bool,
+        &mut dyn FnMut(u64, u64) -> Result<()>,
+        Option<(NaiveDateTime, Tz)>,
     ) -> Result<CompleteRecordCount>,
 {
     if is_canceled() {
@@ -503,10 +588,25 @@ where
         );
     }
 
-    let sources = resolve_sources(log_path)?;
+    let SourceSet {
+        sources,
+        unreadable,
+        ..
+    } = resolve_sources(log_path)?;
+    // The host saves this count as a position, and one that leaves a log out imports its old lines once the
+    // log answers again. The fallback log is never imported, so it needs no position.
+    if let Some((path, error)) = unreadable.into_iter().find(|(path, _)| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(logical_stem)
+            .is_none_or(|stem| kind_for_stem(&stem) != SourceKind::Fallback)
+    }) {
+        return Err(error)
+            .with_context(|| format!("Failed to read the status of {}", path.display()));
+    }
 
     if sources.is_empty() {
-        let progress = ProgressData::new(
+        let mut progress = ProgressData::new(
             false,
             100.0,
             "completed".to_string(),
@@ -521,6 +621,9 @@ where
         .with_file_line_counts(HashMap::new())
         .with_stale_read_records(HashMap::new())
         .with_stage_key("signalr.logService.complete");
+        if since_utc.is_some() {
+            progress = progress.with_source_lines_since(HashMap::new());
+        }
         write_progress(progress_path, reporter, &progress)?;
 
         return Ok(LineCountOutcome {
@@ -532,6 +635,7 @@ where
         });
     }
 
+    let identities = log_layout::log_identities(&sources);
     let total_size = sources
         .iter()
         .flat_map(|source| &source.files)
@@ -541,9 +645,12 @@ where
     let mut lines_processed = 0u64;
     let mut files_processed = 0usize;
     let mut files_with_errors = 0u64;
+    let mut unreadable_sources: Vec<String> = Vec::new();
     let mut bytes_processed = 0u64;
     let mut last_progress_update = Instant::now();
+    let local_tz: Option<Tz> = since_utc.map(|_| content_scan::local_tz_from_env());
     let mut source_line_counts: HashMap<String, u64> = HashMap::new();
+    let mut source_lines_since: HashMap<String, u64> = HashMap::new();
     let mut file_line_counts: HashMap<String, u64> = HashMap::new();
     let mut stale_read_records: HashMap<String, StaleReadRecords> = HashMap::new();
     if let Some(resume_path) = resume_path {
@@ -568,6 +675,7 @@ where
 
     for source in &sources {
         let mut source_lines = 0u64;
+        let mut first_since_index: Option<u64> = None;
 
         for log_file in &source.files {
             if is_canceled() {
@@ -614,15 +722,21 @@ where
             // newer members. Current-file read errors keep the clean-prefix boundary. A scalar count
             // has no saved per-member proof, so a later processor pass can conservatively replay
             // newer members after an unreadable rotation.
-            let count = member_count(
-                log_file.rotation_number.is_some(),
-                count_file(
-                    &log_file.path,
-                    &mut bytes_processed,
-                    &is_canceled,
-                    &mut tick,
-                ),
+            let file_since = since_utc
+                .zip(local_tz)
+                .filter(|_| first_since_index.is_none());
+            let raw_count = count_file(
+                &log_file.path,
+                &mut bytes_processed,
+                &is_canceled,
+                &mut tick,
+                file_since,
             );
+            let file_first_since = raw_count
+                .as_ref()
+                .ok()
+                .and_then(|outcome| outcome.first_since_line);
+            let count = member_count(log_file.rotation_number.is_some(), raw_count);
             if count.canceled {
                 return finish_canceled_line_count(
                     progress_path,
@@ -651,10 +765,22 @@ where
             );
             if let Some(problem) = count.problem {
                 files_with_errors += 1;
+                // A problem that stops the source is one of its current file; a rotation's never stops it.
+                // The fallback log is never imported, so it needs no position to start from.
+                if count.stop_source && source.kind != SourceKind::Fallback {
+                    unreadable_sources.push(source.stem.clone());
+                }
                 eprintln!(
                     "WARNING: Log file {} could not deliver every complete record: {problem}",
                     log_file.path.display()
                 );
+            }
+            if first_since_index.is_none() {
+                if let Some(index) = file_first_since {
+                    if index < count.lines {
+                        first_since_index = Some(source_lines + index);
+                    }
+                }
             }
             source_lines += count.lines;
             if count.stop_source {
@@ -664,9 +790,33 @@ where
 
         lines_processed += source_lines;
         source_line_counts.insert(source.stem.clone(), source_lines);
+        if since_utc.is_some() {
+            let lines_since = first_since_index
+                .map(|index| source_lines.saturating_sub(index))
+                .unwrap_or(0);
+            source_lines_since.insert(source.stem.clone(), lines_since);
+        }
     }
 
-    let progress = ProgressData::new(
+    // A rotation during the read moved a log past the loop. The saved position counts the files
+    // that exist now, so the count starts again.
+    if recounts_left > 0
+        && log_layout::log_identities(&resolve_sources(log_path)?.sources) != identities
+    {
+        return count_listed_log_lines(
+            log_path,
+            progress_path,
+            reporter,
+            datasource_name,
+            is_canceled,
+            count_file,
+            resume_path,
+            since_utc,
+            recounts_left - 1,
+        );
+    }
+
+    let mut progress = ProgressData::new(
         false,
         100.0,
         "completed".to_string(),
@@ -681,7 +831,11 @@ where
     .with_file_line_counts(file_line_counts)
     .with_stale_read_records(stale_read_records)
     .with_files_with_errors(files_with_errors)
+    .with_unreadable_sources(unreadable_sources)
     .with_stage_key("signalr.logService.complete");
+    if since_utc.is_some() {
+        progress = progress.with_source_lines_since(source_lines_since);
+    }
     write_progress(progress_path, reporter, &progress)?;
 
     Ok(LineCountOutcome {
@@ -866,6 +1020,18 @@ fn count_services(
     reporter: &ProgressReporter,
     datasource_name: Option<&str>,
 ) -> Result<HashMap<String, u64>> {
+    count_listed_services(log_path, progress_path, reporter, datasource_name, 2)
+}
+
+/// Counts the files of one listing, and again when logrotate moved a log during the read, like
+/// `count_listed_log_lines`.
+fn count_listed_services(
+    log_path: &str,
+    progress_path: &Path,
+    reporter: &ProgressReporter,
+    datasource_name: Option<&str>,
+    recounts_left: u8,
+) -> Result<HashMap<String, u64>> {
     let start_time = Instant::now();
     let ds_name = datasource_name.map(|s| s.to_string());
     if let Some(ds) = &ds_name {
@@ -874,7 +1040,7 @@ fn count_services(
         eprintln!("Counting services in log files...");
     }
 
-    let sources = resolve_sources(log_path)?;
+    let sources = resolve_sources(log_path)?.sources;
 
     if sources.is_empty() {
         eprintln!("No log files found in: {}", log_path);
@@ -896,6 +1062,7 @@ fn count_services(
         return Ok(HashMap::new());
     }
 
+    let identities = log_layout::log_identities(&sources);
     let total_files: usize = sources.iter().map(|s| s.files.len()).sum();
     eprintln!(
         "Found {} log file(s) across {} source(s):",
@@ -945,11 +1112,12 @@ fn count_services(
                     SourceKind::Monolithic => {
                         // Lines self-identify with a [service] tag; parse each one.
                         let mut log_reader = LogFileReader::open(&log_file.path)?;
-                        let mut line = String::new();
+                        let mut line: Vec<u8> = Vec::new();
 
                         loop {
                             line.clear();
-                            let bytes_read = log_reader.read_line(&mut line)?;
+                            // Bytes, not text: one invalid character must not end the count of a log.
+                            let bytes_read = log_reader.read_until_newline(&mut line)?;
                             if bytes_read == 0 {
                                 break; // EOF
                             }
@@ -957,9 +1125,9 @@ fn count_services(
                             bytes_processed += line.len() as u64;
                             lines_processed += 1;
 
-                            if let Some(service) =
-                                service_utils::extract_service_from_line(line.trim())
-                            {
+                            if let Some(service) = service_utils::extract_service_from_line(
+                                String::from_utf8_lossy(&line).trim(),
+                            ) {
                                 // Use the service name directly - auto-discover all services
                                 *service_counts.entry(service).or_insert(0) += 1;
                             }
@@ -1022,39 +1190,63 @@ fn count_services(
                             }
                             Ok(())
                         };
-                        let file_lines = count_complete_records_in_file(
-                            &log_file.path,
-                            &mut bytes_processed,
-                            &|| false,
-                            &mut tick,
-                        )?
-                        .into_lines()?;
-                        lines_processed += file_lines;
+                        let count = member_count(
+                            log_file.rotation_number.is_some(),
+                            count_complete_records_in_file(
+                                &log_file.path,
+                                &mut bytes_processed,
+                                &|| false,
+                                &mut tick,
+                                None,
+                            ),
+                        );
+                        lines_processed += count.lines;
                         match &source.kind {
                             SourceKind::Service(service) => {
-                                *service_counts.entry(service.clone()).or_insert(0) += file_lines;
+                                *service_counts.entry(service.clone()).or_insert(0) += count.lines;
                             }
                             _ => {
                                 // Fallback series: reported separately, never as a service.
-                                *fallback_lines.get_or_insert(0) += file_lines;
+                                *fallback_lines.get_or_insert(0) += count.lines;
                             }
                         }
-                        Ok(())
+                        match count.problem {
+                            Some(problem) => Err(anyhow::Error::msg(problem)),
+                            None => Ok(()),
+                        }
                     }
                 }
             })();
 
-            // If this file failed (e.g., corrupted gzip), log warning and skip it
             if let Err(e) = file_result {
+                // A service whose current log is left out would read as having no lines. A damaged
+                // rotation only makes the count short, and the fallback log belongs to no service.
+                if log_file.rotation_number.is_none() && source.kind != SourceKind::Fallback {
+                    return Err(e.context(format!(
+                        "The current log file {} could not be read",
+                        log_file.path.display()
+                    )));
+                }
                 eprintln!(
-                    "WARNING: Skipping corrupted file {}: {}",
+                    "WARNING: Log file {} could not deliver every record: {}",
                     log_file.path.display(),
                     e
                 );
                 eprintln!("  Continuing with remaining files...");
-                continue;
             }
         }
+    }
+
+    if recounts_left > 0
+        && log_layout::log_identities(&resolve_sources(log_path)?.sources) != identities
+    {
+        return count_listed_services(
+            log_path,
+            progress_path,
+            reporter,
+            datasource_name,
+            recounts_left - 1,
+        );
     }
 
     let elapsed = start_time.elapsed();
@@ -1116,7 +1308,7 @@ fn remove_service_from_logs(
         eprintln!("Removing {} entries from log files...", service_to_remove);
     }
 
-    let sources = resolve_sources(log_path)?;
+    let sources = resolve_sources(log_path)?.sources;
 
     if sources.is_empty() {
         eprintln!("No log files found in: {}", log_path);
@@ -1179,6 +1371,7 @@ fn remove_service_from_logs(
     // lose its lines until the next reopen. The removal stops before it deletes anything. A listed file
     // that is already gone has nothing to check; the delete loop and the publication handle it.
     let mut bound_files: Vec<&Path> = Vec::new();
+    let mut bound_identities: HashMap<&Path, log_purge::FileIdentity> = HashMap::new();
     for source in &delete_sources {
         for log_file in &source.files {
             if matches!(
@@ -1188,6 +1381,9 @@ fn remove_service_from_logs(
                 continue;
             }
             bound_files.push(log_file.path.as_path());
+            if let Ok(identity) = log_purge::file_identity(&log_file.path) {
+                bound_identities.insert(log_file.path.as_path(), identity);
+            }
         }
     }
     log_purge::check_publication_targets(&bound_files)?;
@@ -1225,17 +1421,31 @@ fn remove_service_from_logs(
             // Count complete records first so the removal report matches the counts the
             // service-count UI showed for this source.
             let mut bytes_sink = 0u64;
-            let lines_in_file = count_complete_records_in_file(
-                &log_file.path,
-                &mut bytes_sink,
-                &|| false,
-                &mut |_, _| Ok(()),
+            let lines_in_file = member_count(
+                log_file.rotation_number.is_some(),
+                count_complete_records_in_file(
+                    &log_file.path,
+                    &mut bytes_sink,
+                    &|| false,
+                    &mut |_, _| Ok(()),
+                    None,
+                ),
             )
-            .and_then(CompleteRecordCount::into_lines)
-            .unwrap_or_default();
+            .lines;
 
             // Read before the delete: the host's check matches a deleted file by this identity.
             let identity = log_purge::file_identity(&log_file.path);
+            if identity
+                .as_ref()
+                .is_ok_and(|now| bound_identities.get(log_file.path.as_path()) != Some(now))
+            {
+                deletion_failures += 1;
+                eprintln!(
+                    "ERROR: {} was replaced by a new log while the removal ran, so it was not deleted",
+                    log_file.path.display()
+                );
+                continue;
+            }
             match fs::remove_file(&log_file.path) {
                 Ok(()) => {
                     deleted_files += 1;
@@ -1314,16 +1524,19 @@ fn remove_service_from_logs(
     if !log_files.is_empty() {
         total_lines_processed += log_files
             .iter()
-            .filter_map(|(log_file, _)| {
+            .map(|(log_file, _)| {
                 let mut bytes = 0;
-                count_complete_records_in_file(
-                    &log_file.path,
-                    &mut bytes,
-                    &|| false,
-                    &mut |_, _| Ok(()),
+                member_count(
+                    log_file.rotation_number.is_some(),
+                    count_complete_records_in_file(
+                        &log_file.path,
+                        &mut bytes,
+                        &|| false,
+                        &mut |_, _| Ok(()),
+                        None,
+                    ),
                 )
-                .and_then(CompleteRecordCount::into_lines)
-                .ok()
+                .lines
             })
             .sum::<u64>();
         let outcome = log_purge::remove_all_log_entries_for_service(
@@ -1358,8 +1571,6 @@ fn remove_service_from_logs(
         );
         eprintln!("\n{}", error_msg);
 
-        // Files that completed before the failing one already lost their lines; the counts
-        // must still reach the host so the saved positions come back for them.
         let progress = ProgressData::new(
             false,
             0.0,
@@ -1370,8 +1581,7 @@ fn remove_service_from_logs(
             tagged_files + deleted_files,
             None,
             ds_name,
-        )
-        .with_lines_removed_by_stem(removed_by_stem.clone(), removed_before_by_stem.clone());
+        );
         write_progress(progress_path, reporter, &progress)?;
 
         anyhow::bail!("{}", error_msg);
@@ -1470,6 +1680,7 @@ fn check_cache_validity(log_path: &str, progress_path: &Path) -> Result<HashMap<
     // Discover every source's files (per-service series included) so a growing
     // bare-metal file invalidates the cache exactly like a growing access.log.
     let log_files: Vec<LogFile> = resolve_sources(log_path)?
+        .sources
         .into_iter()
         .flat_map(|s| s.files)
         .collect();
@@ -1548,6 +1759,7 @@ fn run(
     reporter: &ProgressReporter,
     stem_positions: Option<&HashMap<String, u64>>,
     resume_path: Option<&Path>,
+    since_utc: Option<NaiveDateTime>,
 ) -> Result<()> {
     if args.len() < 4 {
         eprintln!("Usage:");
@@ -1555,7 +1767,7 @@ fn run(
             "  log_manager count <log_path_or_directory> <progress_json_path> [datasource_name]"
         );
         eprintln!(
-            "  log_manager count-lines <log_path_or_directory> <progress_json_path> [datasource_name] [--resume <resume_json_path>]"
+            "  log_manager count-lines <log_path_or_directory> <progress_json_path> [datasource_name] [--resume <resume_json_path>] [--since <rfc3339_utc>]"
         );
         eprintln!(
             "  log_manager remove <log_path_or_directory> <service_name> <progress_json_path> [datasource_name]"
@@ -1624,7 +1836,7 @@ fn run(
         "count-lines" => {
             if args.len() < 4 || args.len() > 5 {
                 eprintln!(
-                    "Usage: log_manager count-lines <log_path_or_directory> <progress_json_path> [datasource_name] [--resume <resume_json_path>]"
+                    "Usage: log_manager count-lines <log_path_or_directory> <progress_json_path> [datasource_name] [--resume <resume_json_path>] [--since <rfc3339_utc>]"
                 );
                 anyhow::bail!("invalid arguments for count-lines");
             }
@@ -1657,6 +1869,7 @@ fn run(
                 cancel::is_canceled,
                 count_complete_records_in_file,
                 resume_path,
+                since_utc,
             ) {
                 let error = error.context("Line counting failed");
                 write_error_progress(progress_path, format!("{error:#}"), datasource_name);
@@ -1809,12 +2022,18 @@ fn run(
     }
 }
 
+fn parse_since_utc(value: &str) -> Option<NaiveDateTime> {
+    let parsed = DateTime::parse_from_rfc3339(value).ok()?;
+    parsed.with_timezone(&Utc).naive_utc().with_nanosecond(0)
+}
+
 /// The flags `main` takes out of argv, and the command arguments left in their order.
 struct LaunchArgs {
     args: Vec<String>,
     progress_enabled: bool,
     stem_positions_path: Option<String>,
     resume_path: Option<PathBuf>,
+    since_utc: Option<NaiveDateTime>,
 }
 
 fn parse_launch_args(mut args: Vec<String>) -> LaunchArgs {
@@ -1861,12 +2080,34 @@ fn parse_launch_args(mut args: Vec<String>) -> LaunchArgs {
         } else {
             None
         };
+    let since_utc: Option<NaiveDateTime> =
+        if let Some(position) = args.iter().position(|arg| arg == "--since") {
+            args.remove(position);
+            if position < args.len() {
+                let raw = args.remove(position);
+                match parse_since_utc(&raw) {
+                    Some(since) => Some(since),
+                    None => {
+                        eprintln!(
+                            "Warning: --since value '{raw}' is not a valid RFC3339 timestamp; ignoring"
+                        );
+                        None
+                    }
+                }
+            } else {
+                eprintln!("Warning: --since given without a timestamp; ignoring");
+                None
+            }
+        } else {
+            None
+        };
     args.extend(values);
     LaunchArgs {
         args,
         progress_enabled,
         stem_positions_path,
         resume_path,
+        since_utc,
     }
 }
 
@@ -1878,6 +2119,7 @@ fn main() -> anyhow::Result<()> {
         progress_enabled,
         stem_positions_path,
         resume_path,
+        since_utc,
     } = parse_launch_args(env::args().collect());
     let stem_positions: Option<HashMap<String, u64>> = stem_positions_path
         .as_deref()
@@ -1896,6 +2138,7 @@ fn main() -> anyhow::Result<()> {
             &reporter,
             stem_positions.as_ref(),
             resume_path.as_deref(),
+            since_utc,
         )
     });
     Ok(())
@@ -1953,11 +2196,12 @@ mod tests {
         bytes_processed: &mut u64,
         is_canceled: &dyn Fn() -> bool,
         tick: &mut dyn FnMut(u64, u64) -> Result<()>,
+        since: Option<(NaiveDateTime, Tz)>,
         after_lines: u64,
     ) -> Result<CompleteRecordCount> {
         let mut reader = LogFileReader::open(path)?;
         let mut lines_read = 0u64;
-        count_complete_records(bytes_processed, is_canceled, tick, |line| {
+        count_complete_records(bytes_processed, is_canceled, tick, since, |line| {
             if lines_read == after_lines {
                 anyhow::bail!("injected read failure");
             }
@@ -2005,6 +2249,324 @@ mod tests {
             launch.resume_path,
             Some(PathBuf::from("/state/resume.json"))
         );
+    }
+
+    fn json_line_at(service: &str, time_local: &str) -> String {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&json_line(service)).expect("parse fixture JSON line");
+        value["time_local"] = serde_json::json!(time_local);
+        value.to_string()
+    }
+
+    #[test]
+    fn count_lines_since_spans_compressed_and_plain_rotations() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        write_zstd(
+            &directory.path().join("access.log.3.zst"),
+            format!("{}\n", json_line_at("steam", "21/Dec/2026:22:02:40 +0000")).as_bytes(),
+        );
+        write_gzip(
+            &directory.path().join("access.log.2.gz"),
+            format!(
+                "{}\n{}\n",
+                json_line_at("steam", "21/Dec/2026:22:02:41 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:42 +0000")
+            )
+            .as_bytes(),
+            Compression::default(),
+        );
+        fs::write(
+            directory.path().join("access.log.1"),
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                json_line_at("steam", "21/Dec/2026:22:02:43 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:44 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:45 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:44 +0000")
+            ),
+        )
+        .expect("write rotated log");
+        fs::write(
+            directory.path().join("access.log"),
+            format!(
+                "{}\n{}\n{}\n",
+                json_line_at("steam", "21/Dec/2026:22:02:46 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:40 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:48 +0000")
+            ),
+        )
+        .expect("write current log");
+        let progress_path = directory.path().join("progress.json");
+        let since = parse_since_utc("2026-12-21T22:02:45Z").expect("valid moment");
+
+        count_log_lines_with(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &progress_path,
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            count_complete_records_in_file,
+            None,
+            Some(since),
+        )
+        .expect("count lines with since");
+
+        let progress = read_progress(&progress_path);
+        assert_eq!(progress["source_line_counts"]["access.log"], 10);
+        assert_eq!(progress["source_lines_since"]["access.log"], 5);
+    }
+
+    #[test]
+    fn count_lines_since_tracks_each_source_separately() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        fs::write(
+            directory.path().join("access.log"),
+            format!(
+                "{}\n{}\n{}\n",
+                json_line_at("steam", "21/Dec/2026:22:02:44 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:45 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:46 +0000")
+            ),
+        )
+        .expect("write access.log");
+        fs::write(
+            directory.path().join("steam-access.log"),
+            format!(
+                "{}\n{}\n{}\n",
+                json_line_at("steam", "21/Dec/2026:22:02:42 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:44 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:47 +0000")
+            ),
+        )
+        .expect("write steam-access.log");
+        let progress_path = directory.path().join("progress.json");
+        let since = parse_since_utc("2026-12-21T22:02:45Z").expect("valid moment");
+
+        count_log_lines_with(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &progress_path,
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            count_complete_records_in_file,
+            None,
+            Some(since),
+        )
+        .expect("count lines with since");
+
+        let progress = read_progress(&progress_path);
+        assert_eq!(progress["source_lines_since"]["access.log"], 2);
+        assert_eq!(progress["source_lines_since"]["steam-access.log"], 1);
+    }
+
+    #[test]
+    fn count_lines_since_compares_offsets_as_utc() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        fs::write(
+            directory.path().join("access.log"),
+            format!(
+                "{}\n{}\n{}\n",
+                json_line_at("steam", "12/Sep/2026:18:22:33 +1000"),
+                json_line_at("steam", "12/Sep/2026:02:22:34 -0600"),
+                json_line_at("steam", "12/Sep/2026:18:22:30 +1000")
+            ),
+        )
+        .expect("write offset log");
+        let progress_path = directory.path().join("progress.json");
+        let since = parse_since_utc("2026-09-12T08:22:34Z").expect("valid moment");
+
+        count_log_lines_with(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &progress_path,
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            count_complete_records_in_file,
+            None,
+            Some(since),
+        )
+        .expect("count lines with since");
+
+        let progress = read_progress(&progress_path);
+        assert_eq!(progress["source_lines_since"]["access.log"], 2);
+    }
+
+    #[test]
+    fn count_lines_since_truncates_fractional_moment_to_whole_second() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        fs::write(
+            directory.path().join("access.log"),
+            format!(
+                "{}\n{}\n{}\n",
+                json_line_at("steam", "21/Dec/2026:22:02:44 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:45 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:46 +0000")
+            ),
+        )
+        .expect("write fractional test log");
+        let progress_path = directory.path().join("progress.json");
+        let launch = parse_launch_args(
+            [
+                "log_manager",
+                "count-lines",
+                "/logs",
+                "/progress.json",
+                "--since",
+                "2026-12-21T22:02:45.1234567Z",
+            ]
+            .iter()
+            .map(|entry| entry.to_string())
+            .collect(),
+        );
+        let since = launch.since_utc.expect("parsed --since");
+
+        count_log_lines_with(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &progress_path,
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            count_complete_records_in_file,
+            None,
+            Some(since),
+        )
+        .expect("count lines with since");
+
+        let progress = read_progress(&progress_path);
+        assert_eq!(progress["source_lines_since"]["access.log"], 2);
+    }
+
+    #[test]
+    fn count_lines_since_returns_zero_when_no_record_matches_or_readable() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        fs::write(
+            directory.path().join("access.log"),
+            format!(
+                "{}\n{}\n",
+                json_line_at("steam", "21/Dec/2026:22:02:40 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:44 +0000")
+            ),
+        )
+        .expect("write older log");
+        fs::write(
+            directory.path().join("steam-access.log"),
+            "not a log line\nalso unreadable\n",
+        )
+        .expect("write unreadable log");
+        let progress_path = directory.path().join("progress.json");
+        let since = parse_since_utc("2026-12-21T22:02:45Z").expect("valid moment");
+
+        count_log_lines_with(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &progress_path,
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            count_complete_records_in_file,
+            None,
+            Some(since),
+        )
+        .expect("count lines with since");
+
+        let progress = read_progress(&progress_path);
+        assert_eq!(progress["source_line_counts"]["access.log"], 2);
+        assert_eq!(progress["source_line_counts"]["steam-access.log"], 2);
+        assert_eq!(progress["source_lines_since"]["access.log"], 0);
+        assert_eq!(progress["source_lines_since"]["steam-access.log"], 0);
+    }
+
+    #[test]
+    fn count_lines_since_ignores_unreadable_lines_and_failed_current_file() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        fs::write(
+            directory.path().join("access.log.1"),
+            format!(
+                "unreadable before\n{}\n{}\nunreadable after\n",
+                json_line_at("steam", "21/Dec/2026:22:02:44 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:45 +0000")
+            ),
+        )
+        .expect("write rotated log");
+        fs::write(
+            directory.path().join("access.log"),
+            format!("{}\n", json_line_at("steam", "21/Dec/2026:22:02:46 +0000")),
+        )
+        .expect("write current log");
+        let progress_path = directory.path().join("progress.json");
+        let since = parse_since_utc("2026-12-21T22:02:45Z").expect("valid moment");
+
+        count_log_lines_with(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &progress_path,
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            count_complete_records_in_file,
+            None,
+            Some(since),
+        )
+        .expect("count mixed log");
+        let mixed = read_progress(&progress_path);
+        assert_eq!(mixed["source_line_counts"]["access.log"], 5);
+        assert_eq!(mixed["source_lines_since"]["access.log"], 3);
+
+        let failing_dir = tempfile::tempdir().expect("create failing fixture directory");
+        let current = failing_dir.path().join("access.log");
+        fs::write(
+            &current,
+            format!(
+                "{}\n{}\n",
+                json_line_at("steam", "21/Dec/2026:22:02:45 +0000"),
+                json_line_at("steam", "21/Dec/2026:22:02:46 +0000")
+            ),
+        )
+        .expect("write failing current log");
+        let failing_progress = failing_dir.path().join("progress.json");
+
+        count_log_lines_with(
+            failing_dir.path().to_str().expect("UTF-8 fixture path"),
+            &failing_progress,
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            |path, bytes_processed, is_canceled, tick, file_since| {
+                if path == current {
+                    count_with_read_failure(path, bytes_processed, is_canceled, tick, file_since, 1)
+                } else {
+                    count_complete_records_in_file(path, bytes_processed, is_canceled, tick, file_since)
+                }
+            },
+            None,
+            Some(since),
+        )
+        .expect("count failing current log");
+        let failed = read_progress(&failing_progress);
+        assert_eq!(failed["source_line_counts"]["access.log"], 0);
+        assert_eq!(failed["source_lines_since"]["access.log"], 0);
+
+        for argv in [
+            vec!["log_manager", "count-lines", "/logs", "/p.json", "--since"],
+            vec![
+                "log_manager",
+                "count-lines",
+                "/logs",
+                "/p.json",
+                "--since",
+                "not-a-time",
+            ],
+            vec![
+                "log_manager",
+                "remove",
+                "/logs",
+                "--since",
+                "/p.json",
+                "--",
+                "2026-12-21T22:02:45Z",
+            ],
+        ] {
+            let parsed = parse_launch_args(argv.into_iter().map(str::to_string).collect());
+            assert!(parsed.since_utc.is_none());
+        }
     }
 
     #[test]
@@ -2065,6 +2627,7 @@ mod tests {
         assert_eq!(result.source_line_counts.get("access.log"), Some(&5));
         let progress = read_progress(&progress_path);
         assert_eq!(progress["status"], "completed");
+        assert!(progress["unreadable_sources"].is_null());
         assert_eq!(progress["lines_processed"], 5);
         assert_eq!(progress["files_processed"], 4);
         assert_eq!(progress["source_line_counts"]["access.log"], 5);
@@ -2139,6 +2702,7 @@ mod tests {
             || false,
             count_complete_records_in_file,
             Some(&resume_path),
+            None,
         )
         .expect("count lines");
 
@@ -2159,8 +2723,8 @@ mod tests {
         );
         fs::write(directory.path().join("access.log"), b"four\nfive\n").expect("write current log");
 
-        let discovered =
-            discover_log_files(directory.path(), "access.log").expect("discover rotation series");
+        let discovered = discover_log_files(directory.path(), "access.log", &mut BTreeMap::new())
+            .expect("discover rotation series");
         let names: Vec<_> = discovered
             .iter()
             .map(|log_file| {
@@ -2196,6 +2760,7 @@ mod tests {
             ended_incomplete: false,
             canceled: false,
             read_error: None,
+            first_since_line: None,
         };
         assert_eq!(
             member_count(true, Ok(complete(3))),
@@ -2212,6 +2777,7 @@ mod tests {
             ended_incomplete: false,
             canceled: true,
             read_error: None,
+            first_since_line: None,
         };
         assert_eq!(
             member_count(false, Ok(canceled)),
@@ -2236,6 +2802,7 @@ mod tests {
                     ended_incomplete: false,
                     canceled: false,
                     read_error: Some("read failed".to_string()),
+                    first_since_line: None,
                 }),
             );
             assert_eq!(read.lines, if rotated { 7 } else { 0 });
@@ -2249,6 +2816,7 @@ mod tests {
                     ended_incomplete: true,
                     canceled: false,
                     read_error: None,
+                    first_since_line: None,
                 }),
             );
             assert_eq!(incomplete.lines, 2);
@@ -2306,6 +2874,71 @@ mod tests {
     }
 
     #[test]
+    fn a_rotation_that_deletes_a_log_during_the_line_count_counts_the_files_left() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        let log = |name: &str| directory.path().join(name);
+        fs::write(log("access.log.2"), b"a\nb\nc\nd\n").expect("write oldest log");
+        fs::write(log("access.log.1"), b"e\nf\n").expect("write rotated log");
+        fs::write(log("access.log"), b"g\n").expect("write current log");
+        let rotated = Cell::new(false);
+
+        let result = count_log_lines_with(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &log("progress.json"),
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            |path, bytes_processed, is_canceled, tick, since| {
+                let count =
+                    count_complete_records_in_file(path, bytes_processed, is_canceled, tick, since);
+                if !rotated.replace(true) {
+                    fs::rename(log("access.log.1"), log("access.log.2")).expect("shift rotation");
+                    fs::rename(log("access.log"), log("access.log.1")).expect("rotate current");
+                    fs::write(log("access.log"), b"h\n").expect("write new current log");
+                }
+                count
+            },
+            None,
+            None,
+        )
+        .expect("count during a rotation");
+
+        assert_eq!(result.lines_processed, 4);
+        assert_eq!(result.source_line_counts.get("access.log"), Some(&4));
+    }
+
+    #[test]
+    fn a_line_count_ends_although_the_logs_change_on_every_read() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        let current = directory.path().join("access.log");
+        fs::write(&current, b"a\nb\n").expect("write current log");
+        let reads = Cell::new(0);
+
+        let result = count_log_lines_with(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &directory.path().join("progress.json"),
+            &ProgressReporter::new(false),
+            None,
+            || false,
+            |path, bytes_processed, is_canceled, tick, since| {
+                reads.set(reads.get() + 1);
+                let count =
+                    count_complete_records_in_file(path, bytes_processed, is_canceled, tick, since);
+                let replacement = directory.path().join("replacement");
+                fs::write(&replacement, b"a\nb\n").expect("write replacement log");
+                fs::rename(&replacement, path).expect("replace current log");
+                count
+            },
+            None,
+            None,
+        )
+        .expect("count logs that keep changing");
+
+        assert_eq!(reads.get(), 3);
+        assert_eq!(result.lines_processed, 2);
+    }
+
+    #[test]
     fn count_log_lines_continues_after_injected_rotated_read_failure() {
         let directory = tempfile::tempdir().expect("create fixture directory");
         let rotated = directory.path().join("access.log.1");
@@ -2320,13 +2953,14 @@ mod tests {
             &ProgressReporter::new(false),
             None,
             || false,
-            |path, bytes_processed, is_canceled, tick| {
+            |path, bytes_processed, is_canceled, tick, since| {
                 if path == rotated {
-                    count_with_read_failure(path, bytes_processed, is_canceled, tick, 0)
+                    count_with_read_failure(path, bytes_processed, is_canceled, tick, since, 0)
                 } else {
-                    count_complete_records_in_file(path, bytes_processed, is_canceled, tick)
+                    count_complete_records_in_file(path, bytes_processed, is_canceled, tick, since)
                 }
             },
+            None,
             None,
         )
         .expect("count after rotated read failure");
@@ -2335,6 +2969,7 @@ mod tests {
         assert_eq!(result.files_processed, 2);
         assert_eq!(result.source_line_counts.get("access.log"), Some(&2));
         assert_eq!(result.files_with_errors, 1);
+        assert!(read_progress(&progress_path)["unreadable_sources"].is_null());
     }
 
     #[test]
@@ -2350,13 +2985,14 @@ mod tests {
             &ProgressReporter::new(false),
             None,
             || false,
-            |path, bytes_processed, is_canceled, tick| {
+            |path, bytes_processed, is_canceled, tick, since| {
                 if path == current {
-                    count_with_read_failure(path, bytes_processed, is_canceled, tick, 1)
+                    count_with_read_failure(path, bytes_processed, is_canceled, tick, since, 1)
                 } else {
-                    count_complete_records_in_file(path, bytes_processed, is_canceled, tick)
+                    count_complete_records_in_file(path, bytes_processed, is_canceled, tick, since)
                 }
             },
+            None,
             None,
         )
         .expect("count current read failure");
@@ -2365,6 +3001,10 @@ mod tests {
         assert_eq!(result.files_processed, 1);
         assert_eq!(result.source_line_counts.get("access.log"), Some(&0));
         assert_eq!(result.files_with_errors, 1);
+        assert_eq!(
+            read_progress(&progress_path)["unreadable_sources"],
+            serde_json::json!(["access.log"])
+        );
     }
 
     #[test]
@@ -2511,6 +3151,26 @@ mod tests {
         assert_eq!(counts.get("steam"), Some(&2));
         assert_eq!(counts.get("xboxlive"), Some(&1));
         assert_eq!(counts.len(), 2);
+    }
+
+    #[test]
+    fn count_services_goes_on_after_a_byte_that_is_not_utf8() {
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        fs::write(
+            directory.path().join("access.log"),
+            b"[steam] first\n[steam] bad \xff byte\n[steam] last\n",
+        )
+        .expect("write access log");
+
+        let counts = count_services(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            &directory.path().join("progress.json"),
+            &ProgressReporter::new(false),
+            None,
+        )
+        .expect("count services");
+
+        assert_eq!(counts.get("steam"), Some(&3));
     }
 
     #[test]

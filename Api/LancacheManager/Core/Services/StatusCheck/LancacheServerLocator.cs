@@ -66,8 +66,9 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
     // candidates (each ~2s) can't stall the sweep.
     private const int MaxDnsCandidateProbes = 6;
 
-    // After a Docker read fails, the sweep reads skip Docker for this long, so a Docker that does not answer
-    // costs one wait per window instead of one per read.
+    // After a Docker read reaches its time limit, the sweep reads skip Docker for this long, so a Docker that
+    // does not answer costs one wait per window instead of one per read. An error that comes back at once costs
+    // no wait, so the next read asks Docker again. A prefill start does not skip: its container keeps the result.
     private static readonly TimeSpan _failedDockerReadWindow = TimeSpan.FromSeconds(30);
 
     private readonly ILogger<LancacheServerLocator> _logger;
@@ -119,16 +120,21 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
             return new LancacheServerLocation { CacheIps = resolved, Source = "config" };
         }
 
+        CacheCandidateProfile profile = includeHostSideCandidates
+            ? CacheCandidateProfile.Prefill
+            : CacheCandidateProfile.StatusCheck;
+
         // DNS-answer tier: what the LAN's lancache DNS actually advertises for the test domain
         // outranks any locally-declared LANCACHE_IP - the env/inspect value describes the docker
         // stack's own cache, while the DNS answer is the cache clients are really steered to.
-        var dnsAnswers = await LocateViaDnsAnswerAsync(cancellationToken);
+        List<string> dnsAnswers = await LocateViaDnsAnswerAsync(profile.SkipDockerAfterTimeout, cancellationToken);
         if (dnsAnswers.Count > 0)
         {
             return new LancacheServerLocation { CacheIps = dnsAnswers, Source = "dns" };
         }
 
-        var envResult = await _environmentSource.GetValueAsync("LANCACHE_IP", cancellationToken);
+        EnvValueResult envResult = await _environmentSource.GetValueAsync(
+            "LANCACHE_IP", rereadAfterFailure: !profile.SkipDockerAfterTimeout, cancellationToken);
         if (!string.IsNullOrWhiteSpace(envResult.Value))
         {
             // lancache-dns accepts a whitespace-separated list of IPs in LANCACHE_IP for
@@ -148,9 +154,6 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
             return new LancacheServerLocation { CacheIps = resolved, Source = envSource };
         }
 
-        var profile = includeHostSideCandidates
-            ? CacheCandidateProfile.Prefill
-            : CacheCandidateProfile.StatusCheck;
         var detected = await DetectAsync(profile, cancellationToken);
         return detected != null
             ? new LancacheServerLocation { CacheIps = new List<string> { detected }, Source = "detected" }
@@ -204,10 +207,10 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
     /// returns the heartbeat-verified private answer(s) it advertises for
     /// <see cref="LancacheTestDomain"/>. Empty == no lancache DNS found or nothing verified
     /// (best-effort probe tier) - the caller falls through to the env tier.</summary>
-    private async Task<List<string>> LocateViaDnsAnswerAsync(CancellationToken cancellationToken)
+    private async Task<List<string>> LocateViaDnsAnswerAsync(bool skipDockerAfterTimeout, CancellationToken cancellationToken)
     {
         var mode = StatusCheckResolverModes.Normalize(_stateService.GetStatusCheckResolverMode());
-        var dnsServerIp = await DetectDnsServerIpAsync(mode, knownCacheIps: null, cancellationToken);
+        string? dnsServerIp = await DetectDnsServerIpAsync(mode, knownCacheIps: null, skipDockerAfterTimeout, cancellationToken);
         if (string.IsNullOrWhiteSpace(dnsServerIp))
         {
             return new List<string>();
@@ -224,14 +227,18 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         return answers;
     }
 
-    public async Task<string?> DetectDnsServerIpAsync(string mode, IReadOnlyList<string>? knownCacheIps, CancellationToken cancellationToken)
+    public Task<string?> DetectDnsServerIpAsync(string mode, IReadOnlyList<string>? knownCacheIps, CancellationToken cancellationToken)
+        => DetectDnsServerIpAsync(mode, knownCacheIps, skipDockerAfterTimeout: true, cancellationToken);
+
+    private async Task<string?> DetectDnsServerIpAsync(
+        string mode, IReadOnlyList<string>? knownCacheIps, bool skipDockerAfterTimeout, CancellationToken cancellationToken)
     {
         // (a) Bridge-mode: a non-host-networked lancache-dns container has a reachable bridge IP.
         //     Needs Docker; skipped (null) when the socket is absent or the dns container is host-networked.
         //     "host" mode skips this path entirely (host-only candidates by request).
         string? dnsBridgeIp = null;
         if (mode != StatusCheckResolverModes.Host && _dockerClient != null
-            && DateTime.UtcNow.Ticks >= Volatile.Read(ref _dockerReadFailedUntilTicks))
+            && (!skipDockerAfterTimeout || DateTime.UtcNow.Ticks >= Volatile.Read(ref _dockerReadFailedUntilTicks)))
         {
             dnsBridgeIp = await TryDetectDnsBridgeIpAsync(cancellationToken);
         }
@@ -418,7 +425,10 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Status Check: failed to inspect lancache-dns container for its bridge IP");
-            Volatile.Write(ref _dockerReadFailedUntilTicks, (DateTime.UtcNow + _failedDockerReadWindow).Ticks);
+            if (limit.IsCancellationRequested)
+            {
+                Volatile.Write(ref _dockerReadFailedUntilTicks, (DateTime.UtcNow + _failedDockerReadWindow).Ticks);
+            }
             return null;
         }
     }
@@ -671,12 +681,15 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
                 return new HeartbeatResult { Reachable = true, ServedBy = servedBy, CacheIp = ip, Error = null };
             }
 
+            _logger.LogInformation(
+                "Status Check: heartbeat probe for {CacheIp} failed: HTTP {StatusCode} did not match the LANCache heartbeat contract",
+                ip, (int)response.StatusCode);
             return new HeartbeatResult
             {
                 Reachable = false,
                 ServedBy = null,
                 CacheIp = ip,
-                Error = $"HTTP {(int)response.StatusCode} did not match the LANCache heartbeat contract"
+                Error = "errors.statusCheck.heartbeatWrongAnswer"
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -685,13 +698,16 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException)
         {
+            _logger.LogInformation(
+                ex, "Status Check: heartbeat probe for {CacheIp} failed: probe failed ({FailureType})",
+                ip, ex.GetType().Name);
             // Connection refused / timeout / no HTTP listener - not the lancache cache server.
             return new HeartbeatResult
             {
                 Reachable = false,
                 ServedBy = null,
                 CacheIp = ip,
-                Error = $"probe failed ({ex.GetType().Name})"
+                Error = "errors.statusCheck.heartbeatNoAnswer"
             };
         }
     }
@@ -729,19 +745,21 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         bool InspectContainers,
         bool IncludeDnsContainerIp,
         bool IncludeGateway,
-        bool IncludeHostDockerInternal)
+        bool IncludeHostDockerInternal,
+        bool SkipDockerAfterTimeout)
     {
         /// <summary>Status Check: Docker container bridge IPs + the monolithic dns-IP only, no host-side
         /// candidates - keeps the resolverSource/wire contract frozen. A monolithic dns-IP that also
         /// serves cache is still a legit heartbeat-verified "detected" cache IP (H1).</summary>
         internal static readonly CacheCandidateProfile StatusCheck =
-            new(InspectContainers: true, IncludeDnsContainerIp: true, IncludeGateway: false, IncludeHostDockerInternal: false);
+            new(InspectContainers: true, IncludeDnsContainerIp: true, IncludeGateway: false, IncludeHostDockerInternal: false, SkipDockerAfterTimeout: true);
 
         /// <summary>Prefill: additionally heartbeat-probes the Docker bridge default gateway and
         /// <c>host.docker.internal</c>, so a HOST-NETWORKED lancache box (no bridge-container IP)
-        /// auto-detects and is injected as <c>LANCACHE_IP</c>.</summary>
+        /// auto-detects and is injected as <c>LANCACHE_IP</c>. A start always asks Docker, because the
+        /// container keeps the address it is created with.</summary>
         internal static readonly CacheCandidateProfile Prefill =
-            new(InspectContainers: true, IncludeDnsContainerIp: true, IncludeGateway: true, IncludeHostDockerInternal: true);
+            new(InspectContainers: true, IncludeDnsContainerIp: true, IncludeGateway: true, IncludeHostDockerInternal: true, SkipDockerAfterTimeout: false);
     }
 
     private async Task<string?> DetectAsync(CacheCandidateProfile profile, CancellationToken cancellationToken)
@@ -761,7 +779,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         var fallbackPeerCandidates = new List<(string Ip, string Source)>();
 
         if (profile.InspectContainers && _dockerClient != null
-            && DateTime.UtcNow.Ticks >= Volatile.Read(ref _dockerReadFailedUntilTicks))
+            && (!profile.SkipDockerAfterTimeout || DateTime.UtcNow.Ticks >= Volatile.Read(ref _dockerReadFailedUntilTicks)))
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(DockerContainerMatching.DockerReadLimit);
@@ -779,7 +797,10 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
             catch (Exception ex)
             {
                 _logger.LogDebug(ex, "Status Check: failed to enumerate containers for lancache cache auto-detection");
-                Volatile.Write(ref _dockerReadFailedUntilTicks, (DateTime.UtcNow + _failedDockerReadWindow).Ticks);
+                if (limit.IsCancellationRequested)
+                {
+                    Volatile.Write(ref _dockerReadFailedUntilTicks, (DateTime.UtcNow + _failedDockerReadWindow).Ticks);
+                }
             }
         }
 

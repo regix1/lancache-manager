@@ -29,6 +29,8 @@ public partial class XboxCatalogMappingService
     /// </summary>
     protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
+        // _startupReconnect is an already-running Task that takes no cancellation token.
+        await _startupReconnect.WaitAsync(cancellationToken);
         if (!await _refreshGate.WaitAsync(_refreshGateWaitLimit, cancellationToken))
         {
             throw new ConflictException("Another Xbox catalog refresh or sign-in is still running.")
@@ -60,6 +62,8 @@ public partial class XboxCatalogMappingService
         RunNotice? notice = null,
         CancellationToken cancellationToken = default)
     {
+        // _startupReconnect is an already-running Task that takes no cancellation token.
+        await _startupReconnect.WaitAsync(cancellationToken);
         await _refreshGate.WaitAsync(cancellationToken);
         try
         {
@@ -101,7 +105,8 @@ public partial class XboxCatalogMappingService
             // database, and banner backfill reads the public DisplayCatalog with no token.
             // Returning here would leave every download logged since the last signed-in pass
             // sitting as an unnamed row, which for a daemon-only setup is nearly always.
-            var signedIn = IsAuthenticated || daemon?.IsAnyDaemonAuthenticated() == true;
+            bool hasSavedLogin = _authStorage.HasSavedCredentials();
+            bool signedIn = IsAuthenticated || hasSavedLogin || daemon?.IsAnyDaemonAuthenticated() == true;
             if (!signedIn)
             {
                 _logger.LogInformation(
@@ -121,17 +126,24 @@ public partial class XboxCatalogMappingService
                 20,
                 "signalr.xboxMapping.collecting",
                 CreateXboxMappingContext());
-            if (IsAuthenticated)
+            RunWarning? libraryFailure = null;
+            if (IsAuthenticated || hasSavedLogin)
             {
                 try
                 {
-                    newPatterns += await HarvestManagerCatalogAsync(
+                    WorkCount library = await HarvestManagerCatalogAsync(
                         reporter.ProgressReport("signalr.xboxMapping.readingLibrary", 20, 45, () => CreateXboxMappingContext()),
                         reporter.Token);
+                    newPatterns += library.Done;
+                    if (library.Failed > 0) failedSteps++;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || ex.InnerException is TimeoutException)
                 {
-                    failedSteps++;
+                    libraryFailure = RefusalReason(ex);
+                    if (libraryFailure is null)
+                    {
+                        failedSteps++;
+                    }
                     _logger.LogWarning(ex, "Xbox manager-side catalog harvest failed during catalog refresh");
                 }
             }
@@ -197,18 +209,28 @@ public partial class XboxCatalogMappingService
             // banner save failed reads as unfinished rather than as having nothing to do. Banner backfill
             // counts here because it writes to the database - it needs no account, so a signed-out pass
             // can store art, and calling that run "skipped" would claim it did nothing.
-            var changedNothing = !signedIn && newPatterns == 0 && resolved == 0 && bannersStored == 0;
-            if (changedNothing && failedSteps == 0)
+            if (libraryFailure is not null)
             {
-                await reporter.CompleteSkippedAsync(
-                    XboxSignInSkipStageKey,
-                    CreateXboxMappingContext(newPatterns, resolved));
+                await reporter.CompleteFailedAsync(libraryFailure, CreateXboxMappingContext(newPatterns, resolved));
             }
             else
             {
-                await reporter.CompleteAsync(
-                    success: true,
-                    context: CreateXboxMappingContext(newPatterns, resolved));
+                // Re-read the session after the library read so a login that succeeded with nothing new
+                // completes. A login Microsoft refused is a libraryFailure and ended above.
+                bool signedInAfterRead = IsAuthenticated || daemon?.IsAnyDaemonAuthenticated() == true;
+                bool changedNothing = !signedInAfterRead && newPatterns == 0 && resolved == 0 && bannersStored == 0;
+                if (changedNothing && failedSteps == 0)
+                {
+                    await reporter.CompleteSkippedAsync(
+                        XboxSignInSkipStageKey,
+                        CreateXboxMappingContext(newPatterns, resolved));
+                }
+                else
+                {
+                    await reporter.CompleteAsync(
+                        success: true,
+                        context: CreateXboxMappingContext(newPatterns, resolved));
+                }
             }
 
             return new XboxCatalogRefreshResult { NewPatterns = newPatterns, Resolved = resolved };
@@ -223,10 +245,18 @@ public partial class XboxCatalogMappingService
         }
         catch (Exception ex)
         {
-            await reporter.CompleteAsync(
-                success: false,
-                error: ex.Message,
-                context: CreateXboxMappingContext(errorDetail: ex.Message));
+            RunWarning? refusal = RefusalReason(ex);
+            if (refusal is not null)
+            {
+                await reporter.CompleteFailedAsync(refusal, CreateXboxMappingContext());
+            }
+            else
+            {
+                await reporter.CompleteAsync(
+                    success: false,
+                    error: ex.Message,
+                    context: CreateXboxMappingContext(errorDetail: ex.Message));
+            }
             throw;
         }
     }

@@ -1442,7 +1442,7 @@ async fn main() -> Result<()> {
                 )?;
                 write_pretty_json(Path::new(&output_json), &report)?;
                 reporter.emit_complete(
-                    "signalr.corruptionRemove.complete",
+                    "signalr.corruptionDetect.complete",
                     json!({
                         "totalCorrupted": report.total,
                         "serviceCounts": report.service_counts
@@ -1452,7 +1452,7 @@ async fn main() -> Result<()> {
             })();
             progress_events::finish_or_exit(
                 &reporter,
-                "signalr.corruptionRemove.error.fatal",
+                "signalr.corruptionDetect.failed",
                 result,
             );
         }
@@ -1492,7 +1492,7 @@ async fn main() -> Result<()> {
                     manual_slice_size,
                 )?;
                 reporter.emit_complete(
-                    "signalr.corruptionRemove.complete",
+                    "signalr.corruptionDetect.complete",
                     json!({
                         "totalCorrupted": report.total,
                         "serviceCounts": report.service_counts
@@ -1503,7 +1503,7 @@ async fn main() -> Result<()> {
             })();
             progress_events::finish_or_exit(
                 &reporter,
-                "signalr.corruptionRemove.error.fatal",
+                "signalr.corruptionDetect.failed",
                 result,
             );
         }
@@ -1585,7 +1585,7 @@ async fn main() -> Result<()> {
             .await;
             progress_events::finish_or_exit(
                 &reporter,
-                "signalr.corruptionRemove.error.fatal",
+                "signalr.corruptionDetect.failed",
                 result,
             );
         }

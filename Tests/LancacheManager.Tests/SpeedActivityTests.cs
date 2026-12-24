@@ -25,7 +25,7 @@ public sealed class SpeedActivityTests
     {
         var measuredUntilUtc = Now.AddSeconds(2);
         var activeUntilUtc = Now.AddSeconds(15);
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var tracker = CacheScanGateHarness.TrackerWith(
             Snapshot(measuredUntilUtc, activeUntilUtc, isAvailable: true),
             [],
@@ -67,7 +67,7 @@ public sealed class SpeedActivityTests
     {
         var measuredUntilUtc = Now.AddSeconds(2);
         var activeUntilUtc = Now.AddSeconds(15);
-        var clock = new MutableClock(new DateTimeOffset(measuredUntilUtc));
+        var clock = new TestClock(new DateTimeOffset(measuredUntilUtc));
         var tracker = CacheScanGateHarness.TrackerWith(
             Snapshot(measuredUntilUtc, activeUntilUtc, isAvailable: true),
             ["10.0.0.5"],
@@ -88,7 +88,7 @@ public sealed class SpeedActivityTests
     [InlineData("untrackable")]
     public async Task CurrentConfigurationFiltersAcceptedAndRetainedSourcesAsync(string change)
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = CurrentDatasources("none", invalidateC: false);
         var tracker = CacheScanGateHarness.TrackerWith(
             new DownloadSpeedSnapshot
@@ -217,7 +217,7 @@ public sealed class SpeedActivityTests
     [Fact]
     public async Task ResolvedFlagDecidesTheNameTierAsync()
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = PrimaryDatasources();
         var tracker = CacheScanGateHarness.TrackerWith(new DownloadSpeedSnapshot
         {
@@ -261,7 +261,7 @@ public sealed class SpeedActivityTests
     [Fact]
     public async Task XboxGamesSharingATitleKeepOneRowPerProductIdAsync()
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = PrimaryDatasources();
         var tracker = CacheScanGateHarness.TrackerWith(new DownloadSpeedSnapshot
         {
@@ -301,7 +301,7 @@ public sealed class SpeedActivityTests
     [Fact]
     public async Task NativeVersionSequenceAndRunIdentityAreValidatedAsync()
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = PrimaryDatasources();
         var tracker = CacheScanGateHarness.TrackerWith(new DownloadSpeedSnapshot
         {
@@ -367,7 +367,7 @@ public sealed class SpeedActivityTests
     [InlineData(true)]
     public async Task IdenticalNativeContentsAdvanceFenceWithoutRepublishingAsync(bool hasActivity)
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = PrimaryDatasources();
         var tracker = CacheScanGateHarness.TrackerWith(new DownloadSpeedSnapshot
         {
@@ -564,7 +564,7 @@ public sealed class SpeedActivityTests
     [Fact]
     public async Task AppMappingConsumesEveryRetainedDepotSourceAsync()
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = PrimaryDatasources();
         var tracker = CacheScanGateHarness.TrackerWith(new DownloadSpeedSnapshot
         {
@@ -622,7 +622,7 @@ public sealed class SpeedActivityTests
             StreamId = "public-stream",
             TimestampUtc = Now,
             WindowSeconds = 2,
-        }, [], new MutableClock(new DateTimeOffset(Now)), datasources);
+        }, [], new TestClock(new DateTimeOffset(Now)), datasources);
         var logger = new CapturingLogger<RustSpeedTrackerService>();
         CacheScanGateHarness.SetField(tracker, "_logger", logger);
         var runId = Guid.NewGuid();
@@ -659,7 +659,7 @@ public sealed class SpeedActivityTests
     [Fact]
     public void TrackableSourcesAreRebuiltAtMostOncePerMinute()
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var tracker = CacheScanGateHarness.TrackerWith(new DownloadSpeedSnapshot(), [], clock, PrimaryDatasources());
         var currentSources = typeof(RustSpeedTrackerService).GetMethod(
             "CurrentSources",
@@ -685,7 +685,7 @@ public sealed class SpeedActivityTests
     [Fact]
     public async Task LiveRowsReturnAfterTheClockStepsBackAsync()
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = PrimaryDatasources();
         var tracker = CacheScanGateHarness.TrackerWith(new DownloadSpeedSnapshot
         {
@@ -716,24 +716,11 @@ public sealed class SpeedActivityTests
         roots[secondRun] = CacheScanGateHarness.CaptureRoots(datasources);
         CacheScanGateHarness.SetField(tracker, "_currentRunId", secondRun);
         CacheScanGateHarness.SetField(tracker, "_nativeRevision", 0L);
-        void MoveTo(GameSpeedInfo game)
-        {
-            game.FirstSeenUtc = stepped;
-            game.LastSeenUtc = stepped;
-            game.Sources[0].FirstSeenUtc = stepped;
-            game.Sources[0].LastSeenUtc = stepped;
-        }
-
-        var after = Snapshot(stepped.AddSeconds(2), stepped.AddSeconds(15), isAvailable: true);
-        after.StreamId = string.Empty;
-        after.Revision = 1;
-        after.TimestampUtc = stepped;
+        DownloadSpeedSnapshot after = LiveFrame("primary", stepped, 1, stepped.AddSeconds(2), stepped.AddSeconds(15));
         var resumed = after.GameSpeeds[0];
-        MoveTo(resumed);
         resumed.BytesPerSecond = 900;
         resumed.Sources[0].BytesPerSecond = 900;
-        var started = Snapshot(stepped.AddSeconds(2), stepped.AddSeconds(15), isAvailable: true).GameSpeeds[0];
-        MoveTo(started);
+        GameSpeedInfo started = LiveFrame("primary", stepped, 1, stepped.AddSeconds(2), stepped.AddSeconds(15)).GameSpeeds[0];
         started.Key = "steam|10.0.0.6|depot:200";
         started.ClientIp = "10.0.0.6";
         started.DepotId = 200;
@@ -858,7 +845,7 @@ public sealed class SpeedActivityTests
     [Fact]
     public async Task AChildThatStopsPublishingIsNotReportingAsync()
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = PrimaryDatasources();
         var tracker = CacheScanGateHarness.TrackerWith(
             new DownloadSpeedSnapshot { TimestampUtc = Now }, [], clock, datasources);
@@ -876,7 +863,7 @@ public sealed class SpeedActivityTests
     [Fact]
     public async Task AChildStartedAfterAStepIsNotReportingUntilItsFirstSnapshotAsync()
     {
-        var clock = new MutableClock(new DateTimeOffset(Now));
+        var clock = new TestClock(new DateTimeOffset(Now));
         var datasources = PrimaryDatasources();
         var tracker = CacheScanGateHarness.TrackerWith(
             new DownloadSpeedSnapshot { TimestampUtc = Now }, [], clock, datasources);
@@ -923,8 +910,7 @@ public sealed class SpeedActivityTests
         else
         {
             script = Path.Combine(root, "tracker.sh");
-            File.WriteAllText(script, $"#!/bin/sh\nprintf '%s\\n' '{frame}'\nwhile true; do sleep 1; done\n");
-            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ExecutableFile.Write(script, $"#!/bin/sh\nprintf '%s\\n' '{frame}'\nwhile true; do sleep 1; done\n");
         }
 
         // Reading the visibility rules fails while the child counts as reporting, so the reader
@@ -1016,6 +1002,118 @@ public sealed class SpeedActivityTests
         return (tracker, loop);
     }
 
+    /// <summary>
+    /// Runs the tracker loop over a temp root with the requested datasources, optional clock, optional
+    /// pre-stalled log mount, and optional logger, stopping the loop and disposing resources on exit.
+    /// </summary>
+    internal sealed class TrackerScene : IAsyncDisposable
+    {
+        private readonly OperationRepairTests.RepairHarness _harness;
+        private readonly CancellationTokenSource _stop;
+        private readonly Task _loop;
+
+        private TrackerScene(
+            string root,
+            DatasourceService datasources,
+            string starts,
+            string release,
+            CapturingLogger<RustSpeedTrackerService> logger,
+            OperationRepairTests.RepairHarness harness,
+            CancellationTokenSource stop,
+            RustSpeedTrackerService tracker,
+            Task loop,
+            TaskCompletionSource<bool>? stalledMount)
+        {
+            Root = root;
+            Datasources = datasources;
+            Starts = starts;
+            Release = release;
+            Logger = logger;
+            _harness = harness;
+            _stop = stop;
+            Tracker = tracker;
+            _loop = loop;
+            StalledMount = stalledMount;
+        }
+
+        internal string Root { get; }
+        internal DatasourceService Datasources { get; }
+        internal string Starts { get; }
+        internal string Release { get; }
+        internal CapturingLogger<RustSpeedTrackerService> Logger { get; }
+        internal OperationStateService Owner => _harness.Owner;
+        internal RustSpeedTrackerService Tracker { get; }
+        internal TaskCompletionSource<bool>? StalledMount { get; }
+
+        internal static async Task<TrackerScene> OpenAsync(
+            string rootPrefix,
+            IReadOnlyList<(string Name, string SchemeOverride)> sources,
+            CacheStatusClock? clock = null,
+            string? stalledSource = null,
+            CapturingLogger<RustSpeedTrackerService>? logger = null)
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"{rootPrefix}{Guid.NewGuid():N}");
+            var definitions = new (string Name, string CachePath, string LogPath, bool Enabled, string SchemeOverride)[sources.Count];
+            for (int index = 0; index < sources.Count; index++)
+            {
+                (string name, string schemeOverride) = sources[index];
+                string logPath = Path.Combine(root, $"{name}-logs");
+                Directory.CreateDirectory(logPath);
+                definitions[index] = (name, Path.Combine(root, $"{name}-cache"), logPath, true, schemeOverride);
+            }
+
+            DatasourceService datasources = CacheScanGateHarness.DatasourceServiceWith(definitions);
+            string starts = Path.Combine(root, "starts.txt");
+            string release = Path.Combine(root, "release");
+            CapturingLogger<RustSpeedTrackerService> trackerLogger = logger ?? new CapturingLogger<RustSpeedTrackerService>();
+            TaskCompletionSource<bool>? stalledMount = stalledSource is null
+                ? null
+                : await StalledCacheMountReasonTests.StallAsync(datasources.GetDatasource(stalledSource)!.LogPath);
+            OperationRepairTests.RepairHarness harness = await OperationRepairTests.RepairHarness.CreateAsync(root, start: false);
+            var stop = new CancellationTokenSource();
+            bool transferred = false;
+            try
+            {
+                (RustSpeedTrackerService tracker, Task loop) = StartLoop(
+                    harness.Owner,
+                    SpeedTrackerBesideAStalledLogMountTests.ArgumentRecordingChild(root, starts, release),
+                    trackerLogger,
+                    stop.Token,
+                    prepared =>
+                    {
+                        CacheScanGateHarness.SetField(prepared, "_datasourceService", datasources);
+                        CacheScanGateHarness.SetField(prepared, "_capabilityService", new DatasourceCapabilityService(datasources));
+                        if (clock is not null)
+                        {
+                            CacheScanGateHarness.SetField(prepared, "_clock", clock);
+                        }
+                    });
+                var scene = new TrackerScene(root, datasources, starts, release, trackerLogger, harness, stop, tracker, loop, stalledMount);
+                transferred = true;
+                return scene;
+            }
+            finally
+            {
+                if (!transferred)
+                {
+                    stalledMount?.TrySetResult(true);
+                    await harness.DisposeAsync();
+                    stop.Dispose();
+                }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            StalledMount?.TrySetResult(true);
+            await _stop.CancelAsync();
+            // ExecuteWorkAsync observes cancellation through stop.Token, bounded here against a stuck child.
+            await Record.ExceptionAsync(() => _loop.WaitAsync(SpeedTrackerBesideAStalledLogMountTests.StartWindow));
+            await _harness.DisposeAsync();
+            _stop.Dispose();
+        }
+    }
+
     // A stand-in for the native tracker: it either exits at once, or prints an empty line about
     // once a second until it is killed.
     private static string ChildScript(string root, bool exitsAtOnce)
@@ -1030,14 +1128,13 @@ public sealed class SpeedActivityTests
         }
 
         var shell = Path.Combine(root, "tracker.sh");
-        File.WriteAllText(shell, exitsAtOnce
+        ExecutableFile.Write(shell, exitsAtOnce
             ? "#!/bin/sh\nexit 0\n"
             : "#!/bin/sh\nwhile true; do echo; sleep 1; done\n");
-        File.SetUnixFileMode(shell, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return shell;
     }
 
-    private static DatasourceService PrimaryDatasources() =>
+    internal static DatasourceService PrimaryDatasources() =>
         CacheScanGateHarness.DatasourceServiceWith(
             ("primary",
              Path.Combine(FixtureRoot, "primary-cache"),
@@ -1130,5 +1227,29 @@ public sealed class SpeedActivityTests
                 },
             ],
         };
+    }
+
+    internal static DownloadSpeedSnapshot LiveFrame(
+        string datasource,
+        DateTime nowUtc,
+        long revision,
+        DateTime measuredUntilUtc,
+        DateTime activeUntilUtc)
+    {
+        DownloadSpeedSnapshot frame = Snapshot(measuredUntilUtc, activeUntilUtc, isAvailable: true);
+        frame.StreamId = string.Empty;
+        frame.Revision = revision;
+        frame.TimestampUtc = nowUtc;
+        GameSpeedInfo game = frame.GameSpeeds[0];
+        game.FirstSeenUtc = nowUtc;
+        game.LastSeenUtc = nowUtc;
+        game.ActiveUntilUtc = activeUntilUtc;
+        DownloadSource source = game.Sources[0];
+        source.Datasources = [datasource];
+        source.FirstSeenUtc = nowUtc;
+        source.LastSeenUtc = nowUtc;
+        source.MeasuredUntilUtc = measuredUntilUtc;
+        source.ActiveUntilUtc = activeUntilUtc;
+        return frame;
     }
 }

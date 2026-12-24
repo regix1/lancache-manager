@@ -109,6 +109,7 @@ const messageFor = (countStage, countFailed) =>
   bindLifted(countStatusMessageSource, {
     countStage,
     countFailed,
+    labelService: (context) => context,
     translateRecoveryStage: (key, _context, fallbackKey) => (key ? `t:${key}` : `t:${fallbackKey}`)
   })();
 
@@ -226,6 +227,7 @@ test('a game or service dialog whose count failed offers Retry, and pressing it 
           'export const formatPercent = (value) => `${value}%`;'
       ),
       '@utils/gameDetection': moduleUrl('export const detectionGameKey = () => null;'),
+      '@utils/serviceDisplayName': moduleUrl('export const formatServiceLabel = (name) => name;'),
       '@hooks/useHeldValue': moduleUrl('export const useHeldValue = (value) => value;')
     },
     { jsx: typescript.JsxEmit.React }

@@ -5,8 +5,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
+using Microsoft.Extensions.Logging;
 
 namespace LancacheManager.Tests;
 
@@ -596,6 +598,59 @@ public sealed class NginxWriterProofTests : IDisposable
         var contents = await File.ReadAllTextAsync(target);
         Assert.DoesNotContain("/depot/123/chunk/abc", contents, StringComparison.Ordinal);
         Assert.Contains("/keep", contents, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PrepareReopenCheckAsync_WhenCanceledAndCheckFileDeleteFails_KeepsCancellationAsync()
+    {
+        using var request = new CancellationTokenSource();
+        int targetLength = OperatingSystem.IsWindows() ? 32740 : 4080;
+        string longOperationsDirectory = BuildDirectoryOfLength(Path.Combine(_root, "ops"), targetLength);
+        var logger = new CapturingLogger<NginxLogRotationService>();
+        IPathResolver resolver = WriterProofOnStalledLogMountTests.CreatePathResolverProxy(() =>
+        {
+            request.Cancel();
+            return longOperationsDirectory;
+        });
+        var service = new NginxLogRotationService(
+            logger,
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+            new LancacheManager.Infrastructure.Utilities.ProcessManager(
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<
+                    LancacheManager.Infrastructure.Utilities.ProcessManager>.Instance),
+            resolver);
+        var source = new ResolvedDatasource
+        {
+            Name = "alpha",
+            CachePath = _root,
+            ConfiguredLogPath = _root,
+            LogPath = _root,
+            LogFilePath = Path.Combine(_root, "access.log"),
+            Enabled = true
+        };
+
+        Exception? thrown = await Record.ExceptionAsync(() =>
+            service.PrepareReopenCheckAsync([source], Array.Empty<string>(), expectsPublication: true, request.Token));
+
+        Assert.IsAssignableFrom<OperationCanceledException>(thrown);
+        Assert.Contains(
+            logger.Entries,
+            entry => entry.Level == LogLevel.Warning && entry.Exception is IOException);
+    }
+
+    private static string BuildDirectoryOfLength(string baseDirectory, int targetLength)
+    {
+        string current = baseDirectory;
+        while (current.Length < targetLength)
+        {
+            int segmentLength = Math.Min(200, targetLength - current.Length - 1);
+            if (segmentLength <= 0)
+            {
+                break;
+            }
+            current = Path.Combine(current, new string('d', segmentLength));
+        }
+        return current;
     }
 
     private static NginxLogRotationService CreateService()

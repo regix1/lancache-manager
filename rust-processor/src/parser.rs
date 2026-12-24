@@ -367,6 +367,127 @@ pub(crate) fn parse_log_line(
     }
 }
 
+/// Parse only the UTC timestamp of a log line in any supported format (JSON cachelog, text
+/// cachelog, or http-detailed), reusing `parse_nginx_timestamp` without building a `LogEntry`.
+pub fn record_time(line: &str, local_tz: Tz) -> Option<NaiveDateTime> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('{') {
+        let record = parse_cachelog_json(trimmed)?;
+        return parse_nginx_timestamp(&record.time_local, local_tz);
+    }
+
+    if let Some(after_open) = line.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let bracket = &after_open[..close];
+        let after_bracket = after_open[close + 1..].trim_start();
+        if after_bracket.len() == after_open[close + 1..].len() {
+            return None;
+        }
+        // http-detailed starts directly with `[time] <ip> <METHOD> "`; text cachelog with a
+        // service tag starts with `[service] <ip> /`.
+        let after_ip = skip_token(after_bracket)?;
+        if !after_ip.starts_with('/') {
+            let method_end = after_ip.find(char::is_whitespace)?;
+            let method = &after_ip[..method_end];
+            if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+                return None;
+            }
+            if !after_ip[method_end..].trim_start().starts_with('"') {
+                return None;
+            }
+            return parse_nginx_timestamp(bracket, local_tz);
+        }
+        return cachelog_time_after_slash(after_ip, local_tz);
+    }
+
+    let after_ip = skip_token(line)?;
+    cachelog_time_after_slash(after_ip, local_tz)
+}
+
+fn skip_token(value: &str) -> Option<&str> {
+    let ws = value.find(char::is_whitespace)?;
+    if ws == 0 {
+        return None;
+    }
+    Some(value[ws..].trim_start())
+}
+
+fn cachelog_time_after_slash(after_ip: &str, local_tz: Tz) -> Option<NaiveDateTime> {
+    let after_slash = after_ip.strip_prefix('/')?;
+    let mut forwarded = after_slash.trim_start();
+    if forwarded.len() == after_slash.len() {
+        return None;
+    }
+    // Walk every `<ws>-<ws>` separator so brackets or quotes inside forwarded text cannot hide
+    // the separator before remote_user and the timestamp bracket.
+    loop {
+        let ws_pos = forwarded.find(char::is_whitespace)?;
+        let cursor = forwarded[ws_pos..].trim_start();
+        if let Some(after_dash) = cursor.strip_prefix('-') {
+            let after_dash_ws = after_dash.trim_start();
+            if after_dash_ws.len() < after_dash.len() {
+                if let Some(time_str) = match_cachelog_time_and_request(after_dash_ws) {
+                    return parse_nginx_timestamp(time_str, local_tz);
+                }
+            }
+        }
+        forwarded = cursor;
+    }
+}
+
+fn match_cachelog_time_and_request(after_dash_ws: &str) -> Option<&str> {
+    let after_user = skip_token(after_dash_ws)?;
+    let after_open = after_user.strip_prefix('[')?;
+    let close = after_open.find(']')?;
+    if close == 0 {
+        return None;
+    }
+    let time_str = &after_open[..close];
+    let after_bracket = after_open[close + 1..].trim_start();
+    if after_bracket.len() == after_open[close + 1..].len() {
+        return None;
+    }
+    let after_quote = after_bracket.strip_prefix('"')?;
+    let method_end = after_quote.find(char::is_whitespace)?;
+    let method = &after_quote[..method_end];
+    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    let after_method = after_quote[method_end..].trim_start();
+    let url_end = after_method.find(|ch: char| ch.is_whitespace() || ch == '"')?;
+    if url_end == 0 {
+        return None;
+    }
+    let after_url = &after_method[url_end..];
+    let after_req = if let Some(rest) = after_url.strip_prefix('"') {
+        rest
+    } else {
+        let version = after_url.trim_start().strip_prefix("HTTP/")?;
+        let ver_end = version.find('"')?;
+        if ver_end == 0 || version[..ver_end].chars().any(char::is_whitespace) {
+            return None;
+        }
+        &version[ver_end + 1..]
+    };
+    let after_req_ws = after_req.trim_start();
+    if after_req_ws.len() == after_req.len() || after_req_ws.len() < 5 {
+        return None;
+    }
+    let bytes = after_req_ws.as_bytes();
+    if !bytes[0].is_ascii_digit() || !bytes[1].is_ascii_digit() || !bytes[2].is_ascii_digit() {
+        return None;
+    }
+    let after_status = after_req_ws[3..].trim_start();
+    if after_status.len() == after_req_ws.len() - 3 {
+        return None;
+    }
+    let first_byte = *after_status.as_bytes().first()?;
+    if first_byte != b'-' && !first_byte.is_ascii_digit() {
+        return None;
+    }
+    Some(time_str)
+}
+
 /// Parse an nginx access-log timestamp (`dd/MMM/yyyy:HH:mm:ss [+-]HHMM` and the ISO-ish
 /// fallbacks) into a UTC NaiveDateTime. Shared by every log parser so cachelog and
 /// http-detailed records with the same timestamp produce the same instant.
@@ -377,8 +498,8 @@ pub(crate) fn parse_nginx_timestamp(time_str: &str, local_tz: Tz) -> Option<Naiv
         // Parse timezone like "+0000" or "-0600"
         let offset = if tz_str.len() >= 5 {
             let sign = if tz_str.starts_with('-') { -1 } else { 1 };
-            let hours: i32 = tz_str[1..3].parse().ok()?;
-            let minutes: i32 = tz_str[3..5].parse().ok()?;
+            let hours: i32 = tz_str.get(1..3)?.parse().ok()?;
+            let minutes: i32 = tz_str.get(3..5)?.parse().ok()?;
             Some(sign * (hours * 3600 + minutes * 60))
         } else {
             None
@@ -902,5 +1023,79 @@ mod tests {
             };
             assert_eq!(entry.cache_status, expected);
         }
+    }
+
+    #[test]
+    fn damaged_zone_bytes_return_none_without_panicking() {
+        let (cachelog, detailed) = dispatch_parsers();
+        let bad_cachelog = String::from_utf8_lossy(
+            b"[steam] 192.168.1.50 / - - - [01/Jan/2024:00:00:00 +\xff000] \"GET /depot/1/chunk/a HTTP/1.1\" 200 10 \"-\" \"Valve\" \"HIT\" \"-\" \"-\"",
+        );
+        let bad_detailed = String::from_utf8_lossy(
+            b"[01/Jan/2024:00:00:00 +\xff000] 192.0.2.10 GET \"/depot/42/chunk/a\" - HTTP/1.1 200 \"-\" 512 1040 1024 0.005 1024 MISS cdn.test 200 0.004 \"Test\"",
+        );
+        assert!(parse_log_line(&cachelog, &detailed, &bad_cachelog, &SourceKind::Monolithic).is_none());
+        assert!(record_time(&bad_cachelog, chrono_tz::UTC).is_none());
+        assert!(parse_log_line(
+            &cachelog,
+            &detailed,
+            &bad_detailed,
+            &SourceKind::Service("steam".to_string())
+        )
+        .is_none());
+        assert!(record_time(&bad_detailed, chrono_tz::UTC).is_none());
+
+        for zone in ["+\u{00e9}00", "+0\u{00e9}0", "+00\u{00e9}"] {
+            let timestamp = format!("01/Jan/2024:00:00:00 {zone}");
+            assert!(parse_nginx_timestamp(&timestamp, chrono_tz::UTC).is_none(), "{zone}");
+            let cachelog_line = format!(
+                "[steam] 192.168.1.50 / - - - [{timestamp}] \"GET /depot/1/chunk/a HTTP/1.1\" 200 10 \"-\" \"Valve\" \"HIT\" \"-\" \"-\""
+            );
+            let detailed_line = format!(
+                "[{timestamp}] 192.0.2.10 GET \"/depot/42/chunk/a\" - HTTP/1.1 200 \"-\" 512 1040 1024 0.005 1024 MISS cdn.test 200 0.004 \"Test\""
+            );
+            assert!(
+                parse_log_line(&cachelog, &detailed, &cachelog_line, &SourceKind::Monolithic)
+                    .is_none(),
+                "cachelog {zone}"
+            );
+            assert!(record_time(&cachelog_line, chrono_tz::UTC).is_none(), "record_time cachelog {zone}");
+            assert!(
+                parse_log_line(
+                    &cachelog,
+                    &detailed,
+                    &detailed_line,
+                    &SourceKind::Service("steam".to_string())
+                )
+                .is_none(),
+                "detailed {zone}"
+            );
+            assert!(record_time(&detailed_line, chrono_tz::UTC).is_none(), "record_time detailed {zone}");
+        }
+    }
+
+    #[test]
+    fn record_time_matches_parse_log_line_across_formats_and_local_zone() {
+        let (cachelog, detailed) = dispatch_parsers();
+        let json = official_json().to_string();
+        let tagged = "[steam] 192.0.2.40 / [01/Jan/2020:00:00:00 +0000] \"GET /fake\" - fixture-user [12/Sep/2026:18:22:34 +1000] \"GET /depot/42/chunk/a HTTP/1.1\" 200 10 \"-\" \"Fixture\" \"HIT\" \"cdn.example.test\" \"-\"";
+        let untagged = "192.0.2.40 / [01/Jan/2020:00:00:00 +0000] - - [12/Sep/2026:18:22:34 +1000] \"GET /depot/42/chunk/a HTTP/1.1\" 200 10 \"-\" \"Fixture\" \"HIT\" \"cdn.example.test\" \"-\"";
+
+        for (line, kind) in [
+            (json.as_str(), SourceKind::Monolithic),
+            (tagged, SourceKind::Monolithic),
+            (untagged, SourceKind::Monolithic),
+            (DETAILED_LINE, SourceKind::Service("steam".to_string())),
+        ] {
+            let expected = parse_log_line(&cachelog, &detailed, line, &kind)
+                .expect("valid log line")
+                .timestamp;
+            assert_eq!(record_time(line, chrono_tz::UTC), Some(expected), "{line}");
+        }
+
+        // Without an offset, record_time converts using the supplied local timezone instead of UTC.
+        let no_offset = "[steam] 192.0.2.40 / - - - [01/Jan/2024:00:00:00] \"GET /depot/42/chunk/a HTTP/1.1\" 200 10 \"-\" \"Fixture\" \"HIT\" \"-\" \"-\"";
+        let expected_utc = parse_nginx_timestamp("01/Jan/2024:06:00:00 +0000", chrono_tz::UTC);
+        assert_eq!(record_time(no_offset, chrono_tz::America::Chicago), expected_utc);
     }
 }

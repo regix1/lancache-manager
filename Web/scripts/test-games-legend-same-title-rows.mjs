@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import typescript from 'typescript';
-import { parseSource, transpile } from './transpile-module.mjs';
+import { parseSource, reactScript, transpile } from './transpile-module.mjs';
 
 // The dashboard Games tab lists one legend row per game. Two Xbox editions share the title "Halo", so two
 // rows carry the same label. When the list reorders while the tab stays open (a detection refresh changes
@@ -13,26 +12,6 @@ import { parseSource, transpile } from './transpile-module.mjs';
 // Chromium is downloaded.
 
 const LEGEND = 'src/components/features/dashboard/ServiceAnalyticsChart/ChartLegend.tsx';
-const REACT_MODULES = {
-  react: '../node_modules/react/cjs/react.production.js',
-  scheduler: '../node_modules/scheduler/cjs/scheduler.production.js',
-  'react-dom': '../node_modules/react-dom/cjs/react-dom.production.js',
-  'react-dom/client': '../node_modules/react-dom/cjs/react-dom-client.production.js'
-};
-
-/** React's production build as one script that defines `window.React`, `window.ReactDOM` and `window.ReactDOMClient`. */
-const reactScript = () =>
-  [
-    'var __modules = {}, __cache = {};',
-    'function require(name) { if (__cache[name]) return __cache[name].exports;',
-    '  var module = { exports: {} }; __cache[name] = module; __modules[name](module, module.exports); return module.exports; }',
-    'var process = { env: { NODE_ENV: "production" } };',
-    ...Object.entries(REACT_MODULES).map(
-      ([name, path]) =>
-        `__modules[${JSON.stringify(name)}] = function (module, exports) {\n${readFileSync(new URL(path, import.meta.url), 'utf8')}\n};`
-    ),
-    'window.React = require("react"); window.ReactDOM = require("react-dom"); window.ReactDOMClient = require("react-dom/client");'
-  ].join('\n');
 
 /** The shipped legend's code with its imports dropped, compiled to run with its imported names passed in. */
 const legendCode = () => {

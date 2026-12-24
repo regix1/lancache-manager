@@ -1,3 +1,5 @@
+using System.Reflection;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -137,7 +139,10 @@ public sealed class IntegrationOwnershipTests
         }
         using var clients = new ProbeClients();
         var webApi = new SteamWebApiService(NullLogger<SteamWebApiService>.Instance, clients, fixture.Storage);
-        var controller = new SteamApiKeysController(webApi, NullLogger<SteamApiKeysController>.Instance)
+        var controller = new SteamApiKeysController(
+            webApi,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            NullLogger<SteamApiKeysController>.Instance)
         { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = services } } };
         controller.HttpContext.Items["Session"] = new UserSession
         { Id = fixture.Owner.SessionId!.Value, AccountId = fixture.Owner.AccountId, SessionType = SessionType.Admin };

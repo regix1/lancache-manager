@@ -7,6 +7,7 @@ import ApiService from '@services/api.service';
 import { isAccountHolder } from '@services/auth.service';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
+import { isTimeoutError } from '@utils/error';
 import { type Session, deviceTitle, sessionName } from './types';
 
 interface SessionDialogsProps {
@@ -42,9 +43,13 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
       onSessionsChange();
       onRevokeClose();
     } catch (err: unknown) {
-      notifyError(t('activeSessions.errors.revokeSession'), err, {
-        logLabel: 'Failed to revoke session'
-      });
+      if (isTimeoutError(err)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('activeSessions.errors.revokeSession'), err, {
+          logLabel: 'Failed to revoke session'
+        });
+      }
     } finally {
       setRevokeInFlight(false);
     }
@@ -58,9 +63,13 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
       onSessionsChange();
       onDeleteClose();
     } catch (err: unknown) {
-      notifyError(t('activeSessions.errors.deleteSession'), err, {
-        logLabel: 'Failed to delete session'
-      });
+      if (isTimeoutError(err)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('activeSessions.errors.deleteSession'), err, {
+          logLabel: 'Failed to delete session'
+        });
+      }
     } finally {
       setDeleteInFlight(false);
     }

@@ -6,6 +6,7 @@ import { useAuth } from '@contexts/useAuth';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
 import type { FailureAttempt } from '@utils/failureAttempt';
 import { storage } from '@utils/storage';
+import { isTimeoutError } from '@utils/error';
 import { useErrorHandler } from './useErrorHandler';
 import type { SetupStatus } from '@contexts/SetupStatusContext.types';
 import type { PicsStatus } from '@/types';
@@ -368,9 +369,13 @@ export function useInitializationFlow({
       await refreshSetupStatus();
       return true;
     } catch (error: unknown) {
-      notifyError(t('initialization.modal.errors.markCompletedFailed'), error, {
-        logLabel: 'markSetupCompleted'
-      });
+      if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('initialization.modal.errors.markCompletedFailed'), error, {
+          logLabel: 'markSetupCompleted'
+        });
+      }
       return false;
     }
   }, [markSetupCompletedLocally, refreshSetupStatus, notifyError, t]);

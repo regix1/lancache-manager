@@ -1,7 +1,10 @@
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,12 +29,6 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
 
     // Auth state
     private bool _isAuthenticated;
-
-    // Optional (like ServiceScheduleRegistry's _tracker) so unit tests constructing the service directly
-    // keep compiling; at runtime DI supplies the singleton. Mirrors the Epic integration's authenticated
-    // state into the unified activity registry so the Epic integration status dot reads the one
-    // ActivityUpdated event.
-    private readonly IActivityRegistry? _activityRegistry;
     private string? _displayName;
     private DateTime? _lastCollectionUtc;
     private int _gamesDiscovered;
@@ -71,8 +68,7 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
         IDbContextFactory<AppDbContext> dbContextFactory,
         IUnifiedOperationTracker operationTracker,
         IServiceScopeFactory scopeFactory,
-        IStateService stateService,
-        IActivityRegistry? activityRegistry = null)
+        IStateService stateService)
         : base(logger, TimeSpan.FromHours(12)) // Default: 12 hour refresh interval
     {
         _epicApiClient = epicApiClient;
@@ -82,20 +78,12 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
         _operationTracker = operationTracker;
         _scopeFactory = scopeFactory;
         _stateService = stateService;
-        _activityRegistry = activityRegistry;
+        _authStorage.ActiveLoginRemoved += ClearSession;
+        _authStorage.ActiveLoginRemovalEnded += () =>
+            PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged));
 
         // Apply user-saved interval and run-on-startup overrides before the loop starts.
         LoadStateOverrides(stateService, ScheduleServiceKey);
-    }
-
-    /// <summary>
-    /// Sets the authenticated flag and mirrors the Epic integration's authenticated state into the unified
-    /// activity registry (best-effort) so the Epic integration status dot reads the one ActivityUpdated event.
-    /// </summary>
-    private void SetIsAuthenticated(bool value)
-    {
-        _isAuthenticated = value;
-        _ = _activityRegistry?.ReportAsync(ActivityDomains.Integration, "epic", ActivityAspects.Authenticated, value);
     }
 
     protected override Task InitializeAsync(CancellationToken cancellationToken)
@@ -104,7 +92,16 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
         Interlocked.Exchange(ref _isRunning, 1);
 
         // Load last refresh time from saved auth data (mirrors Steam loading from state.json)
-        var savedAuth = _authStorage.GetAuthData();
+        EpicAuthData? savedAuth = null;
+        try
+        {
+            savedAuth = _authStorage.GetAuthData();
+        }
+        catch (Exception ex) when (ex is ServiceUnavailableException or IOException)
+        {
+            // One login that cannot be read must not stop the whole app: only Epic is unavailable until it can.
+            _logger.LogWarning(ex, "The saved Epic login could not be read; starting without the Epic reconnect");
+        }
         var hasSavedCredentials = _authStorage.HasSavedCredentials();
 
         if (hasSavedCredentials)
@@ -116,9 +113,9 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
             _logger.LogInformation("Epic auth is not configured - no saved credentials found. Epic game mapping will be unavailable until authentication is completed");
         }
 
-        if (savedAuth.LastAuthenticated.HasValue)
+        if (savedAuth?.LastAuthenticated is { } lastAuthenticated)
         {
-            _lastRefreshTime = savedAuth.LastAuthenticated.Value;
+            _lastRefreshTime = lastAuthenticated;
         }
 
         // Try auto-reconnect if we have saved credentials (auth only, no scanning)
@@ -192,29 +189,6 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
             LastCollectionUtc = _lastCollectionUtc,
             GamesDiscovered = _gamesDiscovered
         };
-    }
-
-    /// <summary>
-    /// Get or set the refresh interval in hours. 0 = disabled.
-    /// Updates the base class interval so the scheduling loop adjusts immediately.
-    /// </summary>
-    public double RefreshIntervalHours
-    {
-        get => ConfiguredInterval.TotalHours;
-        set
-        {
-            // Update the base class interval (wakes the loop so new interval takes effect)
-            UpdateInterval(TimeSpan.FromHours(value));
-
-            if (value == 0)
-            {
-                _logger.LogInformation("Disabled periodic Epic catalog refresh");
-            }
-            else
-            {
-                _logger.LogInformation("Updated Epic refresh interval to {Hours} hour(s)", value);
-            }
-        }
     }
 
     /// <summary>

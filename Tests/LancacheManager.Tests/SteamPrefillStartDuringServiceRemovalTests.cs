@@ -100,6 +100,8 @@ public sealed class SteamPrefillStartDuringServiceRemovalTests
                 var terminal = await harness.WaitForTerminalAsync(operationId);
                 Assert.True(terminal.Status == OperationStatus.Completed,
                     $"{order}: the service removal ended {terminal.Status}, so the test proves nothing");
+                // The repair after the removal deletes its records once more and holds a start back until it ends.
+                await OperationRepairTests.WaitForAsync(() => !terminal.Repairing);
                 var exception = await Record.ExceptionAsync(() =>
                     prefill.Daemon.PrefillAsync(prefill.Session.Id, appIds: ["730"]).WaitAsync(TimeSpan.FromSeconds(30)));
                 if (exception is not null || prefill.Client.StartCount != 1)

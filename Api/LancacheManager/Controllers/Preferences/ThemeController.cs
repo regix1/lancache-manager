@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 using LancacheManager.Models;
 using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Utilities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -20,24 +22,37 @@ public class ThemeController : ControllerBase
     private readonly ILogger<ThemeController> _logger;
     private readonly IStateService _stateRepository;
     private readonly ISignalRNotificationService _notifications;
+    private readonly UserPreferencesService _preferencesService;
 
     // System theme IDs that cannot be deleted
-    private static readonly string[] _systemThemes = { "dark-default", "light-default", "graphite" };
+    private static readonly string[] _systemThemes = { AppState.DefaultThemeId, "light-default", "graphite" };
+
+    // Custom header carrying the SHA-256 version of the theme file text (not ETag, which proxies may rewrite).
+    private const string ThemeVersionHeader = "X-Theme-Version";
+
+    // The page cuts new ids to the same length (ThemeManager.tsx).
+    private const int MaxThemeIdLength = 50;
 
     // Held across the store and its push, so pushes leave in the order the values were stored; otherwise
     // two saves together can leave every screen on the value the server no longer holds.
     private static readonly SemaphoreSlim _defaultGuestThemeWriteLock = new(1, 1);
+
+    // Orders uploads from check to write and serializes them against deletes and cleanup, so two
+    // saves from the same copy cannot both pass and an edit cannot recreate a deleted theme.
+    private static readonly SemaphoreSlim _themeFilesWriteLock = new(1, 1);
 
     public ThemeController(
         IConfiguration configuration,
         ILogger<ThemeController> logger,
         IPathResolver pathResolver,
         IStateService stateRepository,
-        ISignalRNotificationService notifications)
+        ISignalRNotificationService notifications,
+        UserPreferencesService preferencesService)
     {
         _logger = logger;
         _stateRepository = stateRepository;
         _notifications = notifications;
+        _preferencesService = preferencesService;
 
         _themesPath = pathResolver.GetThemesDirectory();
 
@@ -58,13 +73,13 @@ public class ThemeController : ControllerBase
             return (null, BadRequest(ApiResponse.Error("Theme ID is required")));
         }
 
-        var themeId = Regex.Replace(request.ThemeId, @"[^a-zA-Z0-9-_]", "").ToLowerInvariant();
+        string themeId = Regex.Replace(request.ThemeId, @"[^a-zA-Z0-9-_]", "");
         if (string.IsNullOrWhiteSpace(themeId))
         {
             return (null, BadRequest(ApiResponse.Error("Theme ID is required")));
         }
 
-        if (!ThemeExists(themeId))
+        if (!ThemeExists(_themesPath, themeId))
         {
             return (null, NotFound(ApiResponse.Error("Theme not found")));
         }
@@ -72,21 +87,37 @@ public class ThemeController : ControllerBase
         return (themeId, null);
     }
 
-    private bool ThemeExists(string themeId)
+    // A page can only apply a TOML theme. A read removes every other character from the id it is asked
+    // for, so an id that holds one names no theme. A theme that cannot be checked counts as there, so a
+    // refused folder never resets the people who chose it.
+    internal static bool ThemeExists(string themesPath, string themeId)
     {
-        if (string.IsNullOrWhiteSpace(themeId))
+        if (_systemThemes.Contains(themeId)) return true;
+        if (!Regex.IsMatch(themeId, @"^[a-zA-Z0-9-_]+\z")) return false;
+        try
         {
-            return false;
+            return ThemeFileExists(Path.Combine(themesPath, $"{themeId}.toml"));
         }
-
-        if (_systemThemes.Contains(themeId))
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return true;
         }
+    }
 
-        var tomlPath = Path.Combine(_themesPath, $"{themeId}.toml");
-        var jsonPath = Path.Combine(_themesPath, $"{themeId}.json");
-        return System.IO.File.Exists(tomlPath) || System.IO.File.Exists(jsonPath);
+    // File.Exists answers no for a file in a folder the app may not enter, as it does for a missing one.
+    // This throws there, so a stored theme is not taken for a deleted one. No stored theme has a name that
+    // is too long for the disk.
+    private static bool ThemeFileExists(string path)
+    {
+        try
+        {
+            _ = System.IO.File.GetAttributes(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -108,6 +139,187 @@ public class ThemeController : ControllerBase
             $"'{themeId}' is a built-in theme. Rename the theme so it produces a different ID."));
     }
 
+    private ConflictObjectResult NameTaken() => Conflict(new ErrorResponse
+    {
+        Error = "A theme with this name exists already",
+        StageKey = "errors.themes.nameTaken"
+    });
+
+    private ObjectResult ThemeReadDenied(UnauthorizedAccessException ex)
+    {
+        _logger.LogError(ex, "Permission denied when reading the theme files");
+        return StatusCode(500, new ErrorResponse
+        {
+            Error = "Permission denied - cannot read the theme files",
+            StageKey = "errors.themes.readPermission"
+        });
+    }
+
+    // The name as it is written in the file, or null when it cannot be read. The page parses TOML;
+    // here only the name line is needed.
+    private static string? ReadThemeName(string extension, string content)
+    {
+        if (extension == ".toml")
+        {
+            Match line = Regex.Match(
+                content,
+                @"^[ \t]*name[ \t]*=[ \t]*(?:""(?<basic>(?:[^""\\\r\n]|\\.)*)""|'(?<literal>[^'\r\n]*)')[ \t]*(?:#[^\r\n]*)?\r?$",
+                RegexOptions.Multiline);
+            if (!line.Success) return null;
+            if (line.Groups["literal"].Success) return line.Groups["literal"].Value;
+            try
+            {
+                return JsonSerializer.Deserialize<string>($"\"{line.Groups["basic"].Value}\"");
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(content);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("name", out JsonElement name)
+                && name.ValueKind == JsonValueKind.String
+                ? name.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Picks the id a new theme is stored under, or null when a stored theme has its name. Different
+    /// names can turn into one id, so a taken id gets a number unless <paramref name="keepId"/> is set.
+    /// The same text stored before is a repeat after a lost answer and keeps its file. A TOML theme is
+    /// compared with TOML themes only, because the page lists no JSON theme; a JSON theme also with
+    /// TOML ones, because a read serves the TOML file first. Call it under the theme files lock.
+    /// </summary>
+    private async Task<string?> PickNewThemeIdAsync(string themeId, string extension, string content, bool keepId)
+    {
+        string[] extensions = extension == ".json" ? [".toml", ".json"] : [extension];
+        string[] storedFiles = Directory.Exists(_themesPath)
+            ? extensions.SelectMany(type => Directory.GetFiles(_themesPath, $"*{type}")).ToArray()
+            : [];
+        string? name = ReadThemeName(extension, content);
+        bool nameTaken = false;
+
+        foreach (string file in storedFiles)
+        {
+            string storedId = Path.GetFileNameWithoutExtension(file);
+            string? storedName = null;
+            try
+            {
+                string stored = await System.IO.File.ReadAllTextAsync(file);
+                if (Path.GetExtension(file) == extension && stored == content) return storedId;
+                storedName = ReadThemeName(Path.GetExtension(file), stored);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Failed to read theme file {File}", file);
+            }
+
+            // A file whose name cannot be read may be one edited by hand, so its id stays taken;
+            // the same holds when the uploaded file's own name cannot be read.
+            bool taken = storedName is null || name is null || keepId ? storedId == themeId : storedName == name;
+            if (taken) nameTaken = true;
+        }
+
+        if (nameTaken) return null;
+
+        string freeId = themeId;
+        for (int counter = 1; extensions.Any(type => System.IO.File.Exists(Path.Combine(_themesPath, freeId + type))); counter++)
+        {
+            string suffix = $"-{counter}";
+            freeId = string.Concat(themeId.AsSpan(0, Math.Min(themeId.Length, MaxThemeIdLength - suffix.Length)), suffix);
+        }
+
+        return freeId;
+    }
+
+    private NotFoundObjectResult ThemeNotFound(string id)
+    {
+        // Neither file existed - this is an error. The themes directory may not
+        // exist at all if no custom theme has ever been uploaded.
+        string?[] availableFiles = Directory.Exists(_themesPath)
+            ? Directory.GetFiles(_themesPath).Select(Path.GetFileName).ToArray()
+            : Array.Empty<string?>();
+
+        _logger.LogWarning($"Theme not found: {id}. Available files: {string.Join(", ", availableFiles)}");
+
+        return NotFound(new ThemeNotFoundResponse
+        {
+            Error = $"Theme '{id}' not found on server",
+            Details = $"No files matching '{id}.toml' or '{id}.json' were found",
+            StageKey = "errors.themes.notFound",
+            Context = new Dictionary<string, object?> { ["id"] = id },
+            AvailableThemes = availableFiles.Select(f => Path.GetFileNameWithoutExtension(f) ?? "").Where(s => !string.IsNullOrEmpty(s)).Distinct().ToArray()
+        });
+    }
+
+    /// <summary>
+    /// Moves everyone whose theme is gone to the built-in default: the stored choices and the default of
+    /// guests. A page can only apply a TOML theme, so an id counts as gone once its TOML file is. Call it
+    /// under the theme files lock, so no new theme takes one of the ids meanwhile.
+    /// </summary>
+    private void ResetDeletedThemeChoices(IEnumerable<string> themeIds)
+    {
+        List<string> gone = themeIds
+            .Where(id => !ThemeExists(_themesPath, id))
+            .Distinct()
+            .ToList();
+        if (gone.Count == 0)
+        {
+            return;
+        }
+
+        UserPreferencesController.PreferencesWriteLock.Wait();
+        try
+        {
+            foreach ((Guid sessionId, UserPreferencesService.UserPreferencesDto preferences) in
+                _preferencesService.ReplaceSelectedThemes(gone, AppState.DefaultThemeId))
+            {
+                UserPreferencesController.RedactForBroadcast(preferences);
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences }));
+            }
+        }
+        finally
+        {
+            UserPreferencesController.PreferencesWriteLock.Release();
+        }
+
+        _defaultGuestThemeWriteLock.Wait();
+        try
+        {
+            if (_stateRepository.GetDefaultGuestTheme() is string guestThemeId && gone.Contains(guestThemeId))
+            {
+                StoreDefaultGuestTheme(AppState.DefaultThemeId);
+            }
+        }
+        finally
+        {
+            _defaultGuestThemeWriteLock.Release();
+        }
+    }
+
+    // Call it under the default guest theme lock.
+    private void StoreDefaultGuestTheme(string themeId)
+    {
+        _stateRepository.SetDefaultGuestTheme(themeId);
+        _logger.LogInformation($"Updated default guest theme to: {themeId}");
+
+        // Broadcast theme change to all connected clients
+        // Only guest users with selectedTheme=null will apply this change
+        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.DefaultGuestThemeChanged, new
+        {
+            newThemeId = themeId
+        }));
+    }
+
     /// <summary>
     /// Lists custom uploaded themes.
     /// </summary>
@@ -118,7 +330,7 @@ public class ThemeController : ControllerBase
     [HttpGet]
     [AllowAnonymous]
     [ProducesResponseType(typeof(List<ThemeInfo>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<ThemeInfo>>> GetThemesAsync()
+    public async Task<ActionResult<List<ThemeInfo>>> GetThemesAsync(CancellationToken cancellationToken = default)
     {
         var themes = new List<ThemeInfo>();
 
@@ -130,24 +342,24 @@ public class ThemeController : ControllerBase
             return Ok(themes);
         }
 
-        // Get both JSON and TOML files
-        var jsonFiles = Directory.GetFiles(_themesPath, "*.json");
-        var tomlFiles = Directory.GetFiles(_themesPath, "*.toml");
-        var themeFiles = jsonFiles.Concat(tomlFiles).ToArray();
+        string[] themeFiles;
+        try
+        {
+            // Get both JSON and TOML files
+            string[] jsonFiles = Directory.GetFiles(_themesPath, "*.json");
+            string[] tomlFiles = Directory.GetFiles(_themesPath, "*.toml");
+            themeFiles = jsonFiles.Concat(tomlFiles).ToArray();
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return ThemeReadDenied(ex);
+        }
 
         foreach (var file in themeFiles)
         {
             try
             {
                 var themeId = Path.GetFileNameWithoutExtension(file);
-
-                // Skip high-contrast if it exists
-                if (themeId == "high-contrast")
-                {
-                    // Delete the file if it exists
-                    System.IO.File.Delete(file);
-                    continue;
-                }
 
                 // A file claiming a system theme ID can never be applied, because the frontend
                 // resolves system themes before it asks the server for one. Listing it would
@@ -174,7 +386,7 @@ public class ThemeController : ControllerBase
                 else
                 {
                     // Parse JSON file
-                    string content = await System.IO.File.ReadAllTextAsync(file);
+                    string content = await System.IO.File.ReadAllTextAsync(file, cancellationToken);
                     using var doc = JsonDocument.Parse(content);
                     var root = doc.RootElement;
 
@@ -194,7 +406,7 @@ public class ThemeController : ControllerBase
                     Format = file.EndsWith(".toml") ? "toml" : "json"
                 });
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogWarning(ex, $"Failed to parse theme file: {file}");
             }
@@ -217,27 +429,36 @@ public class ThemeController : ControllerBase
         // Sanitize ID to prevent path traversal
         id = Regex.Replace(id, @"[^a-zA-Z0-9-_]", "");
 
-        // Check for TOML file first
-        var tomlPath = Path.Combine(_themesPath, $"{id}.toml");
-        if (System.IO.File.Exists(tomlPath))
+        try
         {
-            string tomlContent = await System.IO.File.ReadAllTextAsync(tomlPath, cancellationToken);
-            // Return TOML content directly with proper content type
-            return Content(tomlContent, "application/toml");
-        }
+            // Check for TOML file first
+            var tomlPath = Path.Combine(_themesPath, $"{id}.toml");
+            if (ThemeFileExists(tomlPath))
+            {
+                string tomlContent = await System.IO.File.ReadAllTextAsync(tomlPath, cancellationToken);
+                Response.Headers[ThemeVersionHeader] = StoredVersion.Of(tomlContent);
+                // Return TOML content directly with proper content type
+                return Content(tomlContent, "application/toml");
+            }
 
-        // Fallback to JSON file
-        var jsonPath = Path.Combine(_themesPath, $"{id}.json");
-        if (!System.IO.File.Exists(jsonPath))
+            // Fallback to JSON file
+            var jsonPath = Path.Combine(_themesPath, $"{id}.json");
+            if (!ThemeFileExists(jsonPath))
+            {
+                _logger.LogWarning($"Theme not found: {id}");
+                return NotFound(ApiResponse.Error("Theme not found"));
+            }
+
+            string content = await System.IO.File.ReadAllTextAsync(jsonPath, cancellationToken);
+            Response.Headers[ThemeVersionHeader] = StoredVersion.Of(content);
+            var jsonTheme = JsonSerializer.Deserialize<JsonElement>(content);
+
+            return Ok(jsonTheme);
+        }
+        catch (UnauthorizedAccessException ex)
         {
-            _logger.LogWarning($"Theme not found: {id}");
-            return NotFound(ApiResponse.Error("Theme not found"));
+            return ThemeReadDenied(ex);
         }
-
-        string content = await System.IO.File.ReadAllTextAsync(jsonPath, cancellationToken);
-        var jsonTheme = JsonSerializer.Deserialize<JsonElement>(content);
-
-        return Ok(jsonTheme);
     }
 
     /// <summary>
@@ -251,7 +472,11 @@ public class ThemeController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [RequestSizeLimit(1_048_576)]
     [ProducesResponseType(typeof(ThemeUploadResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ThemeUploadResponse>> UploadThemeAsync(IFormFile file)
+    public async Task<ActionResult<ThemeUploadResponse>> UploadThemeAsync(
+        IFormFile file,
+        [FromForm] string? expectedVersion = null,
+        [FromForm] bool createOnly = false,
+        [FromForm] bool keepId = false)
     {
         if (file == null || file.Length == 0)
         {
@@ -280,68 +505,130 @@ public class ThemeController : ControllerBase
             using var reader = new StreamReader(stream);
             var content = await reader.ReadToEndAsync();
 
-            // Ensure the themes directory exists before writing (idempotent). This is the
-            // one place that actually needs the directory to exist, since it's the only
-            // handler that ever writes a custom theme file.
-            if (!Directory.Exists(_themesPath))
+            await _themeFilesWriteLock.WaitAsync();
+            try
             {
-                Directory.CreateDirectory(_themesPath);
-                _logger.LogInformation($"Created themes directory: {_themesPath}");
+                if (isToml)
+                {
+                    // Generate safe filename from the original filename
+                    var baseName = Path.GetFileNameWithoutExtension(file.FileName);
+                    themeId = Regex.Replace(baseName, @"[^a-zA-Z0-9-_]", "-");
+
+                    // A file copied into the folder can have capital letters or a longer name and is listed
+                    // under it, so an upload of that name replaces that file. The names are compared here
+                    // because File.Exists ignores case on some file systems.
+                    bool listed = Directory.Exists(_themesPath)
+                        && Directory.GetFiles(_themesPath, "*.toml").Contains(Path.Combine(_themesPath, $"{themeId}.toml"));
+                    if (!listed)
+                    {
+                        themeId = themeId.ToLower();
+                        themeId = themeId.Substring(0, Math.Min(themeId.Length, MaxThemeIdLength));
+                    }
+
+                    var systemIdError = RejectSystemThemeId(themeId);
+                    if (systemIdError != null) return systemIdError;
+
+                    if (createOnly)
+                    {
+                        string? newId = await PickNewThemeIdAsync(themeId, ".toml", content, keepId);
+                        if (newId is null) return NameTaken();
+                        themeId = newId;
+                    }
+
+                    filePath = Path.Combine(_themesPath, $"{themeId}.toml");
+
+                    if (expectedVersion is not null)
+                    {
+                        if (!ThemeFileExists(filePath))
+                        {
+                            return ThemeNotFound(themeId);
+                        }
+
+                        string stored = await System.IO.File.ReadAllTextAsync(filePath);
+                        string storedVersion = StoredVersion.Of(stored);
+                        if (storedVersion != expectedVersion)
+                        {
+                            return Conflict(new ChangedElsewhereResponse<ThemeFile>
+                            {
+                                Current = new ThemeFile
+                                {
+                                    Version = storedVersion,
+                                    Content = stored
+                                }
+                            });
+                        }
+                    }
+
+                    // Ensure the themes directory exists immediately before writing (idempotent).
+                    if (!Directory.Exists(_themesPath))
+                    {
+                        Directory.CreateDirectory(_themesPath);
+                        _logger.LogInformation($"Created themes directory: {_themesPath}");
+                    }
+
+                    _logger.LogInformation($"Saving theme to: {filePath} (will overwrite if exists)");
+                    await AtomicFile.ReplaceFileAsync(filePath, content);
+                }
+                else
+                {
+                    // Parse JSON and validate
+                    using var doc = JsonDocument.Parse(content);
+                    var root = doc.RootElement;
+
+                    // Validate required fields
+                    if (!root.TryGetProperty("name", out _))
+                    {
+                        return BadRequest(ApiResponse.Error("Theme must have a 'name' property"));
+                    }
+
+                    if (!root.TryGetProperty("colors", out var colors) || colors.ValueKind != JsonValueKind.Object)
+                    {
+                        return BadRequest(ApiResponse.Error("Theme must have a 'colors' object"));
+                    }
+
+                    // Generate safe filename
+                    var themeName = root.GetProperty("name").GetString() ?? "custom-theme";
+                    themeId = Regex.Replace(themeName, @"[^a-zA-Z0-9-_]", "-").ToLower();
+                    themeId = themeId.Substring(0, Math.Min(themeId.Length, MaxThemeIdLength));
+
+                    var systemIdError = RejectSystemThemeId(themeId);
+                    if (systemIdError != null) return systemIdError;
+
+                    if (createOnly)
+                    {
+                        string? newId = await PickNewThemeIdAsync(themeId, ".json", content, keepId);
+                        if (newId is null) return NameTaken();
+                        themeId = newId;
+                    }
+                    else
+                    {
+                        // Ensure unique ID
+                        var counter = 0;
+                        var baseId = themeId;
+                        while (System.IO.File.Exists(Path.Combine(_themesPath, $"{themeId}.json")))
+                        {
+                            counter++;
+                            themeId = $"{baseId}-{counter}";
+                        }
+                    }
+
+                    filePath = Path.Combine(_themesPath, $"{themeId}.json");
+
+                    // Ensure the themes directory exists immediately before writing (idempotent).
+                    if (!Directory.Exists(_themesPath))
+                    {
+                        Directory.CreateDirectory(_themesPath);
+                        _logger.LogInformation($"Created themes directory: {_themesPath}");
+                    }
+
+                    await AtomicFile.ReplaceFileAsync(filePath, content);
+                }
+
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ThemesChanged));
             }
-
-            if (isToml)
+            finally
             {
-                // For TOML, just save it directly
-                // Generate safe filename from the original filename
-                var baseName = Path.GetFileNameWithoutExtension(file.FileName);
-                themeId = Regex.Replace(baseName, @"[^a-zA-Z0-9-_]", "-").ToLower();
-                themeId = themeId.Substring(0, Math.Min(themeId.Length, 50));
-
-                var systemIdError = RejectSystemThemeId(themeId);
-                if (systemIdError != null) return systemIdError;
-
-                // Simply use the theme ID from the filename - overwrite if exists
-                filePath = Path.Combine(_themesPath, $"{themeId}.toml");
-
-                _logger.LogInformation($"Saving theme to: {filePath} (will overwrite if exists)");
-                await System.IO.File.WriteAllTextAsync(filePath, content);
-            }
-            else
-            {
-                // Parse JSON and validate
-                using var doc = JsonDocument.Parse(content);
-                var root = doc.RootElement;
-
-                // Validate required fields
-                if (!root.TryGetProperty("name", out _))
-                {
-                    return BadRequest(ApiResponse.Error("Theme must have a 'name' property"));
-                }
-
-                if (!root.TryGetProperty("colors", out var colors) || colors.ValueKind != JsonValueKind.Object)
-                {
-                    return BadRequest(ApiResponse.Error("Theme must have a 'colors' object"));
-                }
-
-                // Generate safe filename
-                var themeName = root.GetProperty("name").GetString() ?? "custom-theme";
-                themeId = Regex.Replace(themeName, @"[^a-zA-Z0-9-_]", "-").ToLower();
-                themeId = themeId.Substring(0, Math.Min(themeId.Length, 50));
-
-                var systemIdError = RejectSystemThemeId(themeId);
-                if (systemIdError != null) return systemIdError;
-
-                // Ensure unique ID
-                var counter = 0;
-                var baseId = themeId;
-                while (System.IO.File.Exists(Path.Combine(_themesPath, $"{themeId}.json")))
-                {
-                    counter++;
-                    themeId = $"{baseId}-{counter}";
-                }
-
-                filePath = Path.Combine(_themesPath, $"{themeId}.json");
-                await System.IO.File.WriteAllTextAsync(filePath, content);
+                _themeFilesWriteLock.Release();
             }
 
             _logger.LogInformation($"Theme uploaded: {themeId} by {HttpContext.Connection.RemoteIpAddress}");
@@ -350,7 +637,8 @@ public class ThemeController : ControllerBase
             {
                 Success = true,
                 ThemeId = themeId,
-                Message = "Theme uploaded successfully"
+                Message = "Theme uploaded successfully",
+                Version = StoredVersion.Of(content)
             });
         }
         catch (JsonException ex)
@@ -358,19 +646,30 @@ public class ThemeController : ControllerBase
             _logger.LogWarning(ex, "Invalid JSON in theme upload");
             return BadRequest(ApiResponse.Error("Invalid JSON format"));
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger.LogError(ex, "Permission denied when saving a theme file");
+            return StatusCode(500, new ErrorResponse
+            {
+                Error = "Permission denied - cannot save the theme file",
+                StageKey = "errors.themes.savePermission"
+            });
+        }
     }
 
     /// <summary>
-    /// Deletes a custom theme's TOML and/or JSON file.
+    /// Deletes one custom theme's file.
     /// </summary>
     /// <remarks>
-    /// System theme IDs are rejected unless a custom file happens to claim one, in which case that
-    /// file is removed like any other.
+    /// A TOML and a JSON theme can have the same ID. The optional <c>format</c> (<c>toml</c> or
+    /// <c>json</c>) names the one to delete; without it the TOML theme goes first, the one a read serves.
+    /// Whoever used a deleted theme gets the built-in default. System theme IDs are rejected unless a
+    /// custom file happens to claim one, in which case that file is removed like any other.
     /// </remarks>
     [HttpDelete("{id}")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(ThemeDeleteResponse), StatusCodes.Status200OK)]
-    public ActionResult<ThemeDeleteResponse> DeleteTheme(string id)
+    public ActionResult<ThemeDeleteResponse> DeleteTheme(string id, [FromQuery] string? format = null)
     {
         // Log the incoming request
         _logger.LogInformation($"Delete theme request received for ID: '{id}' from {HttpContext.Connection.RemoteIpAddress}");
@@ -384,99 +683,67 @@ public class ThemeController : ControllerBase
             _logger.LogWarning($"Theme ID was sanitized from '{originalId}' to '{id}'");
         }
 
-        // Check for both TOML and JSON files
-        var tomlPath = Path.Combine(_themesPath, $"{id}.toml");
-        var jsonPath = Path.Combine(_themesPath, $"{id}.json");
-
-        // Prevent deletion of system themes. They are supplied by the frontend and have no file
-        // here, so there is nothing to remove. A file carrying a system theme ID is a custom file
-        // and removing it cannot take the built-in with it, so that case falls through to the
-        // delete below - it is how an operator clears a file left by an older upload.
-        if (_systemThemes.Contains(id)
-            && !System.IO.File.Exists(tomlPath)
-            && !System.IO.File.Exists(jsonPath))
-        {
-            _logger.LogWarning($"Attempted to delete system theme: {id}");
-            return BadRequest(ApiResponse.Error(
-                "Cannot delete system theme",
-                $"'{id}' is a protected system theme and cannot be deleted"));
-        }
-
-
+        _themeFilesWriteLock.Wait();
         try
         {
-            _logger.LogInformation($"Looking for theme files:");
-            _logger.LogInformation($"  TOML path: {tomlPath} - Exists: {System.IO.File.Exists(tomlPath)}");
-            _logger.LogInformation($"  JSON path: {jsonPath} - Exists: {System.IO.File.Exists(jsonPath)}");
+            // One request deletes one theme, so a repeat after a lost answer that names its format
+            // cannot reach the other theme of the ID
+            string? extension = new[] { "toml", "json" }.FirstOrDefault(type =>
+                (format is null || format == type)
+                && ThemeFileExists(Path.Combine(_themesPath, $"{id}.{type}")));
+
+            // Prevent deletion of system themes. They are supplied by the frontend and have no file
+            // here, so there is nothing to remove. A file carrying a system theme ID is a custom file
+            // and removing it cannot take the built-in with it, so that case falls through to the
+            // delete below - it is how an operator clears a file left by an older upload.
+            if (_systemThemes.Contains(id) && extension is null)
+            {
+                _logger.LogWarning($"Attempted to delete system theme: {id}");
+                return BadRequest(ApiResponse.Error(
+                    "Cannot delete system theme",
+                    $"'{id}' is a protected system theme and cannot be deleted"));
+            }
 
             var filesDeleted = new List<string>();
             var errors = new List<string>();
 
-            // Try to delete TOML file
-            if (System.IO.File.Exists(tomlPath))
+            if (extension is not null)
             {
+                string fileName = $"{id}.{extension}";
+                string filePath = Path.Combine(_themesPath, fileName);
                 try
                 {
-                    System.IO.File.Delete(tomlPath);
-                    filesDeleted.Add($"{id}.toml");
-                    _logger.LogInformation($"Successfully deleted TOML theme: {id}");
+                    System.IO.File.Delete(filePath);
+                    filesDeleted.Add(fileName);
+                    _logger.LogInformation($"Successfully deleted theme file: {fileName}");
 
                     // Verify deletion
-                    if (System.IO.File.Exists(tomlPath))
+                    if (System.IO.File.Exists(filePath))
                     {
-                        _logger.LogError($"File still exists after deletion attempt: {tomlPath}");
-                        errors.Add($"Failed to delete {id}.toml - file still exists");
+                        _logger.LogError($"File still exists after deletion attempt: {filePath}");
+                        errors.Add($"Failed to delete {fileName} - file still exists");
                     }
                 }
                 catch (Exception ex)
                 {
-                    errors.Add($"Failed to delete {id}.toml: {ex.Message}");
-                    _logger.LogError(ex, $"Failed to delete TOML file: {tomlPath}");
+                    errors.Add($"Failed to delete {fileName}: {ex.Message}");
+                    _logger.LogError(ex, $"Failed to delete theme file: {filePath}");
                 }
             }
 
-            // Try to delete JSON file
-            if (System.IO.File.Exists(jsonPath))
+            // Sent before the reset, which can fail after the file is gone
+            if (filesDeleted.Count > 0)
             {
-                try
-                {
-                    System.IO.File.Delete(jsonPath);
-                    filesDeleted.Add($"{id}.json");
-                    _logger.LogInformation($"Successfully deleted JSON theme: {id}");
-
-                    // Verify deletion
-                    if (System.IO.File.Exists(jsonPath))
-                    {
-                        _logger.LogError($"File still exists after deletion attempt: {jsonPath}");
-                        errors.Add($"Failed to delete {id}.json - file still exists");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    errors.Add($"Failed to delete {id}.json: {ex.Message}");
-                    _logger.LogError(ex, $"Failed to delete JSON file: {jsonPath}");
-                }
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ThemesChanged));
             }
+
+            // Also for a theme that is gone already: an earlier delete may have ended before this step
+            ResetDeletedThemeChoices([id]);
 
             // Check results
             if (filesDeleted.Count == 0 && errors.Count == 0)
             {
-                // Neither file existed - this is an error. The themes directory may not
-                // exist at all if no custom theme has ever been uploaded.
-                string?[] availableFiles = Directory.Exists(_themesPath)
-                    ? Directory.GetFiles(_themesPath).Select(Path.GetFileName).ToArray()
-                    : Array.Empty<string?>();
-
-                _logger.LogWarning($"Theme not found: {id}. Available files: {string.Join(", ", availableFiles)}");
-
-                return NotFound(new ThemeNotFoundResponse
-                {
-                    Error = $"Theme '{id}' not found on server",
-                    Details = $"No files matching '{id}.toml' or '{id}.json' were found",
-                    StageKey = "errors.themes.notFound",
-                    Context = new Dictionary<string, object?> { ["id"] = id },
-                    AvailableThemes = availableFiles.Select(f => Path.GetFileNameWithoutExtension(f) ?? "").Where(s => !string.IsNullOrEmpty(s)).Distinct().ToArray()
-                });
+                return ThemeNotFound(id);
             }
 
             if (errors.Count > 0 && filesDeleted.Count == 0)
@@ -510,6 +777,10 @@ public class ThemeController : ControllerBase
                 StageKey = "errors.themes.deletePermission"
             });
         }
+        finally
+        {
+            _themeFilesWriteLock.Release();
+        }
     }
 
     /// <summary>
@@ -530,43 +801,63 @@ public class ThemeController : ControllerBase
 
         _logger.LogInformation("Starting theme cleanup operation");
 
-        // Get all theme files. The themes directory may not exist at all if no custom
-        // theme has ever been uploaded - treat that as zero files to clean up.
-        var themeFiles = Directory.Exists(_themesPath)
-            ? Directory.GetFiles(_themesPath, "*.toml").Concat(Directory.GetFiles(_themesPath, "*.json")).ToArray()
-            : Array.Empty<string>();
-
-        _logger.LogInformation($"Found {themeFiles.Length} theme files to process");
-
-        foreach (var file in themeFiles)
+        _themeFilesWriteLock.Wait();
+        try
         {
-            // Every file here is a custom theme, including one whose name matches a system theme
-            // ID - system themes come from the frontend and never have a file - so cleanup removes
-            // it like any other. That is the operator's route to clearing a stale file, since it
-            // no longer appears in the theme list.
-            var fileName = Path.GetFileNameWithoutExtension(file);
+            // Get all theme files. The themes directory may not exist at all if no custom
+            // theme has ever been uploaded - treat that as zero files to clean up.
+            var themeFiles = Directory.Exists(_themesPath)
+                ? Directory.GetFiles(_themesPath, "*.toml").Concat(Directory.GetFiles(_themesPath, "*.json")).ToArray()
+                : Array.Empty<string>();
 
-            try
+            _logger.LogInformation($"Found {themeFiles.Length} theme files to process");
+
+            foreach (var file in themeFiles)
             {
-                System.IO.File.Delete(file);
-                deletedThemes.Add($"{fileName}{Path.GetExtension(file)}");
-                _logger.LogInformation($"Deleted theme file: {Path.GetFileName(file)}");
+                // Every file here is a custom theme, including one whose name matches a system theme
+                // ID - system themes come from the frontend and never have a file - so cleanup removes
+                // it like any other. That is the operator's route to clearing a stale file, since it
+                // no longer appears in the theme list.
+                var fileName = Path.GetFileNameWithoutExtension(file);
+
+                try
+                {
+                    System.IO.File.Delete(file);
+                    deletedThemes.Add($"{fileName}{Path.GetExtension(file)}");
+                    _logger.LogInformation($"Deleted theme file: {Path.GetFileName(file)}");
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"Failed to delete {Path.GetFileName(file)}: {ex.Message}");
+                    _logger.LogError(ex, $"Failed to delete theme file: {file}");
+                }
             }
-            catch (Exception ex)
+
+            // Sent before the reset, which can fail after the files are gone
+            if (deletedThemes.Count > 0)
             {
-                errors.Add($"Failed to delete {Path.GetFileName(file)}: {ex.Message}");
-                _logger.LogError(ex, $"Failed to delete theme file: {file}");
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ThemesChanged));
             }
+
+            ResetDeletedThemeChoices(themeFiles.Select(file => Path.GetFileNameWithoutExtension(file)));
+
+            _logger.LogInformation($"Cleanup complete. Deleted {deletedThemes.Count} themes, {errors.Count} errors");
+
+            return Ok(new ThemeCleanupResponse
+            {
+                Success = true,
+                Message = $"Cleanup complete. Deleted {deletedThemes.Count} theme(s)",
+                Errors = errors
+            });
         }
-
-        _logger.LogInformation($"Cleanup complete. Deleted {deletedThemes.Count} themes, {errors.Count} errors");
-
-        return Ok(new ThemeCleanupResponse
+        catch (UnauthorizedAccessException ex)
         {
-            Success = true,
-            Message = $"Cleanup complete. Deleted {deletedThemes.Count} theme(s)",
-            Errors = errors
-        });
+            return ThemeReadDenied(ex);
+        }
+        finally
+        {
+            _themeFilesWriteLock.Release();
+        }
     }
 
     // Default Guest Theme Endpoints
@@ -579,7 +870,7 @@ public class ThemeController : ControllerBase
     [ProducesResponseType(typeof(ThemePreferenceResponse), StatusCodes.Status200OK)]
     public ActionResult<ThemePreferenceResponse> GetDefaultGuestTheme()
     {
-        var themeId = _stateRepository.GetDefaultGuestTheme() ?? "dark-default";
+        string themeId = _stateRepository.GetDefaultGuestTheme() ?? AppState.DefaultThemeId;
         _logger.LogInformation($"Retrieved default guest theme: {themeId}");
 
         return Ok(new ThemePreferenceResponse
@@ -599,28 +890,20 @@ public class ThemeController : ControllerBase
     [ProducesResponseType(typeof(ThemePreferenceResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<ThemePreferenceResponse>> SetDefaultGuestThemeAsync([FromBody] ThemePreferenceRequest request)
     {
-        var (themeId, error) = SanitizeThemeId(request);
-        if (error != null) return error;
-
+        string? themeId;
         await _defaultGuestThemeWriteLock.WaitAsync();
         try
         {
-            _stateRepository.SetDefaultGuestTheme(themeId!);
-            _logger.LogInformation($"Updated default guest theme to: {themeId}");
+            // Checked under the lock: a delete that lands after the check resets the default stored here
+            (themeId, ActionResult? error) = SanitizeThemeId(request);
+            if (error != null) return error;
 
-            // Broadcast theme change to all connected clients
-            // Only guest users with selectedTheme=null will apply this change
-            await _notifications.NotifyAllAsync(SignalREvents.DefaultGuestThemeChanged, new
-            {
-                newThemeId = themeId
-            });
+            StoreDefaultGuestTheme(themeId!);
         }
         finally
         {
             _defaultGuestThemeWriteLock.Release();
         }
-
-        _logger.LogInformation($"Broadcasted DefaultGuestThemeChanged event for theme: {themeId}");
 
         return Ok(new ThemePreferenceResponse
         {

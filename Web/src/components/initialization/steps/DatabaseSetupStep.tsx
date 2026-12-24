@@ -10,8 +10,9 @@ import { PasswordStrengthMeter } from '@components/ui/PasswordStrengthMeter';
 import { StepHeader } from '@components/initialization/StepHeader';
 import { useAuth } from '@contexts/useAuth';
 import ApiService from '@services/api.service';
+import { validateAccountCredentials } from '@utils/accountCredentials';
 import { API_BASE } from '@utils/constants';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface DatabaseSetupStepProps {
@@ -70,29 +71,20 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
       newErrors.username = t('initialization.databaseSetup.errors.usernameRequired');
     }
 
-    if (!form.password) {
-      newErrors.password = t('initialization.databaseSetup.errors.passwordRequired');
-    } else if (form.password.length < 8) {
-      newErrors.password = t('initialization.databaseSetup.errors.passwordTooShort');
-    } else {
-      const blockedPasswords = [
-        'lancache',
-        'password',
-        '12345678',
-        'admin123',
-        'qwerty123',
-        'lancache1',
-        'lancache123'
-      ];
-      if (blockedPasswords.includes(form.password.toLowerCase())) {
-        newErrors.password = t('initialization.databaseSetup.errors.passwordTooCommon');
-      }
-
-      const username = form.username?.trim() || 'lancache';
-      if (form.password.toLowerCase() === username.toLowerCase()) {
-        newErrors.password = t('initialization.databaseSetup.errors.passwordSameAsUsername');
-      }
-    }
+    const blockedPasswords = [
+      'lancache',
+      'password',
+      '12345678',
+      'admin123',
+      'qwerty123',
+      'lancache1',
+      'lancache123'
+    ];
+    // Every password in this list is also too short, so the list is asked first, as on the server.
+    const passwordError = blockedPasswords.includes(form.password.toLowerCase())
+      ? 'initialization.databaseSetup.errors.passwordTooCommon'
+      : validateAccountCredentials(form.username, form.password, form.confirmPassword).password;
+    newErrors.password = passwordError && t(passwordError);
 
     if (!form.confirmPassword) {
       newErrors.confirmPassword = t('initialization.databaseSetup.errors.confirmPasswordRequired');
@@ -142,7 +134,7 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
         )
       );
 
-      // A refusal throws here and carries its i18n key to getErrorMessage below.
+      // A refusal throws here and carries its i18n key to getChangeErrorMessage below.
       await ApiService.handleResponse<CredentialsResponse>(response);
 
       setSetupSuccess(true);
@@ -150,7 +142,7 @@ export const DatabaseSetupStep: React.FC<DatabaseSetupStepProps> = ({ onSetupCom
         onSetupComplete();
       }, 1500);
     } catch (error: unknown) {
-      setSubmitError(failedAttempt(getErrorMessage(error)));
+      setSubmitError(failedAttempt(getChangeErrorMessage(error)));
     } finally {
       setIsSubmitting(false);
     }

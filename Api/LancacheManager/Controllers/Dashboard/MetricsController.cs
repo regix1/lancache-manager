@@ -2,6 +2,7 @@ using LancacheManager.Models;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Utilities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -16,6 +17,10 @@ namespace LancacheManager.Controllers;
 [Authorize(Policy = "AccountHolder")]
 public class MetricsController : ControllerBase
 {
+    // Held across the store and the start of its push, so pushes start in the order the values were stored;
+    // otherwise two saves together can leave every page showing the opposite of what /metrics enforces.
+    private static readonly SemaphoreSlim _securityWriteLock = new(1, 1);
+
     private readonly IConfiguration _configuration;
     private readonly LancacheMetricsService _metricsService;
     private readonly IStateService _stateRepository;
@@ -59,6 +64,7 @@ public class MetricsController : ControllerBase
         }
 
         _metricsService.SetUpdateInterval(request.Interval);
+        PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.MetricsSettingsChanged));
         return Ok(new MetricsIntervalResponse { Interval = _metricsService.GetUpdateInterval() });
     }
 
@@ -102,6 +108,7 @@ public class MetricsController : ControllerBase
             _logger.LogInformation("Metrics game limit changed from {Old} to {New}", previousLimit, request.GameLimit);
         }
 
+        PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.MetricsSettingsChanged));
         return Ok(new MetricsGameLimitResponse { GameLimit = ReadGameLimit() });
     }
 
@@ -162,18 +169,26 @@ public class MetricsController : ControllerBase
     [ProducesResponseType(typeof(MetricsSecurityResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<MetricsSecurityResponse>> SetSecurityAsync([FromBody] SetSecurityRequest request)
     {
-        _stateRepository.SetRequireAuthForMetrics(request.Enabled);
-
-        // Broadcast updated state to all connected clients
-        var security = ReadSecurity();
-
-        await _notifications.NotifyAllAsync(SignalREvents.MetricsSecurityUpdated, new
+        MetricsSecurityResponse security;
+        await _securityWriteLock.WaitAsync();
+        try
         {
-            requiresAuthentication = security.RequiresAuthentication,
-            source = security.Source,
-            canToggle = security.CanToggle,
-            envVarValue = security.EnvVarValue
-        });
+            _stateRepository.SetRequireAuthForMetrics(request.Enabled);
+
+            // Broadcast updated state to all connected clients
+            security = ReadSecurity();
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.MetricsSecurityUpdated, new
+            {
+                requiresAuthentication = security.RequiresAuthentication,
+                source = security.Source,
+                canToggle = security.CanToggle,
+                envVarValue = security.EnvVarValue
+            }));
+        }
+        finally
+        {
+            _securityWriteLock.Release();
+        }
 
         // Return updated state
         return Ok(security);

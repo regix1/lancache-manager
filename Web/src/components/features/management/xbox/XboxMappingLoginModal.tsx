@@ -11,8 +11,8 @@ interface XboxMappingLoginModalProps {
   loginDeadline?: number | null;
 }
 
-// Thin adapter: re-points XboxAuthModal from the prefill-daemon state stack
-// (usePrefillSignalR + usePrefillSteamAuth) to the manager-side useXboxMappingAuth hook.
+// Thin adapter: gives XboxAuthModal the manager's own Xbox sign-in (useXboxMappingAuth), where a Prefill
+// container's sign-in gives it the state of usePersistentXboxAuth.
 // XboxAuthModal consumes only the device-code slice, which XboxAuthState/XboxAuthActions
 // satisfy directly. Completion arrives via SignalR XboxMappingAuthStateChanged in the hook;
 // onCancelLogin stops a pending poll server-side when the modal is closed.

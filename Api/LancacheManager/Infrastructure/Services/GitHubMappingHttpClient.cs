@@ -2,7 +2,7 @@ using System.Net;
 
 namespace LancacheManager.Infrastructure.Services;
 
-/// <summary>Proxy policy used only by the published GitHub depot-map download.</summary>
+/// <summary>Proxy policy used for GitHub requests: the depot-map download, the Status Check domain list and its commit history, and update checks.</summary>
 internal static class GitHubMappingHttpClient
 {
     internal const string ClientName = "GitHubMappings";
@@ -58,6 +58,8 @@ internal static class GitHubMappingHttpClient
             return host.Scheme != Uri.UriSchemeHttps
                 || host.Port != 443
                 || !(name.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("api.github.com", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("codeload.github.com", StringComparison.OrdinalIgnoreCase)
                     || name.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase));
         }
 

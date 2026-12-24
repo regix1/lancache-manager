@@ -43,6 +43,7 @@ public sealed class ClientGroupWriteBesideAStalledPushTests
 
             var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
             var held = (HeldNotifications)(object)notifier;
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
             held.HoldsEverySend = true;
             await using var firstContext = new AppDbContext(database.Options);
             await using var secondContext = new AppDbContext(database.Options);

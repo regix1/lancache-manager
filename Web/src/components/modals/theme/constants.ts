@@ -58,14 +58,19 @@ export const THEME_PREVIEW_SETTLE_MS = 200;
 export const PREVIEW_THEME_ID = 'theme-draft-preview';
 
 /**
- * The draft as a theme the theme service can apply. The editor holds metadata and colors in one
- * flat record and `applyTheme` wants them separated.
+ * The draft as a theme with this id. The editor holds metadata and colors in one flat record, and
+ * the theme service wants them separated.
  */
-export function toPreviewTheme(draft: EditableTheme): Theme {
+export function toTheme(id: string, draft: EditableTheme): Theme {
   const { name, description, author, version, isDark, customCSS, ...colors } = draft;
   return {
-    meta: { id: PREVIEW_THEME_ID, name, description, author, version, isDark },
+    meta: { id, name, description, author, version, isDark },
     colors: colors as ThemeColors,
     css: customCSS ? { content: customCSS } : undefined
   };
+}
+
+/** The draft as a theme the theme service can apply. */
+export function toPreviewTheme(draft: EditableTheme): Theme {
+  return toTheme(PREVIEW_THEME_ID, draft);
 }

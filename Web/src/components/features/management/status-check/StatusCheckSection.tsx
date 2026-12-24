@@ -19,7 +19,7 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useMockMode } from '@contexts/useMockMode';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useSelectionSet } from '@hooks/useSelectionSet';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import VerdictCard from './VerdictCard';
 import ServiceResultsList from './ServiceResultsList';
 import ClientProbeCard from './ClientProbeCard';
@@ -41,6 +41,7 @@ import type {
   RibbonSegmentStatus,
   StatusCheckCompleteEvent,
   StatusCheckProgressEvent,
+  StatusCheckResolverModeChangedEvent,
   StatusCheckRunError
 } from './types';
 
@@ -53,6 +54,13 @@ const SERVICE_STATUS_WEIGHT: Record<StatusCheckServiceResult['status'], number> 
   resolved: 3,
   disabled: 4
 };
+
+// A failed list refresh. After no answer it also holds the download time the page showed when the
+// refresh was sent, because that refresh can still land.
+interface RefreshFailure {
+  text: string;
+  unanswered: { fetchedAtUtc: string | null | undefined } | null;
+}
 
 const StatusCheckSection: React.FC = () => {
   const { t } = useTranslation();
@@ -79,7 +87,7 @@ const StatusCheckSection: React.FC = () => {
   const [problemsOnly, setProblemsOnly] = useState(false);
   const { selected: expandedServices, toggle: toggleService, setMany } = useSelectionSet<string>();
   const [refreshingDomains, setRefreshingDomains] = useState(false);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<RefreshFailure | null>(null);
   const [reloadError, setReloadError] = useState<string | null>(null);
 
   const serviceRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -97,11 +105,19 @@ const StatusCheckSection: React.FC = () => {
   // A status read sent before one of them is older than the page, so it is read again rather than
   // applied.
   const statusVersionRef = useRef(0);
+  // True while a resolver save is out: the page then shows the picked mode before the server holds it.
+  const savingModeRef = useRef(false);
+  // Last domain-list read started, and newest domain-list read whose list or error is shown.
+  const domainsRequestRef = useRef(0);
+  const domainsShownRef = useRef(0);
   const { state: probeState, retry: retryProbe, retrying: retryingProbe } = useClientProbe();
 
   const reloadDomains = useCallback(async () => {
+    const request = ++domainsRequestRef.current;
     try {
       const domains = await ApiService.getCacheDomains();
+      if (request < domainsShownRef.current) return;
+      domainsShownRef.current = request;
       statusVersionRef.current += 1;
       setDomainGroups(domains.services);
       setStatus((previous) =>
@@ -109,6 +125,8 @@ const StatusCheckSection: React.FC = () => {
       );
       setReloadError(null);
     } catch (error) {
+      if (request < domainsShownRef.current) return;
+      domainsShownRef.current = request;
       setReloadError(getErrorMessage(error));
     }
   }, []);
@@ -134,14 +152,17 @@ const StatusCheckSection: React.FC = () => {
         return;
       }
       const version = statusVersionRef.current;
+      const domainsRequest = ++domainsRequestRef.current;
       const [statusResult, domainsResult] = await Promise.allSettled([
         ApiService.getStatusCheck(signal),
         ApiService.getCacheDomains(signal)
       ]);
       if (signal?.aborted) return;
       if (statusVersionRef.current !== version) return loadAll(signal);
+      const domainsCurrent =
+        domainsResult.status === 'fulfilled' && domainsRequest >= domainsShownRef.current;
       const domainsSourceFromList =
-        domainsResult.status === 'fulfilled' && domainsResult.value.domainsSource
+        domainsCurrent && domainsResult.value.domainsSource
           ? domainsResult.value.domainsSource
           : null;
       let statusApplied = false;
@@ -160,6 +181,16 @@ const StatusCheckSection: React.FC = () => {
               : statusResult.value
           );
           statusApplied = true;
+          // The shown run ended or another run took over without its completion event, so its error goes with it.
+          // With no run held, a failure told by its own event stays until a new run is going.
+          if (
+            currentOperationRef.current === null
+              ? statusResult.value.isRunning
+              : !statusResult.value.isRunning ||
+                statusResult.value.operationId !== currentOperationRef.current
+          ) {
+            setRunError(null);
+          }
           setIsRunning(statusResult.value.isRunning);
           currentOperationRef.current = statusResult.value.operationId;
           clearCancel(statusResult.value.operationId);
@@ -169,7 +200,8 @@ const StatusCheckSection: React.FC = () => {
         setStatusError(getErrorMessage(statusResult.reason));
       }
       // A failed domain list is non-fatal: the test dropdown renders its unavailable state.
-      if (domainsResult.status === 'fulfilled') {
+      if (domainsCurrent) {
+        domainsShownRef.current = domainsRequest;
         setDomainGroups(domainsResult.value.services);
         if (domainsSourceFromList && !statusApplied) {
           setStatus((previous) =>
@@ -202,6 +234,7 @@ const StatusCheckSection: React.FC = () => {
   useEffect(() => {
     const handleProgress = (event: StatusCheckProgressEvent): void => {
       if (finishedOperationIdsRef.current.has(event.operationId)) return;
+      if (currentOperationRef.current !== event.operationId) setRunError(null);
       currentOperationRef.current = event.operationId;
       clearCancel(event.operationId);
       setIsRunning(true);
@@ -237,13 +270,22 @@ const StatusCheckSection: React.FC = () => {
     const handleDomainsRefreshed: (event: CacheDomainsRefreshedEvent) => void = () => {
       void reloadDomains();
     };
+    // The count makes a status read sent before this change ask again instead of putting the old mode back.
+    const handleResolverModeChanged = (event: StatusCheckResolverModeChangedEvent): void => {
+      statusVersionRef.current += 1;
+      setStatus((previous) =>
+        previous ? { ...previous, resolverMode: event.resolverMode } : previous
+      );
+    };
     on('StatusCheckProgress', handleProgress);
     on('StatusCheckComplete', handleComplete);
     on('CacheDomainsRefreshed', handleDomainsRefreshed);
+    on('StatusCheckResolverModeChanged', handleResolverModeChanged);
     return () => {
       off('StatusCheckProgress', handleProgress);
       off('StatusCheckComplete', handleComplete);
       off('CacheDomainsRefreshed', handleDomainsRefreshed);
+      off('StatusCheckResolverModeChanged', handleResolverModeChanged);
     };
   }, [on, off, reloadDomains, clearCancel]);
 
@@ -267,6 +309,9 @@ const StatusCheckSection: React.FC = () => {
     } catch (error) {
       // A 409 means a sweep is already running elsewhere: show it, or its result if it has finished.
       const conflict = error instanceof ApiError && error.kind === 'conflict';
+      const stageKey = isTimeoutError(error)
+        ? 'common.errors.changeNoAnswer'
+        : `${keys}.sweepFailed`;
       try {
         const current = await ApiService.getStatusCheck();
         statusVersionRef.current += 1;
@@ -284,11 +329,9 @@ const StatusCheckSection: React.FC = () => {
         // The other sweep ended while this request was out, and its completion drew its own ending.
         if (conflict && !current.isRunning && lastFinishedOperationRef.current !== finishedAtClick)
           return;
-        setRunError(
-          !current.isRunning && !conflict ? { stageKey: `${keys}.sweepFailed`, error } : null
-        );
+        setRunError(!current.isRunning && !conflict ? { stageKey, error } : null);
       } catch {
-        setRunError({ stageKey: `${keys}.sweepFailed`, error });
+        setRunError({ stageKey, error });
       }
     }
   }, [clearCancel]);
@@ -310,7 +353,9 @@ const StatusCheckSection: React.FC = () => {
         void loadAll();
       }
     } catch (error) {
-      endCancel();
+      // With no answer the stop may be under way, so Cancel stays busy until the run ends.
+      const unanswered = isTimeoutError(error);
+      if (!unanswered) endCancel();
       // The tracker no longer holds the run, so it has ended: read its outcome, as above.
       if (error instanceof ApiError && error.status === 404) {
         void loadAll();
@@ -321,12 +366,33 @@ const StatusCheckSection: React.FC = () => {
         !finishedOperationIdsRef.current.has(operationId) &&
         currentOperationRef.current === operationId
       ) {
-        setRunError({ stageKey: 'common.notifications.cancelOperationFailed', error });
+        setRunError({
+          stageKey: unanswered
+            ? 'common.errors.changeNoAnswer'
+            : 'common.notifications.cancelOperationFailed',
+          error
+        });
       }
     }
   }, [clearCancel, loadAll]);
 
   const resolverMode: StatusCheckResolverMode = status?.resolverMode ?? 'auto';
+
+  // A change without an answer landed once the page shows it as stored, so its failure goes.
+  if (
+    !savingModeRef.current &&
+    runError &&
+    'unansweredMode' in runError &&
+    runError.unansweredMode === status?.resolverMode
+  ) {
+    setRunError(null);
+  }
+  if (
+    refreshError?.unanswered &&
+    refreshError.unanswered.fetchedAtUtc !== status?.domainsSource?.fetchedAtUtc
+  ) {
+    setRefreshError(null);
+  }
 
   const resolverModeOptions = useMemo(
     () =>
@@ -345,23 +411,47 @@ const StatusCheckSection: React.FC = () => {
     async (mode: StatusCheckResolverMode) => {
       if (mode === resolverMode) return;
       statusVersionRef.current += 1;
+      const version = statusVersionRef.current;
+      savingModeRef.current = true;
       setStatus((previous) => (previous ? { ...previous, resolverMode: mode } : previous));
       try {
         const result = await ApiService.setStatusCheckResolverMode(mode);
+        savingModeRef.current = false;
         setRunError(null);
+        // A mode announced while this save was out is as new as this answer or newer, so it stays.
+        if (statusVersionRef.current === version) {
+          setStatus((previous) =>
+            previous ? { ...previous, resolverMode: result.resolverMode } : previous
+          );
+        }
         statusVersionRef.current += 1;
-        setStatus((previous) =>
-          previous ? { ...previous, resolverMode: result.resolverMode } : previous
-        );
       } catch (error) {
-        setRunError({ stageKey: `${keys}.resolverMode.saveFailed`, error });
+        const unanswered = isTimeoutError(error);
+        if (!unanswered) {
+          setRunError({ stageKey: `${keys}.resolverMode.saveFailed`, error });
+        }
         // Persist failed - resync the authoritative mode instead of leaving the optimistic one.
         try {
-          const current = await ApiService.getStatusCheck();
+          let asked: number;
+          let current: StatusCheckStatusResponse;
+          do {
+            asked = statusVersionRef.current;
+            current = await ApiService.getStatusCheck();
+            // A change announced meanwhile is newer than this answer, so the status is asked again.
+          } while (statusVersionRef.current !== asked);
           statusVersionRef.current += 1;
           setStatus(current);
         } catch {
-          /* keep the existing error visible */
+          setStatus((previous) => (previous ? { ...previous, resolverMode } : previous));
+        }
+        savingModeRef.current = false;
+        // Told only after the read, which shows whether the save landed anyway.
+        if (unanswered) {
+          setRunError({
+            stageKey: 'common.errors.changeNoAnswer',
+            error,
+            unansweredMode: mode
+          });
         }
         return;
       }
@@ -436,6 +526,7 @@ const StatusCheckSection: React.FC = () => {
     [sortedServices, problemsOnly, status?.lastResult?.contentReport, setMany]
   );
 
+  const fetchedAtUtc = status?.domainsSource?.fetchedAtUtc;
   const handleRefreshDomains = useCallback(async () => {
     setRefreshingDomains(true);
     try {
@@ -443,11 +534,14 @@ const StatusCheckSection: React.FC = () => {
       setRefreshError(null);
       await reloadDomains();
     } catch (error) {
-      setRefreshError(getErrorMessage(error));
+      setRefreshError({
+        text: getChangeErrorMessage(error),
+        unanswered: isTimeoutError(error) ? { fetchedAtUtc } : null
+      });
     } finally {
       setRefreshingDomains(false);
     }
-  }, [reloadDomains]);
+  }, [reloadDomains, fetchedAtUtc]);
 
   const sectionShell = (children: React.ReactNode): React.ReactElement => (
     <TabPanel tabId="status-check">{children}</TabPanel>
@@ -567,7 +661,7 @@ const StatusCheckSection: React.FC = () => {
                 source={status?.domainsSource ?? null}
                 onRefresh={() => void handleRefreshDomains()}
                 refreshing={refreshingDomains}
-                refreshError={refreshError}
+                refreshError={refreshError?.text ?? null}
                 reloadError={reloadError}
               />
             }

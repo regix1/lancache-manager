@@ -145,10 +145,9 @@ public sealed class GamesControllerDetectionNoticeTests
     }
 
     [Theory]
-    [InlineData(RunTrigger.Manual, true)]
-    [InlineData(RunTrigger.Scheduled, false)]
-    [InlineData(RunTrigger.RunAll, false)]
-    public async Task ARefusedRunNowReachesTheScheduleAndAnAutomaticRefusalIsOnlyLogged(RunTrigger trigger, bool reachesSchedule)
+    [InlineData(RunTrigger.Manual)]
+    [InlineData(RunTrigger.RunAll)]
+    public async Task ARefusedRunNowAndAnAutomaticRefusalReachTheSchedule(RunTrigger trigger)
     {
         var detectionLoop = new GameDetectionService(
             detectionService: null!,
@@ -167,8 +166,8 @@ public sealed class GamesControllerDetectionNoticeTests
             .Invoke(detectionLoop, [CancellationToken.None])!;
 
         // The schedule's run step turns a thrown run into its kept failure card.
-        if (reachesSchedule) await Assert.ThrowsAsync<InvalidOperationException>(() => run);
-        else await run;
+        InvalidOperationException refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => run);
+        Assert.Equal("capability refused", refusal.Message);
     }
 
     // A Run Now the gate let through, then refused by a download that began before the detection started:

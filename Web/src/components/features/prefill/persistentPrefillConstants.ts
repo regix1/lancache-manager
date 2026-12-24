@@ -1,7 +1,23 @@
 import type {
+  LoginKey,
   PersistentPrefillServiceId,
   PersistentPrefillServiceKey
 } from './persistentPrefillTypes';
+
+/** Splits a login key into its service id and, for a Prefill page session, its session id. */
+export function splitLoginKey(key: LoginKey): {
+  service: PersistentPrefillServiceId;
+  sessionId: string | null;
+} {
+  const colon = key.indexOf(':');
+  if (colon === -1) {
+    return { service: key as PersistentPrefillServiceId, sessionId: null };
+  }
+  return {
+    service: key.slice(0, colon) as PersistentPrefillServiceId,
+    sessionId: key.slice(colon + 1)
+  };
+}
 
 export const PERSISTENT_PREFILL_SERVICES = [
   {

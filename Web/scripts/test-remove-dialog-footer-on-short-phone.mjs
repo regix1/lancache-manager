@@ -6,6 +6,7 @@ import {
   fromActions,
   openRemoveDialog,
   readFooter,
+  scrollDialogToTop,
   started
 } from './remove-dialog-page.mjs';
 import { settle, withBrowser } from './transpile-module.mjs';
@@ -31,7 +32,7 @@ const FINISHED_COUNT = {
   percentComplete: 100,
   cacheFilesFound: 1584,
   bytesFound: 38 * GB,
-  expiresAt: '2099-12-08T18:30:00Z',
+  expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
   removalPath: 'logged',
   unmappedServices: SERVICES
 };
@@ -102,13 +103,7 @@ test(
             for (const height of PHONE_HEIGHTS) {
               await page.setViewportSize({ width: PHONE_WIDTH, height });
               await page.evaluate(settle);
-              // The dialog opens with its body at the top; hold it there for every scroll owner.
-              await dialog.evaluate((element) => {
-                for (const owner of [element, ...element.querySelectorAll('*')]) {
-                  owner.scrollTop = 0;
-                }
-              });
-              await page.evaluate(settle);
+              await scrollDialogToTop(page, dialog);
               const where = `${name} at ${PHONE_WIDTH}x${height}`;
               assert.equal(
                 await page.evaluate(() => globalThis.innerWidth),

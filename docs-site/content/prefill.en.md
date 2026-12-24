@@ -1,8 +1,8 @@
 # Prefill { #prefill-steam--epic }
 
-Prefill downloads games into your cache *before* users connect. When guests show up, every install reads from your cache instead of the public internet - full LAN speed, no bandwidth bottleneck.
+Prefill downloads games into your cache *before* users connect, so their installs read from the cache at LAN speed instead of using the public internet. This page is for admins who want to prefill games by hand or on a schedule, and it covers the network settings of the prefill containers.
 
-Steam, Epic, Battle.net, Riot, and Xbox each run in their own container, so you can prefill all of them at the same time without them interfering. Progress streams live to the UI.
+Steam, Epic, Battle.net, Riot, and Xbox each run in their own container, so you can prefill all of them at the same time without interference. Progress streams live to the UI.
 
 <div align="center" markdown>
 <img alt="Game Prefill platform picker showing Steam, Epic Games, Battle.net, Riot Games, and Xbox" src="../images/prefill-home.png" />
@@ -13,9 +13,9 @@ Steam, Epic, Battle.net, Riot, and Xbox each run in their own container, so you 
 ### Requirements
 
 - Docker socket mounted (`/var/run/docker.sock`)
-- Signed in to LANCache Manager as **Primary** or **Account** (**Guest Mode** can prefill only on platforms granted in **Guest access** on the Users page, or on that guest's own session there)
+- Signed in to LANCache Manager as **Primary admin** or **User** (**Guest Mode** can prefill only on platforms granted in **Guest access** on the **Users** page, or on that guest's own session there)
 - Your cache server is reachable from the prefill container (see [Network setup](#prefill-network) below)
-- For Xbox specifically, a container-based lancache. Bare-metal has no Xbox Live log, so its downloads stay invisible to the manager - see [Bare-Metal LANCache](bare-metal-lancache.md#bare-metal)
+- For Xbox, a container-based LANCache. Bare-metal LANCache has no Xbox Live log, so its Xbox downloads stay invisible to LANCache Manager (see [Bare-Metal LANCache](bare-metal-lancache.md#bare-metal))
 
 ### Running a prefill
 
@@ -31,10 +31,19 @@ The flow is the same on every platform:
     | Xbox | Click **Open Microsoft page** and enter **Your code** there |
     | Battle.net, Riot Games | No account needed |
 
-3. Click **Select Apps**
+3. Click **Select Apps**, choose the games to cache, and click **Save selection**
 4. Click **Prefill Selected**, then **Start Download**
 
-Leave the session running. When guests arrive, the games are already cached.
+During sign-in on the **Prefill** page:
+
+| Situation | What happens |
+|---|---|
+| Close the sign-in dialog (`X`, `Escape`, or click outside) | Sign-in keeps running, and the card shows **Logging in**. To end it, open the dialog again and click **Cancel**. |
+| Sign-in succeeds as you click **Cancel** | The page stays signed in. Click **End Session** to leave that account. |
+| A code or password is refused | The input box is cleared. |
+| Sign-in is not finished in time | The sign-in ends, and the open dialog or the **Activity Log** shows the reason. Sign in again. |
+
+The progress card and the **Activity Log** show the download as it runs. Leave the session running until it finishes. The games are then in your cache, and users who install them read from it.
 
 !!! note
     Prefill builds on community daemons:
@@ -49,7 +58,7 @@ Leave the session running. When guests arrive, the games are already cached.
 
 To prefill a list of App IDs from `steam-lancache-prefill` or another source, import them instead of using the library browser:
 
-1. Click **Select Apps**
+1. In a running **Steam** prefill session, click **Select Apps**
 2. Click **Import App IDs**
 3. Paste your IDs in any of these formats:
    - Comma-separated: `730, 570, 440`
@@ -57,22 +66,25 @@ To prefill a list of App IDs from `steam-lancache-prefill` or another source, im
    - One per line
 4. Click **Import**
 
-The dialog tells you how many games were added, how many were already selected, and how many IDs aren't in your Steam library (those aren't added to your selection).
+The dialog reports how many games were added, how many were already selected, and how many IDs are not in your Steam library. IDs that are not in your library are not added to your selection.
 
 !!! tip
     **From `steam-lancache-prefill`:** open `selectedAppsToPrefill.json` and paste its contents into the import field. The JSON array is read as-is.
 
 ### Scheduled Prefill { #scheduled-prefill }
 
-Set this up once and stop prefilling by hand before every event. Go to **Management → Schedules** and open the Scheduled Prefill card.
+A scheduled prefill keeps the games you select up to date in the cache without a manual run.
 
 #### Setting it up
 
-1. Click **Start** on a service to start its container.
-2. For Steam, Epic, or Xbox, click **Manage** and sign in. Battle.net and Riot need no account.
-3. Click **Add schedule**, pick games or a preset, and click **Save**.
+1. Go to **Management → Schedules** and open the **Scheduled Prefill** card.
+2. Click **Start** on a service to start its container.
+3. For Steam, Epic, or Xbox, click **Manage** and sign in. Battle.net and Riot need no account.
+4. Click **Add schedule**, pick games or a preset, and click **Save**.
 
 The schedule runs one interval after you save it. To run it now, click **Run schedule** on its row.
+
+In **Scheduled Prefill**, closing the sign-in dialog with `X` or `Escape` ends the sign-in (clicking outside does nothing). After a reload while a sign-in runs, no dialog opens on its own: the service row and the container dialog show **Logging in**, and the login button in the container dialog (for example, **Log in to Steam**) opens the running step. If a sign-in succeeds as you click **Cancel**, the container stays signed out.
 
 #### What the buttons do
 
@@ -94,7 +106,7 @@ Each service has one shared container for all of its schedules. A scheduled run 
 - If nothing ran at all, the run is reported as unsuccessful, with the reason.
 - The schedule keeps its interval either way.
 
-Only the LANCache account that saved a Steam, Epic, or Xbox login can reuse it.
+Only the LANCache Manager account that saved a Steam, Epic, or Xbox login can reuse it.
 
 #### Deleting
 
@@ -107,9 +119,17 @@ Only the LANCache account that saved a Steam, Epic, or Xbox login can reuse it.
 - **Presets or hand-picked games.** Presets are **All**, **Recent**, and **Top**. Epic has no Recent because its API exposes no last-played data. Battle.net and Riot are All-only. Games selected for a schedule override its preset.
 - **New schedule history.** "Last run: Never" remains until that saved schedule finishes its first run. Its next run is predicted from its interval.
 - **Target platforms.** Only Steam supports the Windows, Linux, and macOS depot filter. Windows is the default.
-- **Download controls.** Force re-download is off by default. Connections can be **Auto** or **Fixed** from 1 through 128. **Auto** starts at 30 connections in total, adds connections while the measured download speed keeps rising and removes them when it stops, and splits that total across the Auto prefills running at the same time, again whenever one starts or ends. A prefill set to a fixed number keeps that number, and Auto gives way to it: Auto measures the speed of every prefill running, so when fixed prefills already fill the link, Auto drops to 4 connections per Auto prefill and climbs again when the link has room. Run notifications are **All runs**, **Manual only**, **Silent**, or **Hidden**.
+- **Force re-download.** Off by default. Turn it on to download games again even when they are already cached.
+- **Connections.** Choose **Auto** or **Fixed** (1 through 128). See [How Auto sets connections](#prefill-auto-connections).
+- **Run notifications.** Choose **All runs**, **Manual only**, **Silent**, or **Hidden**.
 
-Defaults and limits:
+#### How Auto sets connections { #prefill-auto-connections }
+
+- **Auto** starts at 30 connections in total. It adds connections while the measured download speed keeps rising and removes them when it stops rising.
+- **Auto** splits that total across the Auto prefills running at the same time, and splits it again whenever one starts or ends.
+- A **Fixed** prefill keeps its number, and **Auto** gives way to it. **Auto** measures the speed of every running prefill, so when fixed prefills already fill the link, it drops to 4 connections per Auto prefill. It climbs again when the link has room.
+
+#### Defaults and limits
 
 | Setting | Default |
 |---|---|
@@ -117,26 +137,26 @@ Defaults and limits:
 | Preset | All (Top uses the top 50 games) |
 | Persistent login validity | 90 days |
 | No-progress cutoff (per scheduled run) | 30 minutes |
-| Force download | Off |
-| Max concurrency | Auto (fixed: 1-128) |
+| Force re-download | Off |
+| Connections | Auto (fixed: 1-128) |
 | Longest single service run | 12 hours |
 
-The rest of the Schedules page works the same way for every background service - log rotation, eviction scans, game detection, cache snapshots, and more. Each service is a row with its own interval and a run control at the end. There's an **Xbox Game Mapping** row too, so the Xbox catalog can refresh on its own schedule.
+The rest of the **Schedules** page works the same way for every background service, including log rotation, eviction scans, game detection, and cache snapshots. Each service is a row with its own interval and a run control at the end. The **Xbox Game Mapping** row refreshes the Xbox catalog on its own schedule.
 
 ### Network setup { #prefill-network }
 
-**Most installs need no setup.** If you run the standard `lancache` + `lancache-dns` containers, lancache-manager auto-detects them and prefill works without further setup.
+**Most installs need no setup.** If you run the standard `lancache` and `lancache-dns` containers, LANCache Manager auto-detects them and prefill works without further setup.
 
-If your DNS isn't a stock `lancache-dns` (you use AdGuard Home, Pi-hole, public DNS, etc.) or your routing is unusual, set one env var and you're done:
+If your DNS server is not a stock `lancache-dns` (for example AdGuard Home, Pi-hole, or public DNS), or your routing is unusual, find your setup in this table and set the matching environment variable:
 
 | Your setup | What to set |
 |---|---|
-| Stock `lancache` + `lancache-dns` containers | nothing |
-| Single-box install (lancache on the same host as lancache-manager) | nothing |
+| Stock `lancache` + `lancache-dns` containers | Nothing |
+| Single-box install (LANCache on the same host as LANCache Manager) | Nothing |
 | AdGuard Home, Pi-hole, or any DNS replacement | `Prefill__LancacheIp=<your-cache-ip>` |
-| Host networking, host's DNS doesn't route CDN to your cache | usually nothing - the cache is auto-detected via the bridge gateway and heartbeat-verified; set `Prefill__LancacheIp=<your-cache-ip>` if the network panel still warns |
-| Caddy/Squid/non-nginx cache that routes by `Host:` header | `Prefill__LancacheIp=<your-cache-ip>` |
-| You want predictable behavior regardless of environment | always set `Prefill__LancacheIp` |
+| Host networking, and the host's DNS does not route CDN traffic to your cache | Usually nothing. The cache is auto-detected through the bridge gateway and verified by its heartbeat. Set `Prefill__LancacheIp=<your-cache-ip>` if the network panel still warns. |
+| Caddy, Squid, or another non-nginx cache that routes by `Host:` header | `Prefill__LancacheIp=<your-cache-ip>` |
+| You want predictable behavior regardless of environment | Always set `Prefill__LancacheIp` |
 
 !!! tip
     **`Prefill__LancacheIp` is the universal override.** When set, prefill talks to your cache by IP and never asks DNS where the cache lives. Network mode and DNS server settings stop mattering for CDN traffic.
@@ -154,7 +174,7 @@ Full descriptions and defaults for `Prefill__LancacheIp`, `Prefill__LancacheDnsI
     The two can share one IP on different ports, but they do different jobs. Setting `LancacheIp` sends cache traffic straight to the cache server, so DNS no longer matters for that traffic.
 
 !!! important
-    `LANCACHE_IP` only redirects CDN chunk traffic, which is all lancache caches anyway. Steam (`api.steampowered.com`) and Epic (`*.epicgames.com`) auth and manifest endpoints still use normal DNS, and are unaffected.
+    `LANCACHE_IP` redirects only CDN chunk traffic, which is all that LANCache caches. Steam (`api.steampowered.com`) and Epic (`*.epicgames.com`) auth and manifest endpoints still use normal DNS and are unaffected.
 
 #### Examples
 
@@ -249,5 +269,3 @@ If the resolved IP is a public address (Steam's real CDN IPs look like `162.254.
     | `bridge` | unset | unset | Usually fine. Auto-detect injects `LANCACHE_IP`; otherwise the daemon probes localhost/gateway. |
 
     **Why `LancacheIp` always works:** with it set, the daemon requests `GET http://192.168.1.10/depot/...` with `Host: lancache.steamcontent.com`. Your cache routes on `Host:` and serves from cache. DNS is never asked for the CDN domain.
-
------

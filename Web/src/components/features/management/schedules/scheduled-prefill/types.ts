@@ -89,6 +89,9 @@ export interface ScheduledPrefillSchedule {
   maxConcurrency: ScheduledPrefillMaxConcurrency;
 }
 
+/** When a schedule runs: what a save read before it, and what the server answers when that changed. */
+export type StoredTiming = Pick<ScheduledPrefillSchedule, 'intervalHours' | 'customSchedule'>;
+
 export interface ScheduledPrefillServiceConfigDto {
   serviceId: ScheduledPrefillServiceId;
   persistenceMode?: ScheduledPrefillPersistenceMode | null;

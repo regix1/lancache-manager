@@ -3,7 +3,9 @@ import i18n from '@/i18n';
 import { APP_EVENTS, REFRESH_RATES, type RefreshRate } from '@utils/constants';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { SAVE_TIMEOUT_MS, saveInTurn } from '@utils/saveQueue';
+import type { SaveAnswer } from '@services/preferences.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useAuth } from '@contexts/useAuth';
@@ -21,13 +23,13 @@ import { RefreshRateContext } from './RefreshRateContext.types';
 // RefreshRateProvider is an ancestor of NotificationsProvider in AppProviders.tsx, so
 // useErrorHandler (useNotifications) is not reachable from it - it would throw. Use the existing
 // show-toast bridge instead (the SHOW_TOAST listener in NotificationsContext.tsx).
-const notifyRefreshRateSaveFailed = (error: unknown): void => {
+const notifyRefreshRateSaveFailed = (message: string, error?: unknown): void => {
   window.dispatchEvent(
     new CustomEvent<ShowToastEvent>(APP_EVENTS.SHOW_TOAST, {
       detail: {
         type: 'error',
-        message: i18n.t('common.refreshRate.errors.saveFailed'),
-        error: getErrorMessage(error)
+        message,
+        ...(error !== undefined ? { error: getErrorMessage(error) } : {})
       }
     })
   );
@@ -45,14 +47,12 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
   const [systemRate, setSystemRate] = useState<RefreshRate>('STANDARD');
   const [error, setError] = useState<string | null>(null);
   // The rate the server last confirmed, which a failed pick puts back. Only a pick moves pickRef, so
-  // a read that left the rate alone cannot keep a failed pick on screen; revertedPickRef is the pick
-  // whose failure put the saved rate back.
+  // a read that left the rate alone cannot keep a failed pick on screen.
   const savedRateRef = useRef<RefreshRate>('STANDARD');
   const pickRef = useRef(0);
-  const revertedPickRef = useRef(0);
-  // The pick whose save last wrote savedRateRef, so an older pick that answers later cannot replace a
-  // newer saved pick; and this window's saves still on the wire, each with the id the server copies
-  // into the push it sends for that save.
+  // The pick whose save last wrote savedRateRef, so an older pick's late push cannot replace a
+  // newer saved pick; and this window's saves still queued or on the wire, each with the id the
+  // server copies into the push it sends for that save.
   const savedPickRef = useRef(0);
   const savingPicksRef = useRef<{ pick: number; rate: RefreshRate; saveId: string }[]>([]);
   const sentPicksRef = useRef<{ pick: number; rate: RefreshRate; saveId: string }[]>([]);
@@ -75,10 +75,12 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
         : undefined;
     if (ownPick) {
       // Each pick's push comes once, so its entry goes with it; until then a late push of an older
-      // pick still reads as this window's own, also after a newer pick went out.
+      // pick still reads as this window's own, also after a newer pick went out. When this push is
+      // for the pick whose answer just arrived, it proves that pick landed after any other writer's
+      // push that preceded it.
       sentPicksRef.current = sentPicksRef.current.filter((sent) => sent !== ownPick);
       rateArrivedDuringSaveRef.current = false;
-      if (ownPick.pick > savedPickRef.current) savedRateRef.current = rate;
+      if (ownPick.pick >= savedPickRef.current) savedRateRef.current = rate;
       return ownPick.pick < savedPickRef.current;
     }
     const newestSaving = savingPicksRef.current[savingPicksRef.current.length - 1];
@@ -300,7 +302,8 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       if (data.refreshRate && data.refreshRate in REFRESH_RATES) {
         generationRef.current += 1;
         keepServerRate(data.refreshRate as RefreshRate, null);
-        setRefreshRateState(data.refreshRate as RefreshRate);
+        if (savingPicksRef.current.length === 0)
+          setRefreshRateState(data.refreshRate as RefreshRate);
         return;
       }
       // "Use default" cleared the session's rate, so the window goes to the rate it falls back to.
@@ -308,7 +311,7 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       if (fallbackRate && fallbackRate in REFRESH_RATES) {
         generationRef.current += 1;
         keepServerRate(fallbackRate as RefreshRate, null);
-        setRefreshRateState(fallbackRate as RefreshRate);
+        if (savingPicksRef.current.length === 0) setRefreshRateState(fallbackRate as RefreshRate);
       }
     };
 
@@ -406,29 +409,49 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       const pick = ++pickRef.current;
       const saveId = `${windowKey}-${pick}`;
       const entry = { pick, rate, saveId };
+      const askedIn = sessionIdRef.current;
       savingPicksRef.current.push(entry);
       sentPicksRef.current.push(entry);
-      // Whatever another writer announced before this pick went out was written before it.
-      rateArrivedDuringSaveRef.current = false;
       setRefreshRateState(rate);
 
       // Save to API - a guest or a user-role account saves its own session's rate, an admin the
       // install-wide rate. The server copies the save id into the push it sends for this save.
       const ownRate = authMode === 'guest' || sessionTypeRef.current === 'user';
+      const endpoint = ownRate
+        ? `/api/user-preferences/refreshRate?saveId=${encodeURIComponent(saveId)}`
+        : '/api/system/refresh-rate';
+      const body = ownRate ? rate : { refreshRate: rate, saveId };
+      let refused = false;
+      let failure: unknown;
+      let sessionChanged = false;
       try {
-        const endpoint = ownRate
-          ? `/api/user-preferences/refreshRate?saveId=${encodeURIComponent(saveId)}`
-          : '/api/system/refresh-rate';
-        const body = ownRate ? rate : { refreshRate: rate, saveId };
-
-        const response = await fetch(
-          endpoint,
-          ApiService.getJsonFetchOptions(body, { method: 'PATCH' })
-        );
-
-        await assertOk(response);
-        // An older pick that answers after a newer one saved is not what the server holds.
-        if (pick > savedPickRef.current) {
+        const answer: SaveAnswer = await saveInTurn('refreshRate', async () => {
+          // Whatever another writer announced before this request went out was written before it.
+          rateArrivedDuringSaveRef.current = false;
+          try {
+            const response = await fetch(
+              endpoint,
+              ApiService.getJsonFetchOptions(body, {
+                method: 'PATCH',
+                signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+              })
+            );
+            await assertOk(response);
+            return 'saved';
+          } catch (error) {
+            if (isTimeoutError(error)) {
+              return 'noAnswer';
+            }
+            refused = true;
+            failure = error;
+            return 'failed';
+          }
+        });
+        // The queue skips sending and returns 'failed' when authService.sessionId moved before
+        // sessionIdRef did, so an unrefused 'failed' also came from a session change.
+        sessionChanged = sessionIdRef.current !== askedIn || (answer === 'failed' && !refused);
+        if (sessionChanged) return;
+        if (answer === 'saved') {
           savedPickRef.current = pick;
           if (!rateArrivedDuringSaveRef.current) {
             savedRateRef.current = rate;
@@ -436,25 +459,29 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
             if (!ownRate) setSystemRate(rate);
             else rowBeforeSaveRef.current = heldRowRef.current;
           }
-          // A newer pick that failed already put the older saved rate back; this one is now saved.
-          if (revertedPickRef.current === pickRef.current) setRefreshRateState(rate);
+        } else {
+          // User-initiated action (changing the refresh rate setting). The optimistic state
+          // update above already applied, so the newest pick goes back to the saved rate, and
+          // without the toast the failure would be invisible. RefreshRateProvider is an ancestor of
+          // NotificationsProvider in AppProviders.tsx, so useErrorHandler is not reachable here -
+          // use the existing show-toast bridge instead (the SHOW_TOAST listener in
+          // NotificationsContext.tsx).
+          if (pickRef.current === pick) {
+            setRefreshRateState(savedRateRef.current);
+          }
+          if (answer === 'noAnswer') {
+            notifyRefreshRateSaveFailed(i18n.t('common.errors.changeNoAnswer'));
+          } else {
+            console.error('Failed to save refresh rate:', failure);
+            notifyRefreshRateSaveFailed(i18n.t('common.refreshRate.errors.saveFailed'), failure);
+          }
         }
-      } catch (error) {
-        // User-initiated action (changing the refresh rate setting). The optimistic state
-        // update above already applied, so the newest pick goes back to the saved rate, and without
-        // the toast the failure would be invisible. RefreshRateProvider is an ancestor of
-        // NotificationsProvider in AppProviders.tsx, so useErrorHandler is not reachable here -
-        // use the existing show-toast bridge instead (the SHOW_TOAST listener in
-        // NotificationsContext.tsx).
-        if (pickRef.current === pick) {
-          revertedPickRef.current = pick;
-          setRefreshRateState(savedRateRef.current);
-        }
-        console.error('Failed to save refresh rate:', error);
-        notifyRefreshRateSaveFailed(error);
       } finally {
         savingPicksRef.current = savingPicksRef.current.filter((saving) => saving.pick !== pick);
-        if (savingPicksRef.current.length === 0 && rateArrivedDuringSaveRef.current) {
+        if (
+          savingPicksRef.current.length === 0 &&
+          (rateArrivedDuringSaveRef.current || sessionChanged)
+        ) {
           rateArrivedDuringSaveRef.current = false;
           setRefreshRateState(savedRateRef.current);
         }

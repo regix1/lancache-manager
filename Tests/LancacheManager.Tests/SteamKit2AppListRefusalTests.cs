@@ -201,7 +201,7 @@ public sealed class SteamKit2AppListRefusalTests
     /// since the imported number are known but too many to list, and each known app's metadata carries
     /// its own change number. Only app 2 changed after the import.
     /// </summary>
-    internal sealed class ScriptedSteam(SteamApps apps) : IDebugNetworkListener
+    internal sealed class ScriptedSteam(SteamApps apps) : PicsListener(apps)
     {
         private static readonly Dictionary<uint, uint> AppChangeNumbers = new()
         {
@@ -210,37 +210,10 @@ public sealed class SteamKit2AppListRefusalTests
             [4] = 40800000
         };
 
-        public List<EMsg> Unanswered { get; } = [];
         public List<uint[]> ChangeNumberRequests { get; } = [];
         public List<uint[]> AppRequests { get; } = [];
 
-        public void OnIncomingNetworkMessage(EMsg msgType, byte[] bytes)
-        {
-        }
-
-        public void OnOutgoingNetworkMessage(EMsg msgType, byte[] bytes)
-        {
-            var packet = new PacketClientMsgProtobuf(msgType, bytes);
-            switch (msgType)
-            {
-                case EMsg.ClientPICSChangesSinceRequest:
-                    AnswerChanges(new ClientMsgProtobuf<CMsgClientPICSChangesSinceRequest>(packet));
-                    break;
-                case EMsg.ClientPICSAccessTokenRequest:
-                    Answer(EMsg.ClientPICSAccessTokenResponse, packet.SourceJobID, new CMsgClientPICSAccessTokenResponse());
-                    break;
-                case EMsg.ClientPICSProductInfoRequest:
-                    AnswerApps(new ClientMsgProtobuf<CMsgClientPICSProductInfoRequest>(packet));
-                    break;
-                case EMsg.ClientLogOff:
-                    break;
-                default:
-                    Unanswered.Add(msgType);
-                    break;
-            }
-        }
-
-        private void AnswerChanges(ClientMsgProtobuf<CMsgClientPICSChangesSinceRequest> request)
+        protected override void AnswerChanges(ClientMsgProtobuf<CMsgClientPICSChangesSinceRequest> request)
         {
             var since = request.Body.since_change_number;
             var answer = new CMsgClientPICSChangesSinceResponse
@@ -253,7 +226,7 @@ public sealed class SteamKit2AppListRefusalTests
             Answer(EMsg.ClientPICSChangesSinceResponse, request.SourceJobID, answer);
         }
 
-        private void AnswerApps(ClientMsgProtobuf<CMsgClientPICSProductInfoRequest> request)
+        protected override void AnswerApps(ClientMsgProtobuf<CMsgClientPICSProductInfoRequest> request)
         {
             var requested = request.Body.apps.Select(app => app.appid).ToArray();
             var answer = new CMsgClientPICSProductInfoResponse
@@ -291,13 +264,6 @@ public sealed class SteamKit2AppListRefusalTests
                 }
             }
             Answer(EMsg.ClientPICSProductInfoResponse, request.SourceJobID, answer);
-        }
-
-        private void Answer<TBody>(EMsg type, JobID requestJob, TBody body) where TBody : ProtoBuf.IExtensible, new()
-        {
-            var response = new ClientMsgProtobuf<TBody>(type) { TargetJobID = requestJob };
-            response.Body = body;
-            apps.HandleMsg(new PacketClientMsgProtobuf(type, response.Serialize()));
         }
     }
 

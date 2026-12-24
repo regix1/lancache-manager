@@ -9,10 +9,10 @@ namespace LancacheManager.Controllers.Base;
 
 /// <summary>
 /// Abstract base controller for daemon session endpoints.
-/// Provides the shared owned-games, cache-status, selected-apps and prefill REST endpoints for every
-/// daemon controller. Session creation, login, credential exchange and termination are served by the
-/// prefill hub, and the admin active-session list by <c>PrefillAdminController.GetActiveSessions</c>,
-/// so this class does not route them.
+/// Provides the shared sign-in, owned-games, cache-status, selected-apps, prefill, run and end-session
+/// REST endpoints for every daemon controller. Session creation is served by the prefill hub, and the
+/// admin active-session list by <c>PrefillAdminController.GetActiveSessions</c>, so this class does not
+/// route them.
 /// Subclasses provide the route prefix and platform-specific thread limit resolution.
 /// </summary>
 /// <typeparam name="TService">The concrete daemon service type (must extend PrefillDaemonServiceBase)</typeparam>
@@ -265,20 +265,229 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
     }
 
     /// <summary>
+    /// Ends a reconnecting prefill run on the session.
+    /// </summary>
+    [HttpPost("sessions/{sessionId}/runs/{runId:guid}/end-reconnecting")]
+    public async Task<ActionResult> EndReconnectingRunAsync(string sessionId, Guid runId)
+    {
+        ActionResult? ownershipResult = ValidateSessionOwnership(sessionId);
+        if (ownershipResult is not null) return ownershipResult;
+        if (!await _daemonService.EndReconnectingRunAsync(sessionId, runId)) throw new DaemonCommandException();
+        return Ok();
+    }
+
+    /// <summary>
+    /// Ends the session at once and removes its container.
+    /// </summary>
+    /// <remarks>
+    /// A removal the daemon host could not finish answers 503 with the key of the failure, and ending the
+    /// session again reruns it. A session that has ended answers 404.
+    /// </remarks>
+    [HttpDelete("sessions/{sessionId}")]
+    public async Task<ActionResult> EndSessionAsync(string sessionId)
+    {
+        // A session whose teardown failed has left the live list, so it is also found among the unfinished teardowns.
+        DaemonSession? session = _daemonService.GetAllSessions(includeTerminating: true)
+            .FirstOrDefault((DaemonSession candidate) => candidate.Id == sessionId);
+        ActionResult? ownershipResult = ValidateSessionOwnership(session);
+        if (ownershipResult is not null) return ownershipResult;
+        _logger.LogInformation("Force ending {Platform} session {SessionId}", _platformName, sessionId);
+        await _daemonService.TerminateSessionAsync(sessionId, "User ended session", force: true,
+            reasonKey: PrefillDaemonServiceBase.EndedByUserReasonKey);
+        return Ok();
+    }
+
+    /// <summary>
+    /// Starts or resumes the interactive login flow for the session.
+    /// </summary>
+    /// <remarks>
+    /// Returns the initial credential challenge, or a logged-in status when the daemon needs no
+    /// prompt. Refuses a missing or empty <c>loginId</c> so a cancel arriving before dispatch can
+    /// identify this request. Takes no request token so a page reload does not end the sign-in.
+    /// </remarks>
+    [HttpPost("sessions/{sessionId}/login")]
+    [ProducesResponseType(typeof(CredentialChallenge), StatusCodes.Status200OK)]
+    public async Task<ActionResult<CredentialChallenge>> StartLoginAsync(
+        string sessionId,
+        [FromBody] SessionLoginRequest request)
+    {
+        ActionResult? ownershipResult = ValidateSessionOwnership(sessionId);
+        if (ownershipResult is not null)
+        {
+            return ownershipResult;
+        }
+
+        if (request.LoginId is null || request.LoginId == Guid.Empty)
+        {
+            return BadRequest(new ErrorResponse
+            {
+                Error = "loginId must be a non-empty UUID.",
+                StageKey = "errors.prefill.loginIdInvalid"
+            });
+        }
+
+        DaemonSession session = _daemonService.GetSession(sessionId)!;
+        bool loginCommandDispatched = false;
+        CredentialChallenge? challenge = await _daemonService.StartPersistentLoginAsync(
+            sessionId,
+            TimeSpan.FromSeconds(30),
+            () => loginCommandDispatched = true,
+            HttpContext.GetRequiredSessionId(),
+            request.LoginId);
+
+        if (challenge is null)
+        {
+            (PersistentLoginStatusResponse? loggedIn, ErrorResponse? refusal) =
+                await _daemonService.ResolveStartWithoutChallengeAsync(session, loginCommandDispatched);
+            if (loggedIn is not null)
+            {
+                return Ok(loggedIn);
+            }
+
+            return BadRequest(refusal);
+        }
+
+        challenge.SessionId = session.Id;
+        return Ok(challenge);
+    }
+
+    /// <summary>
+    /// Provides an encrypted credential in response to a login challenge.
+    /// </summary>
+    /// <remarks>
+    /// A credential the daemon rejects as redundant or already resolved logs a warning without the
+    /// credential value and still answers 200 so the next challenge tells the page what counts.
+    /// </remarks>
+    [HttpPost("sessions/{sessionId}/credential")]
+    [ProducesResponseType(typeof(MessageOnlyResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<MessageOnlyResponse>> ProvideCredentialAsync(
+        string sessionId,
+        [FromBody] SessionCredentialRequest request)
+    {
+        ActionResult? ownershipResult = ValidateSessionOwnership(sessionId);
+        if (ownershipResult is not null)
+        {
+            return ownershipResult;
+        }
+
+        if (request.Challenge is null || string.IsNullOrEmpty(request.Credential))
+        {
+            return BadRequest(new ErrorResponse
+            {
+                Error = "Challenge and credential is required",
+                StageKey = "errors.prefill.credentialRequired"
+            });
+        }
+
+        try
+        {
+            await _daemonService.ProvideCredentialAsync(
+                sessionId,
+                request.Challenge,
+                request.Credential);
+        }
+        catch (DaemonCredentialRejectedException ex)
+        {
+            _logger.LogWarning(ex,
+                "Ignoring rejected {CredentialType} credential for {Platform} session {SessionId} - likely a redundant resend",
+                request.Challenge.CredentialType, _platformName, sessionId);
+        }
+
+        return Ok(new MessageOnlyResponse { Message = "Credential sent" });
+    }
+
+    /// <summary>
+    /// Reads the current credential challenge or login state, without waiting.
+    /// </summary>
+    /// <remarks>
+    /// With <c>loginAttempt</c>, answers how that sign-in ended once it ended other than signed in.
+    /// Answers 204 when no challenge is open and the session is not logged in.
+    /// </remarks>
+    [HttpGet("sessions/{sessionId}/challenge")]
+    [ProducesResponseType(typeof(CredentialChallenge), StatusCodes.Status200OK)]
+    public async Task<ActionResult<CredentialChallenge>> GetChallengeAsync(
+        string sessionId,
+        [FromQuery] long? loginAttempt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ActionResult? ownershipResult = ValidateSessionOwnership(sessionId);
+        if (ownershipResult is not null)
+        {
+            return ownershipResult;
+        }
+
+        DaemonSession session = _daemonService.GetSession(sessionId)!;
+        (CredentialChallenge? challenge, PersistentLoginStatusResponse? status) =
+            await _daemonService.ReadLoginChallengeAsync(session, loginAttempt, cancellationToken);
+        if (status is not null)
+        {
+            return Ok(status);
+        }
+
+        if (challenge is null)
+        {
+            return NoContent();
+        }
+
+        return Ok(challenge);
+    }
+
+    /// <summary>
+    /// Cancels a pending interactive login and resets auth state.
+    /// </summary>
+    /// <remarks>
+    /// A cancel for an older login attempt or a request that already ended answers 200 without
+    /// canceling a newer login.
+    /// </remarks>
+    [HttpPost("sessions/{sessionId}/cancel-login")]
+    [ProducesResponseType(typeof(MessageOnlyResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<MessageOnlyResponse>> CancelLoginAsync(
+        string sessionId,
+        [FromBody] SessionCancelLoginRequest request)
+    {
+        ActionResult? ownershipResult = ValidateSessionOwnership(sessionId);
+        if (ownershipResult is not null)
+        {
+            return ownershipResult;
+        }
+
+        if (request.LoginId == Guid.Empty || (request.LoginId is null && request.LoginAttempt is null))
+        {
+            return BadRequest(new ErrorResponse
+            {
+                Error = "A non-empty loginId or loginAttempt is required.",
+                StageKey = "errors.prefill.loginIdentityRequired"
+            });
+        }
+
+        if (!await _daemonService.CancelLoginAsync(sessionId, request.LoginAttempt, request.LoginId, request.StopReason))
+        {
+            return Ok(new MessageOnlyResponse { Message = "Login already canceled" });
+        }
+
+        return Ok(new MessageOnlyResponse { Message = "Login canceled" });
+    }
+
+    /// <summary>
     /// Validates that the current user owns the specified session.
     /// Returns an error ActionResult if validation fails, or null if the session is valid and owned.
     /// </summary>
-    protected ActionResult? ValidateSessionOwnership(string sessionId)
+    protected ActionResult? ValidateSessionOwnership(string sessionId) =>
+        ValidateSessionOwnership(_daemonService.GetSession(sessionId));
+
+    /// <summary>
+    /// The same check for a session the caller has already looked up; null when none was found.
+    /// </summary>
+    protected ActionResult? ValidateSessionOwnership(DaemonSession? session)
     {
         var currentSessionId = HttpContext.GetRequiredSessionId();
 
-        var session = _daemonService.GetSession(sessionId);
         if (session == null)
         {
             return NotFound(ApiResponse.NotFound("Session"));
         }
 
-        if (session.UserId != currentSessionId)
+        if (session.IsPersistent || session.UserId != currentSessionId)
         {
             return Forbid();
         }

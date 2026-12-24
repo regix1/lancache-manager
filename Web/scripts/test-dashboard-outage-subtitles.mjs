@@ -40,6 +40,7 @@ const statCards = (overrides) =>
       cacheSnapshot: null,
       gamesOnDiskStats: null,
       hasCacheScan: false,
+      diskNote: undefined,
       stats: {},
       loading: false,
       isHistoricalView: false,

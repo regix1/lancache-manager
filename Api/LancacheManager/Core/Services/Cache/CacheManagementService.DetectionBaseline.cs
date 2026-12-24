@@ -1,5 +1,6 @@
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
+using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services;
 
@@ -39,9 +40,24 @@ public partial class CacheManagementService
             var usedBytesByMount = OperatingSystemDetector.IsWindows
                 ? null
                 : GetCacheMountUsage(allCachePaths);
-            var usedBytesTotal = usedBytesByMount is { Count: > 0 }
-                ? usedBytesByMount.Values.Sum()
-                : (await GetCacheInfoAsync()).UsedCacheSize;
+            long usedBytesTotal;
+            if (usedBytesByMount is { Count: > 0 })
+            {
+                usedBytesTotal = usedBytesByMount.Values.Sum();
+            }
+            else
+            {
+                CacheInfo current = await GetCacheInfoAsync();
+                if (current.DatasourcesNotAnswering.Count > 0)
+                {
+                    _logger.LogWarning(
+                        "Detection usage baseline capture skipped because the cache disk of {Datasources} did not answer",
+                        string.Join(", ", current.DatasourcesNotAnswering));
+                    return;
+                }
+
+                usedBytesTotal = current.UsedCacheSize;
+            }
 
             var baseline = new DetectionUsageBaseline
             {
@@ -66,10 +82,7 @@ public partial class CacheManagementService
                     WriteIndented = true
                 };
                 var json = System.Text.Json.JsonSerializer.Serialize(baseline, options);
-                var dir = Path.GetDirectoryName(DetectionBaselineFilePath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);
-                await File.WriteAllTextAsync(DetectionBaselineFilePath, json);
+                await AtomicFile.ReplaceFileAsync(DetectionBaselineFilePath, json);
             }
             finally
             {
@@ -118,7 +131,13 @@ public partial class CacheManagementService
             {
                 try
                 {
-                    currentUsedBytes = (await GetCacheInfoAsync()).UsedCacheSize;
+                    CacheInfo current = await GetCacheInfoAsync();
+                    if (current.DatasourcesNotAnswering.Count > 0)
+                    {
+                        return true;
+                    }
+
+                    currentUsedBytes = current.UsedCacheSize;
                 }
                 catch (ServiceUnavailableException ex)
                 {
@@ -161,13 +180,14 @@ public partial class CacheManagementService
 
     private async Task LoadDetectionBaselineAsync(CancellationToken cancellationToken = default)
     {
-        if (_detectionUsageBaseline != null)
-        {
-            return;
-        }
-
+        await _detectionBaselineLock.WaitAsync(cancellationToken);
         try
         {
+            if (_detectionUsageBaseline != null)
+            {
+                return;
+            }
+
             if (!File.Exists(DetectionBaselineFilePath))
             {
                 return;
@@ -193,6 +213,10 @@ public partial class CacheManagementService
                 "Failed to load detection usage baseline from {FilePath} - staleness stays unflagged until the next detection run",
                 DetectionBaselineFilePath);
             _detectionUsageBaseline = null;
+        }
+        finally
+        {
+            _detectionBaselineLock.Release();
         }
     }
 

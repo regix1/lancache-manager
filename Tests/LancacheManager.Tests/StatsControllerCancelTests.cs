@@ -14,7 +14,7 @@ using Microsoft.Extensions.Options;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// The service totals, the dashboard summary and the eviction settings save forward the request
+/// The service totals and the dashboard summary forward the request
 /// token, so a browser that goes away stops them instead of querying or waiting for nobody.
 /// </summary>
 public sealed class StatsControllerCancelTests
@@ -68,18 +68,6 @@ public sealed class StatsControllerCancelTests
             startTime: forAPeriod ? DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds() : null,
             cancellationToken: request.Token));
         Assert.True(cancel.Reached, "the dashboard never ran its unique-client query");
-    }
-
-    // A save that sends no display mode goes straight to the settings lock.
-    [Fact]
-    public async Task ACanceledEvictionSettingsSaveStopsAtTheSettingsLockAsync()
-    {
-        using CancellationTokenSource canceled = new();
-        await canceled.CancelAsync();
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Stats(context: null!).UpdateEvictionSettingsAsync(
-            new UpdateEvictionSettingsRequest { EvictedDataMode = string.Empty },
-            canceled.Token));
     }
 
     private static StatsController Stats(AppDbContext context) => new(

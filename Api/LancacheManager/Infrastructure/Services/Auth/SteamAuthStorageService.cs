@@ -141,6 +141,19 @@ public class SteamAuthStorageService : AuthFileStorageServiceBase<SteamAuthData,
     }
 
     /// <summary>
+    /// Saves the Steam Web API key, or removes it when <paramref name="apiKey"/> is null. A damaged login file is replaced
+    /// by one that belongs to <paramref name="accountId"/>, the main administrator's account while sign-in is on.
+    /// </summary>
+    public void SetSteamApiKey(string? apiKey, Guid? accountId, long? expectedReleaseVersion = null)
+    {
+        lock (SyncRoot)
+        {
+            ReplaceDamagedFile(accountId);
+            UpdateAuthData(auth => auth.SteamApiKey = apiKey, saveSavedLogin: false, expectedReleaseVersion);
+        }
+    }
+
+    /// <summary>
     /// Migrates Steam auth data from old state.json to new separate file
     /// NOTE: GuardData is NOT migrated - modern Steam auth uses refresh tokens only
     /// </summary>

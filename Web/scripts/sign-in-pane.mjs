@@ -1,10 +1,15 @@
 import React from 'react';
 import { heldPage, hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
-import { compileTree, make } from './transpile-module.mjs';
-import { failedAttempt } from './failure-attempt.mjs';
+import { compileTree, make, moduleUrl } from './transpile-module.mjs';
+import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
 
 const { usesOidc } = await import(await compileTree('../src/utils/accountMode.ts'));
+const { getChangeErrorMessage } = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
 
 /**
  * The Sign-in pane of the Users page drawn by hand: the shipped `SignInPane` on the shared hook
@@ -36,7 +41,9 @@ export const mountSignInPane = (useAuth, bindings = {}) => {
       useHeldValue: (value) => value,
       useAuth,
       usesOidc,
-      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage,
+      isTimeoutError,
+      SAVE_TIMEOUT_MS: 30000,
       failedAttempt,
       API_BASE: '/api',
       ...bindings

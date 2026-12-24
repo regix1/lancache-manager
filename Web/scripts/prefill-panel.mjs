@@ -3,10 +3,18 @@ import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { hookStore, turn } from './component-hooks.mjs';
-import { elementsIn, featureTree, inert, withStubs } from './component-tree.mjs';
+import { elementsIn, featureTree, inert, ofType, textsIn, withStubs } from './component-tree.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
-import { deferred } from './login-hook-drivers.mjs';
-import { builtStyles, compileToUrl, compileTree, make, translator } from './transpile-module.mjs';
+import { ApiError, deferred } from './login-hook-drivers.mjs';
+import {
+  authModule,
+  builtStyles,
+  compileToUrl,
+  compileTree,
+  englishI18n,
+  make,
+  translator
+} from './transpile-module.mjs';
 
 /**
  * The shipped Prefill page (`ServicePrefillPanel`) drawn on a hook store, with its child components
@@ -47,7 +55,8 @@ const ESTIMATE_TEXT = 'src/components/features/prefill/estimateText.ts';
 /** The shipped estimate helpers, on the harness byte formatter. */
 export const estimateText = {
   cachedEstimateText: make(ESTIMATE_TEXT, 'cachedEstimateText', { formatBytes }),
-  ESTIMATE_REASON_KEYS: make(ESTIMATE_TEXT, 'ESTIMATE_REASON_KEYS', { formatBytes })
+  ESTIMATE_REASON_KEYS: make(ESTIMATE_TEXT, 'ESTIMATE_REASON_KEYS', { formatBytes }),
+  isSizeUnread: make(ESTIMATE_TEXT, 'isSizeUnread', { formatBytes })
 };
 
 const REACT_HOOKS = [
@@ -214,6 +223,7 @@ export const gameSelectionModalHtml = (props) => {
       useMemo: React.useMemo,
       useCallback: React.useCallback,
       useEffect: React.useEffect,
+      useLayoutEffect: React.useLayoutEffect,
       useRef: React.useRef,
       useTranslation: () => ({ t: en }),
       Modal,
@@ -284,7 +294,8 @@ export const commandCard = (fields) =>
       PREFILL_COMMANDS: [{ id: 'prefill', icon, variant: 'filled' }],
       UTILITY_COMMANDS: [],
       OS_OPTIONS: [],
-      getThreadOptions: () => []
+      getThreadOptions: () => [],
+      resolveCacheStatus
     },
     {
       isLoggedIn: true,
@@ -316,6 +327,15 @@ export const commandCard = (fields) =>
       ...fields
     }
   );
+
+/** The card as the page draws it now. */
+export const cardText = (page) =>
+  commandCard(page.propsOf('PrefillCommandButtons')).replaceAll('&quot;', '"');
+/** The number the line `key` gives in `text`, or 0 when the line is not there. */
+export const countOf = (key, text) =>
+  Number(text.split(`${key} {"count":`)[1]?.match(/^\d+/)?.[0] ?? 0);
+export const cachedOnCard = (page) =>
+  countOf('prefill.commands.cachedSelectedLabel', cardText(page));
 
 /** The run card's markup for `run`; `props` add to or override the card's props. */
 export const runCard = (run, props) =>
@@ -352,9 +372,21 @@ export const mountPanel = async ({
   serviceId = 'steam',
   supportedOperatingSystems = ['windows', 'linux', 'macos'],
   api = {},
-  fetch: fetchOverride
+  cancelLogin,
+  fetch: fetchOverride,
+  saveInTurn: sharedSaveInTurn,
+  bindings = {}
 } = {}) => {
-  const { hooks, draw, unmount } = hookStore();
+  let store = hookStore();
+  const hooks = Object.fromEntries(
+    Object.keys(store.hooks).map((hook) => [hook, (...args) => store.hooks[hook](...args)])
+  );
+  const { url: authUrl, auth: queueAuth } = await authModule(auth.sessionId ?? 'session-1');
+  const utils = await shippedUtils(PANEL, {
+    '@/i18n': englishI18n,
+    '@services/auth.service': authUrl
+  });
+  const saveInTurn = sharedSaveInTurn ?? utils('saveInTurn');
   const server = {
     stored: {
       operatingSystems: ['windows'],
@@ -376,6 +408,30 @@ export const mountPanel = async ({
   const logs = [];
   // Every app-wide error popup the page raises, as the message it shows.
   const notified = [];
+  let authFormResets = 0;
+  // The entry of the page's sign-in, at rest.
+  const signIn = {
+    loading: false,
+    pendingChallenge: null,
+    loginDeadline: null,
+    phoneDeadline: null,
+    authenticated: false,
+    dismissed: false,
+    error: null
+  };
+  const cancelSignIn = cancelLogin ?? (async () => true);
+  const useSignIn = () => ({
+    state: {},
+    actions: {
+      resetAuthForm: () => {
+        authFormResets += 1;
+      },
+      cancel: cancelSignIn
+    },
+    cancelLogin: cancelSignIn,
+    dismissModal: () => undefined,
+    resumeModal: () => undefined
+  });
   const prefillContext = {
     logEntries: [],
     addLog: (type, message) => logs.push({ type, message }),
@@ -411,6 +467,7 @@ export const mountPanel = async ({
   };
   const ApiService = new Proxy(
     {
+      mockMode: false,
       getPrefillDefaults: async () => {
         server.reads += 1;
         return structuredClone(server.stored);
@@ -467,18 +524,25 @@ export const mountPanel = async ({
       onReconnect = handler;
     },
     usePrefillSignalR: () => signalR,
-    usePrefillSteamAuth: () => ({
-      state: {},
-      actions: {},
-      loginDeadline: null,
-      loginAttemptRef: { current: null },
-      trigger2FAPrompt: () => undefined,
-      triggerEmailPrompt: () => undefined
-    }),
+    usePersistentSteamAuth: useSignIn,
+    usePersistentEpicAuth: useSignIn,
+    usePersistentXboxAuth: useSignIn,
+    usePersistentLoginStoreState: () => signIn,
+    getPersistentLoginState: () => signIn,
+    getPersistentLoginFailure: () => null,
+    hasActivePersistentLogin: () => true,
+    loginEndsAt: () => undefined,
+    getPrefillLoginKey: (service, sessionId) =>
+      sessionId && ['steam', 'epic', 'xbox'].includes(service)
+        ? `${service[0].toUpperCase()}${service.slice(1)}:${sessionId}`
+        : null,
+    resetPersistentLoginState: () => undefined,
     ApiService,
+    ApiError,
     assertOk: () => undefined,
     // The service table imports the service icons, which the harness does not compile from a .ts file.
     prefillServiceConfig: () => ({
+      requiresLogin: serviceId !== 'battlenet' && serviceId !== 'riot',
       hubPath: '/hubs/prefill',
       guestConfigChangedEvent: 'SteamGuestConfigChanged',
       icon: inert('SteamIcon'),
@@ -490,10 +554,14 @@ export const mountPanel = async ({
     }),
     // These helpers read the app's translations module, which the harness does not load.
     getErrorMessage: (error) => error.message,
-    isTimeoutError: (await shippedUtils(PANEL))('isTimeoutError'),
+    getChangeErrorMessage: (error) => error.message,
+    isTimeoutError: utils('isTimeoutError'),
+    saveInTurn,
+    LONG_CHANGE_TIMEOUT_MS: 120000,
     formatBytes,
     ...estimateText,
-    formatTimeRemaining: (seconds) => `${seconds} s`
+    formatTimeRemaining: (seconds) => `${seconds} s`,
+    ...bindings
   });
   const props = {
     onSessionEnd: () => undefined,
@@ -507,20 +575,26 @@ export const mountPanel = async ({
   if (fetchOverride) globalThis.fetch = fetchOverride;
   const cleanup = () => {
     try {
-      unmount();
+      store.unmount();
     } finally {
       if (fetchOverride) globalThis.fetch = previousFetch;
     }
   };
   let drawn = [];
   const render = () => {
-    drawn = elementsIn(draw(() => drawTree(Root(props))));
+    drawn = elementsIn(store.draw(() => drawTree(Root(props))));
   };
   const settle = async () => {
     for (let pass = 0; pass < 8; pass += 1) {
       await turn();
       render();
     }
+  };
+  const revisit = async () => {
+    store.unmount();
+    store = hookStore();
+    render();
+    await settle();
   };
   /** The props the page hands its one child component of this name. */
   const propsOf = (component) => {
@@ -538,12 +612,18 @@ export const mountPanel = async ({
   return {
     server,
     signalR,
+    /** What `PrefillPanel` hands the page; a change shows at the next draw. */
+    panelProps: props,
     logs,
     notified,
+    saveInTurn,
+    queueAuth,
+    authFormResets: () => authFormResets,
     settle,
     propsOf,
     drawn: () => drawn,
     unmount: cleanup,
+    revisit,
     broadcast: async (event, sent) => {
       await broadcasts.get(event)?.(sent);
       await settle();
@@ -569,4 +649,48 @@ export const mountPanel = async ({
       await settle();
     }
   };
+};
+
+/**
+ * The Prefill page with the games of `status` picked, its estimate read and the confirm dialog open.
+ * Moved from `test-prefill-estimate-already-cached.mjs`.
+ */
+export const confirmOpen = async (status) => {
+  const page = await mountPanel({
+    signalR: {
+      session: {
+        id: 'session-1',
+        status: 'Active',
+        expiresAt: '2999-01-01T00:00:00Z',
+        loginAttempt: null,
+        maxConcurrentRuns: 1
+      },
+      hubConnection: {
+        current: {
+          state: 'Connected',
+          invoke: async (target) => (target === 'GetSelectedAppsStatusAsync' ? status : undefined)
+        }
+      }
+    }
+  });
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
+  await page.propsOf('GameSelectionModal').onSave(status.apps.map((app) => app.appId));
+  await page.settle();
+  // The estimate read waits 400 ms after the pick.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await page.settle();
+  page.propsOf('PrefillCommandButtons').onCommandClick('prefill');
+  await page.settle();
+  const dialog = page.propsOf('ConfirmationModal').children;
+  const rows = elementsIn(dialog).filter(
+    (element) => element.key !== null && element.key !== undefined
+  );
+  const result = {
+    texts: textsIn(dialog),
+    rowTexts: (appId) => textsIn(rows.find((row) => row.key === appId)),
+    tooltips: ofType(dialog, 'Tooltip').map((element) => element.props.content),
+    logs: page.logs.map((entry) => entry.message)
+  };
+  page.unmount();
+  return result;
 };

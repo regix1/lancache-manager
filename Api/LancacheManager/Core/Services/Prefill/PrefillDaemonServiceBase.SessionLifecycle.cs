@@ -20,41 +20,22 @@ public abstract partial class PrefillDaemonServiceBase
         {
             await ConnectDockerAsync(cancellationToken);
 
-            // Ensure image is available. After a Docker timeout the pull falls back to the cached image, the
-            // orphan sweep and the FullPersistence recreate keep going; any other startup Docker timeout ends
-            // startup at the catch below, the client stays connected, and the next Start adopts or creates.
+            // Startup skips registry calls so the app comes up even when a registry never answers;
+            // PersistentContainerImageService runs the first digest check and pull after startup. A
+            // startup Docker timeout ends startup at the catch below, the client stays connected, and
+            // the next Start adopts or creates.
             if (_containerGateway.IsAvailable)
             {
-                string? startupImageId = null;
-                try
+                lock (_imageStateLock)
                 {
-                    startupImageId = await EnsureImageExistsAsync(cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ex is not TimeoutException)
-                {
-                    _logger.LogWarning(ex,
-                        "Could not resolve the current {ServiceName} image during startup; existing containers remain eligible for adoption",
-                        ServiceName);
+                    _firstImageCheckOwed = true;
                 }
 
                 // Cleanup orphaned containers from previous runs
                 await CleanupOrphanedContainersAsync(cancellationToken);
 
                 // Re-adopt persistent containers that survived this restart (reconnect, don't recreate)
-                _startupImageId = startupImageId;
-                IReadOnlySet<string>? listedSessionIds;
-                try
-                {
-                    listedSessionIds = await ReadoptPersistentContainersAsync(cancellationToken);
-                }
-                finally
-                {
-                    _startupImageId = null;
-                }
+                IReadOnlySet<string>? listedSessionIds = await ReadoptPersistentContainersAsync(cancellationToken);
 
                 // A container removed while the manager was down is never listed, so its open run would
                 // otherwise stay "running" forever. A listed container may be downloading even when its
@@ -73,24 +54,6 @@ public abstract partial class PrefillDaemonServiceBase
                     {
                         _logger.LogWarning(ex,
                             "Could not close the {ServiceName} prefill runs whose container is gone; the next startup tries again",
-                            ServiceName);
-                    }
-                }
-
-                if (!string.IsNullOrWhiteSpace(startupImageId))
-                {
-                    try
-                    {
-                        await ReconcilePersistentImageAsync(ResolveImageName(), startupImageId, cancellationToken);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex) when (ex is not TimeoutException)
-                    {
-                        _logger.LogWarning(ex,
-                            "Persistent {ServiceName} image replacement failed during startup; the scheduled image check will retry",
                             ServiceName);
                     }
                 }
@@ -262,7 +225,7 @@ public abstract partial class PrefillDaemonServiceBase
             var sessions = _sessions.Values.ToList();
 
             // Detach KeepAcrossRestart / FullPersistence persistent sessions CONCURRENTLY: each detach is an
-            // independent bounded drain + local-handle release (no shared mutable state, container untouched),
+            // independent bounded drain + local-handle release (no shared state that changes, container untouched),
             // so several stuck drains share one shutdown-wide budget instead of costing the timeout x N
             // sequentially. The host cancellation token is threaded in so a canceled shutdown cuts each drain
             // short. Guest / KillOnRestart terminations all start before any is awaited too: each stops its
@@ -504,8 +467,9 @@ public abstract partial class PrefillDaemonServiceBase
             if (sessionType == SessionType.Guest)
             {
                 // A Start whose create failed and whose cleanup Docker also failed is cleaned again here, so
-                // the guest is not refused once Docker works. A cleanup that fails again was logged where it
-                // failed, and the gate below still refuses this Start.
+                // the guest is not refused once Docker works or, for a create it never answered, once two minutes
+                // have passed. A cleanup that fails again was logged where it failed, and the gate below still
+                // refuses this Start.
                 var kept = GuestGate.GetStarts(userId)
                     .Where(keptStart => !keptStart.Active && !keptStart.Removed && keptStart.SessionId != null).ToArray();
                 if (kept.Length != 0)
@@ -1162,6 +1126,7 @@ public abstract partial class PrefillDaemonServiceBase
             GuestGate.Check(guestStart);
             cancellationToken.ThrowIfCancellationRequested();
             guestStart.CreateDispatched = true;
+            guestStart.CreateUnknownUntilUtc = CacheStatusClock.GetUtcNow().UtcDateTime.AddMinutes(2);
         }
         CreateContainerResponse createResponse;
         try
@@ -1183,6 +1148,13 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogWarning(ex, "Could not remove container {ContainerName} after its create timed out", containerName);
             }
             DeleteFailedCreateDirectory();
+            throw;
+        }
+        catch (DockerApiException) when (guestStart is not null)
+        {
+            // Docker answered, so the clean-up looks once by name and takes "none" as the end. It still looks: a
+            // proxy in front of Docker can answer an error while Docker goes on creating.
+            guestStart.CreateUnknownUntilUtc = default;
             throw;
         }
 
@@ -1304,38 +1276,44 @@ public abstract partial class PrefillDaemonServiceBase
                 expiresAt = standardExpiresAt;
             }
 
-            var session = await ConnectAndRegisterSessionAsync(
-                sessionId,
-                userId,
-                containerId,
-                containerName,
-                commandsDir,
-                responsesDir,
-                socketPath,
-                socketSecret,
-                useTcpMode,
-                tcpHostPort,
-                createdAtUtc,
-                lastLoginAtUtc,
-                expiresAt,
-                isTemporary,
-                isPersistent,
-                ipAddress,
-                userAgent,
-                networkDiagnostics,
-                prefillAddresses,
-                envHasRequestCeiling: true,
-                isReconnect: false,
-                startupReadopt: false,
-                involuntaryRecreate: involuntaryRecreate || involuntaryReplacement,
-                cancellationToken,
-                guestStart,
-                imageChange,
-                configuredImage: imageName,
-                imageId: resolvedImageId,
-                replacedSession: replacedSession);
-
-            return session;
+            try
+            {
+                return await ConnectAndRegisterSessionAsync(
+                    sessionId,
+                    userId,
+                    containerId,
+                    containerName,
+                    commandsDir,
+                    responsesDir,
+                    socketPath,
+                    socketSecret,
+                    useTcpMode,
+                    tcpHostPort,
+                    createdAtUtc,
+                    lastLoginAtUtc,
+                    expiresAt,
+                    isTemporary,
+                    isPersistent,
+                    ipAddress,
+                    userAgent,
+                    networkDiagnostics,
+                    prefillAddresses,
+                    envHasRequestCeiling: true,
+                    isReconnect: false,
+                    startupReadopt: false,
+                    involuntaryRecreate: involuntaryRecreate || involuntaryReplacement,
+                    cancellationToken,
+                    guestStart,
+                    imageChange,
+                    configuredImage: imageName,
+                    imageId: resolvedImageId,
+                    replacedSession: replacedSession);
+            }
+            // Only here, not in the connect itself: the startup re-adopt reads the missing socket's own exception.
+            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
+            {
+                throw DaemonConnectionLost(ex, sessionId);
+            }
         }
         catch (Exception) when (guestStart is null && imageChange is null && !_stopping && !_sessions.ContainsKey(sessionId))
         {
@@ -1719,14 +1697,31 @@ public abstract partial class PrefillDaemonServiceBase
         }
         else
         {
-            await _sessionService.CreateSessionAsync(
-                sessionId,
-                userId,
-                containerId,
-                containerName,
-                session.ExpiresAt,
-                session.LastLoginAt,
-                ServiceName);
+            try
+            {
+                await _sessionService.CreateSessionAsync(
+                    sessionId,
+                    userId,
+                    containerId,
+                    containerName,
+                    session.ExpiresAt,
+                    session.LastLoginAt,
+                    ServiceName);
+            }
+            catch (Exception) when (guestStart is null && !_stopping)
+            {
+                // No download can be saved for a session without its row, so it leaves the list and the caller's
+                // clean-up removes the container. A teardown that already took the session owns both; a guest start
+                // and a shutdown have their own clean-up.
+                if (_sessions.TryRemove(new KeyValuePair<string, DaemonSession>(sessionId, session)))
+                {
+                    session.LoginStopReason ??= "common.notifications.warnings.signInSessionEnded";
+                    CompleteLoginOperation(session);
+                    await DisposeClientWithDrainAsync(session, CancellationToken.None);
+                    await ReportSessionActivityAsync(session, present: false);
+                }
+                throw;
+            }
         }
         // A log ingest between the restore above and the registration found no listed session for the runs it
         // measured. A failed read leaves those runs without an address, as before the read, and does not undo the
@@ -1845,57 +1840,10 @@ public abstract partial class PrefillDaemonServiceBase
         }
         if (volumeLoginPreserved && !signInAgainRunning && !(isReconnect && liveStatusLoggedIn))
         {
-            var startupSignIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            LastHeadlessSelfAuthAttempt = InvokeSafeAsync(async () =>
-            {
-                // A container recreated while Steam is unreachable (after a reboot, an error or an image
-                // update during a retry) keeps trying its saved login on the same waits as a dropped sign-in.
-                // The try installs the retry's stop token, so a drop during it reuses that token, and a
-                // person's sign-in that takes over that retry stops this try too. A person's Cancel of a Log in
-                // waiting behind the try does not stop it; that Cancel's mark keeps the container signed out if
-                // the try signs in.
-                CancellationTokenSource? installed = null;
-                CancellationToken takeOver;
-                lock (session.PrefillLock)
-                {
-                    var stop = session.SignInAgainCancel;
-                    if (stop is null)
-                    {
-                        installed = new CancellationTokenSource();
-                        session.SignInAgainCancel = installed;
-                        stop = installed;
-                    }
-                    takeOver = stop.Token;
-                    session.StartupSignIn = startupSignIn.Task;
-                }
-                try
-                {
-                    // A person's sign-in that took over leaves no retry behind it.
-                    if (await AttemptHeadlessPersistentSelfAuthAsync(session, takeOver) == LoginAttemptOutcome.NoResponse
-                        && Platform == PrefillPlatform.Steam
-                        && !takeOver.IsCancellationRequested)
-                    {
-                        StartSignInAgain(session);
-                    }
-                }
-                finally
-                {
-                    // Ended before the token is cleared, so a sign-in that reads this try as running also
-                    // reads its token.
-                    startupSignIn.TrySetResult();
-                    if (installed is not null)
-                    {
-                        lock (session.PrefillLock)
-                        {
-                            // A drop during this try reuses this source for its retry. Clearing it
-                            // here would leave that retry with a token a person's Cancel cannot see.
-                            if (ReferenceEquals(session.SignInAgainCancel, installed)
-                                && session.SignInAgainAfterDrop is null)
-                                session.SignInAgainCancel = null;
-                        }
-                    }
-                }
-            }, nameof(AttemptHeadlessPersistentSelfAuthAsync));
+            // A container recreated while Steam is unreachable or refuses the saved log-on (after a reboot, an error
+            // or an image update during a retry) keeps trying its saved login on the same waits as a dropped sign-in.
+            LastHeadlessSelfAuthAttempt = InvokeSafeAsync(
+                () => SignInWithSavedLoginAsync(session), nameof(AttemptHeadlessPersistentSelfAuthAsync));
         }
 
         return session;

@@ -34,7 +34,7 @@ import { FullScanRequiredModal } from '@components/modals/setup/FullScanRequired
 import ApiService from '@services/api.service';
 import { useConfig } from '@contexts/useConfig';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
-import { isAbortError } from '@utils/error';
+import { isAbortError, isTimeoutError } from '@utils/error';
 import { ApiError } from '@services/apiError';
 import themeService from '@services/theme.service';
 import preferencesService from '@services/preferences.service';
@@ -470,6 +470,16 @@ const AppContent: React.FC = () => {
         return;
       }
 
+      if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else if (!isAbortError(error)) {
+        notifyError(
+          t('management.schedules.runNowFailed', {
+            service: t('management.schedules.services.depotMapping.displayName')
+          }),
+          error
+        );
+      }
       console.error('Failed to trigger full scan:', error);
       fullScanActionRunningRef.current = false;
       await refreshFullScanPrompt(true);
@@ -551,9 +561,10 @@ const AppContent: React.FC = () => {
     return (
       <>
         {/* The Docker box hides under the connection banner; its page container is then empty,
-            and empty:hidden takes the container's padding away with it. */}
-        {shownTab === 'prefill' && dockerLoadError !== null ? (
-          <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-6 empty:hidden">
+            and empty:hidden takes the container's padding away with it. The Prefill home brings its
+            own top padding, so the container drops its bottom padding above it. */}
+        {shownTab === 'prefill' && dockerLoadError !== null && (
+          <div className="container mx-auto px-0 py-4 sm:py-6 has-[+_.prefill-home]:pb-0 empty:hidden">
             <ErrorBlock
               title={t('app.prefill.dockerCheckFailed')}
               message={dockerLoadError}
@@ -561,7 +572,11 @@ const AppContent: React.FC = () => {
               onRetry={() => refreshDockerStatus()}
             />
           </div>
-        ) : shownTab === 'prefill' && !isDockerAvailable ? (
+        )}
+        {/* A failed check keeps the last answer, so a page that Docker already let in stays. */}
+        {shownTab === 'prefill' &&
+        dockerLoadError !== null &&
+        !isDockerAvailable ? null : shownTab === 'prefill' && !isDockerAvailable ? (
           <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-6">
             <Alert color="warning" title={t('app.prefill.dockerNotAvailable.title')}>
               <p className="text-sm mb-3">{t('app.prefill.dockerNotAvailable.description')}</p>

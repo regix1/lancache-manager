@@ -80,9 +80,10 @@ public partial class CacheManagementService
     private async Task DeleteNamedGameDetectionAsync(
         string service,
         string gameKey,
-        IReadOnlyCollection<long>? matchedAppIds = null)
+        IReadOnlyCollection<long>? matchedAppIds = null,
+        DateTime? endedBeforeUtc = null)
     {
-        await _gameCacheDetectionService.RemoveNamedGameFromCacheAsync(service, gameKey);
+        await _gameCacheDetectionService.RemoveNamedGameFromCacheAsync(service, gameKey, endedBeforeUtc);
 
         var platform = service.ToPrefillPlatform();
         if (!platform.HasValue)
@@ -97,7 +98,7 @@ public partial class CacheManagementService
                 .Where(a => a.Platform == platform.Value && matchedAppIds.Contains(a.Id))
                 .ExecuteDeleteAsync()
             : await dbContext.PrefillCachedApps
-                .Where(a => a.Platform == platform.Value && a.AppId == gameKey)
+                .Where(a => a.Platform == platform.Value && a.AppId == gameKey && a.CachedAtUtc < endedBeforeUtc)
                 .ExecuteDeleteAsync();
         if (removedApps > 0)
         {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RotateCcw, Eraser } from 'lucide-react';
 import { HelpPopover } from '@components/ui/HelpPopover';
@@ -15,13 +15,16 @@ import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedWith } from '@utils/failureAttempt';
 import { useErrorHandler } from '@hooks/useErrorHandler';
+import { useSaveFailure } from '@hooks/useSaveFailure';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import type { DefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import {
   PREFILL_SERVICES,
   prefillServiceRecord,
@@ -32,7 +35,15 @@ import type { GameServiceId } from '@/types/gameService';
 import type { ClockPreferences } from '@/types/userPreferences';
 import type { DefaultGuestPreferencesChangedEvent } from '@contexts/SignalRContext/types';
 import { TIME_SETTING_VALUES, type TimeSettingValue } from '@contexts/TimezoneContext.types';
-import { clockFromTimeSetting, timeSettingFromClock } from '@utils/pendingPreferences';
+import {
+  clockFromTimeSetting,
+  dropPendingPreference,
+  getPendingValue,
+  setPendingPreference,
+  subscribe,
+  timeSettingFromClock
+} from '@utils/pendingPreferences';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import {
   type GuestDurationResponse,
   type ThemeOption,
@@ -89,6 +100,9 @@ type DraftedPreference =
 interface GuestSaveFailure {
   title: string;
   reason: unknown;
+  // Set when the default clock's save failed: the format it sent. The list it follows is stored by
+  // then and has left the draft, so only the pane's default clock shows whether this change landed.
+  defaultFormat?: TimeSettingValue;
 }
 
 interface GuestConfigurationProps {
@@ -132,6 +146,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   availableThemes
 }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
+  const mockModeReason = mockMode ? t('management.sections.settings.mockModeActive') : '';
   const { notifyError } = useErrorHandler();
   const { on, off, isConnected } = useSignalR();
   const { authMode, isAdmin } = useAuth();
@@ -183,10 +199,17 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   const [draftPrefill, setDraftPrefill] = useState<
     Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>
   >({});
-  const [saving, setSaving] = useState(false);
-  // The first failure of the newest Save, shown above Save until the next Save ends.
-  const [saveFailure, setSaveFailure] = useState<(GuestSaveFailure & { attempt: number }) | null>(
-    null
+  const saving = useSyncExternalStore(
+    subscribe,
+    () => getPendingValue<boolean>('guestAccessSave') !== null
+  );
+  // The first failure of the newest Save, shown above Save until the next Save ends. One that got no
+  // answer also leaves once the pane shows its change as stored.
+  const [saveFailure, setSaveFailure] = useSaveFailure<GuestSaveFailure & { attempt: number }>(
+    (failed: GuestSaveFailure) => ({
+      title: failed.title,
+      reason: getChangeErrorMessage(failed.reason)
+    })
   );
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -248,7 +271,10 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     const requestBefore = defaultPrefsRequestRef.current;
     const response = await fetch(
       '/api/system/default-guest-preferences/clock',
-      ApiService.getJsonFetchOptions(clockFromTimeSetting(format), { method: 'PATCH' })
+      ApiService.getJsonFetchOptions(clockFromTimeSetting(format), {
+        method: 'PATCH',
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+      })
     );
 
     await assertOk(response);
@@ -350,7 +376,10 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     const requestBefore = defaultPrefsRequestRef.current;
     const response = await fetch(
       `/api/system/default-guest-preferences/${key}`,
-      ApiService.getJsonFetchOptions({ value }, { method: 'PATCH' })
+      ApiService.getJsonFetchOptions(
+        { value },
+        { method: 'PATCH', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
     );
 
     await assertOk(response);
@@ -399,7 +428,10 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       const requestBefore = defaultPrefsRequestRef.current;
       const response = await fetch(
         '/api/system/default-guest-preferences/allowed-time-formats',
-        ApiService.getJsonFetchOptions({ formats }, { method: 'PATCH' })
+        ApiService.getJsonFetchOptions(
+          { formats },
+          { method: 'PATCH', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+        )
       );
 
       await assertOk(response);
@@ -411,9 +443,11 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     // The allowed list is already saved, so a failure here names the default clock save.
     const currentDefault = getCurrentDefaultFormat();
     if (formats.includes(currentDefault) || formats.length === 0) return null;
-    return attempt(t('user.guest.errors.updateDefaultTimeFormat'), () =>
-      updateDefaultTimeFormat(formats[0] as TimeSettingValue)
+    const defaultFormat = formats[0] as TimeSettingValue;
+    const clockFailure = await attempt(t('user.guest.errors.updateDefaultTimeFormat'), () =>
+      updateDefaultTimeFormat(defaultFormat)
     );
+    return clockFailure === null ? null : { ...clockFailure, defaultFormat };
   };
 
   // Guest prefill config load/update, driven by PREFILL_SERVICES. Only services that
@@ -487,7 +521,10 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     }
     const response = await fetch(
       service.guestConfigPath,
-      ApiService.getJsonFetchOptions(body, { method: 'POST' })
+      ApiService.getJsonFetchOptions(body, {
+        method: 'POST',
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+      })
     );
 
     await assertOk(response);
@@ -663,97 +700,114 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     Object.keys(draftPrefs).length > 0 ||
     Object.keys(draftPrefill).length > 0;
 
+  // The server's push showed the change as stored, so the failure has nothing left to say.
+  if (
+    saveFailure !== null &&
+    isTimeoutError(saveFailure.reason) &&
+    !hasChanges &&
+    (saveFailure.defaultFormat === undefined ||
+      saveFailure.defaultFormat === getCurrentDefaultFormat())
+  )
+    setSaveFailure(null);
+
   // One Save sends every changed setting through its own request; a refused one does not stop the
   // rest. A control changed again while Save runs stays a change, and a setting whose save failed
   // keeps its change.
   const saveGuestAccess = async (): Promise<void> => {
-    if (saving || authMode !== 'authenticated') return;
-    setSaving(true);
+    if (getPendingValue<boolean>('guestAccessSave') !== null || authMode !== 'authenticated')
+      return;
+    setPendingPreference('guestAccessSave', true);
     const sentHost = draftHost;
     const sentPrefs = draftPrefs;
     const sentPrefill = draftPrefill;
 
-    const saveHost = async <K extends keyof GuestAccessSettings>(
-      key: K,
-      value: GuestAccessSettings[K]
-    ): Promise<GuestSaveFailure | null> => {
-      const failure = await attempt(hostSaves[key].title, () => hostSaves[key].send(value));
-      if (failure === null) {
-        setDraftHost((previous: Partial<GuestAccessSettings>) => withoutSent(previous, key, value));
-      }
-      return failure;
-    };
-    const hostWrites = (Object.keys(sentHost) as (keyof GuestAccessSettings)[]).map(
-      <K extends keyof GuestAccessSettings>(key: K) =>
-        saveHost(key, sentHost[key] as GuestAccessSettings[K])
-    );
-
-    const toggleWrites = (Object.keys(preferenceLabels) as (keyof typeof preferenceLabels)[])
-      .filter((key: keyof typeof preferenceLabels) => sentPrefs[key] !== undefined)
-      .map(async (key: keyof typeof preferenceLabels): Promise<GuestSaveFailure | null> => {
-        const value = sentPrefs[key] === true;
-        const failure = await attempt(
-          t('user.guest.errors.updateDefault', { label: preferenceLabels[key] }),
-          () => handleUpdateDefaultGuestPref(key, value)
-        );
+    let failures: (GuestSaveFailure | null)[];
+    try {
+      const saveHost = async <K extends keyof GuestAccessSettings>(
+        key: K,
+        value: GuestAccessSettings[K]
+      ): Promise<GuestSaveFailure | null> => {
+        const failure = await attempt(hostSaves[key].title, () => hostSaves[key].send(value));
         if (failure === null) {
-          setDraftPrefs((previous: Partial<Pick<DefaultGuestPreferences, DraftedPreference>>) =>
+          setDraftHost((previous: Partial<GuestAccessSettings>) =>
             withoutSent(previous, key, value)
           );
         }
         return failure;
-      });
+      };
+      const hostWrites = (Object.keys(sentHost) as (keyof GuestAccessSettings)[]).map(
+        <K extends keyof GuestAccessSettings>(key: K) =>
+          saveHost(key, sentHost[key] as GuestAccessSettings[K])
+      );
 
-    const formats = sentPrefs.allowedTimeFormats;
-    const formatWrites =
-      formats === undefined
-        ? []
-        : [
-            handleAllowedFormatsChange(formats).then(
-              (failure: GuestSaveFailure | null): GuestSaveFailure | null => {
-                if (failure === null) {
-                  setDraftPrefs(
-                    (previous: Partial<Pick<DefaultGuestPreferences, DraftedPreference>>) =>
-                      withoutSent(previous, 'allowedTimeFormats', formats)
-                  );
-                }
-                return failure;
-              }
-            )
-          ];
-
-    const prefillWrites = PREFILL_SERVICES.flatMap((service: PrefillServiceConfig) => {
-      const change = sentPrefill[service.id];
-      if (change === undefined) return [];
-      return [
-        attempt(t('user.guest.prefill.errors.update'), () =>
-          updatePrefillConfig(service, change)
-        ).then((failure: GuestSaveFailure | null): GuestSaveFailure | null => {
+      const toggleWrites = (Object.keys(preferenceLabels) as (keyof typeof preferenceLabels)[])
+        .filter((key: keyof typeof preferenceLabels) => sentPrefs[key] !== undefined)
+        .map(async (key: keyof typeof preferenceLabels): Promise<GuestSaveFailure | null> => {
+          const value = sentPrefs[key] === true;
+          const failure = await attempt(
+            t('user.guest.errors.updateDefault', { label: preferenceLabels[key] }),
+            () => handleUpdateDefaultGuestPref(key, value)
+          );
           if (failure === null) {
-            setDraftPrefill(
-              (previous: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
-                const edits: Partial<GuestPrefillConfig> = { ...previous[service.id] };
-                for (const key of Object.keys(change) as (keyof GuestPrefillConfig)[])
-                  if (edits[key] === change[key]) delete edits[key];
-                const rest = { ...previous };
-                if (Object.keys(edits).length === 0) delete rest[service.id];
-                else rest[service.id] = edits;
-                return rest;
-              }
+            setDraftPrefs((previous: Partial<Pick<DefaultGuestPreferences, DraftedPreference>>) =>
+              withoutSent(previous, key, value)
             );
           }
           return failure;
-        })
-      ];
-    });
+        });
 
-    const failures = await Promise.all([
-      ...hostWrites,
-      ...toggleWrites,
-      ...formatWrites,
-      ...prefillWrites
-    ]);
-    setSaving(false);
+      const formats = sentPrefs.allowedTimeFormats;
+      const formatWrites =
+        formats === undefined
+          ? []
+          : [
+              handleAllowedFormatsChange(formats).then(
+                (failure: GuestSaveFailure | null): GuestSaveFailure | null => {
+                  if (failure === null) {
+                    setDraftPrefs(
+                      (previous: Partial<Pick<DefaultGuestPreferences, DraftedPreference>>) =>
+                        withoutSent(previous, 'allowedTimeFormats', formats)
+                    );
+                  }
+                  return failure;
+                }
+              )
+            ];
+
+      const prefillWrites = PREFILL_SERVICES.flatMap((service: PrefillServiceConfig) => {
+        const change = sentPrefill[service.id];
+        if (change === undefined) return [];
+        return [
+          attempt(t('user.guest.prefill.errors.update'), () =>
+            updatePrefillConfig(service, change)
+          ).then((failure: GuestSaveFailure | null): GuestSaveFailure | null => {
+            if (failure === null) {
+              setDraftPrefill(
+                (previous: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
+                  const edits: Partial<GuestPrefillConfig> = { ...previous[service.id] };
+                  for (const key of Object.keys(change) as (keyof GuestPrefillConfig)[])
+                    if (edits[key] === change[key]) delete edits[key];
+                  const rest = { ...previous };
+                  if (Object.keys(edits).length === 0) delete rest[service.id];
+                  else rest[service.id] = edits;
+                  return rest;
+                }
+              );
+            }
+            return failure;
+          })
+        ];
+      });
+
+      failures = await Promise.all([
+        ...hostWrites,
+        ...toggleWrites,
+        ...formatWrites,
+        ...prefillWrites
+      ]);
+    } finally {
+      dropPendingPreference('guestAccessSave');
+    }
     const failure = failures.find(
       (failure: GuestSaveFailure | null): failure is GuestSaveFailure => failure !== null
     );
@@ -809,9 +863,13 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       showToast('success', t('user.bulkActions.resetSuccess', { count: affectedCount }));
       setShowBulkResetConfirm(false);
     } catch (err: unknown) {
-      notifyError(t('user.bulkActions.errors.resetFailed'), err, {
-        logLabel: 'Failed to reset sessions to defaults'
-      });
+      if (isTimeoutError(err)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('user.bulkActions.errors.resetFailed'), err, {
+          logLabel: 'Failed to reset sessions to defaults'
+        });
+      }
     } finally {
       setBulkActionInProgress(null);
     }
@@ -825,9 +883,13 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       onGuestsChanged();
       setShowClearGuestsConfirm(false);
     } catch (err: unknown) {
-      notifyError(t('user.bulkActions.errors.clearFailed'), err, {
-        logLabel: 'Failed to clear guest sessions'
-      });
+      if (isTimeoutError(err)) {
+        notifyError(t('common.errors.changeNoAnswer'));
+      } else {
+        notifyError(t('user.bulkActions.errors.clearFailed'), err, {
+          logLabel: 'Failed to clear guest sessions'
+        });
+      }
     } finally {
       setBulkActionInProgress(null);
     }
@@ -955,25 +1017,43 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
               <>
                 {guestCount !== 0 && (
                   <>
-                    <ActionMenuItem
-                      onClick={() => {
-                        close();
-                        setShowBulkResetConfirm(true);
-                      }}
+                    <DisabledActionGate
+                      disabled={mockMode}
+                      reason={mockModeReason}
+                      label={t('user.bulkActions.buttons.reset')}
+                      position="left"
+                      className="block w-full"
                     >
-                      {t('user.bulkActions.buttons.reset')}
-                    </ActionMenuItem>
+                      <ActionMenuItem
+                        disabled={mockMode}
+                        onClick={() => {
+                          close();
+                          setShowBulkResetConfirm(true);
+                        }}
+                      >
+                        {t('user.bulkActions.buttons.reset')}
+                      </ActionMenuItem>
+                    </DisabledActionGate>
                     <ActionMenuDivider />
                   </>
                 )}
-                <ActionMenuItem
-                  onClick={() => {
-                    close();
-                    setShowClearGuestsConfirm(true);
-                  }}
+                <DisabledActionGate
+                  disabled={mockMode}
+                  reason={mockModeReason}
+                  label={t('user.bulkActions.buttons.clear')}
+                  position="left"
+                  className="block w-full"
                 >
-                  {t('user.bulkActions.buttons.clear')}
-                </ActionMenuItem>
+                  <ActionMenuItem
+                    disabled={mockMode}
+                    onClick={() => {
+                      close();
+                      setShowClearGuestsConfirm(true);
+                    }}
+                  >
+                    {t('user.bulkActions.buttons.clear')}
+                  </ActionMenuItem>
+                </DisabledActionGate>
               </>
             )}
           </RowActionsMenu>
@@ -1186,7 +1266,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
         failure={
           saveFailure === null ? null : (
             <Alert color="error" title={saveFailure.title} key={saveFailure.attempt}>
-              <p className="text-sm">{getErrorMessage(saveFailure.reason)}</p>
+              <p className="text-sm">{getChangeErrorMessage(saveFailure.reason)}</p>
             </Alert>
           )
         }

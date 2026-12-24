@@ -5,10 +5,11 @@ import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { Button } from '@components/ui/Button';
 import { SteamIcon } from '@components/ui/SteamIcon';
 import FormField from '@components/ui/FormField';
-import { cancelAuthModalLogin } from './authModalCancel';
+import { cancelAuthModalLogin, cancelHiddenLogin } from './authModalCancel';
 import { LoginSteps } from './LoginSteps';
 import { LoginAttemptStatus } from './LoginAttemptStatus';
 import { type SteamLoginFlowState, type SteamAuthActions } from '@hooks/useSteamAuthentication';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useTranslation } from 'react-i18next';
 import { getIntegrationReasonKey } from '../../../types';
@@ -18,26 +19,25 @@ interface SteamAuthModalProps {
   onClose: () => void;
   state: SteamLoginFlowState;
   actions: SteamAuthActions;
-  /** If true, uses daemon mode behavior (cancel ends session instead of switching to manual code) */
-  isPrefillMode?: boolean;
-  /** Called when user cancels during device confirmation in prefill mode - should end session */
+  /** Called when user cancels during device confirmation or under dismissBehavior 'hide'. */
   onCancelLogin?: () => void;
   /**
    * 'cancel' (default, the manager's own mapping-login flow): any close - X, backdrop, Escape, or
    * the footer button - cancels the in-flight login. 'keep-pending' (the persistent-container
    * flow): X, Escape and the footer button cancel the daemon login; a backdrop click does nothing.
+   * 'hide' (the Prefill page): X, Escape and a backdrop click hide the dialog without canceling;
+   * only the Cancel button ends the sign-in.
    */
-  dismissBehavior?: 'cancel' | 'keep-pending';
-  /** Persistent-container flow only: the manager's own SteamAutoLogout event must not force-close
-   *  a container login (that event is about the manager's mapping-flow session, not this one). */
+  dismissBehavior?: 'cancel' | 'keep-pending' | 'hide';
+  /** Prefill and persistent-container flows: the manager's own SteamAutoLogout event must not
+   *  force-close a container login (that event is about the manager's mapping-flow session). */
   disableAutoLogoutClose?: boolean;
   /** Persistent-container flow only: show a "contacting daemon" state before any challenge has
    *  arrived, instead of the (empty) credentials form. */
   awaitingChallenge?: boolean;
   /** Milliseconds since 1970-01-01 UTC at which this login attempt expires, from whichever timer
-   *  governs THIS mount: the persistent-container store, `useSteamLoginFlow`'s request timeout, or `usePrefillSteamAuth`'s
-   *  phone-approval wait. `null`/unset renders no countdown, which is the honest answer for a step
-   *  that waits on the person instead of on a clock. */
+   *  governs THIS mount: the login store or `useSteamLoginFlow`'s request timeout. `null`/unset
+   *  renders no countdown. */
   loginDeadline?: number | null;
   /** Persistent-container flow only: set when the attempt ended before Steam asked for anything.
    *  The prompt keeps its error on screen and offers a new attempt instead of a form that has no
@@ -50,7 +50,6 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
   onClose,
   state,
   actions,
-  isPrefillMode = false,
   onCancelLogin,
   dismissBehavior = 'cancel',
   disableAutoLogoutClose = false,
@@ -61,18 +60,18 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
   const { t } = useTranslation();
   const { on, off } = useSignalR();
   const isKeepPending = dismissBehavior === 'keep-pending';
-  const {
-    loading,
-    needsTwoFactor,
-    needsEmailCode,
-    waitingForMobileConfirmation,
-    useManualCode,
-    username,
-    password,
-    twoFactorCode,
-    emailCode,
-    error
-  } = state;
+  const isHide = dismissBehavior === 'hide';
+  const { waitingForMobileConfirmation } = state;
+  // Hold the current step while the exit fade runs so closing on Cancel or success does not swap
+  // back to the credentials form mid-animation.
+  const live = React.useMemo(
+    () => ({ ...state, awaitingChallenge, loginDeadline, onRetry }),
+    [state, awaitingChallenge, loginDeadline, onRetry]
+  );
+  const shown = useHeldValue(opened ? live : null) ?? live;
+
+  const { loading, needsTwoFactor, needsEmailCode, username, password, twoFactorCode } = shown;
+  const useManualCode = shown.useManualCode;
 
   const {
     setUsername,
@@ -83,7 +82,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
     cancelPendingRequest
   } = actions;
 
-  // Track if a submit is in progress to prevent spam clicks
+  // Track if a submit is in progress to prevent spam clicks.
   const [isSubmitting, setIsSubmitting] = React.useState(false);
 
   // Listen for SteamAutoLogout event - if session is replaced, close the modal. This is about the
@@ -114,6 +113,10 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
   ]);
 
   const handleCloseModal = () => {
+    if (isHide) {
+      onClose();
+      return;
+    }
     if (state.canAuthenticate !== undefined) {
       handleExplicitCancel();
       return;
@@ -122,19 +125,12 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
     // onCancelLogin ends the daemon session in prefill mode and stops the credentials poll in the
     // manager's own flow: both are this dismiss ending the sign-in, so neither is gated on the mode.
     if (waitingForMobileConfirmation) {
-      cancelPendingRequest();
-      actions.resetAuthForm();
-      onCancelLogin?.();
-      onClose();
-      return;
-    }
-
-    // In prefill mode, closing during any auth state should cancel the login
-    if (isPrefillMode && (loading || needsTwoFactor || needsEmailCode)) {
-      cancelPendingRequest();
-      actions.resetAuthForm();
-      onCancelLogin?.();
-      onClose();
+      cancelAuthModalLogin({
+        cancelPendingRequest,
+        resetAuthForm: actions.resetAuthForm,
+        onCancelLogin,
+        onClose
+      });
       return;
     }
 
@@ -151,6 +147,8 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
       onClose
     });
   };
+
+  const cancelHidden = () => cancelHiddenLogin({ setIsSubmitting, onCancelLogin, onClose });
 
   const handleSubmit = async () => {
     // Prevent multiple clicks - check immediately before any async work
@@ -180,9 +178,9 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
 
   // Determine current step for visual indicator
   const getCurrentStep = () => {
-    if (waitingForMobileConfirmation) return 'mobile';
-    if (needsEmailCode) return 'email';
-    if (needsTwoFactor) return '2fa';
+    if (shown.waitingForMobileConfirmation) return 'mobile';
+    if (shown.needsEmailCode) return 'email';
+    if (shown.needsTwoFactor) return '2fa';
     return 'credentials';
   };
 
@@ -199,8 +197,8 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
   // footer, so the footer keeps Cancel as its only button in that step and a mistaken press on
   // one never lands on the other.
   const showManualCodeButton =
-    waitingForMobileConfirmation && actions.switchToManualCode !== undefined;
-  const isPhoneStage = !awaitingChallenge && waitingForMobileConfirmation;
+    shown.waitingForMobileConfirmation && actions.switchToManualCode !== undefined;
+  const isPhoneStage = !shown.awaitingChallenge && shown.waitingForMobileConfirmation;
 
   return (
     <Modal
@@ -233,26 +231,31 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
           <div className="confirmation-modal__actions">
             <Button
               variant="default"
-              onClick={isKeepPending ? handleExplicitCancel : handleCloseModal}
+              onClick={
+                isHide ? cancelHidden : isKeepPending ? handleExplicitCancel : handleCloseModal
+              }
               disabled={
-                !isKeepPending && (loading || isSubmitting) && !waitingForMobileConfirmation
+                !isKeepPending &&
+                !isHide &&
+                (loading || isSubmitting) &&
+                !waitingForMobileConfirmation
               }
               className="min-h-[44px] sm:min-h-10"
             >
               {t('common.cancel')}
             </Button>
-            {onRetry ? (
+            {shown.onRetry ? (
               <Button
                 variant="filled"
                 color="primary"
                 onClick={onRetry}
-                loading={loading}
+                loading={shown.loading}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('common.retry')}
               </Button>
             ) : (
-              !waitingForMobileConfirmation && (
+              !shown.waitingForMobileConfirmation && (
                 <Button
                   variant="filled"
                   color="primary"
@@ -268,9 +271,9 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                   }
                   className="min-h-[44px] sm:min-h-10"
                 >
-                  {needsEmailCode
+                  {shown.needsEmailCode
                     ? t('modals.steamAuth.actions.verify')
-                    : needsTwoFactor
+                    : shown.needsTwoFactor
                       ? t('modals.steamAuth.actions.confirm')
                       : t('modals.steamAuth.actions.login')}
                 </Button>
@@ -304,17 +307,17 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
             label={
               isPhoneStage
                 ? t('modals.steamAuth.mobileConfirmation.waiting')
-                : awaitingChallenge || loading || isSubmitting
+                : shown.awaitingChallenge || shown.loading || isSubmitting
                   ? t('modals.steamAuth.connectingSubtitle')
-                  : needsTwoFactor || needsEmailCode
+                  : shown.needsTwoFactor || shown.needsEmailCode
                     ? t('common.waitingForCode')
-                    : onRetry
+                    : shown.onRetry
                       ? t('common.pressRetry')
                       : t('modals.steamAuth.status.credentials')
             }
-            busy={isPhoneStage || awaitingChallenge || loading || isSubmitting}
-            deadline={loginDeadline}
-            error={error}
+            busy={isPhoneStage || shown.awaitingChallenge || shown.loading || isSubmitting}
+            deadline={shown.loginDeadline}
+            error={shown.error}
             errorTitle={t('common.errors.signInFailed', {
               platform: t('prefill.persistent.services.steam')
             })}
@@ -322,25 +325,25 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
 
           {/* A retry has nothing to fill in: the status row above carries its error and the
               footer its Retry, so no heading is left standing over an empty step. */}
-          {!onRetry && (
+          {!shown.onRetry && (
             <div>
               <h3 className="text-base font-semibold text-themed-primary">
-                {needsEmailCode
+                {shown.needsEmailCode
                   ? t('modals.steamAuth.emailVerification.title')
-                  : needsTwoFactor
+                  : shown.needsTwoFactor
                     ? t('modals.steamAuth.twoFactor.title')
                     : isPhoneStage
                       ? t('modals.steamAuth.mobileConfirmation.title')
                       : t('modals.steamAuth.signInTitle')}
               </h3>
-              {needsEmailCode ? (
+              {shown.needsEmailCode ? (
                 <p className="mt-1 text-sm text-themed-muted">
                   {t('modals.steamAuth.emailVerification.help')}
                 </p>
-              ) : needsTwoFactor ? (
+              ) : shown.needsTwoFactor ? (
                 <p className="mt-1 text-sm text-themed-muted">
                   {t('modals.steamAuth.twoFactor.help')}
-                  {!useManualCode && <> {t('modals.steamAuth.twoFactor.leaveEmptyHint')}</>}
+                  {!shown.useManualCode && <> {t('modals.steamAuth.twoFactor.leaveEmptyHint')}</>}
                 </p>
               ) : isPhoneStage ? (
                 <p className="mt-1 text-sm text-themed-muted">
@@ -348,7 +351,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                     ? t('modals.steamAuth.mobileConfirmation.phoneOrCode')
                     : t('modals.steamAuth.mobileConfirmation.phoneOnly')}
                 </p>
-              ) : awaitingChallenge ? (
+              ) : shown.awaitingChallenge ? (
                 <p className="mt-1 text-sm text-themed-muted">
                   {t('modals.steamAuth.connectingHelp')}
                 </p>
@@ -357,11 +360,11 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
           )}
 
           <div className="login-task">
-            {!needsTwoFactor &&
-              !needsEmailCode &&
-              !waitingForMobileConfirmation &&
-              !awaitingChallenge &&
-              !onRetry && (
+            {!shown.needsTwoFactor &&
+              !shown.needsEmailCode &&
+              !shown.waitingForMobileConfirmation &&
+              !shown.awaitingChallenge &&
+              !shown.onRetry && (
                 <>
                   <div>
                     <FormField label={t('modals.steamAuth.labels.username')}>
@@ -369,14 +372,14 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                         <input
                           {...field}
                           type="text"
-                          value={username}
+                          value={shown.username}
                           onChange={(e) => setUsername(e.target.value)}
                           placeholder={t('modals.steamAuth.placeholders.username')}
                           className="w-full px-3 py-2.5 themed-input"
                           disabled={
                             state.canAuthenticate === false ||
-                            awaitingChallenge ||
-                            waitingForMobileConfirmation
+                            shown.awaitingChallenge ||
+                            shown.waitingForMobileConfirmation
                           }
                           autoComplete="username"
                         />
@@ -390,15 +393,15 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                         <input
                           {...field}
                           type="password"
-                          value={password}
+                          value={shown.password}
                           onChange={(e) => setPassword(e.target.value)}
                           onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
                           placeholder={t('modals.steamAuth.placeholders.password')}
                           className="w-full px-3 py-2.5 themed-input"
                           disabled={
                             state.canAuthenticate === false ||
-                            awaitingChallenge ||
-                            waitingForMobileConfirmation
+                            shown.awaitingChallenge ||
+                            shown.waitingForMobileConfirmation
                           }
                           autoComplete="current-password"
                         />
@@ -412,7 +415,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                 </>
               )}
 
-            {needsEmailCode && (
+            {shown.needsEmailCode && (
               <div>
                 <FormField label={t('modals.steamAuth.labels.emailCode')}>
                   {(field) => (
@@ -420,7 +423,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                       {...noAutofill}
                       {...field}
                       type="text"
-                      value={emailCode}
+                      value={shown.emailCode}
                       onChange={(e) => setEmailCode(e.target.value)}
                       onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
                       placeholder={t('modals.steamAuth.placeholders.guardCode')}
@@ -434,7 +437,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
               </div>
             )}
 
-            {needsTwoFactor && (
+            {shown.needsTwoFactor && (
               <div>
                 <FormField label={t('modals.steamAuth.labels.guardCode')}>
                   {(field) => (
@@ -442,7 +445,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                       {...noAutofill}
                       {...field}
                       type="text"
-                      value={twoFactorCode}
+                      value={shown.twoFactorCode}
                       onChange={(e) => setTwoFactorCode(e.target.value.toUpperCase())}
                       onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
                       placeholder={t('modals.steamAuth.placeholders.guardCode')}

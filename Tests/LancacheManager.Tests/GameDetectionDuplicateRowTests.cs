@@ -46,7 +46,7 @@ public class GameDetectionDuplicateRowTests
         }
     }
 
-    private static CachedGameDetection NewRow(long steamAppId, string gameName, string service, string? epicAppId, bool isEvicted) => new()
+    internal static CachedGameDetection NewRow(long steamAppId, string gameName, string service, string? epicAppId, bool isEvicted) => new()
     {
         SteamAppId = steamAppId,
         GameName = gameName,
@@ -68,7 +68,7 @@ public class GameDetectionDuplicateRowTests
         Datasources = new List<string> { "default" }
     };
 
-    private static Download NewDownload(long steamAppId, string gameName, long? depotId, bool isEvicted) => new()
+    internal static Download NewDownload(long steamAppId, string gameName, long? depotId, bool isEvicted) => new()
     {
         Service = "steam",
         ClientIp = "10.0.0.5",
@@ -203,13 +203,13 @@ public class GameDetectionDuplicateRowTests
         Assert.False(await check.CachedGameDetections.AnyAsync(g => g.SteamAppId == 7_001_001));
     }
 
-    private static CachedGameDetection NewUnknownDepotRow(long depotId, ulong totalSizeBytes) => new()
+    internal static CachedGameDetection NewUnknownDepotRow(long depotId, ulong totalSizeBytes, int cacheFilesFound = 3) => new()
     {
         SteamAppId = depotId,
         GameName = $"Unknown Game (Depot {depotId})",
         Service = "steam",
         IsUnresolvedDepot = true,
-        CacheFilesFound = 3,
+        CacheFilesFound = cacheFilesFound,
         TotalSizeBytes = totalSizeBytes
     };
 

@@ -6,7 +6,7 @@ import { useSteamAuth } from '@contexts/useSteamAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import type { DaemonSessionTerminatedEvent } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
-import { getErrorMessage, isAbortError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import {
   dropUnlistedFinishedRuns,
@@ -32,15 +32,20 @@ import { usePersistentPrefillContainerSignalR } from './usePersistentPrefillCont
 import { usePersistentLoginChallengeSignalR } from './usePersistentLoginChallengeSignalR';
 import {
   endPersistentLogin,
+  getPersistentLoginEpoch,
+  getPersistentLoginSessionId,
   getPersistentLoginStartRequest,
   getPersistentLoginState,
   hasActivePersistentLogin,
   isPersistentLoginIntegrationReuse,
   isPersistentLoginDismissed,
   markPersistentLoginAuthenticated,
+  persistentLoginMessages,
+  readPersistentLoginClock,
   reconcilePersistentLoginFromServer,
   requestPersistentLoginAttempt,
   resetPersistentLoginState,
+  restorePersistentLoginClock,
   setPersistentLoginStartSessionId,
   updatePersistentLoginState,
   usePersistentLoginStoreVersion
@@ -95,12 +100,18 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
 
   const [persistentLoginTarget, setPersistentLoginTarget] =
     useState<ScheduledPrefillServiceKey | null>(null);
-  const login = useRef<{
-    serviceKey: ScheduledPrefillServiceKey;
-    sessionId: string;
-    identity: string;
-    visible: boolean;
-  } | null>(null);
+  const [, setAdmissionRevision] = useState(0);
+  const login = useRef(
+    new Map<
+      ScheduledPrefillServiceKey,
+      {
+        serviceKey: ScheduledPrefillServiceKey;
+        sessionId: string;
+        identity: string;
+        visible: boolean;
+      }
+    >()
+  );
   const baseKey = 'management.schedules.services.scheduledPrefill.config';
   const privateAvailabilityIdentity = `${authenticationEnabled}:${authMode}:${accountId ?? ''}:${sessionId ?? ''}`;
   const privateAvailabilityIdentityRef = useRef(privateAvailabilityIdentity);
@@ -331,10 +342,11 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     }
 
     privateAvailabilityIdentityAppliedRef.current = privateAvailabilityIdentity;
-    const admitted = login.current;
-    if (admitted && admitted.identity !== privateAvailabilityIdentity) {
+    const revokedKeys: ScheduledPrefillServiceKey[] = [];
+    for (const [serviceKey, admitted] of login.current) {
+      if (admitted.identity === privateAvailabilityIdentity) continue;
       admitted.visible = false;
-      const serviceId = getPersistentServiceId(admitted.serviceKey);
+      const serviceId = getPersistentServiceId(serviceKey);
       const storeSession =
         getPersistentLoginState(serviceId).sessionId ??
         getPersistentLoginStartRequest(serviceId)?.sessionId;
@@ -342,8 +354,13 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       // account that is leaving.
       if (!storeSession || storeSession === admitted.sessionId)
         resetPersistentLoginState(serviceId);
-      login.current = null;
-      setPersistentLoginTarget((current) => (current === admitted.serviceKey ? null : current));
+      login.current.delete(serviceKey);
+      revokedKeys.push(serviceKey);
+    }
+    if (revokedKeys.length > 0) {
+      setPersistentLoginTarget((current) =>
+        current && revokedKeys.includes(current) ? null : current
+      );
     }
     const privateReuseServiceKeys = SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS.filter((serviceKey) =>
       isPersistentLoginIntegrationReuse(getPersistentServiceId(serviceKey))
@@ -399,12 +416,12 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   );
 
   useEffect(() => {
-    const admitted = login.current;
+    const admitted =
+      persistentLoginTarget === null ? undefined : login.current.get(persistentLoginTarget);
     if (
       !opened ||
-      admitted === null ||
+      admitted === undefined ||
       !admitted.visible ||
-      persistentLoginTarget !== admitted.serviceKey ||
       activeService !== admitted.serviceKey ||
       admitted.identity !== privateAvailabilityIdentityRef.current
     ) {
@@ -426,13 +443,15 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     const controller = new AbortController();
 
     const reconcile = async () => {
-      const result = await reconcilePersistentLoginFromServer(serviceId, admitted.sessionId, {
-        noResult: t('prefill.persistent.errors.noResult'),
-        timedOut: t('prefill.persistent.loginTimedOut')
-      });
+      const result = await reconcilePersistentLoginFromServer(
+        serviceId,
+        admitted.sessionId,
+        persistentLoginMessages(t),
+        (ending) => t(ending.stageKey, ending.context ?? {})
+      );
       if (
         controller.signal.aborted ||
-        login.current !== admitted ||
+        login.current.get(admitted.serviceKey) !== admitted ||
         !admitted.visible ||
         admitted.identity !== privateAvailabilityIdentityRef.current ||
         activeRef.current !== admitted.serviceKey ||
@@ -479,7 +498,88 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   );
 
   useEffect(() => {
-    if (!opened) {
+    if (!opened || persistentContainers === null) {
+      return;
+    }
+    const messages = persistentLoginMessages(t);
+    let added = false;
+
+    for (const serviceKey of SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS) {
+      const serviceId = getPersistentServiceId(serviceKey);
+      const container = persistentContainerByService.get(serviceId);
+      if (!container?.isRunning || container.isAuthenticated) continue;
+      const existing = login.current.get(serviceKey);
+      if (
+        existing &&
+        existing.sessionId === container.sessionId &&
+        existing.identity === privateAvailabilityIdentityRef.current
+      ) {
+        continue;
+      }
+
+      const liveForSession =
+        hasActivePersistentLogin(serviceId) &&
+        getPersistentLoginSessionId(serviceId) === container.sessionId;
+      const restored =
+        !liveForSession && restorePersistentLoginClock(serviceId, container.sessionId, messages);
+      if (!liveForSession && !restored) continue;
+
+      const admitted = {
+        serviceKey,
+        sessionId: container.sessionId,
+        identity: privateAvailabilityIdentityRef.current,
+        visible: false
+      };
+      login.current.set(serviceKey, admitted);
+      added = true;
+      // A start still in flight before its first prompt has no attempt number to read yet.
+      if (getPersistentLoginState(serviceId).loginAttempt === null) continue;
+      const readVersion = getPersistentLoginEpoch(serviceId);
+      void reconcilePersistentLoginFromServer(serviceId, container.sessionId, messages, (ending) =>
+        t(ending.stageKey, ending.context ?? {})
+      ).then(async (result) => {
+        if (
+          login.current.get(serviceKey) !== admitted ||
+          admitted.identity !== privateAvailabilityIdentityRef.current ||
+          persistentContainerByServiceRef.current.get(serviceId)?.sessionId !== container.sessionId
+        ) {
+          return;
+        }
+        if (result === 'none' || result === 'authenticated' || result === 'ended') {
+          if (result === 'none' && !hasActivePersistentLogin(serviceId)) {
+            login.current.delete(serviceKey);
+            setAdmissionRevision((value) => value + 1);
+            setPersistentLoginTarget((current) => (current === serviceKey ? null : current));
+          }
+          return;
+        }
+        if (result !== 'empty') return;
+        try {
+          const sessions = await ApiService.getActivePrefillSessions();
+          if (
+            login.current.get(serviceKey) !== admitted ||
+            getPersistentLoginEpoch(serviceId) !== readVersion
+          ) {
+            return;
+          }
+          const listed = sessions.find((candidate) => candidate.id === container.sessionId);
+          if (listed?.authState === 'NotAuthenticated') {
+            login.current.delete(serviceKey);
+            resetPersistentLoginState(serviceId);
+            setAdmissionRevision((value) => value + 1);
+            setPersistentLoginTarget((current) => (current === serviceKey ? null : current));
+          }
+        } catch {
+          // A failed session list read leaves the sign-in running until a push or its clock ends.
+        }
+      });
+    }
+
+    if (added) setAdmissionRevision((value) => value + 1);
+  }, [opened, persistentContainers, persistentContainerByService, privateAvailabilityIdentity, t]);
+
+  useEffect(() => {
+    if (!opened || persistentContainers === null) {
       return;
     }
 
@@ -496,26 +596,23 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     const retire = (
       serviceKey: ScheduledPrefillServiceKey,
       serviceId: PersistentPrefillServiceId,
-      authenticated = false
+      authenticated = false,
+      sessionId?: string
     ) => {
-      const admitted = login.current;
-      if (admitted?.serviceKey === serviceKey) {
+      const admitted = login.current.get(serviceKey);
+      if (admitted) {
         admitted.visible = false;
-        login.current = null;
+        login.current.delete(serviceKey);
       }
-      if (authenticated) markPersistentLoginAuthenticated(serviceId);
+      if (authenticated) markPersistentLoginAuthenticated(serviceId, sessionId);
       else resetPersistentLoginState(serviceId);
       setPersistentLoginTarget((current) => (current === serviceKey ? null : current));
     };
 
     for (const service of PERSISTENT_PREFILL_SERVICES) {
       const container = persistentContainerByService.get(service.service);
-      const admitted = login.current;
-      if (
-        admitted?.serviceKey === service.key &&
-        container?.isRunning &&
-        container.sessionId !== admitted.sessionId
-      ) {
+      const admitted = login.current.get(service.key);
+      if (admitted && container?.isRunning && container.sessionId !== admitted.sessionId) {
         clearPendingTimer(service.service);
         retire(service.key, service.service);
         continue;
@@ -532,8 +629,14 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         clearPendingTimer(service.service);
         const storeSession =
           getPersistentLoginState(service.service).sessionId ??
-          getPersistentLoginStartRequest(service.service)?.sessionId;
-        retire(service.key, service.service, storeSession === container.sessionId);
+          getPersistentLoginStartRequest(service.service)?.sessionId ??
+          readPersistentLoginClock(service.service)?.sessionId;
+        retire(
+          service.key,
+          service.service,
+          storeSession === container.sessionId,
+          container.sessionId
+        );
         continue;
       }
 
@@ -544,18 +647,17 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       }
 
       if (!timers.has(service.service)) {
-        const pendingAdmission =
-          login.current?.serviceKey === service.key ? login.current : undefined;
+        const pendingAdmission = login.current.get(service.key);
         const timer = setTimeout(() => {
           timers.delete(service.service);
-          if (pendingAdmission && login.current !== pendingAdmission) return;
+          if (pendingAdmission && login.current.get(service.key) !== pendingAdmission) return;
           if (persistentContainerByServiceRef.current.get(service.service)?.isRunning) return;
           retire(service.key, service.service);
         }, SCHEDULED_PREFILL_TRANSIENT_STOP_GRACE_MS);
         timers.set(service.service, timer);
       }
     }
-  }, [opened, persistentContainerByService]);
+  }, [opened, persistentContainers, persistentContainerByService]);
 
   const shouldWatchPersistentAuth = useMemo(
     () =>
@@ -581,12 +683,11 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   const authenticatingServiceKeys = SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS.filter((serviceKey) => {
     const serviceId = getPersistentServiceId(serviceKey);
     const container = persistentContainerByService.get(serviceId);
-    const admitted = login.current;
+    const admitted = login.current.get(serviceKey);
     return (
       container?.isRunning &&
       !container.isAuthenticated &&
-      admitted?.serviceKey === serviceKey &&
-      admitted.sessionId === container.sessionId &&
+      admitted?.sessionId === container.sessionId &&
       admitted.identity === privateAvailabilityIdentity &&
       hasActivePersistentLogin(serviceId) &&
       !isPersistentLoginDismissed(serviceId)
@@ -638,6 +739,19 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     });
     if (replaced.length > 0) clearErrors(replaced);
   }, [containersByServiceKey, errorActions, stoppedSessions, clearErrors]);
+  // The services whose last Log out began signed in. Its error is over once the account is signed out,
+  // because a Log out that ran out of time can still land. A Log out that ends a running sign-in began
+  // signed out, so its error stays.
+  const signedInLogoutsRef = useRef(new Set<ScheduledPrefillServiceKey>());
+  useEffect(() => {
+    const ended = SCHEDULED_PREFILL_SERVICE_RUN_ORDER.filter(
+      (serviceKey) =>
+        errorActions[serviceKey] === 'logout' &&
+        signedInLogoutsRef.current.has(serviceKey) &&
+        containersByServiceKey.get(serviceKey)?.isAuthenticated === false
+    );
+    if (ended.length > 0) clearErrors(ended);
+  }, [containersByServiceKey, errorActions, clearErrors]);
   useEffect(() => {
     const kept = SCHEDULED_PREFILL_SERVICE_RUN_ORDER.filter(
       (serviceKey) => errorActions[serviceKey] === 'stop'
@@ -666,12 +780,13 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   if (view.current.service !== activeService) view.current = { service: activeService };
   useEffect(() => {
     const controller = new AbortController();
+    const admissions = login.current;
     void loadPersistentContainers(controller.signal);
     return () => {
       controller.abort();
       persistentContainersRequestRef.current?.controller.abort();
-      if (login.current) login.current.visible = false;
-      login.current = null;
+      for (const admitted of admissions.values()) admitted.visible = false;
+      admissions.clear();
     };
   }, [loadPersistentContainers]);
   useReconnectRefetch(isConnected, () => {
@@ -725,7 +840,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       setErrors((previous) => ({
         ...previous,
         [serviceKey]: failed
-          ? failedAttempt(getErrorMessage(error))(previous[serviceKey] ?? null)
+          ? failedAttempt(getChangeErrorMessage(error))(previous[serviceKey] ?? null)
           : undefined
       }));
       setErrorActions((previous) => ({ ...previous, [serviceKey]: failed ? action : undefined }));
@@ -753,9 +868,10 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         persistentContainerByServiceRef.current.get(container.service)?.sessionId ===
           container.sessionId
       ) {
-        if (login.current?.serviceKey === serviceKey) {
-          login.current.visible = false;
-          login.current = null;
+        const admitted = login.current.get(serviceKey);
+        if (admitted) {
+          admitted.visible = false;
+          login.current.delete(serviceKey);
         }
         resetPersistentLoginState(container.service);
         setPersistentLoginTarget((value) => (value === serviceKey ? null : value));
@@ -765,15 +881,27 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   const handleLogoutPersistent = (serviceKey: ScheduledPrefillServiceKey) => {
     const container = containersByServiceKey.get(serviceKey);
     if (!container) return Promise.resolve();
+    if (container.isAuthenticated) signedInLogoutsRef.current.add(serviceKey);
+    else signedInLogoutsRef.current.delete(serviceKey);
     return act(serviceKey, 'logout', async (current) => {
       const serviceId = getPersistentServiceId(serviceKey);
       if (hasActivePersistentLogin(serviceId)) {
-        const canceled = await endPersistentLogin(serviceId, container.sessionId);
+        let refusal: unknown = null;
+        const canceled = await endPersistentLogin(
+          serviceId,
+          container.sessionId,
+          undefined,
+          (error) => {
+            refusal = error;
+          }
+        );
         if (!canceled) {
           // The sign-in is over on this card either way, so the Logout's failure replaces its
           // last failure.
           if (current()) resetPersistentLoginState(serviceId);
-          throw new Error(t('prefill.persistent.cancelLoginFailed'));
+          throw isTimeoutError(refusal)
+            ? refusal
+            : new Error(t('prefill.persistent.cancelLoginFailed'));
         }
       } else {
         const { forgotten } = await ApiService.logoutPersistentPrefillContainer(
@@ -785,9 +913,10 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         }
       }
       if (current()) {
-        if (login.current?.serviceKey === serviceKey) {
-          login.current.visible = false;
-          login.current = null;
+        const admitted = login.current.get(serviceKey);
+        if (admitted) {
+          admitted.visible = false;
+          login.current.delete(serviceKey);
         }
         resetPersistentLoginState(serviceId);
         setPersistentLoginTarget((value) => (value === serviceKey ? null : value));
@@ -817,28 +946,23 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       }
       if (!container?.isRunning)
         throw new Error(t(`${baseKey}.selectedGames.requiresPersistentContainer`));
-      const previous = login.current;
+      const previous = login.current.get(serviceKey);
       const sameAdmission =
-        previous?.serviceKey === serviceKey &&
+        previous !== undefined &&
         previous.sessionId === container.sessionId &&
         previous.identity === privateAvailabilityIdentity;
       const ownedAttempt =
         sameAdmission &&
         (hasActivePersistentLogin(serviceId) ||
           getPersistentLoginStartRequest(serviceId) !== undefined);
-      if (previous && !ownedAttempt) {
-        previous.visible = false;
-        const previousServiceId = getPersistentServiceId(previous.serviceKey);
-        const previousSession =
-          getPersistentLoginState(previousServiceId).sessionId ??
-          getPersistentLoginStartRequest(previousServiceId)?.sessionId;
-        if (previousSession === previous.sessionId) resetPersistentLoginState(previousServiceId);
-      }
       if (
         !ownedAttempt &&
         (hasActivePersistentLogin(serviceId) || getPersistentLoginStartRequest(serviceId))
       ) {
         resetPersistentLoginState(serviceId);
+      }
+      for (const [otherKey, otherAdmission] of login.current) {
+        if (otherKey !== serviceKey) otherAdmission.visible = false;
       }
       const admitted = {
         serviceKey,
@@ -846,7 +970,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         identity: privateAvailabilityIdentity,
         visible: true
       };
-      login.current = admitted;
+      login.current.set(serviceKey, admitted);
       if (!hasActivePersistentLogin(serviceId)) {
         setPersistentLoginStartSessionId(serviceId, container.sessionId, reuseIntegration);
       }
@@ -854,12 +978,13 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       requestPersistentLoginAttempt(serviceId);
     });
 
-  const renderedLogin = login.current;
+  const renderedLogin =
+    persistentLoginTarget === null ? undefined : login.current.get(persistentLoginTarget);
   const handleDismissPersistentLogin = useCallback(() => {
     const admitted = renderedLogin;
     if (
-      admitted === null ||
-      login.current !== admitted ||
+      admitted === undefined ||
+      login.current.get(admitted.serviceKey) !== admitted ||
       admitted.identity !== privateAvailabilityIdentityRef.current ||
       persistentContainerByServiceRef.current.get(getPersistentServiceId(admitted.serviceKey))
         ?.sessionId !== admitted.sessionId
@@ -868,20 +993,22 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     }
 
     admitted.visible = false;
-    updatePersistentLoginState(getPersistentServiceId(admitted.serviceKey), (current) => ({
-      ...current,
-      dismissed: true
-    }));
+    const serviceId = getPersistentServiceId(admitted.serviceKey);
+    if (hasActivePersistentLogin(serviceId)) {
+      updatePersistentLoginState(serviceId, (current) => ({
+        ...current,
+        dismissed: true
+      }));
+    }
     setPersistentLoginTarget((current) => (current === admitted.serviceKey ? null : current));
   }, [renderedLogin]);
 
   const visiblePersistentLoginTarget = (() => {
-    const admitted = login.current;
+    if (persistentLoginTarget === null) return null;
+    const admitted = login.current.get(persistentLoginTarget);
     if (
-      persistentLoginTarget === null ||
-      admitted === null ||
+      admitted === undefined ||
       !admitted.visible ||
-      admitted.serviceKey !== persistentLoginTarget ||
       admitted.identity !== privateAvailabilityIdentity ||
       persistentContainerByService.get(getPersistentServiceId(admitted.serviceKey))?.sessionId !==
         admitted.sessionId
@@ -927,7 +1054,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     } catch (error: unknown) {
       setRunErrors((errors) => ({
         ...errors,
-        [runId]: failedAttempt(getErrorMessage(error))(errors[runId] ?? null)
+        [runId]: failedAttempt(getChangeErrorMessage(error))(errors[runId] ?? null)
       }));
     } finally {
       cancelingRunsRef.current.delete(runId);
@@ -963,7 +1090,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     } catch (error: unknown) {
       setRunErrors((errors) => ({
         ...errors,
-        [runId]: failedAttempt(getErrorMessage(error))(errors[runId] ?? null)
+        [runId]: failedAttempt(getChangeErrorMessage(error))(errors[runId] ?? null)
       }));
     } finally {
       endingRunsRef.current.delete(runId);
@@ -975,10 +1102,12 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     const response = await ApiService.clearPersistentLogins();
     for (const serviceKey of SCHEDULED_PREFILL_SERVICE_RUN_ORDER)
       resetPersistentLoginState(getPersistentServiceId(serviceKey));
-    if (login.current) login.current.visible = false;
-    login.current = null;
+    for (const admitted of login.current.values()) admitted.visible = false;
+    login.current.clear();
     setPersistentLoginTarget(null);
-    await Promise.all([loadPersistentContainers(), loadIntegrationLoginAvailability()]);
+    // The dialog stays locked until this resolves, so it does not wait for the list reads.
+    void loadPersistentContainers();
+    void loadIntegrationLoginAvailability();
     return normalizePersistentLoginClearResults(response);
   };
   return {

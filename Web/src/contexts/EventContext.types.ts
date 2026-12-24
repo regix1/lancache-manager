@@ -1,5 +1,11 @@
 import { createContext } from 'react';
-import type { Event, CreateEventRequest, UpdateEventRequest, EventDataStackMode } from '../types';
+import type {
+  Event,
+  CreateEventRequest,
+  UpdateEventRequest,
+  SaveResult,
+  EventDataStackMode
+} from '../types';
 
 interface EventContextType {
   // Event data
@@ -21,7 +27,7 @@ interface EventContextType {
 
   // CRUD operations
   createEvent: (data: CreateEventRequest) => Promise<Event>;
-  updateEvent: (id: number, data: UpdateEventRequest) => Promise<Event>;
+  updateEvent: (id: number, data: UpdateEventRequest) => Promise<SaveResult<Event, Event>>;
   deleteEvent: (id: number) => Promise<void>;
   refreshEvents: () => Promise<void>;
 }

@@ -28,7 +28,6 @@ import type { ColumnWidths } from '@utils/textMeasurement';
 import { storage } from '@utils/storage';
 import { getErrorMessage } from '@utils/error';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
-import { Pagination } from '@components/ui/Pagination';
 import { useDownloadAssociations } from '@contexts/useDownloadAssociations';
 import { useReaderClock } from '@hooks/useReaderClock';
 import { useClientGroups } from '@contexts/useClientGroups';
@@ -38,6 +37,7 @@ import { formatDownloadTitle, formatServiceLabel } from '@utils/serviceDisplayNa
 import { downloadGameKey, resolveGameDetection } from '@utils/gameDetection';
 import { bannerImageKey } from '@utils/gameBannerKey';
 import { useThemeRevision } from '@components/features/dashboard/ServiceAnalyticsChart/chartTheme';
+import DownloadsPageBar from './DownloadsPageBar';
 import RetroRow from './RetroRow';
 import { useRetroDownloads } from './useRetroDownloads';
 import { cacheHitPercent } from './downloadGrouping';
@@ -123,12 +123,14 @@ interface RetroViewProps {
    * load failed: the rows still showing are an earlier answer's, so the count is not known.
    */
   onTotalItemsChange: (totalItems: number | null) => void;
+  /** True when more than one page can come, so the page bar's place is kept until an answer. */
+  pageBarExpected: boolean;
+  /** What the empty table says: the page knows whether a range, an event or a filter emptied it. */
+  emptyTitle: string;
 }
 
 // Empty State Component
-const EmptyState: React.FC = () => {
-  const { t } = useTranslation();
-
+const EmptyState: React.FC<{ title: string }> = ({ title }) => {
   return (
     <div className="flex flex-col items-center justify-center py-16 px-4">
       <div className="relative mb-6 retro-empty-float">
@@ -141,12 +143,9 @@ const EmptyState: React.FC = () => {
           <Download size={12} className="text-[var(--theme-text-muted)]" />
         </div>
       </div>
-      <h3 className="text-lg font-semibold mb-2 text-[var(--theme-text-primary)]">
-        {t('downloads.tab.retro.empty.title')}
+      <h3 className="text-lg text-center max-w-md font-semibold mb-2 text-[var(--theme-text-primary)]">
+        {title}
       </h3>
-      <p className="text-sm text-center max-w-xs text-[var(--theme-text-muted)]">
-        {t('downloads.tab.retro.empty.description')}
-      </p>
       {/* Decorative dots */}
       <div className="flex gap-1.5 mt-6">
         {[0, 1, 2].map((i) => (
@@ -159,13 +158,14 @@ const EmptyState: React.FC = () => {
 
 // First-load placeholder: shimmer rows under the real header so the table
 // frame is stable while the server page is fetched (no header-only flash,
-// no external spinner pushing the layout around).
-const SKELETON_ROW_COUNT = 8;
+// no external spinner pushing the layout around). Enough rows for a window 2160 px high; the box
+// they stand in draws only the ones that fit whole.
+const SKELETON_ROW_COUNT = 20;
 const RetroSkeletonRows: React.FC<{ isDesktop: boolean; visibility: RetroColumnVisibility }> = ({
   isDesktop,
   visibility
 }) => (
-  <div className="retro-skeleton" aria-hidden="true">
+  <div className="retro-skeleton virtual-list-loading" aria-hidden="true">
     {Array.from({ length: SKELETON_ROW_COUNT }, (_, i) =>
       isDesktop ? (
         <div key={i} className="retro-grid-row retro-body-row items-center">
@@ -267,7 +267,9 @@ const RetroView = memo(
         filterStartTime,
         filterEndTime,
         filterEventId,
-        onTotalItemsChange
+        onTotalItemsChange,
+        pageBarExpected,
+        emptyTitle
       },
       ref
     ) => {
@@ -307,6 +309,15 @@ const RetroView = memo(
         endTime: filterEndTime,
         eventId: filterEventId
       });
+
+      // Neither an answer nor a failure yet. The busy flags cannot say this: both are false on the
+      // commit this table mounts in.
+      const awaitingFirstPage = !serverRetro.hasResponse && !serverRetro.error;
+
+      // The page asked for is past the end of a list that has rows. The clamp below then asks for
+      // the last page, so the table does not call the list empty before that answer.
+      const pastLastPage =
+        serverRetro.items.length === 0 && serverRetro.totalItems > 0 && !serverRetro.error;
 
       // Page rows: one DepotGroupedData per server DTO. The server groups,
       // merges by game, sorts and paginates, so the rows ARE the page - no
@@ -687,7 +698,8 @@ const RetroView = memo(
         if (isManualWidths) return;
         // containerWidth 0 = mounted but hidden (display:none view switch);
         // the ResizeObserver re-fires this fit when the table becomes visible.
-        if (containerWidth <= 0 || measureRows.length === 0) return;
+        // With no rows yet the header texts alone are fitted, so the table still fills its width.
+        if (containerWidth <= 0) return;
         const measured = measureAllRetroColumns(measureRows, headerLabels, visibility);
         const next = fitMeasuredWidthsToContainer(measured, containerWidth, visibility);
         setColumnWidths((prev) => (widthsEqual(prev, next) ? prev : next));
@@ -896,21 +908,15 @@ const RetroView = memo(
       return (
         <>
           {/* Pagination controls */}
-          {totalPages > 1 && (
-            <div className="pagination-sticky">
-              <div className="p-2 rounded-lg bg-[var(--theme-bg-secondary)] border border-[var(--theme-border-primary)]">
-                <Pagination
-                  currentPage={currentPage}
-                  totalPages={totalPages}
-                  totalItems={totalItems}
-                  itemsPerPage={itemsPerPage}
-                  onPageChange={onPageChange}
-                  itemLabel={t('downloads.tab.retro.depotGroupsLabel')}
-                  showCard={false}
-                />
-              </div>
-            </div>
-          )}
+          <DownloadsPageBar
+            currentPage={currentPage}
+            totalPages={totalPages}
+            totalItems={totalItems}
+            itemsPerPage={itemsPerPage}
+            onPageChange={onPageChange}
+            itemLabel={t('downloads.tab.retro.depotGroupsLabel')}
+            expected={pageBarExpected && awaitingFirstPage}
+          />
 
           {/* Surface fetch failures instead of silently showing stale rows */}
           {serverMode && serverRetro.error && (
@@ -978,10 +984,20 @@ const RetroView = memo(
                   ) : (
                     <div>{rowsWithEvents.map((data, index) => renderRow(data, index))}</div>
                   )
-                ) : serverMode && (serverRetro.isLoading || serverRetro.isFetching) ? (
-                  <RetroSkeletonRows isDesktop={isDesktop} visibility={visibility} />
                 ) : (
-                  <EmptyState />
+                  <div className="virtual-list-parent virtual-list-parent-retro virtual-list-held">
+                    {/* With the fetch off no answer stands behind the missing rows: the addresses of
+                        the picked group are still loading. */}
+                    {!serverMode || awaitingFirstPage || pastLastPage ? (
+                      <RetroSkeletonRows isDesktop={isDesktop} visibility={visibility} />
+                    ) : (
+                      !serverRetro.error && (
+                        <div className="h-full flex items-center justify-center">
+                          <EmptyState title={emptyTitle} />
+                        </div>
+                      )
+                    )}
+                  </div>
                 )}
               </div>
             </div>

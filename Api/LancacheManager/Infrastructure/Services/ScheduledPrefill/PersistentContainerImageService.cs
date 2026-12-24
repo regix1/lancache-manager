@@ -21,19 +21,24 @@ public sealed class PersistentContainerImageService : ScheduledBackgroundService
 
     protected override TimeSpan Interval => TimeSpan.FromMinutes(1);
 
+    public override bool DefaultRunOnStartup => true;
+
     public override string ServiceKey => "persistentContainerImage";
+
+    protected override Task OnStartupAsync(CancellationToken cancellationToken)
+        => RunOnceAsync(cancellationToken);
 
     protected override Task ExecuteWorkAsync(CancellationToken cancellationToken)
         => RunOnceAsync(cancellationToken);
 
     internal async Task RunOnceAsync(CancellationToken cancellationToken)
     {
-        using var scope = _scopes.CreateScope();
-        var services = scope.ServiceProvider;
-        var tasks = Enum.GetValues<PrefillPlatform>()
-            .Select(platform => ProcessPlatformAsync(services, platform, cancellationToken))
-            .ToArray();
-        await Task.WhenAll(tasks);
+        using IServiceScope scope = _scopes.CreateScope();
+        IServiceProvider services = scope.ServiceProvider;
+        foreach (PrefillPlatform platform in Enum.GetValues<PrefillPlatform>())
+        {
+            await ProcessPlatformAsync(services, platform, cancellationToken);
+        }
     }
 
     private async Task ProcessPlatformAsync(

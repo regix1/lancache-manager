@@ -3,7 +3,13 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
-import { ordersOf } from './transpile-module.mjs';
+import {
+  authModule,
+  compileToUrl,
+  compileTree,
+  englishI18n,
+  ordersOf
+} from './transpile-module.mjs';
 
 /**
  * Two cases where a window's refresh-rate control showed something other than what the server holds.
@@ -24,6 +30,9 @@ const RATES = {
   SLOW: 60000
 };
 const GUEST = { authMode: 'guest', sessionId: 'guest-1', sessionType: 'guest' };
+const { isTimeoutError } = await import(
+  await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
+);
 
 const shippedFetch = globalThis.fetch;
 const shippedWindow = globalThis.window;
@@ -75,6 +84,10 @@ const openWindow = async ({ auth, own }) => {
     isConnected: true
   };
   const ContextValue = inert('ContextValue');
+  const { url: authUrl } = await authModule(auth.sessionId);
+  const { saveInTurn, SAVE_TIMEOUT_MS } = await import(
+    await compileToUrl('../src/utils/saveQueue.ts', { '@services/auth.service': authUrl })
+  );
   const { Root: RefreshRates } = await featureTree(
     'src/contexts/RefreshRateContext.tsx',
     'RefreshRateProvider',
@@ -91,6 +104,9 @@ const openWindow = async ({ auth, own }) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
       getErrorMessage: (error) => error.message,
+      isTimeoutError,
+      saveInTurn,
+      SAVE_TIMEOUT_MS,
       useSignalR: () => hub,
       useReconnectRefetch: () => undefined,
       useAuth: () => auth,

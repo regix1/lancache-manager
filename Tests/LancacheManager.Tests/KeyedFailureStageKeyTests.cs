@@ -559,6 +559,194 @@ public sealed class KeyedFailureStageKeyTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SteamPicsCrawl_ConnectFailure_EndsOnHostUnreachableWithHostAndToastAsync(bool timedOut)
+    {
+        string root = CreateTempRoot("steam-connect-unreachable");
+        try
+        {
+            await using TestDatabase database = await TestDatabase.CreateAsync();
+            IPathResolver paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
+            ((PathResolverProxy)(object)paths).Root = root;
+            Directory.CreateDirectory(paths.GetPicsDirectory());
+
+            using var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
+            var tracker = new UnifiedOperationTracker(processes, NullLogger<UnifiedOperationTracker>.Instance);
+            OperationConflictChecker checker = OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance);
+            var queue = new OperationWaitlistService(tracker, checker, NullLogger<OperationWaitlistService>.Instance);
+            var notifications = new ScheduledRunReporterTests.CapturingNotificationService();
+
+            var services = new ServiceCollection();
+            services.AddScoped(_ => new AppDbContext(database.Options));
+            services.AddTransient<IOperationWaitlist>(_ => queue);
+            services.AddSingleton<IOperationConflictChecker>(checker);
+            await using ServiceProvider container = services.BuildServiceProvider();
+            IServiceScopeFactory scopes = container.GetRequiredService<IServiceScopeFactory>();
+
+            var clients = new SingleHandlerHttpClients(new HttpClientHandler());
+            using var steamStore = new SteamService(clients.CreateClient(string.Empty), NullLogger<SteamService>.Instance);
+            StateService state = StateTestMethods.CreateStateService(root);
+            var storage = (SteamAuthStorageService)GetField(state, "_steamAuthStorage")!;
+            var pics = new PicsDataService(NullLogger<PicsDataService>.Instance, scopes, paths, state);
+            state.UpdateState(saved => saved.SetupCompleted = true);
+
+            using var service = new SteamKit2Service(
+                NullLogger<SteamKit2Service>.Instance,
+                scopes,
+                steamStore,
+                pics,
+                state,
+                clients,
+                notifications,
+                new SteamWebApiService(NullLogger<SteamWebApiService>.Instance, clients, storage),
+                storage,
+                tracker,
+                new PrefillCacheService(database.Factory, NullLogger<PrefillCacheService>.Instance));
+
+            SetField(service, "_initialized", true);
+            SetField(service, "_isRunning", true);
+            typeof(SteamKit2Service)
+                .GetMethod("InitializeSteamClient", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(service, null);
+            SteamConfiguration configuration = SteamConfiguration.Create(config => config.WithDirectoryFetch(false));
+            var client = new SteamClient(configuration);
+            SetField(service, "_steamClient", client);
+            SetField(service, "_steamApps", client.GetHandler<SteamApps>());
+            SetField(service, "_steamUser", client.GetHandler<SteamUser>());
+            SetField(service, "_isLoggedOn", false);
+
+            Task<ScheduledRunReporterTests.CapturedEvent> completeTask =
+                notifications.WhenEventAsync(SignalREvents.DepotMappingComplete);
+            Assert.True(service.TryStartRebuild(incrementalOnly: false, notice: new RunNotice(NotificationMode.All, RunTrigger.Manual), cancellationToken: CancellationToken.None));
+
+            try
+            {
+                int attempts = await SteamLoginOperationLifetimeTests.FailConnectAttemptsAsync(service, completeTask, timedOut);
+
+                DepotMappingComplete complete = Assert.IsType<DepotMappingComplete>(
+                    (await completeTask.WaitAsync(AnswerWindow)).Payload);
+                Assert.Equal(timedOut ? 1 : 3, attempts);
+                Assert.False(complete.Success);
+                Assert.Equal("errors.http.hostUnreachable", complete.StageKey);
+                Assert.Null(complete.Error);
+                Assert.NotNull(complete.Context);
+                Assert.Equal("Steam", complete.Context!["host"]);
+
+                OperationInfo? tracked = await StalledCacheMountReasonTests.EndedAsync(tracker, complete.OperationId!.Value, AnswerWindow);
+                Assert.NotNull(tracked?.FailureReason);
+                Assert.Equal("errors.http.hostUnreachable", tracked!.FailureReason!.StageKey);
+                Assert.Equal("Steam", tracked.FailureReason.Context["host"]);
+
+                Assert.Contains(notifications.Events, captured =>
+                    captured.EventName == SignalREvents.SteamSessionError
+                    && captured.Payload is not null
+                    && captured.Payload.GetType().GetProperty("stageKey")?.GetValue(captured.Payload) as string == "errors.http.hostUnreachable"
+                    && captured.Payload.GetType().GetProperty("context")?.GetValue(captured.Payload) is Dictionary<string, object?> toastContext
+                    && toastContext.TryGetValue("host", out object? host)
+                    && Equals(host, "Steam"));
+            }
+            finally
+            {
+                client.Disconnect();
+            }
+        }
+        finally
+        {
+            DeleteTempRoot(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SteamPicsCrawl_FullRebuildAppListFailure_EndsOnKeyedReasonAsync(bool dnsFailure)
+    {
+        string root = CreateTempRoot(dnsFailure ? "steam-applist-dns" : "steam-applist-503");
+        try
+        {
+            await using TestDatabase database = await TestDatabase.CreateAsync();
+            IPathResolver paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
+            ((PathResolverProxy)(object)paths).Root = root;
+            Directory.CreateDirectory(paths.GetPicsDirectory());
+
+            using var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
+            var tracker = new UnifiedOperationTracker(processes, NullLogger<UnifiedOperationTracker>.Instance);
+            OperationConflictChecker checker = OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance);
+            var queue = new OperationWaitlistService(tracker, checker, NullLogger<OperationWaitlistService>.Instance);
+            var notifications = new ScheduledRunReporterTests.CapturingNotificationService();
+
+            var services = new ServiceCollection();
+            services.AddScoped(_ => new AppDbContext(database.Options));
+            services.AddTransient<IOperationWaitlist>(_ => queue);
+            services.AddSingleton<IOperationConflictChecker>(checker);
+            await using ServiceProvider container = services.BuildServiceProvider();
+            IServiceScopeFactory scopes = container.GetRequiredService<IServiceScopeFactory>();
+
+            HttpMessageHandler handler = dnsFailure
+                ? new StubHttpMessageHandler((_, _) => throw StubHttpMessageHandler.UnreachableException(timeout: false, "api.steampowered.com"))
+                : new StubHttpMessageHandler((_, _) => Task.FromResult(
+                    new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
+            var clients = new SingleHandlerHttpClients(handler);
+            using var steamStore = new SteamService(clients.CreateClient(string.Empty), NullLogger<SteamService>.Instance);
+            StateService state = StateTestMethods.CreateStateService(root);
+            var storage = (SteamAuthStorageService)GetField(state, "_steamAuthStorage")!;
+            var pics = new PicsDataService(NullLogger<PicsDataService>.Instance, scopes, paths, state);
+            state.UpdateState(saved => saved.SetupCompleted = true);
+
+            using var service = new SteamKit2Service(
+                NullLogger<SteamKit2Service>.Instance,
+                scopes,
+                steamStore,
+                pics,
+                state,
+                clients,
+                notifications,
+                new SteamWebApiService(NullLogger<SteamWebApiService>.Instance, clients, storage),
+                storage,
+                tracker,
+                new PrefillCacheService(database.Factory, NullLogger<PrefillCacheService>.Instance));
+
+            SetField(service, "_initialized", true);
+            SetField(service, "_isRunning", true);
+            typeof(SteamKit2Service)
+                .GetMethod("InitializeSteamClient", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(service, null);
+            LogOnAnonymously(service);
+
+            Task<ScheduledRunReporterTests.CapturedEvent> completeTask =
+                notifications.WhenEventAsync(SignalREvents.DepotMappingComplete);
+            Assert.True(service.TryStartRebuild(incrementalOnly: false, notice: new RunNotice(NotificationMode.All, RunTrigger.Manual), cancellationToken: CancellationToken.None));
+
+            DepotMappingComplete complete = Assert.IsType<DepotMappingComplete>(
+                (await completeTask.WaitAsync(AnswerWindow)).Payload);
+            Assert.False(complete.Success);
+            string expectedKey = dnsFailure
+                ? "errors.http.hostUnreachable"
+                : "management.depotMapping.modes.fullWebApiRequiredHelp";
+            Assert.Equal(expectedKey, complete.StageKey);
+            Assert.Null(complete.Error);
+            if (dnsFailure)
+            {
+                Assert.NotNull(complete.Context);
+                Assert.Equal("api.steampowered.com", complete.Context!["host"]);
+            }
+
+            OperationInfo? tracked = await StalledCacheMountReasonTests.EndedAsync(tracker, complete.OperationId!.Value, AnswerWindow);
+            Assert.NotNull(tracked?.FailureReason);
+            Assert.Equal(expectedKey, tracked!.FailureReason!.StageKey);
+            if (dnsFailure)
+            {
+                Assert.Equal("api.steampowered.com", tracked.FailureReason.Context["host"]);
+            }
+        }
+        finally
+        {
+            DeleteTempRoot(root);
+        }
+    }
+
     [Fact]
     public async Task RustLogRemoval_SilenceStopAndStalledLogMount_EndsLiveAndSavedRepairOnKeyAndContextAsync()
     {
@@ -1045,7 +1233,7 @@ public sealed class KeyedFailureStageKeyTests
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent(
-                        """{"access_token":"access","refresh_token":"refresh","expires_at":"2099-01-01T00:00:00Z","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic-1"}""",
+                        $$"""{"access_token":"access","refresh_token":"refresh","expires_at":"{{DateTime.UtcNow.AddHours(1):O}}","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic-1"}""",
                         Encoding.UTF8,
                         "application/json")
                 };

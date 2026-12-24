@@ -11,11 +11,19 @@ let scrollHolds = 0;
 
 /** Locks the page's scroll until the returned release runs. */
 export const holdScrollLock = (): (() => void) => {
+  const root = document.documentElement;
+  // Measure before modal-open hides the scrollbar so narrow desktop windows keep its gutter.
+  if (scrollHolds === 0 && window.innerWidth > root.clientWidth) {
+    root.classList.add('scrollbar-held');
+  }
   scrollHolds += 1;
-  document.documentElement.classList.add('modal-open');
+  root.classList.add('modal-open');
   return () => {
     scrollHolds -= 1;
-    if (scrollHolds === 0) document.documentElement.classList.remove('modal-open');
+    if (scrollHolds === 0) {
+      root.classList.remove('modal-open');
+      root.classList.remove('scrollbar-held');
+    }
   };
 };
 

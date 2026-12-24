@@ -692,9 +692,19 @@ public class NginxLogRotationService
                 _ = acquired.Task.ContinueWith(
                     late =>
                     {
-                        foreach (var proof in late.Result.Proofs)
+                        foreach (NginxHeldProof proof in late.Result.Proofs)
                         {
-                            proof.Dispose();
+                            try
+                            {
+                                proof.Dispose();
+                            }
+                            catch (Exception releaseError)
+                            {
+                                _logger.LogWarning(
+                                    releaseError,
+                                    "Could not release late no-writer proof for '{Path}'",
+                                    proof.Path);
+                            }
                         }
                     },
                     CancellationToken.None,
@@ -750,11 +760,21 @@ public class NginxLogRotationService
         }
         catch
         {
-            foreach (var proof in proofs)
+            foreach (NginxHeldProof proof in proofs)
             {
-                proof.Dispose();
+                try
+                {
+                    proof.Dispose();
+                }
+                catch (Exception releaseError)
+                {
+                    _logger.LogWarning(
+                        releaseError,
+                        "Could not release no-writer proof for '{Path}'",
+                        proof.Path);
+                }
             }
-            foreach (var path in new[]
+            foreach (string? path in new[]
             {
                 checkPath,
                 checkPath is null ? null : checkPath + ".new",
@@ -764,7 +784,17 @@ public class NginxLogRotationService
             {
                 if (!string.IsNullOrEmpty(path))
                 {
-                    File.Delete(path);
+                    try
+                    {
+                        File.Delete(path);
+                    }
+                    catch (Exception deleteError)
+                    {
+                        _logger.LogWarning(
+                            deleteError,
+                            "Could not delete reopen check file '{Path}'",
+                            path);
+                    }
                 }
             }
             throw;

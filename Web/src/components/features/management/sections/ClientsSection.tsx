@@ -27,16 +27,18 @@ import { useClientHostnames } from '@contexts/useClientHostnames';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useStats, useDownloads } from '@contexts/DashboardDataContext/hooks';
 import ApiService from '@services/api.service';
-import { getErrorMessage } from '@utils/error';
+import { ApiError } from '@services/apiError';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { useKnownClientIps } from '@/hooks/useKnownClientIps';
 import ClientPane from './ClientPane';
 import HostnameLookupPane from './HostnameLookupPane';
 import PrefillTrafficPane from './PrefillTrafficPane';
-import { MODE_LABEL_KEYS, buildRuleList } from './clientsSave';
+import { MODE_LABEL_KEYS, buildRuleList, serializeRules } from './clientsSave';
 import type { SignalREventName } from '@contexts/SignalRContext/types';
 import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
 import type { ClientEntry, ClientsFilter, ClientsPick, RuleChange, SaveRules } from './types';
-import type { ClientExclusionRule, ClientGroup } from '../../../../types';
+import type { ClientExclusionRule, ClientGroup, StatsExclusionsResponse } from '../../../../types';
 import '../managementSectionContent.css';
 import './ClientsSection.css';
 
@@ -88,7 +90,8 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
 }) => {
   const { t } = useTranslation();
   const isDesktop = useIsDesktop();
-  const { clientGroups, loading, error, deleteClientGroup, refreshGroups } = useClientGroups();
+  const { clientGroups, loading, error, loaded, deleteClientGroup, refreshGroups } =
+    useClientGroups();
   const { enabled: hostnamesEnabled, getHostnameForIp } = useClientHostnames();
   const { refreshStats } = useStats();
   const { refreshDownloads } = useDownloads();
@@ -113,8 +116,8 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   >([]);
   // Only a read carries it, like the list above.
   const [lastRunBeforeAddressesUtc, setLastRunBeforeAddressesUtc] = useState<string>();
-  // Starts raised where a load will run, so the card never draws a list without the rules.
-  const [loadingExcluded, setLoadingExcluded] = useState(isAdmin && !mockMode);
+  // Keeps Retry busy until the newest read ends.
+  const [loadingExcluded, setLoadingExcluded] = useState(false);
   const [excludedLoadError, setExcludedLoadError] = useState<string | null>(null);
   // Mount, reconnect, the exclusion event and Retry can each start a read; only the newest writes.
   const excludedRequestRef = useRef(0);
@@ -122,6 +125,9 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   // save's answer, so it never replaces it.
   const savingExcludedRef = useRef(false);
   const savesStartedRef = useRef(0);
+  // The lists this page sent since the server last answered a save, serialized. A save refused while
+  // the server holds one of them was refused over this page's own save, whose answer was lost.
+  const sentRulesRef = useRef<string[]>([]);
   // The server replaces the whole list and refuses a version older than its own, so the panes'
   // PUTs run one at a time, each built from the list and version the previous answer left.
   const ruleChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -192,18 +198,36 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
         if (mockMode) return null;
         savingExcludedRef.current = true;
         ++savesStartedRef.current;
+        const send = (): Promise<StatsExclusionsResponse> => {
+          const list = buildRuleList(savedRulesRef.current.rules, changes);
+          sentRulesRef.current.push(serializeRules(list));
+          return ApiService.updateStatsExclusionRules(list, savedRulesRef.current.version);
+        };
         try {
-          const response = await ApiService.updateStatsExclusionRules(
-            buildRuleList(savedRulesRef.current.rules, changes),
-            savedRulesRef.current.version
-          );
+          let response: StatsExclusionsResponse;
+          try {
+            response = await send();
+          } catch (err: unknown) {
+            if (!(err instanceof ApiError) || err.kind !== 'conflict') throw err;
+            const current = await ApiService.getStatsExclusions(
+              AbortSignal.timeout(SAVE_TIMEOUT_MS)
+            );
+            if (!sentRulesRef.current.includes(serializeRules(current.rules))) throw err;
+            savedRulesRef.current = { rules: current.rules, version: current.version };
+            response = await send();
+          }
           // The answer's version, not the last load's: a save queued behind this one starts before
           // the reload below can answer, so only this answer names the list it is built from.
           savedRulesRef.current = { rules: response.rules, version: response.version };
+          sentRulesRef.current = [];
           setSavedExcludedRules(response.rules);
           void refreshStats(true);
           void refreshDownloads();
           return response.rules;
+        } catch (err: unknown) {
+          // A refusal is an answer too: none of the lists sent so far can still land.
+          if (err instanceof ApiError && err.kind === 'conflict') sentRulesRef.current = [];
+          throw err;
         } finally {
           savingExcludedRef.current = false;
           // Reloads were held off while the save ran.
@@ -324,14 +348,31 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   const [pick, setPick] = useState<ClientsPick | null>(null);
   const [phoneView, setPhoneView] = useState<'list' | 'detail'>('list');
   const newEntriesRef = useRef(0);
-  const loadingLists = loading || loadingClients || loadingExcluded;
+  // Counts the panes left for another row. A save can answer after its pane was left, and it must
+  // not take the person away from the row picked since.
+  const panesLeftRef = useRef(0);
+  // The server's version is never empty, so an empty one means no read has answered yet.
+  const rulesLoaded = mockMode || savedRulesRef.current.version !== '';
+  const loadingLists = loading || loadingClients || !rulesLoaded;
+  const nicknamesUnread = error !== null && !loaded;
+  const rulesUnread = excludedLoadError !== null && !rulesLoaded;
   // Desktop opens on the first client, or on the Prefill traffic pane when there is none; a phone
   // opens on the list with nothing picked. Unknown while the lists load, so no row is drawn
   // selected and then moved when they land.
-  const defaultPick: ClientsPick | null =
-    isDesktop && !loadingLists ? (entries[0]?.pick ?? { kind: 'prefill' }) : null;
+  const defaultPick: ClientsPick | null = useMemo(
+    () =>
+      isDesktop && !loadingLists && !nicknamesUnread
+        ? (entries[0]?.pick ?? { kind: 'prefill' })
+        : null,
+    [isDesktop, loadingLists, nicknamesUnread, entries]
+  );
   const shownPick = pick ?? defaultPick;
   const shownKey = shownPick === null ? null : pickKey(shownPick);
+  // Stored once known: a rename or a new nickname can put another client first in the list, and the
+  // open pane must not move to it.
+  useLayoutEffect(() => {
+    if (pick === null && defaultPick !== null) setPick(defaultPick);
+  }, [pick, defaultPick]);
 
   // The checked addresses seeded the new-entry pane, so they stay checked while it is open and
   // clear once it is left, by its save or by another pick.
@@ -341,6 +382,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   };
 
   const choose = (next: ClientsPick): void => {
+    if (pickKey(next) !== shownKey) panesLeftRef.current += 1;
     movePick(next);
     setPhoneView('detail');
   };
@@ -380,8 +422,13 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
       );
       setDeleteConfirmGroup(null);
     } catch (err) {
-      deletedHereRef.current = null;
-      onError(t('management.sections.clients.errors.deleteNicknameFailed'), err);
+      if (isTimeoutError(err)) {
+        // The delete may still land, and it is this page's own then, so its mark stays.
+        onError(t('common.errors.changeNoAnswer'));
+      } else {
+        deletedHereRef.current = null;
+        onError(t('management.sections.clients.errors.deleteNicknameFailed'), err);
+      }
     } finally {
       setDeletingGroup(false);
     }
@@ -422,6 +469,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
 
   const detailContent = (): React.ReactNode => {
     if (shownPick === null) return null;
+    const panesLeft = panesLeftRef.current;
     switch (shownPick.kind) {
       case 'prefill':
         return (
@@ -445,6 +493,13 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
       case 'group':
       case 'address':
       case 'new':
+        // A nickname created here whose reload failed: its pane waits for the list that holds it.
+        if (
+          shownPick.kind === 'group' &&
+          !clientGroups.some((group: ClientGroup) => group.id === shownPick.id)
+        ) {
+          return <PaneSkeleton lines={1} />;
+        }
         return (
           <ClientPane
             // Keyed by the client it shows, so picking another row drops an unsaved draft and a
@@ -463,12 +518,35 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
             knownIps={allKnownIps}
             mockMode={mockMode}
             saveRules={sendRuleChanges}
-            onSaved={movePick}
+            onSaved={(next: ClientsPick) => {
+              if (panesLeftRef.current === panesLeft) movePick(next);
+            }}
             onDelete={setDeleteConfirmGroup}
           />
         );
     }
   };
+
+  // The context stores the reason sentence, so it goes to the box as it is.
+  const nicknamesErrorBox = error !== null && (
+    <ErrorBlock
+      title={t('management.sections.clients.errors.failedToLoadNicknames')}
+      message={error}
+      retryLabel={t('common.retry')}
+      onRetry={() => refreshGroups()}
+      className={nicknamesUnread ? undefined : 'mb-4'}
+    />
+  );
+  const rulesErrorBox = excludedLoadError !== null && (
+    <ErrorBlock
+      title={t('management.sections.clients.errors.failedToLoadExcluded')}
+      message={excludedLoadError}
+      retryLabel={t('common.retry')}
+      onRetry={() => loadExcludedIps(true)}
+      retrying={loadingExcluded}
+      className={rulesUnread ? undefined : 'mb-4'}
+    />
+  );
 
   const cardBody = (): React.ReactNode => {
     if (!isAdmin) {
@@ -480,34 +558,11 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
         </div>
       );
     }
-    // The context stores the reason sentence, so it goes to the box as it is. Without the nickname
-    // list the picker cannot tell which addresses another client holds, so nothing else is drawn.
-    if (error !== null) {
-      return (
-        <div className="pane-body">
-          <ErrorBlock
-            title={t('management.sections.clients.errors.failedToLoadNicknames')}
-            message={error}
-            retryLabel={t('common.retry')}
-            onRetry={() => refreshGroups()}
-          />
-        </div>
-      );
-    }
+    // Without the nickname list the picker cannot tell which addresses another client holds, so
+    // nothing else is drawn until it has been read once.
+    if (nicknamesUnread) return <div className="pane-body">{nicknamesErrorBox}</div>;
     // A rule PUT replaces the whole list, so no pane may save on top of a list that never loaded.
-    if (excludedLoadError !== null && savedRulesRef.current.rules.length === 0) {
-      return (
-        <div className="pane-body">
-          <ErrorBlock
-            title={t('management.sections.clients.errors.failedToLoadExcluded')}
-            message={excludedLoadError}
-            retryLabel={t('common.retry')}
-            onRetry={() => loadExcludedIps(true)}
-            retrying={loadingExcluded}
-          />
-        </div>
-      );
-    }
+    if (rulesUnread) return <div className="pane-body">{rulesErrorBox}</div>;
     // While the lists are read the split view is drawn as it will be, with placeholders where the
     // words, counts, rows and pane go, so the card and its controls hold still when they land.
     const paneKey = loadingLists ? 'loading' : (shownKey ?? 'none');
@@ -684,6 +739,13 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   return (
     <TabPanel tabId="clients">
       <GroupHeading label={t('management.sections.clients.groupManagement')} />
+      {/* A later read that failed: the lists and the open pane stay, with the reason above them. */}
+      {isAdmin && !nicknamesUnread && !rulesUnread && (
+        <>
+          {nicknamesErrorBox}
+          {rulesErrorBox}
+        </>
+      )}
       <Card padding="none" className="split-view-card">
         {cardBody()}
       </Card>

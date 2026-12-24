@@ -91,6 +91,7 @@ export const fromActions = (item) => async (page) => {
   for (let index = 0; index < (await triggers.count()); index += 1) {
     await triggers.nth(index).click();
     await menu.waitFor();
+    await page.evaluate(settle);
     if ((await menu.getByRole('button', { name: 'Full Scan', exact: true }).count()) > 0) {
       await menu.getByRole('button', { name: item, exact: true }).click();
       return;
@@ -186,4 +187,14 @@ export const assertFooterFits = async (page, line) => {
     assert.equal(box.dialogOverflow, false, `dialog spills sideways: ${where}`);
     assert.equal(box.pageOverflow, false, `page spills sideways: ${where}`);
   }
+};
+
+/** Scrolls the open dialog and every descendant back to the top, then settles the page. */
+export const scrollDialogToTop = async (page, dialog) => {
+  await dialog.evaluate((element) => {
+    for (const owner of [element, ...element.querySelectorAll('*')]) {
+      owner.scrollTop = 0;
+    }
+  });
+  await page.evaluate(settle);
 };

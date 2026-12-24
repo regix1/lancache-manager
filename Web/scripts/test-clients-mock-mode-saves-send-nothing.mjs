@@ -51,6 +51,27 @@ test('every Clients pane draws its Save dark in mock mode', () => {
   }
 });
 
+test('Delete nickname is off in mock mode', () => {
+  const path = `${SECTIONS}/ClientPane.tsx`;
+  const sourceFile = parseSource(path, typescript.ScriptKind.TSX);
+  const item = findSoleNode(
+    sourceFile,
+    'Delete nickname menu item',
+    (node) =>
+      typescript.isJsxElement(node) &&
+      node.openingElement.tagName.getText(sourceFile) === 'ActionMenuDangerItem' &&
+      node.getText(sourceFile).includes('management.sections.clients.deleteNickname')
+  );
+  const attribute = item.openingElement.attributes.properties.find(
+    (property) =>
+      typescript.isJsxAttribute(property) && property.name.getText(sourceFile) === 'disabled'
+  );
+  assert.ok(attribute, 'Delete nickname is never off');
+  const disabled = attribute.initializer.expression.getText(sourceFile);
+  assert.equal(evaluate(disabled, { mockMode: true }), true);
+  assert.equal(evaluate(disabled, { mockMode: false }), false);
+});
+
 test('the hostname Save handler sends nothing in mock mode', async () => {
   const writes = [];
   const save = bindLifted(liftHookCallback(HOSTNAMES, 'useCallback', 'setHostnameSettings({'), {

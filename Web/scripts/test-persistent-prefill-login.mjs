@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import typescript from 'typescript';
 import {
+  appTranslator,
   bindLifted,
+  english as translate,
   liftConstArrow,
   liftHookCallback,
   parseSource,
@@ -39,11 +41,6 @@ const en = JSON.parse(
 const zh = JSON.parse(
   readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8')
 );
-const translate = (key, values = {}) =>
-  Object.entries(values).reduce(
-    (text, [name, value]) => text.replace(`{{${name}}}`, value),
-    key.split('.').reduce((value, name) => value?.[name], en) ?? key
-  );
 const components = Object.fromEntries(
   [
     'ActionMenu',
@@ -156,6 +153,7 @@ test('a container whose first status is still loading reads Checking like its ac
   assert.equal(nodes.filter((node) => node === checking).length, 2);
   assert.equal(nodes.filter((node) => node === running).length, 0);
   assert.equal(text(nodes).includes(en.status.words.canceled), false);
+  assert.equal(text(nodes).includes(en.prefill.persistent.stopped), false);
   const start = nodes.find(
     (node) =>
       node.type === 'Button' &&
@@ -167,25 +165,25 @@ test('a container whose first status is still loading reads Checking like its ac
 test('container lifecycle states render shared status words in English and Chinese', () => {
   for (const [locale, expected] of [
     [
-      en,
+      'en',
       {
         checking: en.management.schedules.services.scheduledPrefill.config.serviceStatus.checking,
         running: en.status.words.running,
         canceling: en.status.words.canceling,
-        canceled: en.status.words.canceled
+        stopped: en.prefill.persistent.stopped
       }
     ],
     [
-      zh,
+      'zh',
       {
         checking: zh.management.schedules.services.scheduledPrefill.config.serviceStatus.checking,
         running: zh.status.words.running,
         canceling: zh.status.words.canceling,
-        canceled: zh.status.words.canceled
+        stopped: zh.prefill.persistent.stopped
       }
     ]
   ]) {
-    const t = (key) => key.split('.').reduce((value, name) => value?.[name], locale) ?? key;
+    const t = appTranslator.getFixedT(locale);
     // A container and an account the browser has not heard about yet share the one word.
     assert.equal(
       bindings.getScheduledPrefillStatusFact('checking', undefined, t).label,
@@ -201,7 +199,7 @@ test('container lifecycle states render shared status words in English and Chine
     );
     assert.equal(
       bindings.getScheduledPrefillStatusFact('stopped', undefined, t).label,
-      expected.canceled
+      expected.stopped
     );
     assert.equal(
       bindings.getScheduledPrefillStatusFact('running', undefined, t).label,
@@ -258,11 +256,12 @@ test('loading and authentication display their own status', () => {
   assert.ok(busy.some((node) => node.type === 'LoadingSpinner' && node.props.inline));
 });
 
-for (const [authExpiresAtUtc, expired] of [
-  ['2099-01-01T00:00:00Z', false],
-  ['2000-01-01T00:00:00Z', true]
+for (const [when, daysAhead, expired] of [
+  ['a day ahead', 1, false],
+  ['a day ago', -1, true]
 ])
-  test(`the rendered countdown consumes absolute expiry ${authExpiresAtUtc}`, () => {
+  test(`the rendered countdown consumes an absolute expiry ${when}`, () => {
+    const authExpiresAtUtc = new Date(Date.now() + daysAhead * 86_400_000).toISOString();
     const nodes = card({
       container: { isRunning: true, isAuthenticated: true, activeRunCount: 0, authExpiresAtUtc }
     });
@@ -276,7 +275,7 @@ test('REST false flags override stale activity and remove download state', () =>
   const stopped = card({
     container: { isRunning: false, isAuthenticated: false, activeRunCount: 0 }
   });
-  assert.ok(text(stopped).includes(translate('status.words.canceled')));
+  assert.ok(text(stopped).includes(translate('prefill.persistent.stopped')));
   assert.ok(
     stopped.some(
       (node) =>
@@ -476,6 +475,7 @@ test('sign in opens the existing modal and successful login refreshes server sta
       access: { canManage: true, canSignIn: true, canLogout: true },
       steamAuthMode: 'authenticated',
       username: 'mapping-login',
+      error: null,
       refreshSteamAuth: () => {
         refreshes++;
       },

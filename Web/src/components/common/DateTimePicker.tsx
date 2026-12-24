@@ -46,34 +46,34 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
     const newDate = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day);
     newDate.setHours(hours, minutes, 0, 0);
     setSelectedDate(newDate);
+    showTime(newDate, hours, minutes);
   };
 
   const handleHourChange = (hour: number) => {
     if (use24HourFormat) {
-      setHours(hour);
+      showTime(selectedDate, hour, minutes);
     } else {
       // Convert 12h to 24h
       if (amPm === 'PM' && hour !== 12) {
-        setHours(hour + 12);
+        showTime(selectedDate, hour + 12, minutes);
       } else if (amPm === 'AM' && hour === 12) {
-        setHours(0);
+        showTime(selectedDate, 0, minutes);
       } else {
-        setHours(hour);
+        showTime(selectedDate, hour, minutes);
       }
     }
   };
 
   const handleMinuteChange = (minute: number) => {
-    setMinutes(minute);
+    showTime(selectedDate, hours, minute);
   };
 
   const handleAmPmChange = (value: 'AM' | 'PM') => {
-    setAmPm(value);
     // Adjust hours based on AM/PM
     if (value === 'PM' && hours < 12) {
-      setHours(hours + 12);
+      showTime(selectedDate, hours + 12, minutes);
     } else if (value === 'AM' && hours >= 12) {
-      setHours(hours - 12);
+      showTime(selectedDate, hours - 12, minutes);
     }
   };
 
@@ -89,11 +89,30 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
     return date < minDate ? new Date(minDate) : date;
   };
 
+  // A day before minDate cannot be clicked, so a date on one is the value this picker opened with.
+  const isBeforeMinDay = (date: Date): boolean =>
+    !!minDate && date < new Date(minDate.getFullYear(), minDate.getMonth(), minDate.getDate());
+
+  const raiseOnMinDay = (date: Date): Date => (isBeforeMinDay(date) ? date : clampToMinDate(date));
+
+  // Apply raises a time before minDate on its own day, so a click shows the raised time at once.
+  const showTime = (date: Date | null, hour: number, minute: number): void => {
+    const time = new Date(date ?? currentMonth);
+    time.setHours(hour, minute, 0, 0);
+    const shown = date ? raiseOnMinDay(time) : time;
+    setHours(shown.getHours());
+    setMinutes(shown.getMinutes());
+    setAmPm(shown.getHours() >= 12 ? 'PM' : 'AM');
+  };
+
   const handleApply = () => {
     if (selectedDate) {
       const selectedDateTime = new Date(selectedDate);
-      selectedDateTime.setHours(hours, minutes, 0, 0);
-      onChange(clampToMinDate(selectedDateTime));
+      // An untouched time keeps the seconds of the value, so Apply hands it back as it was.
+      if (hours !== selectedDate.getHours() || minutes !== selectedDate.getMinutes()) {
+        selectedDateTime.setHours(hours, minutes, 0, 0);
+      }
+      onChange(raiseOnMinDay(selectedDateTime));
     }
     onClose();
   };
@@ -130,12 +149,8 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
   };
 
   // Check if a day is before the minimum date
-  const isBeforeMinDate = (day: number): boolean => {
-    if (!minDate) return false;
-    const checkDate = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day);
-    const minDateOnly = new Date(minDate.getFullYear(), minDate.getMonth(), minDate.getDate());
-    return checkDate < minDateOnly;
-  };
+  const isBeforeMinDate = (day: number): boolean =>
+    isBeforeMinDay(new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day));
 
   // Check if the selected date is the same as minDate (for time restrictions)
   const isMinDateDay = (): boolean => {

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using LancacheManager.Core.Services.EpicMapping;
+using LancacheManager.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -64,13 +65,15 @@ public class EpicApiDirectClientTests
         var client = new EpicApiDirectClient(http, NullLogger<EpicApiDirectClient>.Instance);
         var reports = new List<(int Done, int Total)>();
 
-        var games = await client.GetOwnedGamesAsync(
+        (List<OwnedGame> games, int failed) = await client.GetOwnedGamesAsync(
             "token",
             (done, total) =>
             {
                 reports.Add((done, total));
                 return Task.CompletedTask;
             });
+
+        Assert.Equal(1, failed);
 
         Assert.Equal(["A", "B", "C"], games.Select(g => g.AppId));
         Assert.Equal(["Title ca", "", "Title cc"], games.Select(g => g.Name));
@@ -94,7 +97,7 @@ public class EpicApiDirectClientTests
         var client = new EpicApiDirectClient(http, NullLogger<EpicApiDirectClient>.Instance);
         var reports = new List<(int Done, int Total)>();
 
-        var games = await client.GetOwnedGamesAsync(
+        (List<OwnedGame> games, _) = await client.GetOwnedGamesAsync(
             "token",
             (done, total) =>
             {
@@ -115,7 +118,7 @@ public class EpicApiDirectClientTests
         var client = new EpicApiDirectClient(skipHttp, NullLogger<EpicApiDirectClient>.Instance);
         var reports = new List<(int Done, int Total)>();
 
-        var skipped = await client.GetCdnInfoAsync(
+        (List<CdnInfo> skipped, _) = await client.GetCdnInfoAsync(
             "token",
             new HashSet<string> { "A" },
             (done, total) =>
@@ -135,6 +138,19 @@ public class EpicApiDirectClientTests
         await allClient.GetCdnInfoAsync("token", new HashSet<string>(), static (_, _) => Task.CompletedTask);
 
         Assert.Equal(["A", "B"], allHandler.ManifestRequestedApps);
+    }
+
+    [Fact]
+    public async Task RefreshToken_AForbiddenNonJsonAnswerIsNotARejectionAsync()
+    {
+        using var handler = new LibraryHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)
+        {
+            Content = new StringContent("<html>Access denied</html>")
+        });
+        using var http = new HttpClient(handler);
+        var client = new EpicApiDirectClient(http, NullLogger<EpicApiDirectClient>.Instance);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.RefreshTokenAsync("saved-refresh"));
     }
 
     private static HttpResponseMessage CatalogResponse(HttpRequestMessage request)

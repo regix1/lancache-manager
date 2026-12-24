@@ -207,6 +207,10 @@
   "app": {
     "title": "LANCache Manager",
     "subtitle": "High-performance cache monitoring & management",
+    "databaseUpgrade": {
+      "title": "Database upgrade",
+      "running": "LANCache Manager is updating its database. This page opens the app by itself when it finishes."
+    },
     "loading": {
       "checkingSetup": "Checking setup status...",
       "checkingDepot": "Checking depot status...",
@@ -286,6 +290,11 @@
     "on": "On",
     "off": "Off",
     "moreActions": "More actions",
+    "changedElsewhere": {
+      "title": "Your changes were not saved",
+      "message": "Someone else changed this, or you changed it in another tab. The form now shows the newer version.",
+      "putBack": "Put my changes back"
+    },
     "dateRangePicker": {
       "daysSelected": "{{count}} day selected",
       "daysSelected_other": "{{count}} days selected",
@@ -434,7 +443,7 @@
         "serviceNotStarted": "{{failedCount}} of {{serviceCount}} services failed. {{service}} failed before its removal started, so it has no card of its own; the server log has its error.",
         "servicesNotStarted": "{{failedCount}} of {{serviceCount}} services failed. {{services}} failed before their removal started, so they have no cards of their own; the server log has their errors.",
         "datasourcesFailed": "Not finished on these datasources: {{datasources}}. The work done everywhere else was kept.",
-        "databaseErrorAfterSaving": "A database error stopped the run after {{entriesSaved}} entries were saved: {{error}}. The next run reads on from where this one stopped.",
+        "databaseErrorAfterSaving": "A database error stopped the run after {{entriesSaved}} entries were saved. The next run reads on from where this one stopped. The server log has the details.",
         "logPurgeProgramMissing": "The downloads were removed, but their log lines stay in these datasources because the log cleanup program is missing from this install: {{datasources}}. Reading those logs again from the start can bring them back.",
         "nginxReopenFailed": "The change was made, but nginx could not be told to reopen its logs: {{error}}. Until it does, new lines may not reach the log file.",
         "logReopenPartlyFailed": "Some nginx writers reopened their logs, but these could not be signaled: {{errors}}. Until they reopen, their new lines may not reach the log file.",
@@ -554,7 +563,7 @@
       "sparklineAria_other": "{{title}} trend over the last {{count}} data points"
     },
     "timeFilter": {
-      "filterByEvents": "Filter by Events",
+      "filterByEvents": "Filter by Event",
       "footer": {
         "combinedFilters": "Time range and event filters can be combined",
         "historicalNote": "Historical data helps identify trends and patterns over time"
@@ -720,7 +729,7 @@
     "management": "Management",
     "githubProjects": {
       "trigger": "Projects",
-      "tooltip": "GitHub Projects & Support - Click for a surprise!",
+      "tooltip": "GitHub Projects & Support",
       "ariaLabel": "GitHub Projects",
       "header": "My Projects",
       "installable": "Installable",
@@ -730,20 +739,25 @@
       "fork": "Fork",
       "supportTitle": "Support Development",
       "supportSubtitle": "Buy me a coffee",
+      "star": "Star LANCache Manager on GitHub",
       "repos": {
-        "lancacheManager": "A powerful GUI for managing your gaming LAN cache with real-time monitoring and analytics",
-        "monolithic": "Enhanced fork with improved performance and additional features for LAN caching",
-        "lancachePics": "Game artwork repository for mapping Steam depot downloads to game icons",
-        "steamPrefillDaemon": "Background daemon for scheduled Steam game prefilling and cache warming",
-        "epicPrefillDaemon": "Background daemon for scheduled Epic Games prefilling and cache warming",
-        "battlenetPrefillDaemon": "Background daemon for scheduled Battle.net game prefilling and cache warming",
-        "riotPrefillDaemon": "Background daemon for scheduled Riot Games prefilling and cache warming",
-        "xboxPrefillDaemon": "Background daemon for scheduled Xbox game prefilling and cache warming"
+        "lancacheManager": "Dashboard for your game cache",
+        "monolithic": "Cache server with extras",
+        "lancachePics": "Steam depot names and artwork",
+        "steamPrefillDaemon": "Prefills Steam games",
+        "epicPrefillDaemon": "Prefills Epic games",
+        "battlenetPrefillDaemon": "Prefills Battle.net games",
+        "riotPrefillDaemon": "Prefills Riot games",
+        "xboxPrefillDaemon": "Prefills Xbox games"
       }
     }
   },
   "footer": {
-    "version": "LANCache Manager v{{version}}"
+    "name": "LANCache Manager",
+    "versionNumber": "v{{version}}",
+    "dev": "dev",
+    "updateAvailable": "Update available",
+    "updateAvailableVersion": "Update available: v{{version}}"
   },
   "dashboard": {
     "done": "Done",
@@ -788,6 +802,7 @@
       "cacheFilesValueFiles": "Files",
       "cacheFilesValueSize": "Size",
       "onDiskNow": "on disk now",
+      "diskNotAnswering": "No answer from the disk of {{datasources}}",
       "fullDiskLimit": "Using full disk",
       "overConfiguredLimit": "{{percent}} of configured limit",
       "downloadsInRange": "{{count}} downloads",
@@ -946,7 +961,7 @@
       "ipsTooltip": "IPs: {{ips}}",
       "ipTooltip": "IP: {{ip}}",
       "noData": "No client data available for selected time range",
-      "noDataHint": "Client data appears here once your LAN cache starts serving downloads.",
+      "noDataHint": "Clients appear here once they download something in this range.",
       "rankedWithinCap": "Sorted within the 100 busiest clients in this range, not every client."
     },
     "serviceAnalytics": {
@@ -1064,7 +1079,7 @@
       "busiestHourLabel": "Busiest Hour",
       "less": "Less",
       "more": "More",
-      "noDataAvailable": "No download data available yet",
+      "noDataAvailable": "No downloads in this range yet.",
       "noDataTitle": "No Download Data",
       "morning": "Morning",
       "afternoon": "Afternoon",
@@ -1932,10 +1947,6 @@
           "excellent": "Excellent",
           "partial": "Partial",
           "miss": "Miss"
-        },
-        "empty": {
-          "title": "No Downloads Yet",
-          "description": "Download activity will appear here once your LANCache starts serving content."
         }
       },
       "badges": {
@@ -2329,7 +2340,7 @@
         "evictionLoadingSettings": "Loading eviction settings...",
         "evictionRemoveConfirmTitle": "Enable Remove Mode",
         "evictionRemoveConfirmMessage": "You are about to switch to Remove mode. Any game data that has been evicted from the cache will be permanently deleted from the database.",
-        "evictionRemoveConfirmWarning": "This action cannot be undone. Deleted records will not be recoverable and will be removed the next time an eviction scan is run.",
+        "evictionRemoveConfirmWarning": "This action cannot be undone. Deleted records will not be recoverable. They are removed right away, or as soon as the running job ends, and again at each eviction scan.",
         "evictionRemoveConfirmButton": "Enable Remove Mode",
         "evictionRemoveAll": "Remove All",
         "evictionRemoveAllConfirmTitle": "Remove all evicted items?",
@@ -3133,6 +3144,10 @@
           "title": "No saved scan available",
           "structuralSubtitle": "Run a structural integrity scan to validate nginx cache framing and authoritative payload lengths.",
           "repeatedMissSubtitle": "Run a scan to find cache files that repeatedly miss while still present on disk."
+        },
+        "hiddenScan": {
+          "title": "Saved scan is hidden",
+          "subtitle": "Changing the sensitivity or the evidence lookback hides the saved results. Choose Load to show them with the settings of that scan, or run a new scan."
         }
       },
       "notifications": {
@@ -3493,7 +3508,7 @@
       },
       "test": {
         "valid": "Steam Web API key is valid and working",
-        "invalid": "Steam Web API key is invalid or Steam Web API V1 is unavailable"
+        "invalid": "Steam refused this Steam Web API key. Check it at https://steamcommunity.com/dev/apikey"
       },
       "updateApiKey": "Edit Key",
       "configureApiKey": "Add Key",
@@ -3536,9 +3551,6 @@
       "switchedToAnonymous": "Switched to anonymous Steam mode. Depot mappings preserved; any running Steam prefill sessions were ended.",
       "prefillWarning": {
         "description": "Prefill uses a separate container login. Log in manually, or explicitly use a saved login from your own LANCache account when available."
-      },
-      "autoLogout": {
-        "title": "Steam Session Auto-Logout"
       },
       "status": {
         "anonymous": "Steam account login unavailable",
@@ -3944,7 +3956,6 @@
       "runOnStartupTooltip": "When enabled, this service runs once when the app starts in addition to its scheduled interval.",
       "runOnStartupFailed": "Failed to update run-on-startup for {{service}}",
       "intervalFailed": "Failed to update the interval for {{service}}",
-      "customScheduleFailed": "Failed to update the custom schedule for {{service}}",
       "toggleOff": "Off",
       "toggleOn": "On",
       "notificationsLabel": "Notifications",
@@ -4096,7 +4107,8 @@
           "notRepresentable": "This expression is kept exactly as typed. The controls above cannot express it, so they stay switched off until you change one."
         },
         "save": "Save",
-        "cancel": "Cancel"
+        "cancel": "Cancel",
+        "nowInterval": "Someone else changed this, or you changed it in another tab. No custom schedule is set now, and the interval is \"{{interval}}\". Nothing was saved. What you entered is still in the form."
       },
       "services": {
         "depotMapping": {
@@ -4129,7 +4141,7 @@
         },
         "scheduledPrefill": {
           "displayName": "Scheduled Prefill",
-          "description": "Runs saved schedules automatically. Each platform runs one schedule at a time; overlapping attempts are skipped, not kept to run later.",
+          "description": "Runs saved schedules automatically. Schedules of one platform can run side by side until its run slots are full; an attempt that finds no free slot is skipped, not kept to run later.",
           "summary": "Runs selected prefill services on their own schedule.",
           "gain": "Game content can be warmed into the cache before users need it, including account libraries when login is configured.",
           "loss": "Disabled services or services needing login will be skipped until their configuration is completed.",
@@ -4649,7 +4661,7 @@
         "messageSessionsKept": "This is the only time the app shows this key (it is also printed once to the server logs). Copy it now, because signing in again needs it.",
         "copied": "Copied!",
         "copyFailed": "This browser would not let the page copy for you. Select the key above and copy it by hand before closing.",
-        "accountsKept": "The other user accounts could not be removed, so they can still sign in. Delete them on the Users page, or regenerate the key again.",
+        "accountsKept": "The other user accounts could not be removed, so they can still sign in, but their saved Steam, Epic and Xbox logins may already be gone. Delete the accounts on the Users page, or regenerate the key again.",
         "loginsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored. Sign out of them on the Management page, or regenerate the key again.",
         "loginsAndAccountsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored, and the other user accounts could not be removed, so they can still sign in. Sign out of the logins on the Management page and delete the accounts on the Users page, or regenerate the key again.",
         "sessionsKept": "The signed-in sessions could not all be ended, so people who signed in before the change can stay signed in. Regenerate the key again."
@@ -4782,7 +4794,6 @@
         "unknown": "Unknown",
         "banned": "Banned: {{time}}",
         "reason": "Reason: {{reason}}",
-        "expires": "Expires: {{time}}",
         "liftedAt": "Lifted: {{time}}",
         "summary": "Users blocked from starting new prefill sessions."
       },
@@ -5048,6 +5059,7 @@
     },
     "endSession": "End Session",
     "persistent": {
+      "stopped": "Stopped",
       "savedSchedule": {
         "title": "Use a saved schedule",
         "cancel": "Cancel run"
@@ -5139,22 +5151,12 @@
       "signInRefused": "That sign-in did not go through. Check your details and try again.",
       "deviceCodeExpired": "That sign-in code ran out before it was approved.",
       "errors": {
-        "noActiveSession": "No active session",
         "twoFactorRequired": "Please enter your 2FA code",
         "emailCodeRequired": "Please enter your email verification code",
-        "epicAuthCodeRequired": "Please enter the authorization code from Epic Games",
         "authCodeRequired": "Please enter the authorization code",
         "credentialsRequired": "Please enter both username and password",
         "noChallenge": "No challenge received from daemon",
-        "noPasswordChallenge": "No password challenge received",
-        "confirmationSendFailed": "The approval could not reach the sign-in. It is sent again the next time Steam asks.",
-        "signInStepFailed": "This sign-in step could not reach the prefill service. Try again."
-      },
-      "status": {
-        "twoFactorSent": "2FA code sent",
-        "emailCodeSent": "Email code sent",
-        "authCodeSent": "Authorization code sent, authenticating...",
-        "credentialsSent": "Credentials sent, authenticating..."
+        "confirmationSendFailed": "The approval could not reach the sign-in. It is sent again the next time Steam asks."
       }
     },
     "activityLog": {
@@ -5511,7 +5513,7 @@
       "selectedHiddenBySearch_other": "{{count}} selected games are hidden by this search. Clear the search to reach them.",
       "libraryEmpty": "No games in this library",
       "libraryEmptyHelp": "Run a Rescan to load it again",
-      "allCachedHidden": "Every match is already cached",
+      "allCachedHidden": "Every match is hidden",
       "allCachedHiddenHelp": "Turn on Show Cached to see them",
       "games": "Games",
       "selected": "Selected",
@@ -5668,6 +5670,7 @@
         "twoFactorRequired": "Please enter your 2FA code",
         "mobileConfirmationTimedOut": "Mobile confirmation timed out. Please enter your 2FA code instead.",
         "codeRejected": "Steam did not accept that code. Codes expire quickly and each one works once, so enter the current code from your authenticator.",
+        "emailCodeRejected": "Steam did not accept that email code. Check the latest message from Steam and enter the code it contains.",
         "codeNotUsed": "The connection to Steam dropped before that code could finish signing you in. Enter the current code from your authenticator."
       },
       "success": {
@@ -5697,7 +5700,8 @@
       "authorizationCodePlaceholder": "Paste your authorization code here",
       "authenticatingMessage": "Checking your code",
       "errors": {
-        "loginFailed": "The Epic sign-in did not go through."
+        "loginFailed": "The Epic sign-in did not go through.",
+        "codeRejected": "That code did not sign you in. Each code works once, so get a new one from Epic's sign-in page and paste it below."
       },
       "actions": {
         "submitCode": "Submit code",
@@ -6407,16 +6411,6 @@
           "label": "Floating Icon Color",
           "description": "Header floating controller icon body color (defaults to primary)",
           "affects": ["Header logo icon"]
-        },
-        "rocketFlameColor": {
-          "label": "Rocket Flame",
-          "description": "Outer flame under the rocket in the header projects popover",
-          "affects": ["Rocket exhaust", "Flame tip"]
-        },
-        "rocketFlameCoreColor": {
-          "label": "Rocket Flame Core",
-          "description": "Hotter core inside the rocket flame",
-          "affects": ["Rocket flame core"]
         },
         "progressBg": {
           "label": "Progress Track",
@@ -7341,7 +7335,7 @@
       "savedHeading": "Setup Complete",
       "savedDescription": "Database credentials saved successfully. Redirecting...",
       "infoTitle": "First-time setup:",
-      "infoBody": "These credentials will be used to connect to the PostgreSQL database. The username is pre-filled with the default value. Choose a strong password with at least 8 characters.",
+      "infoBody": "These credentials will be used to connect to the PostgreSQL database. The username is pre-filled with the default value. Choose a password with at least 12 characters that uses at least three of: lowercase letters, uppercase letters, digits, and other characters.",
       "errors": {
         "usernameRequired": "Username is required",
         "passwordRequired": "Password is required",
@@ -7508,16 +7502,17 @@
     "downloadHistoryUpgrade": {
       "indexing": "Rebuilding the duplicate check index",
       "merging": "Merging split download rows",
-      "failed": "Download history upgrade failed: {{errorDetail}}",
-      "failedWithRemaining": "Download history upgrade failed: {{errorDetail}}. Rows still waiting to merge: {{count}}. It tries again at the next start.",
-      "failedBeforeMerge": "Download history upgrade failed before the merge started: {{errorDetail}}. It tries again at the next start."
+      "failed": "Download history upgrade failed. The server log has the details.",
+      "failedWithRemaining": "Download history upgrade failed. Rows still waiting to merge: {{count}}. It tries again at the next start. The server log has the details.",
+      "failedBeforeMerge": "Download history upgrade failed before the merge started. It tries again at the next start. The server log has the details."
     },
     "generic": {
       "unknown": "Operation in progress...",
       "starting": "Starting...",
       "canceling": "Canceling...",
       "failed": "Operation failed",
-      "failedWithDetail": "Operation failed: {{errorDetail}}",
+      "failedWithDetail": "Operation failed. The server log has the details.",
+      "detailsInLog": "The server log has the details.",
       "complete": "Operation complete",
       "canceled": "Operation canceled",
       "skipped": "Operation skipped",
@@ -7541,10 +7536,10 @@
       "datasourceBlocked": "The cache folder for {{datasource}} is missing or read-only",
       "pathMissing": "No datasource has a cache folder that exists",
       "cleanerMissing": "The cache cleaner program was not found",
-      "failedAfterClearing": "Cache clear failed after clearing {{datasources}}: {{errorDetail}}",
+      "failedAfterClearing": "Cache clear failed after clearing {{datasources}}. The server log has the details.",
       "error": {
         "dirNotFound": "Cache directory does not exist: {{cachePath}}",
-        "fatal": "Cache clear failed: {{errorDetail}}"
+        "fatal": "Cache clear failed. The server log has the details."
       },
       "progressDirectories": "{{base}} ({{processed}}/{{total}} directories)"
     },
@@ -7591,7 +7586,7 @@
       "completeStructuralIncremental": "Incremental structural scan complete: {{count}} invalid cache files found.",
       "completeStructuralBaseline": "Initial incremental baseline complete: {{count}} invalid cache files found.",
       "canceled": "Corruption scan canceled",
-      "failed": "Corruption scan failed: {{errorDetail}}",
+      "failed": "Corruption scan failed. The server log has the details.",
       "capabilityRefused": "The scan did not run because a datasource cannot match cache files to downloads, or no datasource is enabled. The server log names the reason."
     },
     "corruptionRemove": {
@@ -7621,7 +7616,7 @@
       "allCanceled": "Corruption cleanup canceled after {{completedCount}} of {{serviceCount}} services",
       "allCanceledStructural": "Invalid cache-file removal canceled after {{completedCount}} of {{serviceCount}} services",
       "error": {
-        "fatal": "Corruption cleanup failed: {{errorDetail}}"
+        "fatal": "Corruption cleanup failed. The server log has the details."
       },
       "failed": {
         "generic": "Operation failed. Check server logs for details."
@@ -7632,7 +7627,7 @@
       "complete": "Database reset completed successfully",
       "completeWithActiveLogins": "Database reset completed, but some prefill sign-ins are still active",
       "canceled": "Database reset was canceled",
-      "failed": "Database reset failed: {{errorDetail}}",
+      "failed": "Database reset failed. The server log has the details.",
       "writeBusy": "Another task is still writing the tables this reset clears, so the reset stopped. Try again once that task finishes.",
       "startingTables": "Starting reset of {{count}} table(s)...",
       "noTablesSelected": "No valid tables selected for reset",
@@ -7655,7 +7650,7 @@
       "completedDetail": "{{imported}} imported, {{skipped}} skipped, {{errors}} errors",
       "canceled": "Data import canceled",
       "allRecordsFailed": "Import failed: all {{count}} record(s) had errors",
-      "failed": "Data import failed: {{errorDetail}}"
+      "failed": "Data import failed. The server log has the details."
     },
     "depotMapping": {
       "starting": "Starting Steam game mapping...",
@@ -7665,14 +7660,14 @@
         "downloading": "Downloading Steam game mappings from GitHub...",
         "complete": "Steam game mappings imported from GitHub",
         "prefillNamesNotRestored": "Steam game mappings were imported, but names for games known only from prefill could not be restored. Run the import again.",
-        "failed": "Steam game mapping import failed: {{errorDetail}}",
+        "failed": "Steam game mapping import failed. The server log has the details.",
         "httpFailed": "GitHub answered the Steam game mapping download with HTTP {{errorDetail}}",
         "emptyFile": "The downloaded Steam game mapping file was empty",
         "invalidJson": "The downloaded Steam game mapping file was not valid JSON",
         "noMappings": "The downloaded file held no Steam game mappings",
         "olderSnapshot": "The downloaded Steam game mappings are older than the ones already saved",
         "timedOut": "The Steam game mapping download timed out",
-        "networkError": "Network error while downloading Steam game mappings: {{errorDetail}}"
+        "networkError": "Could not download the Steam game mappings from GitHub. Check the container's DNS and internet connection, then try again."
       },
       "canceled": "Steam game mapping canceled",
       "saving": "Saving Steam game mappings...",
@@ -7703,7 +7698,7 @@
       "resolvedWithoutSignIn": "Epic downloads named from the stored catalog - not signed in to Epic",
       "skippedNotSignedIn": "Epic catalog refresh skipped - not signed in to Epic",
       "canceled": "Epic catalog refresh canceled",
-      "failed": "Epic catalog refresh failed: {{errorDetail}}",
+      "failed": "Epic catalog refresh failed. The server log has the details.",
       "mappingFailed": "Epic game mapping failed"
     },
     "steamWebApi": {
@@ -7729,7 +7724,7 @@
       "completed": "Xbox catalog resolve completed",
       "skippedNotSignedIn": "Xbox catalog resolve skipped - not signed in to Xbox",
       "canceled": "Xbox catalog resolve canceled",
-      "failed": "Xbox catalog resolve failed: {{errorDetail}}"
+      "failed": "Xbox catalog resolve failed. The server log has the details."
     },
     "battleNetMapping": {
       "starting": "Starting Battle.net game mapping...",
@@ -7755,7 +7750,9 @@
         "canceled": "Xbox login canceled",
         "failed": "Xbox login failed",
         "errors": {
+          "accountBanned": "This account is banned from Xbox Live.",
           "noXboxProfile": "This Microsoft account has no Xbox profile. Sign in once at xbox.com to create one, then try again.",
+          "termsNotAccepted": "This account has not accepted the current Xbox terms. Sign in at xbox.com to accept them, then try again.",
           "regionUnavailable": "Xbox Live is not available in this account's country or region.",
           "ageVerificationRequired": "This account needs age verification in its country before it can use Xbox Live.",
           "childAccount": "This is a child account. An adult must add it to a Microsoft family group before it can use Xbox Live.",
@@ -7775,7 +7772,7 @@
       "complete": "Removed {{files}} cache files ({{gb}} GB), {{logEntries}} log entries for Epic game '{{gameName}}'",
       "canceled": "Epic game removal for '{{gameName}}' was canceled.",
       "error": {
-        "fatal": "Epic game removal failed: {{errorDetail}}"
+        "fatal": "Epic game removal failed. The server log has the details."
       },
       "db": {
         "querying": "Querying database for game URLs",
@@ -7801,7 +7798,8 @@
     "evictionRemove": {
       "starting": {
         "bulk": "Removing evicted records from database...",
-        "entity": "Removing evicted records for {{scope}} '{{key}}'..."
+        "service": "Removing evicted records for {{key}}...",
+        "entity": "Removing evicted records for game '{{key}}'..."
       },
       "failedToStart": "Eviction removal failed to start.",
       "removingDetectionRows": "Removing evicted detection records...",
@@ -7815,7 +7813,7 @@
       "failed": "Eviction removal failed.",
       "refreshingDetection": "Refreshing cache detection data...",
       "error": {
-        "fatal": "Eviction removal failed: {{errorDetail}}"
+        "fatal": "Eviction removal failed. The server log has the details."
       }
     },
     "evictionScan": {
@@ -7835,7 +7833,7 @@
       "noFolderChecked": "No cache folder could be checked. Each one is missing, empty or unreadable.",
       "capabilityRefused": "The scan did not run because a datasource cannot match cache files to downloads, or no datasource is enabled. The server log names the reason.",
       "error": {
-        "fatal": "Eviction scan failed: {{errorDetail}}"
+        "fatal": "Eviction scan failed. The server log has the details."
       }
     },
     "cacheSizeScan": {
@@ -7849,7 +7847,7 @@
       "rootUnavailable": "The cache folder {{cachePath}} is unavailable or was replaced",
       "failed": "Cache file scan failed. See the server log.",
       "error": {
-        "fatal": "Cache size scan failed: {{errorDetail}}"
+        "fatal": "Cache size scan failed. The server log has the details."
       }
     },
     "scheduledRun": {
@@ -7866,7 +7864,8 @@
       "cacheSnapshot": {
         "starting": "Starting cache snapshot...",
         "running": "Capturing cache snapshot...",
-        "complete": "Cache snapshot complete"
+        "complete": "Cache snapshot complete",
+        "diskNotAnswering": "Nothing was recorded, because a cache disk did not answer."
       },
       "operationHistoryCleanup": {
         "starting": "Starting operation history cleanup...",
@@ -7932,7 +7931,7 @@
       "rescanningWithMappings": "Scanning again with {{count}} new mapping(s)...",
       "staleCleanedUp": "Ended: this detection was left over from an earlier start",
       "error": {
-        "fatal": "Game cache detection failed: {{errorDetail}}",
+        "fatal": "Game cache detection failed. The server log has the details.",
         "timedOut": "Game cache detection stopped because a step did not finish in time. Try again; the server log has the details."
       }
     },
@@ -7948,7 +7947,7 @@
       "complete": "Removed {{files}} cache files ({{gb}} GB), {{logEntries}} log entries for game '{{gameName}}' (AppID {{steamAppId}})",
       "canceled": "Game removal for '{{gameName}}' was canceled.",
       "error": {
-        "fatal": "Game removal failed: {{errorDetail}}"
+        "fatal": "Game removal failed. The server log has the details."
       },
       "db": {
         "querying": "Querying database for depot IDs and URLs",
@@ -7982,14 +7981,14 @@
       "recoveryDetail": "{{entriesProcessed}} entries processed",
       "failed": "Log processing failed",
       "failedForDatasource": "Log processing failed for datasource {{datasource}}",
-      "failedForDatasourceWithError": "Log processing failed for datasource {{datasource}}: {{databaseError}}"
+      "failedForDatasourceWithError": "Log processing failed for datasource {{datasource}}. The server log has the details."
     },
     "logProcessor": {
       "starting": "Starting log processing...",
       "complete": "Processing complete",
       "canceled": "Log processing canceled",
       "error": {
-        "fatal": "Log processing failed: {{errorDetail}}"
+        "fatal": "Log processing failed. The server log has the details."
       }
     },
     "logPurge": {
@@ -7998,7 +7997,7 @@
       "rewrote": "Rewrote logs - {{linesRemoved}} lines removed",
       "complete": "Purged {{linesRemoved}} log lines across access.log files ({{permissionErrors}} permission errors)",
       "error": {
-        "fatal": "Log purge failed: {{errorDetail}}"
+        "fatal": "Log purge failed. The server log has the details."
       }
     },
     "logRemoval": {
@@ -8017,7 +8016,7 @@
       "processingDatasource": "Removing {{service}} entries from datasource '{{datasourceName}}'...",
       "cleaningDatabase": "Cleaning up database records for {{service}}...",
       "error": {
-        "fatal": "Log removal failed: {{errorDetail}}",
+        "fatal": "Log removal failed. The server log has the details.",
         "exitCode": "Removing {{service}} entries from {{datasource}} failed (exit code {{exitCode}})",
         "noEnding": "Log removal stopped without finishing"
       }
@@ -8029,13 +8028,13 @@
       },
       "delete": {
         "deleting": "Deleting log file...",
-        "failed": "Log file deletion failed: {{errorDetail}}"
+        "failed": "Log file deletion failed. The server log has the details."
       },
       "progress": "Counting log entries...",
       "complete": "Service count complete",
       "canceled": "Service count was canceled",
       "error": {
-        "fatal": "Service count failed: {{errorDetail}}"
+        "fatal": "Service count failed. The server log has the details."
       }
     },
     "serviceRemove": {
@@ -8053,8 +8052,8 @@
       "success": "Successfully removed {{name}} service from cache",
       "canceled": "Service removal for {{name}} was canceled.",
       "error": {
-        "default": "Error removing {{name}}: {{errorDetail}}",
-        "fatal": "Service removal failed: {{errorDetail}}"
+        "default": "Error removing {{name}}. The server log has the details.",
+        "fatal": "Service removal failed. The server log has the details."
       },
       "failed": {
         "generic": "Failed to remove {{name}} service. Check server logs for details."
@@ -8098,8 +8097,9 @@
       "skippedNoDaemon": "No daemon registered for this service",
       "skippedNoContainer": "No running persistent container. Start the persistent container before scheduling.",
       "skippedContainerBusy": "The persistent container is busy",
-      "skippedOverlap": "Another schedule is using this platform. This attempt was skipped and will not run later.",
+      "skippedOverlap": "This schedule is already running. This attempt was skipped and will not run later.",
       "skippedCacheRemoval": "A cache removal or cache clear is running. This attempt was skipped and the schedule runs again at its next scheduled time.",
+      "skippedNothingToDownload": "Nothing to download for this selection.",
       "needsPersistentContainer": "No running persistent container. Start and log in the persistent container before scheduling.",
       "needsPersistentLogin": "The persistent container is running but not logged in. Log in, then run again, or wait for the next scheduled attempt.",
       "reusingContainer": "Reusing persistent container",
@@ -8149,11 +8149,19 @@
     "statusCheck": {
       "dnsTimeout": "DNS query timed out",
       "noARecords": "No A records returned",
-      "failed": "The check failed: {{errorDetail}}",
+      "nameNotFound": "The DNS server does not know this name",
+      "dnsFailed": "The DNS lookup failed. The server log has the details.",
+      "failed": "The check failed. The server log has the details.",
       "canceled": "The check was canceled."
     }
   },
   "errors": {
+    "databaseUpgrade": {
+      "outOfSpace": "The database ran out of disk space. Free some space, then restart the container.",
+      "noAnswer": "The database stopped answering. Check that it is running, then restart the container.",
+      "notAllowed": "The database user may not change tables. Give it ownership of the database, then restart the container.",
+      "unexpected": "The upgrade stopped on an unexpected problem. The container log has the details. Restart the container to try again."
+    },
     "unmappedRemoval": {
       "noFullScan": "Run a full detection scan first.",
       "downloadInProgress": "A client download is writing to the cache. Try again once it finishes.",
@@ -8179,6 +8187,7 @@
       "mainOwnerRequired": "Only the installation owner can change this setting.",
       "signInRequired": "Sign in to this integration before using its saved login.",
       "noSavedLogin": "No usable saved login is available. Sign in manually.",
+      "loginFileUnreadable": "The saved login could not be read. Check the server logs and the permissions on the data directory.",
       "notSupported": "Saved integration login is not supported for this platform.",
       "statusUnavailable": "Integration permissions could not be checked. Refresh and try again.",
       "recovery": "Sign in again to replace the shared login and link this integration to your account. The existing login is retained unless sign-in succeeds.",
@@ -8307,7 +8316,8 @@
       "invalidParameters": "Invalid request parameters",
       "unexpected": "An unexpected error occurred",
       "fileSystem": "A file system error occurred",
-      "timeout": "Request timed out"
+      "timeout": "Request timed out",
+      "hostUnreachable": "LANCache Manager could not reach {{host}}. Check the container's DNS and internet connection, then try again."
     },
     "login": {
       "invalidCredentials": "Invalid API key, username or password."
@@ -8362,6 +8372,7 @@
       "prefillRunning": "A prefill is running on this container. Wait for it to finish, then log in.",
       "loginInProgress": "A login attempt is already in progress for this session.",
       "dockerUnavailable": "Docker is not running or not reachable. Start Docker, or mount /var/run/docker.sock into the LANCache Manager container, then try again.",
+      "imageDownloadFailed": "The prefill image {{image}} could not be downloaded from {{registry}}. Check the container host's internet connection and the image name, then try again.",
       "accessEnded": "Session access is no longer valid.",
       "sessionStopped": "This prefill session was stopped.",
       "cleanupInProgress": "Prefill cleanup is in progress. Retry after it completes.",
@@ -8427,22 +8438,29 @@
     "statusCheck": {
       "sweepRunning": "A Status Check sweep is already running.",
       "nofetchEnabled": "NOFETCH is enabled in the LANCache .env file; refresh is disabled. Set NOFETCH=false (or remove it) to allow fetching an updated domain list.",
-      "noCacheIp": "No cache server IP could be determined (set Prefill__LancacheIp or ensure the LANCache container is discoverable)."
+      "noCacheIp": "No cache server IP could be determined (set Prefill__LancacheIp or ensure the LANCache container is discoverable).",
+      "heartbeatNoAnswer": "Nothing answered at its address.",
+      "heartbeatWrongAnswer": "What answered at its address is not the LANCache server.",
+      "domainsNotSaved": "No domain list is saved yet, so there is nothing to check.",
+      "domainsDownloadFailed": "The list could not be downloaded from the configured repository."
     },
     "steam": {
-      "apiKeyInvalid": "The provided API key is invalid or Steam Web API V1 is unavailable. Please verify your key at https://steamcommunity.com/dev/apikey",
+      "apiKeyInvalid": "Steam refused this Steam Web API key. Check it at https://steamcommunity.com/dev/apikey",
       "signInInProgress": "A Steam sign-in is already in progress.",
       "signInLost": "Steam is no longer signed in. Log in again, then try again.",
       "gameDetailsUnavailable": "Steam did not return game details. Try again.",
       "signInCanceled": "Sign-in was canceled.",
       "serversBusy": "Steam's servers are busy right now. This is temporary, please wait a moment and try again.",
       "mobileConfirmationRequired": "Mobile confirmation required",
-      "connectionFailed": "Connection failed: {{detail}}"
+      "connectionFailed": "The Steam connection failed. Try again."
     },
     "themes": {
       "notFound": "Theme '{{id}}' not found on server",
+      "nameTaken": "A theme with this name exists already. Edit or delete that theme, or create a new one under another name.",
       "deleteFailed": "Failed to delete theme",
-      "deletePermission": "Permission denied - cannot delete theme file"
+      "deletePermission": "Permission denied - cannot delete theme file",
+      "readPermission": "Permission denied - cannot read the theme files",
+      "savePermission": "Permission denied - cannot save the theme file"
     },
     "validation": {
       "failed": "Validation failed"

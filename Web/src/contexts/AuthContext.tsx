@@ -3,7 +3,9 @@ import authService, {
   isAccountHolder,
   type AccountMode,
   type AuthMode,
+  type AuthStatusResponse,
   type SessionType,
+  type SignInResult,
   type SignOutResult
 } from '@services/auth.service';
 import { useSignalR } from './SignalRContext/useSignalR';
@@ -84,7 +86,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     window.dispatchEvent(new Event(APP_EVENTS.AUTH_SESSION_UPDATED));
   }, []);
 
-  const fetchAuth = useCallback(async () => {
+  const fetchAuth = useCallback(async (): Promise<AuthStatusResponse | null> => {
     const call = ++authCheckCountRef.current;
     // Timeout is handled by AbortController in auth.service.ts (10s)
     try {
@@ -97,15 +99,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         if (data.reachable !== false && call >= pushedAtCallRef.current) {
           droppedAuthAnswerRef.current = data;
         }
-        return;
+        return null;
       }
       if (data.reachable === false) {
         // The status call got no 200 answer, and the stub checkAuth returns for that is
         // isAuthenticated: false, which would sign a live session out over a blip.
-        if (droppedAuthAnswerRef.current === null) return;
+        if (droppedAuthAnswerRef.current === null) return null;
         data = droppedAuthAnswerRef.current;
       }
-      if (data.sessionId !== null && data.sessionId === endedSessionIdRef.current) return;
+      if (data.sessionId !== null && data.sessionId === endedSessionIdRef.current) return null;
       droppedAuthAnswerRef.current = null;
       // Compared before any state write, since a render can move the ref to the new id. A read that
       // answers signed out is not sent: a database fault or a 401 read with a replaced cookie answers
@@ -154,6 +156,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       } else {
         setAuthMode('unauthenticated');
       }
+      return data;
     } finally {
       if (call === authCheckCountRef.current) {
         setIsLoading(false);
@@ -163,26 +166,28 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   }, [notifyAuthSessionUpdated]);
 
   const refreshAuth = useCallback(async () => {
-    await fetchAuth();
+    return await fetchAuth();
   }, [fetchAuth]);
 
   const login = useCallback(
-    async (apiKey: string, username: string, password: string) => {
+    async (apiKey: string, username: string, password: string): Promise<SignInResult> => {
       const result = await authService.login(apiKey, username, password);
       // A sign-in with no answer may still have started a session on the server, so the status
       // read decides what this window shows.
       if (result.success || !result.refused) {
-        await fetchAuth();
+        const status = await fetchAuth();
+        if (status && isAccountHolder(status.sessionType)) return { success: true };
       }
       return result;
     },
     [fetchAuth]
   );
 
-  const startGuestSession = useCallback(async () => {
+  const startGuestSession = useCallback(async (): Promise<SignInResult> => {
     const result = await authService.startGuestSession();
     if (result.success || !result.refused) {
-      await fetchAuth();
+      const status = await fetchAuth();
+      if (status?.sessionType === 'guest') return { success: true };
     }
     return result;
   }, [fetchAuth]);
@@ -384,12 +389,19 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       }
     };
 
+    // The status read carries the sign-in connections, which the sign-in screens and the Users page show.
+    const handleConnectionsChanged = () => {
+      void fetchAuth();
+    };
+
+    signalR.on('SignInConnectionsChanged', handleConnectionsChanged);
     signalR.on('UserSessionRevoked', handleSessionRevoked);
     signalR.on('UserSessionDeleted', handleSessionDeleted);
     signalR.on('UserSessionsCleared', handleSessionsCleared);
     signalR.on('GuestPrefillPermissionChanged', handlePrefillPermissionChanged);
 
     return () => {
+      signalR.off('SignInConnectionsChanged', handleConnectionsChanged);
       signalR.off('UserSessionRevoked', handleSessionRevoked);
       signalR.off('UserSessionDeleted', handleSessionDeleted);
       signalR.off('UserSessionsCleared', handleSessionsCleared);

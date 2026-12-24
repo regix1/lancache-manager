@@ -42,7 +42,7 @@ public sealed class XboxAuthClientTests
         using var http = new HttpClient(new StubHttpMessageHandler((_, _) =>
         {
             calls++;
-            return Task.FromResult(JsonResponse("{}"));
+            return Task.FromResult(StubHttpMessageHandler.JsonResponse("{}"));
         }));
         var client = new XboxAuthClient(http, NullLogger<XboxAuthClient>.Instance);
         await Assert.ThrowsAsync<TimeoutException>(() => client.PollForTokenAsync(
@@ -55,7 +55,7 @@ public sealed class XboxAuthClientTests
     public async Task PollForTokenAsync_ACancelAtTheDeadlineLeavesTheCallAsACancel()
     {
         using var http = new HttpClient(new StubHttpMessageHandler((_, _) =>
-            Task.FromResult(JsonResponse("""{ "error": "authorization_pending" }"""))));
+            Task.FromResult(StubHttpMessageHandler.JsonResponse("""{ "error": "authorization_pending" }"""))));
         var client = new XboxAuthClient(http, NullLogger<XboxAuthClient>.Instance);
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
@@ -72,9 +72,7 @@ public sealed class XboxAuthClientTests
     {
         // What HttpClient throws when its own timeout elapses: a canceled task with an inner TimeoutException.
         using var http = new HttpClient(new StubHttpMessageHandler((_, _) =>
-            throw new TaskCanceledException(
-                "The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing.",
-                new TimeoutException())));
+            throw StubHttpMessageHandler.UnreachableException(timeout: true, "xboxlive.com")));
         var client = new XboxAuthClient(http, NullLogger<XboxAuthClient>.Instance);
         var method = typeof(XboxAuthClient).GetMethod(
             "TryGetGamertagAsync",
@@ -83,6 +81,76 @@ public sealed class XboxAuthClientTests
         var gamertag = await (Task<string?>)method.Invoke(client, ["xuid", "header", CancellationToken.None])!;
 
         Assert.Null(gamertag);
+    }
+
+    [Fact]
+    public async Task RequestDeviceCodeAsync_ADnsFailureThrowsHostUnreachable()
+    {
+        using var http = new HttpClient(new StubHttpMessageHandler((request, _) =>
+        {
+            // .NET updates RequestUri to the redirect target before a send fails.
+            request.RequestUri = new Uri("https://redirected.example/oauth20_connect.srf");
+            throw StubHttpMessageHandler.UnreachableException(timeout: false, "redirected.example");
+        }));
+        var client = new XboxAuthClient(http, NullLogger<XboxAuthClient>.Instance);
+
+        ServiceUnavailableException ex = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => client.RequestDeviceCodeAsync());
+
+        Assert.Equal("errors.http.hostUnreachable", ex.StageKey);
+        KeyValuePair<string, object?> entry = Assert.Single(ex.Context!);
+        Assert.Equal("host", entry.Key);
+        Assert.Equal("redirected.example", entry.Value);
+        Assert.IsType<HttpRequestException>(ex.InnerException);
+    }
+
+    [Fact]
+    public async Task RequestDeviceCodeAsync_AnOwnTimeoutThrowsHostUnreachable()
+    {
+        string? requestHost = null;
+        using var http = new HttpClient(new StubHttpMessageHandler((request, _) =>
+        {
+            requestHost = request.RequestUri!.Host;
+            throw StubHttpMessageHandler.UnreachableException(timeout: true, requestHost);
+        }));
+        var client = new XboxAuthClient(http, NullLogger<XboxAuthClient>.Instance);
+
+        ServiceUnavailableException ex = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => client.RequestDeviceCodeAsync());
+
+        Assert.Equal("errors.http.hostUnreachable", ex.StageKey);
+        Assert.NotNull(requestHost);
+        KeyValuePair<string, object?> entry = Assert.Single(ex.Context!);
+        Assert.Equal("host", entry.Key);
+        Assert.Equal(requestHost, entry.Value);
+        Assert.IsType<TaskCanceledException>(ex.InnerException);
+    }
+
+    [Fact]
+    public async Task RequestDeviceCodeAsync_ACallersCancelPassesThroughAsACancel()
+    {
+        using var http = new HttpClient(new StubHttpMessageHandler((_, cancellationToken) =>
+            Task.FromCanceled<HttpResponseMessage>(cancellationToken)));
+        var client = new XboxAuthClient(http, NullLogger<XboxAuthClient>.Instance);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => client.RequestDeviceCodeAsync(canceled.Token));
+    }
+
+    [Fact]
+    public async Task RequestDeviceCodeAsync_AnHttpErrorStatusKeepsItsMessage()
+    {
+        using var http = new HttpClient(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable))));
+        var client = new XboxAuthClient(http, NullLogger<XboxAuthClient>.Instance);
+
+        HttpRequestException ex = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.RequestDeviceCodeAsync());
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.StatusCode);
+        Assert.Equal("Response status code does not indicate success: 503 (Service Unavailable).", ex.Message);
     }
 
     // A fixed Windows-filetime timestamp (Int64). 0x01d51856b75ee000.
@@ -110,7 +178,7 @@ public sealed class XboxAuthClientTests
         using var httpClient = new HttpClient(new StubHttpMessageHandler(async (request, cancellationToken) =>
         {
             requestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
-            return JsonResponse("""
+            return StubHttpMessageHandler.JsonResponse("""
                 { "user_code": "ABCD-EFGH", "device_code": "DEV", "verification_uri": "https://microsoft.com/link", "interval": 5, "expires_in": 900 }
                 """);
         }));
@@ -130,7 +198,7 @@ public sealed class XboxAuthClientTests
     public async Task PollForTokenAsync_RejectsEphemeralAccessTokenWithoutRefreshToken()
     {
         using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
-            Task.FromResult(JsonResponse("""
+            Task.FromResult(StubHttpMessageHandler.JsonResponse("""
                 { "token_type": "bearer", "expires_in": 3600, "access_token": "ACCESS" }
                 """))));
         var client = new XboxAuthClient(httpClient, NullLogger<XboxAuthClient>.Instance);
@@ -154,7 +222,7 @@ public sealed class XboxAuthClientTests
         using var httpClient = new HttpClient(new StubHttpMessageHandler(async (request, cancellationToken) =>
         {
             requestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
-            return JsonResponse("""
+            return StubHttpMessageHandler.JsonResponse("""
                 { "token_type": "bearer", "expires_in": 3600, "access_token": "ACCESS", "refresh_token": "ROTATED" }
                 """);
         }));
@@ -171,7 +239,9 @@ public sealed class XboxAuthClientTests
     }
 
     [Theory]
+    [InlineData(2148916227, "signalr.xbox.mapping.errors.accountBanned")]
     [InlineData(2148916233, "signalr.xbox.mapping.errors.noXboxProfile")]
+    [InlineData(2148916234, "signalr.xbox.mapping.errors.termsNotAccepted")]
     [InlineData(2148916235, "signalr.xbox.mapping.errors.regionUnavailable")]
     [InlineData(2148916236, "signalr.xbox.mapping.errors.ageVerificationRequired")]
     [InlineData(2148916237, "signalr.xbox.mapping.errors.ageVerificationRequired")]
@@ -198,12 +268,12 @@ public sealed class XboxAuthClientTests
     {
         using var unknownXErr = new HttpResponseMessage(HttpStatusCode.Unauthorized)
         {
-            Content = new StringContent("""{ "XErr": 2148916234 }""", Encoding.UTF8, "application/json")
+            Content = new StringContent("""{ "XErr": 2148916299 }""", Encoding.UTF8, "application/json")
         };
         var ex = await Assert.ThrowsAsync<XboxLogonException>(
             () => XboxAuthClient.EnsureXblAuthSuccessAsync(unknownXErr));
         Assert.Equal("signalr.xbox.mapping.errors.refused", ex.StageKey);
-        Assert.Equal(2148916234L, ex.Context?["code"]);
+        Assert.Equal(2148916299L,ex.Context?["code"]);
 
         using var nonJson = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
         {
@@ -411,6 +481,53 @@ public sealed class XboxAuthClientTests
         Assert.Null(cdnHost);
     }
 
+    [Fact]
+    public async Task PollForTokenAsync_ContinuesAfterHtml503ResponseAsync()
+    {
+        int calls = 0;
+        using HttpClient http = new(new StubHttpMessageHandler((_, _) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    Content = new StringContent("<html><body>Service Unavailable</body></html>", Encoding.UTF8, "text/html")
+                });
+            }
+
+            return Task.FromResult(StubHttpMessageHandler.JsonResponse("""
+                { "token_type": "bearer", "expires_in": 3600, "access_token": "ACCESS", "refresh_token": "REFRESH" }
+                """));
+        }));
+        XboxAuthClient client = new(http, NullLogger<XboxAuthClient>.Instance);
+        XboxMsaTokenResponse token = await client.PollForTokenAsync(
+            new XboxDeviceCodeResponse { DeviceCode = "DEV", Interval = 1, ExpiresIn = 25 },
+            DateTime.UtcNow.AddSeconds(25));
+
+        Assert.Equal(2, calls);
+        Assert.Equal("ACCESS", token.AccessToken);
+    }
+
+    [Fact]
+    public async Task PollForTokenAsync_ThrowsWhenNoFurtherPollFitsBeforeExpiryAsync()
+    {
+        int calls = 0;
+        using HttpClient http = new(new StubHttpMessageHandler((_, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            throw StubHttpMessageHandler.UnreachableException(timeout: false, "login.live.com");
+        }));
+        XboxAuthClient client = new(http, NullLogger<XboxAuthClient>.Instance);
+        ServiceUnavailableException error = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
+            client.PollForTokenAsync(
+                new XboxDeviceCodeResponse { DeviceCode = "DEV", Interval = 1, ExpiresIn = 5 },
+                DateTime.UtcNow.AddSeconds(5)));
+
+        Assert.Equal(1, calls);
+        Assert.NotNull(error.Context);
+        Assert.Contains("login.live.com", JsonSerializer.Serialize(error.Context));
+    }
+
     private static byte[] Base64UrlDecode(string value)
     {
         string s = value.Replace('-', '+').Replace('_', '/');
@@ -421,21 +538,4 @@ public sealed class XboxAuthClientTests
         }
         return Convert.FromBase64String(s);
     }
-
-    private static HttpResponseMessage JsonResponse(string json)
-    {
-        return new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
-    }
-
-    private sealed class StubHttpMessageHandler(
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken) => send(request, cancellationToken);
-    }
-
 }

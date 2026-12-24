@@ -880,6 +880,11 @@ public class DatabaseService
                             break;
 
                         case "PrefillCachedDepots":
+                            // A prefill writes the app row before its depot rows, so its save waits here until the reset
+                            // has committed, and no record keeps only one of its two rows.
+                            await context.Database.ExecuteSqlRawAsync(
+                                "LOCK TABLE \"PrefillCachedApps\" IN SHARE ROW EXCLUSIVE MODE",
+                                cancellationToken);
                             // Use ExecuteDeleteAsync for direct deletion
                             var prefillCachedDepotsCount = await context.PrefillCachedDepots.ExecuteDeleteAsync(cancellationToken);
                             prefillCachedDepotsCount += await context.PrefillCachedApps
@@ -1259,6 +1264,12 @@ public class DatabaseService
                 if (tablesToClear.Contains("PrefillCachedDepots") || tablesToClear.Contains("PrefillCachedApps"))
                 {
                     await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
+                }
+
+                // Banner routes read from the image service's memory cache, so evict it only after the delete commits.
+                if (tablesToClear.Contains("GameImages"))
+                {
+                    scope.ServiceProvider.GetRequiredService<IImageCacheService>().EvictMemoryCache();
                 }
 
                 // The rows and positions are settled and nothing below touches them, so the import resumes
@@ -1728,7 +1739,7 @@ public class DatabaseService
 
     /// <summary>
     /// Deletes all current and historical corruption snapshots in FK-safe order. The caller owns the
-    /// transaction so this composes with selective reset and cache-clearing invalidation.
+    /// transaction so this composes with the reset's other deletes.
     /// </summary>
     internal static async Task<(int Candidates, int Scans)> DeleteCachedCorruptionEvidenceAsync(
         AppDbContext context,

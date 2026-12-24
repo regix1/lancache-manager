@@ -21,8 +21,6 @@ namespace LancacheManager.Tests;
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class PasswordChangeHubHandshakeTests
 {
-    private const string HandshakeFrame = "{\"protocol\":\"json\",\"version\":1}\u001e";
-    private const string ProbeFrame = "{\"type\":1,\"invocationId\":\"ready\",\"target\":\"__probe\",\"arguments\":[]}\u001e";
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(3);
 
@@ -52,17 +50,17 @@ public sealed class PasswordChangeHubHandshakeTests
         await EndpointAuthorizationHost.PrimeAntiforgeryAsync(ownerClient);
 
         // Order 1: upgrade and handshake complete before the password change.
-        var registeredSockets = new List<(string HubPath, WebSocket Socket)>();
+        var registeredSockets = new List<(string HubPath, SignedInHubSocket Socket)>();
         try
         {
             foreach (var hubPath in hubPaths)
             {
-                var socket = await OpenHubSocketAsync(host, hubPath, tokenCookie);
+                var socket = new SignedInHubSocket(await OpenHubSocketAsync(host, hubPath, tokenCookie));
                 registeredSockets.Add((hubPath, socket));
-                await SendFrameAsync(socket, HandshakeFrame);
-                await SendFrameAsync(socket, ProbeFrame);
+                await socket.SendFrameAsync(SignedInHubSocket.HandshakeFrame, IoTimeout);
+                await socket.SendFrameAsync(SignedInHubSocket.ProbeFrame, IoTimeout);
                 Assert.True(
-                    await ReadUntilAsync(socket, "\"invocationId\":\"ready\"", IoTimeout),
+                    await socket.ReadUntilAsync("\"invocationId\":\"ready\"", IoTimeout),
                     $"Hub {hubPath} did not finish its initial handshake before the password change.");
             }
 
@@ -71,7 +69,7 @@ public sealed class PasswordChangeHubHandshakeTests
             currentPassword = passwordAfterFirst;
 
             var registeredClosed = await Task.WhenAll(
-                registeredSockets.Select(entry => WaitForCloseAsync(entry.Socket, CloseTimeout)));
+                registeredSockets.Select(entry => WaitForCloseAsync(entry.Socket.Socket, CloseTimeout)));
             for (var i = 0; i < registeredSockets.Count; i++)
             {
                 Assert.True(
@@ -89,12 +87,12 @@ public sealed class PasswordChangeHubHandshakeTests
 
         // Order 2: upgrade runs before the password change, handshake arrives after the password change.
         var oldCookie = tokenCookie;
-        var pendingSockets = new List<(string HubPath, WebSocket Socket)>();
+        var pendingSockets = new List<(string HubPath, SignedInHubSocket Socket)>();
         try
         {
             foreach (var hubPath in hubPaths)
             {
-                var socket = await OpenHubSocketAsync(host, hubPath, oldCookie);
+                var socket = new SignedInHubSocket(await OpenHubSocketAsync(host, hubPath, oldCookie));
                 pendingSockets.Add((hubPath, socket));
             }
 
@@ -103,11 +101,11 @@ public sealed class PasswordChangeHubHandshakeTests
 
             foreach (var (_, socket) in pendingSockets)
             {
-                await SendFrameAsync(socket, HandshakeFrame);
+                await socket.SendFrameAsync(SignedInHubSocket.HandshakeFrame, IoTimeout);
             }
 
             var pendingClosed = await Task.WhenAll(
-                pendingSockets.Select(entry => WaitForCloseAsync(entry.Socket, CloseTimeout)));
+                pendingSockets.Select(entry => WaitForCloseAsync(entry.Socket.Socket, CloseTimeout)));
             var survivingHubs = pendingSockets
                 .Where((_, index) => !pendingClosed[index])
                 .Select(entry => entry.HubPath)
@@ -132,10 +130,10 @@ public sealed class PasswordChangeHubHandshakeTests
         }
 
         // Positive control: a new connection carrying the reissued cookie connects and receives updates.
-        using var reissuedSocket = await OpenHubSocketAsync(host, "/hubs/downloads", tokenCookie);
-        await SendFrameAsync(reissuedSocket, HandshakeFrame);
+        using var reissuedSocket = new SignedInHubSocket(await OpenHubSocketAsync(host, "/hubs/downloads", tokenCookie));
+        await reissuedSocket.SendFrameAsync(SignedInHubSocket.HandshakeFrame, IoTimeout);
         Assert.True(
-            await ReadUntilAsync(reissuedSocket, SignalREvents.ActivityUpdated, IoTimeout),
+            await reissuedSocket.ReadUntilAsync(SignalREvents.ActivityUpdated, IoTimeout),
             "The download hub did not accept a new connection carrying the reissued cookie after a password change.");
     }
 
@@ -179,51 +177,6 @@ public sealed class PasswordChangeHubHandshakeTests
         using CancellationTokenSource timeout = new();
         timeout.CancelAfter(IoTimeout);
         return await webSocketClient.ConnectAsync(new Uri($"ws://localhost{hubPath}"), timeout.Token);
-    }
-
-    private static async Task SendFrameAsync(WebSocket socket, string frame)
-    {
-        using CancellationTokenSource timeout = new();
-        timeout.CancelAfter(IoTimeout);
-        await socket.SendAsync(
-            Encoding.UTF8.GetBytes(frame),
-            WebSocketMessageType.Text,
-            endOfMessage: true,
-            timeout.Token);
-    }
-
-    private static async Task<bool> ReadUntilAsync(WebSocket socket, string marker, TimeSpan timeout)
-    {
-        var buffer = new byte[4096];
-        var received = new StringBuilder();
-        using CancellationTokenSource deadline = new();
-        deadline.CancelAfter(timeout);
-
-        while (!received.ToString().Contains(marker, StringComparison.Ordinal))
-        {
-            WebSocketReceiveResult result;
-            try
-            {
-                result = await socket.ReceiveAsync(buffer, deadline.Token);
-            }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
-            {
-                return false;
-            }
-            catch (WebSocketException)
-            {
-                return false;
-            }
-
-            if (result.MessageType == WebSocketMessageType.Close)
-            {
-                return false;
-            }
-
-            received.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
-        }
-
-        return true;
     }
 
     private static async Task<bool> WaitForCloseAsync(WebSocket socket, TimeSpan timeout)

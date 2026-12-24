@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openUsers } from './tab-page.mjs';
+import { openUsers, pickFilter } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
@@ -213,12 +213,6 @@ const lateServer = () => {
   };
 };
 
-/** Chooses the list filter labeled `label`. */
-const chooseFilter = async (page, label) => {
-  await page.locator('.split-view .segmented-control-button', { hasText: label }).first().click();
-  await page.evaluate(settle);
-};
-
 /**
  * Runs in the page. Clicks the `index`-th list row titled `title`, then on every frame for one
  * second reads the box of the list's search box, filter track, each row and Create account, and
@@ -308,7 +302,7 @@ test(
         let previous = 'the first pane';
         for (const { filterKey, title, index } of steps) {
           if (filterKey !== undefined) {
-            await chooseFilter(page, translate(filterKey));
+            await pickFilter(page, translate, filterKey);
             previous = `the pane open when ${translate(filterKey)} was chosen`;
           }
           const step = `from ${previous} to "${title}" #${index + 1}`;

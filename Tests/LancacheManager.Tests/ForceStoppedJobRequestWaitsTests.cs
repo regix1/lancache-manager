@@ -1,7 +1,9 @@
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LancacheManager.Tests;
 
@@ -36,7 +38,13 @@ public sealed class ForceStoppedJobRequestWaitsTests
         await using var database = await TestDatabase.CreateAsync();
         await using var host = await ForceStoppedOwnerHost.CreateAsync();
         await using var context = database.Factory.CreateDbContext();
-        var reset = host.Create<DatabaseService>(context, database.Factory);
+        IImageCacheService imageCache = CacheScanGateHarness.CreateProxy<IImageCacheService>(
+            (method, _) => method.ReturnType == typeof(Task) ? Task.CompletedTask : null);
+        ServiceCollection services = new ServiceCollection();
+        services.AddSingleton(imageCache);
+        services.AddSingleton<IOperationConflictChecker>(host.Checker);
+        await using ServiceProvider container = services.BuildServiceProvider();
+        var reset = host.Create<DatabaseService>(context, database.Factory, container);
         List<string> tables = ["GameImages"];
 
         // The reset's first progress report is sent from its worker; that send does not see the stop.

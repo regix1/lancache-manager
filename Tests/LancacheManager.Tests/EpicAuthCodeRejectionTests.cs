@@ -42,6 +42,7 @@ public class EpicAuthCodeRejectionTests
             () => epicClient.ExchangeAuthCodeAsync("expired-code"));
 
         Assert.Contains("Check your authorization code", thrown.Message, StringComparison.Ordinal);
+        Assert.Equal(400, thrown.Context!["status"]);
     }
 
     [Fact]

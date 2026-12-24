@@ -3663,8 +3663,7 @@ public sealed class NginxLogRotationServiceTests
             "    ;;",
             "esac",
             "exit 1") + "\n";
-        await File.WriteAllTextAsync(dockerPath, script);
-        File.SetUnixFileMode(dockerPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ExecutableFile.Write(dockerPath, script);
 
         IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -4119,7 +4118,7 @@ public sealed class NginxLogRotationServiceTests
             ILogger<NginxLogRotationService> logger,
             IConfiguration configuration,
             ProcessManager processManager,
-            TestPathResolver pathResolver,
+            IPathResolver pathResolver,
             TimeProvider timeProvider,
             ISignalRNotificationService? notifications = null)
             : base(logger, configuration, processManager, pathResolver, timeProvider, notifications)

@@ -3,7 +3,6 @@ import test from 'node:test';
 import typescript from 'typescript';
 import {
   bindLifted,
-  compileToUrl,
   findSoleNode,
   liftConstArrow,
   liftHookCallback,
@@ -19,10 +18,6 @@ import {
  * list with the real run store, feed it to the real `useOperationBusy`, and drive the scan
  * handlers and reconnect callbacks lifted from the components that ship them.
  */
-
-const { isConfirmedScanRefusalStatus } = await import(
-  await compileToUrl('../src/components/features/management/game-detection/scanAdmission.ts')
-);
 
 const { applyRun, createRunStoreState, deriveRuns } = await loadNotificationModules(
   moduleUrl('export default { t: (key) => key, exists: () => true };')
@@ -88,12 +83,6 @@ const reconnectCallback = (relativePath) => {
 };
 
 const busyFor = (runs, options) => operationBusyFor(options, runs);
-
-test('only a 400 is a confirmed scan refusal', () => {
-  assert.equal(isConfirmedScanRefusalStatus(400), true);
-  assert.equal(isConfirmedScanRefusalStatus(500), false);
-  assert.equal(isConfirmedScanRefusalStatus(undefined), false);
-});
 
 test("an eviction scan's folded detection phase never marks game detection busy", () => {
   const runs = runsAfter(
@@ -361,9 +350,9 @@ const liftStartDetection = ({ startGameCacheDetection }) => {
       setScanType: (value) => state.scanType.push(value),
       ApiService: { startGameCacheDetection },
       ApiError,
-      isConfirmedScanRefusalStatus,
       getErrorMessage: (err) => err.message,
-      isAbortError: () => false
+      isAbortError: () => false,
+      isTimeoutError: () => false
     }
   );
   return { startDetection, state, detectionInFlightRef, ApiError };

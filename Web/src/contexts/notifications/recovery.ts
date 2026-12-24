@@ -250,7 +250,12 @@ function recoverEvictionRemovals(
           op.gameName !== undefined
             ? i18n.t(REMOVING_GAME_I18N_KEY, { name: op.gameName })
             : scope !== undefined && key !== undefined
-              ? i18n.t('signalr.evictionRemove.starting.entity', { scope, key })
+              ? i18n.t(
+                  scope === 'service'
+                    ? 'signalr.evictionRemove.starting.service'
+                    : 'signalr.evictionRemove.starting.entity',
+                  labelService({ scope, key })
+                )
               : i18n.t('signalr.evictionRemove.starting.bulk', {}),
         details: {
           operationId: op.operationId,

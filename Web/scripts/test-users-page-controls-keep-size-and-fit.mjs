@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { contrastRatio, flatten } from './contrast.mjs';
-import { listRow, openUsers, showList } from './tab-page.mjs';
+import { listRow, openPane, openUsers, pickFilter, showList } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, signed
@@ -243,21 +243,9 @@ const answers = () => {
 const openUsersPage = (browser, width) =>
   openUsers(browser, { width, language: 'en', route: server(answers()) });
 
-const pickFilter = async (page, filterKey) => {
-  await showList(page, translate);
-  await page
-    .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
-    .first()
-    .click();
-  await page.evaluate(settle);
-};
-
 /** Picks the list row whose title is `title` and waits for its pane. */
-const pickRow = async (page, title, filterKey = 'user.panes.list.filters.signedIn') => {
-  await pickFilter(page, filterKey);
-  await listRow(page, title).click();
-  await page.evaluate(settle);
-};
+const pickRow = (page, title, filterKey = 'user.panes.list.filters.signedIn') =>
+  openPane(page, translate, title, filterKey);
 
 const pickGuestAccess = (page) => pickRow(page, translate('activeSessions.access.title'));
 
@@ -657,7 +645,7 @@ test(
       for (const width of [1440, 390]) {
         const { context, page } = await openUsersPage(browser, width);
         try {
-          await pickFilter(page, 'activeSessions.accountFilter');
+          await pickFilter(page, translate, 'activeSessions.accountFilter');
           await listRow(page, disabledName).hover();
           await page.evaluate(settle);
           const hovered = await nameContrast(page, disabledName);
@@ -702,7 +690,7 @@ test(
       const { context, page } = await openUsersPage(browser, 1440);
       try {
         const never = translate('user.panes.list.neverSignedIn');
-        await pickFilter(page, 'activeSessions.accountFilter');
+        await pickFilter(page, translate, 'activeSessions.accountFilter');
         const row = (await listRow(page, newName).innerText()).replace(/\s+/g, ' ').trim();
         assert.ok(
           row.includes(never),

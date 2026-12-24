@@ -15,6 +15,8 @@ interface ClientFilterOption {
   description?: string;
 }
 
+const GROUP_PREFIX = 'group-';
+
 /**
  * Collapses the observed client IPs into one entry per named group (member IPs
  * listed in the description), sorted by nickname, followed by the ungrouped IPs
@@ -54,7 +56,7 @@ export const buildClientFilterOptions = (
     .sort((a, b) => a.group.nickname.localeCompare(b.group.nickname))
     .forEach(({ group, ips }) => {
       options.push({
-        value: `group-${group.id}`,
+        value: `${GROUP_PREFIX}${group.id}`,
         label: group.nickname,
         description: ips.join(', ')
       });
@@ -72,6 +74,17 @@ export const buildClientFilterOptions = (
   return options;
 };
 
+/** Whether a selected filter value names a client group, one that is not known included. */
+export const isClientGroupFilter = (filterValue: string): boolean =>
+  filterValue.startsWith(GROUP_PREFIX);
+
+/**
+ * The client filter in force. A viewer who may not read nicknames has no groups, so a group picked
+ * before counts as "all" for as long as the nicknames are hidden.
+ */
+export const activeClientFilter = (filterValue: string, nicknamesHidden: boolean): string =>
+  nicknamesHidden && isClientGroupFilter(filterValue) ? 'all' : filterValue;
+
 /**
  * Reads a selected filter value back as the group it names, or null when it names no group. Lives
  * beside the option builder that mints the value, so the two halves of the format cannot drift.
@@ -85,10 +98,9 @@ export const findClientFilterGroup = (
   filterValue: string,
   clientGroups: ClientGroup[]
 ): ClientGroup | null => {
-  const prefix = 'group-';
-  if (!filterValue.startsWith(prefix)) return null;
+  if (!isClientGroupFilter(filterValue)) return null;
 
-  const groupId = Number(filterValue.slice(prefix.length));
+  const groupId = Number(filterValue.slice(GROUP_PREFIX.length));
   if (Number.isNaN(groupId)) return null;
 
   return clientGroups.find((group) => group.id === groupId) ?? null;

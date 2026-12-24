@@ -27,7 +27,7 @@ public class UserPreferencesService
         public bool DisableStickyNotifications { get; set; }
         public bool UseLocalTimezone { get; set; }
         public bool UseUtcTimezone { get; set; }
-        public bool Use24HourFormat { get; set; }
+        public bool Use24HourFormat { get; set; } = true;
         public bool ShowDatasourceLabels { get; set; } = true;
         public string? RefreshRate { get; set; } // Refresh rate for guest users (null = use default)
         public bool? RefreshRateLocked { get; set; } // Per-session lock override (null = use global, true/false = override)
@@ -68,7 +68,7 @@ public class UserPreferencesService
     {
         public bool UseUtcTimezone { get; set; }
         public bool UseLocalTimezone { get; set; }
-        public bool Use24HourFormat { get; set; }
+        public bool Use24HourFormat { get; set; } = true;
     }
 
     /// <summary>
@@ -545,6 +545,47 @@ public class UserPreferencesService
 
         clock.UseLocalTimezone = false;
         clock.Use24HourFormat = true;
+    }
+
+    /// <summary>
+    /// Moves every session whose stored theme is one of <paramref name="themeIds"/> to
+    /// <paramref name="replacementId"/>.
+    /// </summary>
+    /// <returns>
+    /// The stored preferences of each moved session, for its announcement. Empty both when no session had
+    /// such a theme and when the write failed.
+    /// </returns>
+    public Dictionary<Guid, UserPreferencesDto> ReplaceSelectedThemes(List<string> themeIds, string replacementId)
+    {
+        try
+        {
+            using AppDbContext context = _contextFactory.CreateDbContext();
+            List<Guid> sessionIds = context.UserPreferences
+                .Where(p => p.SelectedTheme != null && themeIds.Contains(p.SelectedTheme))
+                .Select(p => p.SessionId)
+                .ToList();
+            if (sessionIds.Count == 0)
+            {
+                return [];
+            }
+
+            DateTime updatedAtUtc = DateTime.UtcNow;
+            context.UserPreferences
+                .Where(p => sessionIds.Contains(p.SessionId))
+                .ExecuteUpdate(setters => setters
+                    .SetProperty(p => p.SelectedTheme, replacementId)
+                    .SetProperty(p => p.UpdatedAtUtc, updatedAtUtc));
+
+            return context.UserPreferences
+                .AsNoTracking()
+                .Where(p => sessionIds.Contains(p.SessionId))
+                .ToDictionary(p => p.SessionId, ToDto);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error replacing the deleted themes {ThemeIds} in the stored preferences", string.Join(", ", themeIds));
+            return [];
+        }
     }
 
     /// <summary>

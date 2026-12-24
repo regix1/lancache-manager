@@ -32,7 +32,7 @@ import { ActionMenuItem, ActionMenuDangerItem, ActionMenuDivider } from '@compon
 import { EmptyState } from '@components/ui/ManagerCard';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes, formatCount, formatRelativeTime } from '@utils/formatters';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
 
@@ -61,7 +61,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
     checkingPermissions
   } = useDirectoryPermissionsContext();
   const signalR = useSignalR();
-  const { config, updateConfig } = useConfig();
+  const { config, updateConfig, refreshConfig } = useConfig();
   const scanGate = useCacheScanBlocked();
 
   // Rsync availability check
@@ -91,15 +91,14 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   // is reopened.
   useReconnectRefetch(signalR.isConnected, probeRsync);
 
-  // Cache size from global context (persists across navigation)
-  const {
-    cacheSize,
-    isLoading: cacheSizeLoading,
-    hasFetched: hasFetchedCacheSize,
-    error: cacheSizeError,
-    denialReason: cacheSizeDenialReason,
-    fetchCacheSize
-  } = useCacheSize();
+  // Cache size from global context (persists across navigation). Mock mode has no scan behind it, so
+  // the card shows its empty state rather than a real machine's figures or failure.
+  const cacheSizeState = useCacheSize();
+  const { hasFetched: hasFetchedCacheSize, fetchCacheSize } = cacheSizeState;
+  const cacheSize = mockMode ? null : cacheSizeState.cacheSize;
+  const cacheSizeLoading = !mockMode && cacheSizeState.isLoading;
+  const cacheSizeError = mockMode ? null : cacheSizeState.error;
+  const cacheSizeDenialReason = mockMode ? null : cacheSizeState.denialReason;
   const { cacheInfo: cacheStatus, refreshStats } = useStats();
   const { isAnyRemovalRunning } = useNotifications();
 
@@ -126,9 +125,8 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   showConfirmModalRef.current = showConfirmModal;
   const [clearCacheError, setClearCacheError] = useState<FailureAttempt | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
-  const [deleteMode, setDeleteMode] = useState<'preserve' | 'full' | 'rsync'>(
-    config.cacheDeleteMode as 'preserve' | 'full' | 'rsync'
-  );
+  // Read from the config on every draw, so a mode saved in another window shows here too.
+  const deleteMode = config.cacheDeleteMode as 'preserve' | 'full' | 'rsync';
   const [deleteModeLoading, setDeleteModeLoading] = useState(false);
   const [clearingDatasource, setClearingDatasource] = useState<string | null>(null); // null = all, string = specific
   // Own-run gate: a running clear-all disables the Clear All button (a re-click is a
@@ -202,9 +200,10 @@ const CacheManager: React.FC<CacheManagerProps> = ({
     setDeleteModeLoading(true);
     try {
       const response = await ApiService.setCacheDeleteMode(newMode);
-      const confirmedMode = response.deleteMode as 'preserve' | 'full' | 'rsync';
-      setDeleteMode(confirmedMode);
-      updateConfig({ cacheDeleteMode: confirmedMode });
+      updateConfig({ cacheDeleteMode: response.deleteMode });
+      // Another admin's newer save can be on screen before this answer comes, so the config is read
+      // again and that read decides.
+      void refreshConfig();
       const modeDesc =
         newMode === 'rsync'
           ? t('management.cache.deleteModes.rsync')
@@ -214,7 +213,8 @@ const CacheManager: React.FC<CacheManagerProps> = ({
       onSuccess?.(t('management.cache.deleteModeSet', { mode: modeDesc }));
     } catch (err: unknown) {
       console.error('Failed to update delete mode:', err);
-      onError?.(t('management.cache.errors.updateDeleteMode'), err);
+      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      else onError?.(t('management.cache.errors.updateDeleteMode'), err);
     } finally {
       setDeleteModeLoading(false);
       deleteModeChangeInProgressRef.current = false;
@@ -254,7 +254,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
     } catch (err: unknown) {
       console.error('Failed to start cache clear:', err);
       if (showConfirmModalRef.current) {
-        setClearCacheError(failedAttempt(getErrorMessage(err)));
+        setClearCacheError(failedAttempt(getChangeErrorMessage(err)));
       } else {
         onError?.(t('management.cache.errors.startCacheClearing'), err);
       }
@@ -302,14 +302,18 @@ const CacheManager: React.FC<CacheManagerProps> = ({
         {(close) => (
           <>
             <DiskObjectActionGate
-              available={scanGate.available}
-              tooltip={scanGate.tooltip}
+              available={scanGate.available && !mockMode}
+              tooltip={
+                mockMode ? t('management.sections.settings.mockModeActive') : scanGate.tooltip
+              }
               position="left"
               className="block w-full"
             >
               <ActionMenuItem
                 icon={<RefreshCw className="w-3.5 h-3.5" />}
-                disabled={cacheSizeLoading || isCacheSizeScanRunning || !scanGate.available}
+                disabled={
+                  cacheSizeLoading || isCacheSizeScanRunning || !scanGate.available || mockMode
+                }
                 onClick={() => {
                   handleScanCacheSize();
                   close();

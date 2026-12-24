@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using DnsClient;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.Extensions.Options;
 
@@ -43,6 +44,7 @@ public sealed class StatusCheckService : IStatusCheckService
     private readonly object _lastResultLock = new();
     private StatusCheckResult? _cachedLastResult;
     private bool _lastResultLoaded;
+    private readonly object _resolverModeLock = new();
 
     // Contract amendment v1.4: active verification. Each unique private resolved IP is
     // heartbeat-probed at most once per TTL window - shared by the sweep (dedup across the
@@ -107,7 +109,13 @@ public sealed class StatusCheckService : IStatusCheckService
                 nameof(mode));
         }
 
-        _stateService.SetStatusCheckResolverMode(mode);
+        // The push carries the mode, so two saves at once must be sent in the order they were stored.
+        lock (_resolverModeLock)
+        {
+            _stateService.SetStatusCheckResolverMode(mode);
+            PushOrder.Send(() => _notifications.NotifyAdminAsync(
+                SignalREvents.StatusCheckResolverModeChanged, new { resolverMode = mode }));
+        }
     }
 
     public Guid? StartSweep()
@@ -136,7 +144,7 @@ public sealed class StatusCheckService : IStatusCheckService
 
         // Ad hoc tests aren't tied to a known service; the frontend already knows which service the
         // user picked from the dropdown (if any) and can render that context itself.
-        var result = await ResolveDomainAsync(domain, string.Empty, location.CacheIps, dnsClient, cancellationToken);
+        (DomainCheckResult result, string? logReason) = await ResolveDomainAsync(domain, string.Empty, location.CacheIps, dnsClient, cancellationToken);
 
         // Heartbeat only makes sense against a LAN cache; probing whatever public IP an arbitrary
         // hostname resolves to would make this endpoint a server-side request proxy (SSRF surface),
@@ -151,8 +159,17 @@ public sealed class StatusCheckService : IStatusCheckService
 
         result.EdgeProbe = await ProbeDomainEdgesAsync(domain, result.Domain, cancellationToken);
 
-        _logger.LogDebug("Status Check: tested domain {Domain} via {ResolverSource} resolver ({DnsServer}) -> {Status}",
-            domain, resolverSource, dnsServer ?? "system", result.Status);
+        if (result.ResolvedIps.Count == 0)
+        {
+            _logger.LogWarning(
+                "Status Check: {Domain} did not resolve via {DnsServer}: {Reason} ({LatencyMs} ms)",
+                result.Domain, dnsServer ?? "system", logReason, result.LatencyMs);
+        }
+        else
+        {
+            _logger.LogDebug("Status Check: tested domain {Domain} via {ResolverSource} resolver ({DnsServer}) -> {Status}",
+                domain, resolverSource, dnsServer ?? "system", result.Status);
+        }
 
         return (result, heartbeat);
     }
@@ -256,7 +273,7 @@ public sealed class StatusCheckService : IStatusCheckService
                     await semaphore.WaitAsync(token);
                     try
                     {
-                        var result = await ResolveDomainAsync(
+                        (DomainCheckResult result, string? logReason) = await ResolveDomainAsync(
                             originalEntry, service.Name, location.CacheIps, dnsClient, token, verifiedIps);
                         // v1.5: every swept domain also gets a bounded public-edge HTTP/HTTPS
                         // probe so each row can show its checks separately. Runs inside the same
@@ -264,7 +281,7 @@ public sealed class StatusCheckService : IStatusCheckService
                         result.EdgeProbe = await ProbeDomainEdgesAsync(originalEntry, result.Domain, token);
                         if (result.ResolvedIps.Count == 0)
                         {
-                            var reason = result.Error ?? "signalr.statusCheck.noARecords";
+                            string reason = logReason!;
                             failureReasons.AddOrUpdate(reason, 1, static (_, count) => count + 1);
                             if (Interlocked.Increment(ref failureSamplesLogged) <= MaxLoggedFailureSamples)
                             {
@@ -373,12 +390,13 @@ public sealed class StatusCheckService : IStatusCheckService
                 ContentReport = contentReport
             };
 
+            // Stored first, so a refused save leaves the last result as it was.
+            _stateService.SetStatusCheckResult(result);
             lock (_lastResultLock)
             {
                 _cachedLastResult = result;
                 _lastResultLoaded = true;
             }
-            _stateService.SetStatusCheckResult(result);
 
             _operationTracker.CompleteOperation(operationId, true);
             try
@@ -524,7 +542,7 @@ public sealed class StatusCheckService : IStatusCheckService
         return ("system", null, null);
     }
 
-    private async Task<DomainCheckResult> ResolveDomainAsync(
+    internal async Task<(DomainCheckResult Result, string? LogReason)> ResolveDomainAsync(
         string originalEntry,
         string serviceName,
         List<string> expectedIps,
@@ -539,6 +557,7 @@ public sealed class StatusCheckService : IStatusCheckService
         var stopwatch = Stopwatch.StartNew();
         List<string> resolvedIps = new();
         string? error = null;
+        string? logReason = null;
 
         using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(_perDomainTimeout);
@@ -551,7 +570,12 @@ public sealed class StatusCheckService : IStatusCheckService
                 resolvedIps = response.Answers.ARecords().Select(r => r.Address.ToString()).ToList();
                 if (resolvedIps.Count == 0 && response.HasError)
                 {
-                    error = string.IsNullOrWhiteSpace(response.ErrorMessage) ? "NXDOMAIN" : response.ErrorMessage;
+                    error = response.Header.ResponseCode == DnsHeaderResponseCode.NotExistentDomain
+                        ? "signalr.statusCheck.nameNotFound"
+                        : "signalr.statusCheck.dnsFailed";
+                    logReason = string.IsNullOrWhiteSpace(response.ErrorMessage)
+                        ? response.Header.ResponseCode.ToString()
+                        : response.ErrorMessage;
                 }
             }
             else
@@ -569,17 +593,24 @@ public sealed class StatusCheckService : IStatusCheckService
         }
         catch (SocketException ex)
         {
-            error = ex.SocketErrorCode == SocketError.HostNotFound ? "NXDOMAIN" : $"{ex.SocketErrorCode}: {ex.Message}";
+            error = ex.SocketErrorCode == SocketError.HostNotFound
+                ? "signalr.statusCheck.nameNotFound"
+                : "signalr.statusCheck.dnsFailed";
+            logReason = ex.SocketErrorCode == SocketError.HostNotFound
+                ? "NXDOMAIN"
+                : $"{ex.SocketErrorCode}: {ex.Message}";
         }
         catch (DnsResponseException ex)
         {
-            error = ex.Code == DnsResponseCode.NotExistentDomain
-                ? "NXDOMAIN"
-                : string.IsNullOrWhiteSpace(ex.DnsError) ? ex.Code.ToString() : $"{ex.DnsError} ({ex.Code})";
+            error = ex.Code == DnsResponseCode.ConnectionTimeout
+                ? "signalr.statusCheck.dnsTimeout"
+                : "signalr.statusCheck.dnsFailed";
+            logReason = string.IsNullOrWhiteSpace(ex.DnsError) ? ex.Code.ToString() : $"{ex.DnsError} ({ex.Code})";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            error = $"{ex.GetType().Name}: {ex.Message}";
+            error = "signalr.statusCheck.dnsFailed";
+            logReason = $"{ex.GetType().Name}: {ex.Message}";
         }
 
         stopwatch.Stop();
@@ -591,6 +622,7 @@ public sealed class StatusCheckService : IStatusCheckService
         {
             error = "signalr.statusCheck.noARecords";
         }
+        logReason ??= error;
 
         // Contract amendment v1.4: actively verify by probing /lancache-heartbeat on the resolved
         // IPs (deduped + cached per sweep). Only private/LAN answers are probed - a public answer
@@ -613,7 +645,7 @@ public sealed class StatusCheckService : IStatusCheckService
             }
         }
 
-        return new DomainCheckResult
+        return (new DomainCheckResult
         {
             Domain = queryDomain,
             OriginalEntry = originalEntry,
@@ -625,7 +657,7 @@ public sealed class StatusCheckService : IStatusCheckService
             ServedBy = servedBy,
             Error = error,
             LatencyMs = Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1)
-        };
+        }, logReason);
     }
 
 

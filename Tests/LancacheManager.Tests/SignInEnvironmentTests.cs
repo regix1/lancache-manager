@@ -298,7 +298,10 @@ public sealed class SignInEnvironmentTests : IDisposable
             ("Security:ApiKeyPath", Path.Combine(_root, "api-key.txt")));
         var state = CreateStateService(_root);
         var access = new AccessService(state, configuration, database.Factory);
-        var signIns = NewSignInService(access, database.Factory, state, configuration);
+        ISignalRNotificationService notifications =
+            DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        RecordingNotificationProxy recorder = (RecordingNotificationProxy)(object)notifications;
+        var signIns = NewSignInService(access, database.Factory, state, configuration, notifications);
         var settings = Assert.IsType<OidcSettings>(access.GetLoginSettings("customOidc", setup: true));
 
         var signIn = await signIns.TryCreateSessionAsync(settings, owner: true, Authority, "owner-subject", new DefaultHttpContext());
@@ -306,6 +309,7 @@ public sealed class SignInEnvironmentTests : IDisposable
         Assert.True(await signIns.CompleteSetupAsync(
             signIn,
             () => access.PromotePendingLogin("customOidc", settings.Revision, Authority, "owner-subject", signIn.AccountId)));
+        Assert.Single(recorder.Sent(SignalREvents.SignInConnectionsChanged));
 
         Assert.False(access.IsSetupRequired());
         Assert.Equal(AccountMode.Oidc, access.GetMode());
@@ -1190,8 +1194,9 @@ public sealed class SignInEnvironmentTests : IDisposable
         AccessService access,
         IDbContextFactory<AppDbContext> contexts,
         StateService state,
-        IConfiguration configuration)
-        => SocialLoginTests.NewSignIns(access, contexts, NewSessions(contexts, state, configuration));
+        IConfiguration configuration,
+        ISignalRNotificationService? notifications = null)
+        => SocialLoginTests.NewSignIns(access, contexts, NewSessions(contexts, state, configuration), notifications);
 
     private async Task<(AuthController Controller, ApiKeyService ApiKey)> NewPasswordSignInAsync(
         TestDatabase database,

@@ -115,18 +115,18 @@ public sealed class RemovalProgressGateTests
     public async Task ACorruptionRemovalWritingACheckpointPerFileSendsAFewProgressMessagesAsync()
     {
         const int checkpoints = 300;
-        var runType = typeof(CorruptionRemovalContractTests).GetNestedType("RemovalRun", BindingFlags.NonPublic)!;
-        var fixture = Activator.CreateInstance(
-            runType,
-            [CorruptionDetectionMethod.Structural, true, 1, DatasourceSchemeOverrideValues.Monolithic, null, false])!;
-        await using var disposal = (IAsyncDisposable)fixture;
-        var messages = (CorruptionRemovalContractTests.RemovalMessages)runType.GetProperty("Messages")!.GetValue(fixture)!;
-        var pipe = runType.GetProperty("Pipe")!.GetValue(fixture)!;
-        var connect = pipe.GetType().GetMethod("ConnectAsync")!;
-        var send = pipe.GetType().GetMethod("SendAsync")!;
+        await using var fixture = new CorruptionRemovalContractTests.RemovalRun(
+            CorruptionDetectionMethod.Structural,
+            transport: true,
+            datasourceCount: 1,
+            schemeOverride: DatasourceSchemeOverrideValues.Monolithic,
+            services: null,
+            secondCallerBarrier: false);
+        CorruptionRemovalContractTests.RemovalMessages messages = fixture.Messages;
+        CorruptionRemovalContractTests.RemovalPipe pipe = fixture.Pipe!;
 
-        var run = (Task<bool>)runType.GetMethod("RunAsync")!.Invoke(fixture, [Service, null])!;
-        await (Task)connect.Invoke(pipe, null)!;
+        Task<bool> run = fixture.RunAsync(Service, null);
+        await pipe.ConnectAsync();
 
         // What the removal's process writes: one checkpoint for each file it removes, as fast as it removes them.
         var reporting = Stopwatch.StartNew();
@@ -140,12 +140,12 @@ public sealed class RemovalProgressGateTests
                 filesProcessed = file,
                 totalFiles = checkpoints
             });
-            await (Task)send.Invoke(pipe, [checkpoint, null])!;
+            await pipe.SendAsync(checkpoint, null);
         }
 
-        await (Task)send.Invoke(pipe, [
+        await pipe.SendAsync(
             """{"status":"completed","percentComplete":100,"context":{"detectionMethod":"structural","count":1,"files":1,"alreadyMissing":0,"healed":0,"keyVerificationSkipped":0,"bytesFreed":1024}}""",
-            0])!;
+            0);
         var complete = await messages.Completed.Task.WaitAsync(TimeSpan.FromSeconds(30));
         reporting.Stop();
         messages.Resume.TrySetResult();

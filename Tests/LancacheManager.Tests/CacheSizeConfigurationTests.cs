@@ -68,7 +68,8 @@ public sealed class CacheSizeConfigurationTests
             stateService,
             datasourceService: null!,
             cacheManagementService: null!,
-            dashboardBatchService: null!);
+            dashboardBatchService: null!,
+            notifications: null!);
 
         await Assert.ThrowsAsync<ValidationException>(() => controller.SetCacheSizeAsync(
             "default",

@@ -15,6 +15,7 @@ import {
   type DatabaseResetProgressEvent,
   type DatabaseResetTableId
 } from '@contexts/SignalRContext/types';
+import { useMockMode } from '@contexts/useMockMode';
 import { SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY } from '@contexts/notifications/constants';
 import { scheduleTitleKey } from '@contexts/notifications/notificationTitleKeys';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -23,7 +24,7 @@ import { getErrorMessage, isAbortError } from '@utils/error';
 import { formatCount, formatWarningCounts } from '@utils/formatters';
 import { rowToggleHandlers } from '@utils/rowToggle';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
-import { translateStageKeyMessage } from '@utils/stageKeyMessage';
+import { translateRecoveryStage, translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY } from './scheduled-prefill/constants';
 import {
@@ -40,6 +41,7 @@ const SHOWN_TABLES: readonly DatabaseResetTableId[] = ['ScheduleExecutions'];
 export function ScheduleHistory() {
   const { t, i18n } = useTranslation();
   const { on, off, isConnected } = useSignalR();
+  const { mockMode } = useMockMode();
   const initialQuery: ScheduleHistoryQuery = {
     page: 1,
     pageSize: SCHEDULE_HISTORY_PAGE_SIZE,
@@ -66,6 +68,18 @@ export function ScheduleHistory() {
   // A call while the loop runs restarts its read and gets the loop's promise, so a Retry clicked
   // during an event or reconnect read stays busy until the read that replaces the box settles.
   const fetchHistory = useCallback((): Promise<void> => {
+    // Mock mode has no scheduler behind it, so the list is empty rather than a real machine's runs.
+    if (mockMode) {
+      setConfirmed({
+        items: [],
+        page: 1,
+        pageSize: SCHEDULE_HISTORY_PAGE_SIZE,
+        totalCount: 0,
+        totalPages: 0
+      });
+      setLoaded(true);
+      return Promise.resolve();
+    }
     const request = requestRef.current;
     if (request.loop) {
       request.pending = true;
@@ -118,7 +132,7 @@ export function ScheduleHistory() {
       }
     })();
     return request.loop;
-  }, []);
+  }, [mockMode]);
 
   useEffect(() => {
     const request = requestRef.current;
@@ -369,7 +383,13 @@ export function ScheduleHistory() {
                       formatWarningCounts(execution.failureReason.context)
                     )
                   : typeof execution.detail === 'string' && execution.detail.trim().length > 0
-                    ? translateStageKeyMessage(execution.detail)
+                    ? execution.status === 'failed'
+                      ? translateRecoveryStage(
+                          execution.detail,
+                          undefined,
+                          'signalr.generic.detailsInLog'
+                        )
+                      : translateStageKeyMessage(execution.detail)
                     : null;
 
               const statusLabel =

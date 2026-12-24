@@ -10,8 +10,6 @@ using LancacheManager.Core.Services.BattleNet;
 using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -453,7 +451,7 @@ public class GameDetectionVisibilityRaceTests
         Assert.Equal(reason.StageKey, Assert.IsType<RunWarning>(live.FailureReason).StageKey);
     }
 
-    private sealed class DetectionRun : IAsyncDisposable
+    internal sealed class DetectionRun : IAsyncDisposable
     {
         private readonly TestDatabase _database;
         private readonly string _root;
@@ -466,6 +464,7 @@ public class GameDetectionVisibilityRaceTests
             _database = database;
         }
 
+        public TestDatabase Database => _database;
         public OperationRepairTests.RepairHarness Repairs { get; private set; } = null!;
         public OperationRepairTests.FailingStateService State { get; private set; } = null!;
         public GameCacheDetectionService Detection { get; private set; } = null!;
@@ -476,6 +475,8 @@ public class GameDetectionVisibilityRaceTests
         public string? CancelAtStage { get; set; }
         public bool CancelOnFirstSave { get; set; }
         public int? UnreadableCacheItems { get; set; }
+        /// <summary>What the scan reports, from the app ids it was told to leave out and whether it skips the services; null reports one game.</summary>
+        public Func<IReadOnlyCollection<long>, bool, (List<GameCacheInfo> Games, List<ServiceCacheInfo> Services)>? Measure { get; set; }
 
         public static async Task<DetectionRun> CreateAsync()
         {
@@ -641,6 +642,14 @@ public class GameDetectionVisibilityRaceTests
                 {
                     report["unreadable_cache_items"] = count;
                 }
+                if (run.Measure is { } measure)
+                {
+                    string excludedPath = Path.Combine(reportDirectory, $"excluded_game_ids_{operationId}.json");
+                    List<long> excluded = File.Exists(excludedPath)
+                        ? JsonSerializer.Deserialize<List<long>>(await File.ReadAllTextAsync(excludedPath, cancellationToken))!
+                        : [];
+                    (report["games"], report["services"]) = measure(excluded, process.Arguments.Contains("--skip-service-scan", StringComparison.Ordinal));
+                }
                 await File.WriteAllTextAsync(output, JsonSerializer.Serialize(report), cancellationToken);
                 return new ProcessExecutionResult { ExitCode = 0 };
             }
@@ -671,12 +680,8 @@ public class GameDetectionVisibilityRaceTests
 
             var pathResolver = new TempDirPathResolver(_root);
             var configuration = new ConfigurationBuilder().Build();
-            var apiKeyService = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver);
-            var dataProtection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-            var encryption = new SecureStateEncryptionService(
-                dataProtection, apiKeyService, NullLogger<SecureStateEncryptionService>.Instance);
-            var steamAuthStorage = new SteamAuthStorageService(
-                NullLogger<SteamAuthStorageService>.Instance, pathResolver, encryption);
+            (_, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuthStorage) =
+                OperationRepairTests.StateParts(_root);
             var stateService = new StateService(
                 NullLogger<StateService>.Instance, pathResolver, encryption, steamAuthStorage);
 
@@ -887,7 +892,7 @@ public class GameDetectionVisibilityRaceTests
     /// the plain and failure broadcast choke points. Every other member returns its type default.
     /// Not sealed for DispatchProxy.Create.
     /// </summary>
-    private class RecordingNotificationsProxy : DispatchProxy
+    internal class RecordingNotificationsProxy : DispatchProxy
     {
         private readonly object _sync = new();
         private readonly HashSet<Guid> _completed = [];

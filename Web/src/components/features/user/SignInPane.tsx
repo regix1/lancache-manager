@@ -9,13 +9,16 @@ import { PasswordField } from '@components/ui/PasswordField';
 import { RowActionsMenu } from '@components/ui/RowActionsMenu';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { useAuth } from '@contexts/useAuth';
+import { useMockMode } from '@contexts/useMockMode';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
 import ApiService from '@services/api.service';
 import authService from '@services/auth.service';
 import { usesOidc } from '@utils/accountMode';
 import { API_BASE } from '@utils/constants';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getChangeErrorMessage, isTimeoutError } from '@utils/error';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import type { LoginService } from '@utils/loginService';
 import MetricsAccessRow from './MetricsAccessRow';
@@ -30,6 +33,8 @@ import PaneSettingRow from '@components/common/PaneSettingRow';
  */
 const SignInPane: React.FC = () => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
+  const mockModeReason = mockMode ? t('management.sections.settings.mockModeActive') : '';
   const {
     isMainAdmin,
     authenticationEnabled,
@@ -75,8 +80,14 @@ const SignInPane: React.FC = () => {
       await refreshAuth();
     } catch (error: unknown) {
       // The server keeps going after the browser stops waiting, so it may have removed it.
-      if (isTimeoutError(error)) await refreshAuth();
-      setRemoveError(failedAttempt(getErrorMessage(error)));
+      const status = isTimeoutError(error) ? await refreshAuth() : null;
+      if (status && !status.loginServices.some((service) => service.id === removing.id)) {
+        setRemoving(null);
+        setRemoveKey('');
+        setRemoveError(null);
+        return;
+      }
+      setRemoveError(failedAttempt(getChangeErrorMessage(error)));
     } finally {
       setRemoveBusy(false);
     }
@@ -88,16 +99,25 @@ const SignInPane: React.FC = () => {
       setWiping(true);
       const response = await fetch(
         `${API_BASE}/accounts/wipe`,
-        ApiService.getJsonFetchOptions({}, { method: 'POST' })
+        ApiService.getJsonFetchOptions(
+          {},
+          { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+        )
       );
       ({ stageKey } = await ApiService.handleResponse<{
         message: string;
         stageKey?: string | null;
       }>(response));
     } catch (err: unknown) {
-      notifyError(t('user.accounts.errors.wipe'), err, {
-        logLabel: 'Failed to wipe accounts'
-      });
+      if (isTimeoutError(err)) {
+        // The accounts may be gone, and this sign-in with them, so the state is read again.
+        notifyError(t('common.errors.changeNoAnswer'));
+        void refreshAuth();
+      } else {
+        notifyError(t('user.accounts.errors.wipe'), err, {
+          logLabel: 'Failed to wipe accounts'
+        });
+      }
       setWiping(false);
       return;
     }
@@ -198,14 +218,23 @@ const SignInPane: React.FC = () => {
           canWipe ? (
             <RowActionsMenu open={menuOpen} onOpenChange={setMenuOpen} width="w-60">
               {(close: () => void) => (
-                <ActionMenuItem
-                  onClick={() => {
-                    close();
-                    setWipeOpened(true);
-                  }}
+                <DisabledActionGate
+                  disabled={mockMode}
+                  reason={mockModeReason}
+                  label={t('user.accounts.actions.wipe')}
+                  position="left"
+                  className="block w-full"
                 >
-                  {t('user.accounts.actions.wipe')}
-                </ActionMenuItem>
+                  <ActionMenuItem
+                    disabled={mockMode}
+                    onClick={() => {
+                      close();
+                      setWipeOpened(true);
+                    }}
+                  >
+                    {t('user.accounts.actions.wipe')}
+                  </ActionMenuItem>
+                </DisabledActionGate>
               )}
             </RowActionsMenu>
           ) : undefined
@@ -214,17 +243,25 @@ const SignInPane: React.FC = () => {
       <div className="pane-body">
         <PaneSection title={t('user.panes.sections.howUsersSignIn')}>
           <PaneSettingRow label={modeTitle}>
-            <Button
-              variant="default"
-              fullWidth
-              className="pane-btn max-w-md"
-              onClick={() => {
-                setAccessOpenings((count: number) => count + 1);
-                setEditingAccess(true);
-              }}
+            <DisabledActionGate
+              disabled={mockMode}
+              reason={mockModeReason}
+              label={t('accessSetup.change')}
+              className="block w-full max-w-md"
             >
-              {t('accessSetup.change')}
-            </Button>
+              <Button
+                variant="default"
+                fullWidth
+                className="pane-btn max-w-md"
+                disabled={mockMode}
+                onClick={() => {
+                  setAccessOpenings((count: number) => count + 1);
+                  setEditingAccess(true);
+                }}
+              >
+                {t('accessSetup.change')}
+              </Button>
+            </DisabledActionGate>
           </PaneSettingRow>
           {authenticationEnabled && <MetricsAccessRow />}
           {isMainAdmin &&
@@ -254,15 +291,22 @@ const SignInPane: React.FC = () => {
                       {t('accessSetup.environment.setByEnvironment')}
                     </span>
                   )}
-                  <Button
-                    variant="default"
-                    fullWidth
-                    className="pane-btn max-w-md"
-                    disabled={removeBusy || environmentManaged}
-                    onClick={() => setRemoving(service)}
+                  <DisabledActionGate
+                    disabled={mockMode}
+                    reason={mockModeReason}
+                    label={t('accessSetup.remove')}
+                    className="block w-full max-w-md"
                   >
-                    {t('accessSetup.remove')}
-                  </Button>
+                    <Button
+                      variant="default"
+                      fullWidth
+                      className="pane-btn max-w-md"
+                      disabled={removeBusy || environmentManaged || mockMode}
+                      onClick={() => setRemoving(service)}
+                    >
+                      {t('accessSetup.remove')}
+                    </Button>
+                  </DisabledActionGate>
                 </PaneSettingRow>
               );
             })}

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 
@@ -55,17 +56,17 @@ public partial class SteamKit2Service
     }
 
     /// <summary>
-    /// Reports a run that could not start because something it needs is missing (Steam not reachable).
-    /// Red, named by its key; a run with nothing to do still reports skipped. The stage key
+    /// Reports a run that could not start because a precondition check failed.
+    /// Red, named by its key and context; a run with nothing to do still reports skipped. The stage key
     /// rides as the error too, so the run row, another browser and Schedule History keep the reason in the
     /// reader's language.
     /// </summary>
-    private async Task ReportRunNotStartedAsync(string stageKey, CancellationToken cancellationToken)
+    private async Task ReportRunNotStartedAsync(RunWarning reason, CancellationToken cancellationToken)
     {
         await using MappingOperationReporter reporter = CreateDepotMappingReporter(CurrentRunNotice, cancellationToken);
         reporter.SuppressProgress();
         await reporter.StartAsync(CreateDepotContext());
-        await reporter.CompleteAsync(success: false, stageKey: stageKey, error: stageKey, context: CreateDepotContext());
+        await reporter.CompleteFailedAsync(reason, CreateDepotContext());
     }
 
     /// <summary>
@@ -191,12 +192,18 @@ public partial class SteamKit2Service
                         if (version != _baselineVersion || IsRebuildRunning) return;
                     }
 
-                    // Check if there was a connection/network error during viability check
-                    if (!string.IsNullOrEmpty(viability.Error))
+                    // Check if the viability check ended with a failure key
+                    if (viability.StageKey is { } stageKey)
                     {
-                        _logger.LogWarning("Scheduled incremental scan skipped - failed to connect to Steam: {Error}", viability.Error);
+                        _logger.LogWarning("Scheduled incremental scan could not start: {StageKey}", stageKey);
                         _logger.LogInformation("Will retry on next scheduled check. If this persists, check network connectivity and Steam service status.");
-                        await ReportRunNotStartedAsync(SteamUnreachableSkipStageKey, cancellationToken);
+                        RunWarning reason = viability switch
+                        {
+                            { StageKey: HttpClientExtensions.HostUnreachableStageKey } => RunWarning.FromKey(SteamUnreachableSkipStageKey),
+                            { StageKey: { } key, Context: { } context } => new RunWarning(key, context),
+                            _ => RunWarning.FromKey(stageKey)
+                        };
+                        await ReportRunNotStartedAsync(reason, cancellationToken);
                         return;
                     }
 
@@ -304,25 +311,6 @@ public partial class SteamKit2Service
         }
 
         return mode?.ToString() == "hybrid";
-    }
-
-    /// <summary>
-    /// Enable periodic PICS crawls after initial depot data has been set up.
-    /// Now simply ensures the scheduling interval is non-zero so the base class loop runs.
-    /// </summary>
-    public void EnablePeriodicCrawls()
-    {
-        if (ConfiguredInterval.TotalHours > 0)
-        {
-            _logger.LogInformation("Periodic crawls already enabled (interval: {Hours} hour(s))", ConfiguredInterval.TotalHours);
-            return;
-        }
-
-        // Re-enable with default interval if currently disabled
-        var savedInterval = _stateService.GetCrawlIntervalHours();
-        var interval = savedInterval > 0 ? savedInterval : 1.0;
-        _logger.LogInformation("Enabling periodic PICS crawls with interval: {Hours} hour(s)", interval);
-        UpdateInterval(TimeSpan.FromHours(interval));
     }
 
     /// <summary>

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { downloadsRoute, TOTAL } from './live-refetch-harness.mjs';
-import { assertDragsScrollPage, openTab, touchBrowser } from './tab-page.mjs';
-import { settle, withBrowser } from './transpile-module.mjs';
+import { heldRoute, under } from './loading-pieces-harness.mjs';
+import { assertDragsScrollPage, openTab, resize, touchBrowser } from './tab-page.mjs';
+import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 // On a phone (below 1024 px), the Downloads page lists (Normal, Card grid, Compact, and Retro
-// above 100 rows) follow the page scroll via window virtualization instead of sitting inside a
-// 400 px inner box that captures every finger drag. On desktop (1024 px and up), the inner box
+// above 100 rows) follow the page scroll via window virtualization instead of sitting inside an
+// inner scroll box that captures every finger drag. On desktop (1024 px and up), the inner box
 // stays. Runs only with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is ready.
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
@@ -14,19 +15,34 @@ const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const PHONE = 390;
 const NARROW_PHONE = 320;
 const DESKTOP = 1440;
+const TALL_WINDOWS = [
+  { width: 1440, height: 1200 },
+  { width: 1920, height: 1080 }
+];
 
-const openDownloads = async (browser, { view, width, touch = false }) => {
+const openDownloads = async (
+  browser,
+  {
+    view,
+    width,
+    touch = false,
+    stored = {},
+    route = downloadsRoute(),
+    shown = '.virtual-list-inner'
+  }
+) => {
   const result = await openTab(touch ? touchBrowser(browser) : browser, {
     width,
     language: 'en',
     stored: {
       lancache_downloads_view_mode: view,
       lancache_downloads_items: '0',
-      lancache_downloads_items_retro: '100'
+      lancache_downloads_items_retro: '100',
+      ...stored
     },
-    route: downloadsRoute(),
+    route,
     tab: 'downloads',
-    shown: '.virtual-list-inner',
+    shown,
     fixedClock: true
   });
   await result.page.evaluate(settle);
@@ -68,7 +84,8 @@ const readListGeometry = () => {
     innerHeight: Math.round(inner.getBoundingClientRect().height),
     rowCount: rows.length,
     innerScrollers,
-    scrollY: Math.round(globalThis.scrollY)
+    scrollY: Math.round(globalThis.scrollY),
+    pageOverflow: globalThis.document.documentElement.scrollHeight - globalThis.innerHeight
   };
 };
 
@@ -246,6 +263,7 @@ test(
   runsIfPlaywright,
   () =>
     withBrowser(async (browser) => {
+      const issues = [];
       for (const view of ['normal', 'card', 'compact', 'retro']) {
         const { context, page } = await openDownloads(browser, {
           view,
@@ -274,10 +292,24 @@ test(
             geometry.rowCount > 0 && geometry.rowCount < 60,
             `${view}: desktop rendered ${geometry.rowCount} rows`
           );
+          assert.equal(geometry.parentHeight, 400, `${view}: box height in a 900 px high window`);
+
+          for (const { width, height } of TALL_WINDOWS) {
+            await page.setViewportSize({ width, height });
+            await page.evaluate(settle);
+            const tall = await page.evaluate(readListGeometry);
+            const boxEnd = tall.parentTop + tall.parentHeight;
+            if (tall.parentHeight <= 400 || boxEnd > height || tall.pageOverflow > 1) {
+              issues.push(
+                `${view} ${width}x${height}: box of ${tall.parentHeight} px ends at ${boxEnd}, page ${tall.pageOverflow} px longer than the window`
+              );
+            }
+          }
         } finally {
           await context.close();
         }
       }
+      assert.deepEqual(issues, []);
     })
 );
 
@@ -373,5 +405,360 @@ test(
           await context.close();
         }
       }
+    })
+);
+
+// While the page waits for its first answer it stands as it will stand once the rows are there:
+// the speed card, the toolbar, the page bar, the first row and the list's lower edge keep their
+// places, and only the rows are gray.
+
+const t = translator('en');
+
+/** The Downloads page's rows, held until the test lets them go. */
+const heldRows = () => heldRoute(downloadsRoute(), { hold: under('/api/downloads/retro') });
+
+/** Runs in the page: where each part of the page stands, and the drawn rows of the list's box. */
+const readPlaces = () => {
+  const { document, scrollY } = globalThis;
+  const edges = (element) => {
+    if (!element) return null;
+    const rect = element.getBoundingClientRect();
+    return { top: rect.top + scrollY, bottom: rect.bottom + scrollY };
+  };
+  const box = document.querySelector('.virtual-list-parent');
+  const headers = [...document.querySelectorAll('.retro-table-container [data-header]')];
+  const rows = [...(box?.querySelectorAll('.virtual-row, .virtual-list-loading > *') ?? [])];
+  return {
+    speedCard: edges(document.querySelector('.downloads-header')),
+    toolbar: edges(document.querySelector('#downloads-settings-panel')?.parentElement),
+    pageBar: edges(document.querySelector('.pagination-sticky > div')),
+    firstRow: rows.length ? { top: edges(rows[0]).top } : null,
+    listEnd: box ? { bottom: edges(box).bottom } : null,
+    listHeight: box ? { height: box.getBoundingClientRect().height } : null,
+    // The card inside a row that keeps its space below it, else the row itself.
+    grayRows: [...document.querySelectorAll('.virtual-list-loading > *')]
+      .map((row) => edges(row.querySelector('.dl-card, .card-grid-item') ?? row))
+      .filter((row) => row.top < edges(box).bottom - 1),
+    lastColumn: headers.length ? { right: headers.at(-1).getBoundingClientRect().right } : null
+  };
+};
+
+/** Each part of `before` that is missing or stands more than 1 px elsewhere in `after`. */
+const moved = (where, before, after, parts) =>
+  parts.flatMap((part) => {
+    if (!before[part] || !after[part]) {
+      return [
+        `${where}: ${part} is ${before[part] ? 'drawn' : 'missing'} while loading and ${after[part] ? 'drawn' : 'missing'} once loaded`
+      ];
+    }
+    return Object.keys(before[part]).flatMap((edge) =>
+      Math.abs(before[part][edge] - after[part][edge]) <= 1
+        ? []
+        : [
+            `${where}: the ${edge} of ${part} is at ${Math.round(before[part][edge])} px while loading and at ${Math.round(after[part][edge])} px once loaded`
+          ]
+    );
+  });
+
+test(
+  'while the first answer is out, the page stands where it stands once the rows are there',
+  runsIfPlaywright,
+  () =>
+    withBrowser(async (browser) => {
+      const issues = [];
+      for (const view of ['normal', 'card', 'compact', 'retro']) {
+        for (const { width, height } of TALL_WINDOWS) {
+          const where = `${view} ${width}x${height}`;
+          const held = heldRows();
+          const { context, page } = await openDownloads(browser, {
+            view,
+            width,
+            route: held.route,
+            shown: 'main .skeleton-shimmer'
+          });
+          try {
+            await page.setViewportSize({ width, height });
+            if (view === 'retro') await page.locator('.retro-table-container').waitFor();
+            await page.evaluate(settle);
+            const loading = await page.evaluate(readPlaces);
+            await held.release(downloadsRoute());
+            await page.locator('.virtual-list-inner').waitFor();
+            await page.evaluate(settle);
+            const loaded = await page.evaluate(readPlaces);
+
+            const parts = ['speedCard', 'toolbar', 'firstRow', 'listEnd'];
+            if (view === 'retro') parts.push('pageBar', 'lastColumn');
+            issues.push(...moved(where, loading, loaded, parts));
+            const boxEnd = loaded.listEnd.bottom;
+            const lastRow = Math.max(...loading.grayRows.map((row) => row.bottom));
+            if (Math.abs(lastRow - boxEnd) > 1) {
+              issues.push(
+                `${where}: the last of ${loading.grayRows.length} gray rows ends at ${Math.round(lastRow)} px, the list at ${Math.round(boxEnd)} px`
+              );
+            }
+          } finally {
+            await context.close();
+          }
+        }
+      }
+      assert.deepEqual(issues, []);
+    })
+);
+
+test(
+  'with 50 rows per page, the page bar and the first row stand where they stand once loaded',
+  runsIfPlaywright,
+  () =>
+    withBrowser(async (browser) => {
+      const held = heldRows();
+      const { context, page } = await openDownloads(browser, {
+        view: 'normal',
+        width: DESKTOP,
+        stored: { lancache_downloads_items: '50' },
+        route: held.route,
+        shown: 'main .skeleton-shimmer'
+      });
+      try {
+        const loading = await page.evaluate(readPlaces);
+        await held.release(downloadsRoute());
+        const firstCard = page.locator('main .section-divider').first();
+        await firstCard.waitFor();
+        await page.evaluate(settle);
+        const loaded = await page.evaluate(readPlaces);
+        loaded.firstRow = {
+          top: await firstCard.evaluate(
+            (element) => element.getBoundingClientRect().top + globalThis.scrollY
+          )
+        };
+        assert.deepEqual(
+          moved('normal, 50 per page', loading, loaded, [
+            'speedCard',
+            'toolbar',
+            'pageBar',
+            'firstRow'
+          ]),
+          []
+        );
+      } finally {
+        await context.close();
+      }
+    })
+);
+
+test(
+  'a list with few rows or none leaves the toolbar in place, and an empty one says why in the full box',
+  runsIfPlaywright,
+  () =>
+    withBrowser(async (browser) => {
+      const failedRead = (route) =>
+        under('/api/downloads/retro')(new URL(route.request().url()))
+          ? route.fulfill({ status: 500, json: {} })
+          : downloadsRoute()(route);
+      const answersOf = {
+        three: downloadsRoute({}, 3),
+        none: downloadsRoute({}, 0),
+        failed: failedRead
+      };
+      const issues = [];
+      const emptyText = t('downloads.tab.emptyRecorded');
+      for (const view of ['normal', 'retro']) {
+        for (const [name, answer] of Object.entries(answersOf)) {
+          const where = `${view}, ${name}`;
+          const held = heldRows();
+          const { context, page } = await openDownloads(browser, {
+            view,
+            width: DESKTOP,
+            route: held.route,
+            shown: 'main .skeleton-shimmer'
+          });
+          try {
+            await page.setViewportSize(TALL_WINDOWS[0]);
+            if (view === 'retro') await page.locator('.retro-table-container').waitFor();
+            await page.evaluate(settle);
+            const loading = await page.evaluate(readPlaces);
+            await held.release(answer);
+            await page.waitForTimeout(600);
+            await page.evaluate(settle);
+            const loaded = await page.evaluate(readPlaces);
+            issues.push(...moved(where, loading, loaded, ['speedCard', 'toolbar']));
+            const texts = await page.getByText(emptyText, { exact: true }).count();
+            const errors = await page.locator('main [role="alert"]').count();
+            if (texts !== (name === 'none' ? 1 : 0)) {
+              issues.push(`${where}: the empty text shows ${texts} times`);
+            }
+            if (errors !== (name === 'failed' ? 1 : 0)) {
+              issues.push(`${where}: ${errors} error boxes show`);
+            }
+            if (name === 'none') {
+              // The retro table keeps its height too, and moves up by the page bar that goes.
+              issues.push(
+                ...moved(where, loading, loaded, [view === 'normal' ? 'listEnd' : 'listHeight'])
+              );
+            }
+          } finally {
+            await context.close();
+          }
+        }
+      }
+      assert.deepEqual(issues, []);
+    })
+);
+
+test(
+  'a saved client group is asked for once, by its addresses, after the groups are known',
+  runsIfPlaywright,
+  () =>
+    withBrowser(async (browser) => {
+      for (const view of ['normal', 'retro']) {
+        const asked = [];
+        const rows = downloadsRoute();
+        const counted = (route) => {
+          const url = new URL(route.request().url());
+          // "All" is read in several pages, so the first page of each read counts it once.
+          if (url.pathname === '/api/downloads/retro' && url.searchParams.get('page') === '1') {
+            asked.push(url.searchParams.get('client'));
+          }
+          return rows(route);
+        };
+        const held = heldRoute(counted, { hold: under('/api/client-groups') });
+        const { context, page } = await openDownloads(browser, {
+          view,
+          width: DESKTOP,
+          stored: { lancache_downloads_client: 'group-1' },
+          route: held.route,
+          shown: '.downloads-header'
+        });
+        try {
+          await page.waitForTimeout(600);
+          assert.deepEqual(asked, [], `${view}: rows were asked for before the groups were known`);
+          await held.release(counted);
+          await page.locator('.virtual-list-inner').waitFor();
+          await page.evaluate(settle);
+          assert.deepEqual(asked, ['192.168.1.30'], view);
+        } finally {
+          await context.close();
+        }
+      }
+    })
+);
+
+/** Runs in the page: the left edge and the width of the first three loaded cards. */
+const cardPlaces = () =>
+  [...globalThis.document.querySelectorAll('.card-grid-item:not(.virtual-list-loading *)')]
+    .slice(0, 3)
+    .map((card) => {
+      const { left, width } = card.getBoundingClientRect();
+      return { left, width };
+    });
+
+test(
+  'a card list of more than 200 groups stands in the same columns as a shorter one',
+  runsIfPlaywright,
+  () =>
+    withBrowser(async (browser) => {
+      const issues = [];
+      for (const size of ['small', 'medium', 'large']) {
+        const read = { long: {}, short: {} };
+        for (const [list, route] of [
+          ['long', downloadsRoute()],
+          ['short', downloadsRoute({}, 3)]
+        ]) {
+          const { context, page } = await openDownloads(browser, {
+            view: 'card',
+            width: PHONE,
+            stored: { lancache_downloads_card_size: size },
+            route,
+            shown: '.card-grid-item:not(.virtual-list-loading *)'
+          });
+          try {
+            for (const width of [PHONE, 630, DESKTOP]) {
+              await resize(page, width);
+              read[list][width] = await page.evaluate(cardPlaces);
+            }
+          } finally {
+            await context.close();
+          }
+        }
+        for (const width of [PHONE, 630, DESKTOP]) {
+          const [long, short] = [read.long[width], read.short[width]];
+          assert.equal(short.length, 3, `${size} ${width} px: the short list draws three cards`);
+          const apart = short.some(
+            (card, index) =>
+              Math.abs(card.left - long[index].left) > 1 ||
+              Math.abs(card.width - long[index].width) > 1
+          );
+          if (apart) {
+            const places = (cards) =>
+              cards
+                .map(({ left, width: wide }) => `${Math.round(left)}+${Math.round(wide)}`)
+                .join(', ');
+            issues.push(
+              `${size} ${width} px: the cards stand at ${places(long)} in the long list and at ${places(short)} in the short one`
+            );
+          }
+        }
+      }
+      assert.deepEqual(issues, []);
+    })
+);
+
+/** Runs in the page: how far each drawn row starts from the end of the one before it. */
+const rowOffsets = () => {
+  const rows = [...globalThis.document.querySelectorAll('.virtual-list-inner .virtual-row')].map(
+    (row) => row.getBoundingClientRect()
+  );
+  return rows.slice(1).map((row, index) => Math.round(row.top - rows[index].bottom));
+};
+
+test(
+  'each row of a long list starts where the one before it ends, after every change of the window and of the card size',
+  runsIfPlaywright,
+  () =>
+    withBrowser(async (browser) => {
+      const issues = [];
+      for (const view of ['normal', 'card', 'compact', 'retro']) {
+        const { context, page } = await openDownloads(browser, { view, width: DESKTOP });
+        const readRows = async (step) => {
+          await page.evaluate(settle);
+          const offsets = await page.evaluate(rowOffsets);
+          assert.ok(offsets.length > 0, `${view}, ${step}: fewer than two rows are drawn`);
+          if (offsets.some((offset) => Math.abs(offset) > 1)) {
+            issues.push(`${view}, ${step}: the rows stand ${offsets.join(', ')} px apart`);
+          }
+        };
+        try {
+          await readRows('opened at 1440 px');
+          for (const width of [1024, 768, 640, PHONE]) {
+            await resize(page, width);
+            await readRows(`made narrower to ${width} px`);
+          }
+          await page.setViewportSize({ width: 844, height: PHONE });
+          await readRows('phone turned on its side');
+          await resize(page, PHONE);
+          await readRows('phone turned back');
+          await resize(page, DESKTOP);
+          await readRows('back at 1440 px');
+          if (view === 'card') {
+            await page
+              .getByRole('button', { name: t('common.moreActions'), exact: true })
+              .locator('visible=true')
+              .click();
+            await page.getByText(t('downloads.tab.tooltips.settings'), { exact: true }).click();
+            for (const size of ['small', 'large']) {
+              await page
+                .locator('#downloads-settings-panel')
+                .getByRole('radio', {
+                  name: t(`downloads.tab.display.cardSizeOptions.${size}`),
+                  exact: true
+                })
+                .click();
+              await readRows(`${size} cards picked`);
+            }
+          }
+        } finally {
+          await context.close();
+        }
+      }
+      assert.deepEqual(issues, []);
     })
 );

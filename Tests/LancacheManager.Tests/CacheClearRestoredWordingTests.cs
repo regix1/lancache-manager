@@ -21,7 +21,7 @@ namespace LancacheManager.Tests;
 /// </summary>
 public sealed class CacheClearRestoredWordingTests : IDisposable
 {
-    private static readonly MethodInfo CompleteRunFromRecord = typeof(OperationStateService)
+    internal static readonly MethodInfo CompleteRunFromRecord = typeof(OperationStateService)
         .GetMethod("CompleteRunFromRecord", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "lcm-clear-wording", Guid.NewGuid().ToString("N"));

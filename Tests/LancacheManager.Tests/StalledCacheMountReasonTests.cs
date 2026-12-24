@@ -220,4 +220,10 @@ public sealed class StalledCacheMountReasonTests
         await Record.ExceptionAsync(() => stalled.WaitAsync(AnswerWindow));
         return mount;
     }
+
+    internal static async Task<OperationStartResponse> RefuseCacheMountAsync(string path, MountKind kind)
+    {
+        await LogMount.AskAsync(() => Directory.Exists(path), path, kind, CancellationToken.None);
+        throw new InvalidOperationException("Expected stalled mount refusal");
+    }
 }

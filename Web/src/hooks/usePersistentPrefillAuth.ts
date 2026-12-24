@@ -1,17 +1,19 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService, { type PersistentSessionConflictInfo } from '@services/api.service';
 import { ApiError } from '@services/apiError';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import { createUuid } from '@utils/uuid';
-import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
-import type { CredentialChallenge } from './usePrefillSteamAuth';
+import { splitLoginKey } from '@components/features/prefill/persistentPrefillConstants';
+import type { LoginKey } from '@components/features/prefill/persistentPrefillTypes';
+import type { CredentialChallenge } from '@/types';
 import { loginAttemptTimeoutMs } from './loginAttemptTimeout';
 import { getAuthStage } from './authStage';
 import type { SteamAuthActions, SteamLoginFlowState } from './useSteamAuthentication';
 import {
   applyPersistentLoginChallenge,
   armPersistentLoginTimeout,
+  beginPersistentLoginStart,
   beginPersistentLoginStep,
   clearPersistentLoginIntegrationReuse,
   consumePersistentLoginStartRequest,
@@ -30,6 +32,7 @@ import {
   isPersistentLoginCredentialChallenge,
   isPersistentLoginSuspended,
   markPersistentLoginAuthenticated,
+  persistentLoginMessages,
   resetPersistentLoginSessionReplaced,
   resetPersistentLoginState,
   setPersistentLoginCanceled,
@@ -76,7 +79,8 @@ function isPersistentLoginBusyError(error: unknown): error is ApiError {
 }
 
 interface UsePersistentPrefillAuthOptions {
-  service?: PersistentPrefillServiceId;
+  /** The sign-in this hook works on; null starts, reads and sends nothing. */
+  loginKey: LoginKey | null;
   onSuccess?: () => void;
   onError?: (message: string) => void;
 }
@@ -93,7 +97,7 @@ interface PersistentPrefillAuthState extends SteamLoginFlowState {
 export interface PersistentPrefillAuthActions extends SteamAuthActions {
   start: () => Promise<CredentialChallenge | null>;
   submit: (credential: string) => Promise<boolean>;
-  cancel: () => Promise<void>;
+  cancel: () => Promise<boolean>;
   /** Hides the auth modal without canceling the daemon login (default close behavior). */
   dismissModal: () => void;
   /** Reveals the auth modal for an already-pending login again, without starting a new one. */
@@ -110,22 +114,17 @@ type PollResult =
   | { status: 'challenge'; challenge: CredentialChallenge }
   | { status: 'pending' };
 
-const DEVICE_CONFIRMATION_CREDENTIAL = 'confirm';
-
-export function usePersistentPrefillAuth(
-  options: UsePersistentPrefillAuthOptions = {}
-): PersistentPrefillAuthResult {
-  const { service = 'Steam', onSuccess, onError } = options;
+export function usePersistentPrefillAuth({
+  loginKey,
+  onSuccess,
+  onError
+}: UsePersistentPrefillAuthOptions): PersistentPrefillAuthResult {
+  const splitKey = useMemo(() => (loginKey === null ? null : splitLoginKey(loginKey)), [loginKey]);
+  const isPageKey = splitKey !== null && splitKey.sessionId !== null;
 
   const { t } = useTranslation();
-  const messages = useMemo(
-    () => ({
-      noResult: t('prefill.persistent.errors.noResult'),
-      timedOut: t('prefill.persistent.loginTimedOut')
-    }),
-    [t]
-  );
-  const stored = usePersistentLoginStoreState(service);
+  const messages = useMemo(() => persistentLoginMessages(t, loginKey), [loginKey, t]);
+  const stored = usePersistentLoginStoreState(loginKey);
   // Single derivation point for the challenge-type UI flags - see derivePersistentChallengeFlags's
   // doc comment. Recomputed each render from `stored.pendingChallenge`, which is cheap (a switch
   // over one string) and only actually changes reference when a new challenge is applied or the
@@ -141,6 +140,61 @@ export function usePersistentPrefillAuth(
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [emailCode, setEmailCode] = useState('');
   const [authorizationCode, setAuthorizationCode] = useState('');
+  const cancelingVersionRef = useRef<number | null>(null);
+  const hadAttemptRef = useRef(false);
+  const sawPromptRef = useRef(false);
+
+  const clearCredentialFields = useCallback(() => {
+    if (!isPageKey) setUsername('');
+    setPassword('');
+    setTwoFactorCode('');
+    setEmailCode('');
+    setAuthorizationCode('');
+    setUseManualCode(false);
+  }, [isPageKey]);
+
+  // A new ask unlocks the dialog before the last send has its reply, so a box that holds something newer is kept.
+  const clearSubmittedField = useCallback(
+    (credentialType: CredentialChallenge['credentialType'], submitted: string) => {
+      const unlessRetyped = (current: string): string => (current === submitted ? '' : current);
+      if (credentialType === 'password') setPassword(unlessRetyped);
+      else if (credentialType === '2fa') setTwoFactorCode(unlessRetyped);
+      else if (credentialType === 'steamguard') setEmailCode(unlessRetyped);
+      else if (credentialType === 'authorization-url') setAuthorizationCode(unlessRetyped);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const active =
+      stored.loading || stored.pendingChallenge !== null || stored.loginDeadline !== null;
+    if (active) hadAttemptRef.current = true;
+    if (stored.pendingChallenge !== null || stored.loginAttempt !== null) {
+      sawPromptRef.current = true;
+    }
+    if (
+      stored.authenticated ||
+      (!active &&
+        hadAttemptRef.current &&
+        (sawPromptRef.current || stored.endReason === 'timedOut'))
+    ) {
+      clearCredentialFields();
+      hadAttemptRef.current = false;
+      sawPromptRef.current = false;
+      return;
+    }
+    if (!active && hadAttemptRef.current) {
+      hadAttemptRef.current = false;
+    }
+  }, [
+    clearCredentialFields,
+    stored.authenticated,
+    stored.endReason,
+    stored.loading,
+    stored.loginAttempt,
+    stored.loginDeadline,
+    stored.pendingChallenge
+  ]);
 
   // The challenge-type flags (needsTwoFactor/waitingForMobileConfirmation/etc.) are now derived
   // read-only from `stored.pendingChallenge` (see derivePersistentChallengeFlags) instead of being
@@ -153,9 +207,10 @@ export function usePersistentPrefillAuth(
 
   const applyChallenge = useCallback(
     (challenge: CredentialChallenge, sessionId?: string | null) => {
-      return applyPersistentLoginChallenge(service, challenge, messages, sessionId);
+      if (loginKey === null) return false;
+      return applyPersistentLoginChallenge(loginKey, challenge, messages, sessionId);
     },
-    [service, messages]
+    [loginKey, messages]
   );
 
   // Single choke point for the RC3 409 conflict: both
@@ -164,27 +219,29 @@ export function usePersistentPrefillAuth(
   // regardless of which REST call surfaced the conflict.
   const handleSessionConflict = useCallback(
     (err: Error & { cause: PersistentSessionConflictInfo }) => {
+      if (loginKey === null) return;
       const message =
         err.cause.error === 'session_replaced'
           ? t('prefill.persistent.sessionReplaced')
           : t('prefill.persistent.credentialRejected');
-      resetPersistentLoginSessionReplaced(service, message);
+      resetPersistentLoginSessionReplaced(loginKey, message);
     },
-    [service, t]
+    [loginKey, t]
   );
 
   const finishAuthenticated = useCallback(() => {
-    if (isPersistentLoginSuspended()) return;
-    markPersistentLoginAuthenticated(service);
+    if (loginKey === null || isPersistentLoginSuspended()) return;
+    markPersistentLoginAuthenticated(loginKey);
     onSuccess?.();
-  }, [service, onSuccess]);
+  }, [loginKey, onSuccess]);
 
   const fail = useCallback(
     (message: string) => {
-      const step = getPersistentLoginState(service).step;
-      if (step) finishPersistentLoginStep(service, step.actionId);
-      clearPersistentLoginIntegrationReuse(service);
-      updatePersistentLoginState(service, (current) => ({
+      if (loginKey === null) return;
+      const step = getPersistentLoginState(loginKey).step;
+      if (step) finishPersistentLoginStep(loginKey, step.actionId);
+      clearPersistentLoginIntegrationReuse(loginKey);
+      updatePersistentLoginState(loginKey, (current) => ({
         ...current,
         error: message,
         confirmationErrorChallengeId: null,
@@ -192,7 +249,7 @@ export function usePersistentPrefillAuth(
       }));
       onError?.(message);
     },
-    [service, onError]
+    [loginKey, onError]
   );
 
   const submitChallenge = useCallback(
@@ -201,10 +258,11 @@ export function usePersistentPrefillAuth(
       credential: string,
       actionId?: number
     ): Promise<PollResult> => {
+      if (loginKey === null) return { status: 'pending' };
       if (
-        !ensurePersistentLoginTimeout(service, messages) ||
-        getPersistentLoginState(service).pendingChallenge?.challengeId !== challenge.challengeId ||
-        getPersistentLoginState(service).pendingChallenge?.operationId !== challenge.operationId
+        !ensurePersistentLoginTimeout(loginKey, messages) ||
+        getPersistentLoginState(loginKey).pendingChallenge?.challengeId !== challenge.challengeId ||
+        getPersistentLoginState(loginKey).pendingChallenge?.operationId !== challenge.operationId
       ) {
         return { status: 'pending' };
       }
@@ -212,8 +270,8 @@ export function usePersistentPrefillAuth(
       if (!stage) throw new Error(messages.noResult);
       const submitted =
         actionId === undefined
-          ? beginPersistentLoginStep(service, stage)
-          : getPersistentLoginState(service).step;
+          ? beginPersistentLoginStep(loginKey, stage)
+          : getPersistentLoginState(loginKey).step;
       if (
         !submitted ||
         submitted.stage !== stage ||
@@ -221,66 +279,85 @@ export function usePersistentPrefillAuth(
       ) {
         return { status: 'pending' };
       }
-      const ownsStep = () => getPersistentLoginState(service).step?.actionId === submitted.actionId;
+      const ownsStep = () =>
+        getPersistentLoginState(loginKey).step?.actionId === submitted.actionId;
       // Captured before the first await and re-checked each time the wait below wakes. An ending that
       // lands while the wait is open (the modal's X/Cancel, Logout, the overall timeout) resets
       // the store, and that reset CLEARS the cancel flag - so the flag alone stops being a usable
       // "this attempt is over" signal by the time the response arrives. The epoch survives it, the
       // same way start() fences its own settlement.
-      const attemptEpoch = getPersistentLoginEpoch(service);
+      const attemptEpoch = getPersistentLoginEpoch(loginKey);
+      // Asked for the same thing again: what was sent did not work, so its box is emptied.
+      const clearWhenAskedAgain = (): void => {
+        const next = getPersistentLoginState(loginKey).pendingChallenge;
+        if (!next || next.challengeId === challenge.challengeId) return;
+        if (
+          next.credentialType === challenge.credentialType ||
+          (challenge.credentialType === 'password' && next.credentialType === 'username')
+        ) {
+          clearSubmittedField(challenge.credentialType, credential);
+        }
+      };
       try {
         await ApiService.providePersistentCredential(
-          service,
+          loginKey,
           challenge,
           credential,
-          getPersistentLoginSessionId(service) ?? ''
+          getPersistentLoginSessionId(loginKey) ?? splitKey?.sessionId ?? ''
         );
       } catch (err) {
-        if (!ownsStep()) return { status: 'pending' };
-        if (
-          isPersistentSessionConflictError(err) &&
-          !isPersistentLoginSuspended() &&
-          getPersistentLoginEpoch(service) === attemptEpoch
-        ) {
-          handleSessionConflict(err);
+        if (!ownsStep()) {
+          clearWhenAskedAgain();
+          return { status: 'pending' };
+        }
+        clearSubmittedField(challenge.credentialType, credential);
+        if (!isPersistentLoginSuspended() && getPersistentLoginEpoch(loginKey) === attemptEpoch) {
+          if (isPersistentSessionConflictError(err)) handleSessionConflict(err);
+          // Canceled on its run card: an ending like the dialog's own Cancel, not a failure. The
+          // reset moves the epoch, so the callers write no error either.
+          else if (isAbortError(err)) resetPersistentLoginState(loginKey);
         }
         // Rethrown either way so this submit still ends where it always did.
         throw err;
       }
 
-      if (!ownsStep()) return { status: 'pending' };
-      const loginId = getPersistentLoginState(service).loginId;
+      if (!ownsStep()) {
+        clearWhenAskedAgain();
+        return { status: 'pending' };
+      }
+      const loginId = getPersistentLoginState(loginKey).loginId;
       // The next challenge, the sign-in's success and its ending are pushed over SignalR into the store (and read once when
       // the connection comes back), so this waits for the store to move instead of asking the server again.
       for (;;) {
-        const state = getPersistentLoginState(service);
+        const state = getPersistentLoginState(loginKey);
         if (state.authenticated && state.loginId === loginId) return { status: 'authenticated' };
         // The store no longer belongs to this attempt: write nothing, and report 'pending' so a caller never reads a
         // dead attempt as a success that closes whatever attempt is live now.
-        if (isPersistentLoginSuspended() || getPersistentLoginEpoch(service) !== attemptEpoch) {
+        if (isPersistentLoginSuspended() || getPersistentLoginEpoch(loginKey) !== attemptEpoch) {
           return { status: 'pending' };
         }
-        if (isPersistentLoginCanceled(service)) {
-          finishPersistentLoginStep(service, submitted.actionId);
+        if (isPersistentLoginCanceled(loginKey)) {
+          finishPersistentLoginStep(loginKey, submitted.actionId);
           return { status: 'pending' };
         }
         if (
           state.pendingChallenge &&
           state.pendingChallenge.challengeId !== challenge.challengeId
         ) {
+          clearWhenAskedAgain();
           return { status: 'challenge', challenge: state.pendingChallenge };
         }
         if (!ownsStep()) return { status: 'pending' };
-        await waitForPersistentLoginChange(service);
+        await waitForPersistentLoginChange(loginKey);
       }
     },
-    [handleSessionConflict, messages, service]
+    [clearSubmittedField, handleSessionConflict, loginKey, messages, splitKey]
   );
 
   const submit = useCallback(
     async (credential: string): Promise<boolean> => {
-      if (!ensurePersistentLoginTimeout(service, messages)) return false;
-      const attemptEpoch = getPersistentLoginEpoch(service);
+      if (loginKey === null || !ensurePersistentLoginTimeout(loginKey, messages)) return false;
+      const attemptEpoch = getPersistentLoginEpoch(loginKey);
       if (!stored.pendingChallenge) {
         fail(t('prefill.persistent.errors.noPendingChallenge'));
         return false;
@@ -291,9 +368,9 @@ export function usePersistentPrefillAuth(
         return result.status === 'authenticated';
       } catch (err) {
         if (
-          getPersistentLoginEpoch(service) !== attemptEpoch ||
+          getPersistentLoginEpoch(loginKey) !== attemptEpoch ||
           isPersistentLoginSuspended() ||
-          getPersistentLoginState(service).loginDeadline === null
+          getPersistentLoginState(loginKey).loginDeadline === null
         )
           return false;
         if (isPersistentSessionConflictError(err)) {
@@ -306,33 +383,46 @@ export function usePersistentPrefillAuth(
         return false;
       }
     },
-    [fail, messages, service, stored.pendingChallenge, submitChallenge, t]
+    [fail, loginKey, messages, stored.pendingChallenge, submitChallenge, t]
   );
 
   const start = useCallback(async (): Promise<CredentialChallenge | null> => {
-    if (isPersistentLoginSuspended()) return null;
-    const inFlight = getPersistentLoginStartPromise(service);
+    if (loginKey === null || isPersistentLoginSuspended()) return null;
+    const inFlight = getPersistentLoginStartPromise(loginKey);
     if (inFlight) {
       return inFlight;
     }
-    const current = getPersistentLoginState(service);
+    const current = getPersistentLoginState(loginKey);
     if (current.pendingChallenge || current.loginDeadline !== null) {
-      return ensurePersistentLoginTimeout(service, messages) ? current.pendingChallenge : null;
+      return ensurePersistentLoginTimeout(loginKey, messages) ? current.pendingChallenge : null;
     }
 
     const startPromise = (async (): Promise<CredentialChallenge | null> => {
       if (
-        !armPersistentLoginTimeout(service, Date.now() + loginAttemptTimeoutMs(service), messages)
+        !armPersistentLoginTimeout(
+          loginKey,
+          Date.now() + loginAttemptTimeoutMs(splitKey!.service),
+          messages
+        )
       )
         return null;
-      setPersistentLoginCanceled(service, false);
-      const submitted = beginPersistentLoginStep(service, 'start');
-      if (!submitted) return getPersistentLoginState(service).pendingChallenge;
+      setPersistentLoginCanceled(loginKey, false);
+      const submitted = beginPersistentLoginStep(loginKey, 'start');
+      if (!submitted) return getPersistentLoginState(loginKey).pendingChallenge;
       const loginId = createUuid();
-      updatePersistentLoginState(service, (state) => ({ ...state, loginId }));
-      const startRequest = consumePersistentLoginStartRequest(service);
-      const startSessionId = startRequest?.sessionId ?? getPersistentLoginState(service).sessionId;
+      updatePersistentLoginState(loginKey, (state) => ({
+        ...state,
+        authenticated: false,
+        loginId
+      }));
+      const startRequest = consumePersistentLoginStartRequest(loginKey);
+      const startSessionId =
+        startRequest?.sessionId ??
+        getPersistentLoginState(loginKey).sessionId ??
+        splitKey!.sessionId;
       const cancelStale = async (response?: unknown): Promise<void> => {
+        // Page cancels carry the loginId and are already sent by Cancel or the clock.
+        if (isPageKey) return;
         const sessionId = startSessionId ?? extractPersistentSessionId(response);
         if (!sessionId) return;
         const loginAttempt = isPersistentLoginCredentialChallenge(response)
@@ -343,14 +433,14 @@ export function usePersistentPrefillAuth(
         // stored as a sign-in that ran out of time.
         const identity = { loginId, loginAttempt };
         await (
-          getPersistentLoginState(service).endReason === 'timedOut'
+          getPersistentLoginState(loginKey).endReason === 'timedOut'
             ? ApiService.cancelPersistentLogin(
-                service,
+                loginKey,
                 sessionId,
                 identity,
                 'common.notifications.warnings.signInExpired'
               )
-            : ApiService.cancelPersistentLogin(service, sessionId, identity)
+            : ApiService.cancelPersistentLogin(loginKey, sessionId, identity)
         ).catch(() => undefined);
       };
       // Captured AFTER the synchronous writes above: every reset path (container stop/start, the
@@ -358,17 +448,18 @@ export function usePersistentPrefillAuth(
       // comparing against this snapshot below tells this attempt that the store no longer belongs
       // to it by the time its REST call settles - the backend can hold this call open for tens of
       // seconds waiting for a daemon challenge, easily spanning a whole stop/start cycle.
-      const startEpoch = getPersistentLoginEpoch(service);
+      const startEpoch = getPersistentLoginEpoch(loginKey);
+      beginPersistentLoginStart(loginKey);
 
       try {
         const challenge = await ApiService.startPersistentLogin(
-          service,
+          loginKey,
           startRequest?.sessionId,
           startRequest?.reuseIntegration,
           loginId
         );
-        const settled = getPersistentLoginState(service);
-        const epochStale = getPersistentLoginEpoch(service) !== startEpoch;
+        const settled = getPersistentLoginState(loginKey);
+        const epochStale = getPersistentLoginEpoch(loginKey) !== startEpoch;
         if (settled.authenticated && settled.loginId === loginId) {
           return null;
         }
@@ -379,14 +470,14 @@ export function usePersistentPrefillAuth(
         if (!epochStale && settled.step?.actionId !== submitted.actionId) {
           return settled.pendingChallenge;
         }
-        if (epochStale || isPersistentLoginCanceled(service)) {
+        if (epochStale || isPersistentLoginCanceled(loginKey)) {
           if (!epochStale) {
             // Same attempt, an explicit cancel racing this response (cancel() sets the flag before
             // its own reset runs): stop the spinner this attempt still owns. A stale epoch writes
             // NOTHING - the store already belongs to whatever came after the reset, and stomping it
             // with loading=false/fail() is exactly how a hung start from a stopped container used
             // to close or wedge the replacement attempt's auth modal.
-            finishPersistentLoginStep(service, submitted.actionId);
+            finishPersistentLoginStep(loginKey, submitted.actionId);
           }
           // Either way the daemon answered a login attempt that no longer has an owner - tear a
           // late challenge down so its daemon login is not left running orphaned.
@@ -408,31 +499,38 @@ export function usePersistentPrefillAuth(
         // login could go invisible forever - nothing else ever re-fetches this attempt's result
         // (diagnostic §3.2, wedge W1). Surface it as a real error instead so the card's existing
         // error alert shows it.
-        endPersistentLoginClock(service);
-        fail(t('prefill.persistent.errors.noResult'));
+        endPersistentLoginClock(loginKey);
+        fail(messages.noResult);
         return null;
       } catch (err) {
-        const settled = getPersistentLoginState(service);
-        const attemptStale = getPersistentLoginEpoch(service) !== startEpoch;
+        const settled = getPersistentLoginState(loginKey);
+        const attemptStale = getPersistentLoginEpoch(loginKey) !== startEpoch;
         if (settled.authenticated && settled.loginId === loginId) {
           return null;
         }
         if (!attemptStale && settled.step?.actionId !== submitted.actionId) {
           return settled.pendingChallenge;
         }
-        if (isPersistentLoginSuspended() || getPersistentLoginEpoch(service) !== startEpoch) {
-          if (getPersistentLoginEpoch(service) !== startEpoch) await cancelStale();
+        if (isPersistentLoginSuspended() || getPersistentLoginEpoch(loginKey) !== startEpoch) {
+          if (getPersistentLoginEpoch(loginKey) !== startEpoch) await cancelStale();
           // The flow this call belonged to was already reset/superseded - its failure (typically
           // the backend's "Login timeout" 400 for a container that has since been stopped) is not
           // the current attempt's failure. Discard it instead of writing a stale error over live
           // state.
           return null;
         }
-        if (getPersistentLoginState(service).step?.actionId !== submitted.actionId) {
+        if (getPersistentLoginState(loginKey).step?.actionId !== submitted.actionId) {
           await cancelStale();
           return null;
         }
-        if (isPersistentLoginBusyError(err)) {
+        // Canceled on its run card before the first prompt: an ending like the dialog's own Cancel,
+        // not a failure. The server's ending push names an attempt this window does not know yet.
+        if (isAbortError(err)) {
+          resetPersistentLoginState(loginKey);
+          return null;
+        }
+        // A page's sign-in is its own session's, so the server's sentence says it.
+        if (!isPageKey && isPersistentLoginBusyError(err)) {
           // A retryable ending, not a broken login: another attempt already holds this session's
           // login. The persistent session is shared per service rather than per user, so the other
           // attempt is either the automatic one made at startup or a different admin who is
@@ -440,43 +538,46 @@ export function usePersistentPrefillAuth(
           // the internal session id, so show a translated one instead. Deliberately no automatic
           // retry - the server already waits before refusing, so a click that gets here has
           // genuinely lost the race and the wait could be a long one.
-          endPersistentLoginClock(service);
+          endPersistentLoginClock(loginKey);
           fail(t('prefill.persistent.loginBusy'));
           return null;
         }
         const message = getErrorMessage(err);
-        endPersistentLoginClock(service);
+        endPersistentLoginClock(loginKey);
         fail(message);
         return null;
       }
     })();
 
-    setPersistentLoginStartPromise(service, startPromise);
+    setPersistentLoginStartPromise(loginKey, startPromise);
     try {
       return await startPromise;
     } finally {
-      if (getPersistentLoginStartPromise(service) === startPromise) {
-        setPersistentLoginStartPromise(service, null);
+      if (getPersistentLoginStartPromise(loginKey) === startPromise) {
+        setPersistentLoginStartPromise(loginKey, null);
       }
     }
-  }, [applyChallenge, fail, finishAuthenticated, messages, service, t]);
+  }, [applyChallenge, fail, finishAuthenticated, isPageKey, loginKey, messages, splitKey, t]);
 
-  // The username is cleared here and kept by the two sibling hooks, which is deliberate. Those two
-  // sign in the person using the app, so their account name is worth keeping across a retry. This one
-  // signs in the account belonging to a container, and the modal is mounted per service, so a name left
-  // behind would pre-fill the wrong account the next time a different container asks for a login.
+  // The username of a container's sign-in is cleared here, and a page's is kept, which is deliberate.
+  // A page signs in the person using the app, so their account name is worth keeping across a retry. A
+  // container has an account of its own, and the modal is mounted per service, so a name left behind
+  // would pre-fill the wrong account the next time a different container asks for a login.
   const resetAuthForm = useCallback(() => {
-    setUsername('');
-    setPassword('');
-    setTwoFactorCode('');
-    setEmailCode('');
-    setAuthorizationCode('');
-    setUseManualCode(false);
-    resetPersistentLoginState(service);
-  }, [service]);
+    clearCredentialFields();
+    if (loginKey === null || cancelingVersionRef.current === getPersistentLoginEpoch(loginKey)) {
+      return;
+    }
+    resetPersistentLoginState(loginKey);
+  }, [clearCredentialFields, loginKey]);
 
-  const cancel = useCallback(async (): Promise<void> => {
-    setPersistentLoginCanceled(service, true);
+  const cancel = useCallback(async (): Promise<boolean> => {
+    if (loginKey === null) {
+      clearCredentialFields();
+      return true;
+    }
+    setPersistentLoginCanceled(loginKey, true);
+    clearCredentialFields();
     // One shared ending for every way a login stops (see endPersistentLogin): it reads the pinned
     // sessionId live rather than from the `stored` snapshot closed over here - a cancel fired from
     // the same synchronous flow that just started a login must still see the id written moments
@@ -486,48 +587,66 @@ export function usePersistentPrefillAuth(
     // the store reset inside bumps the login epoch, so a still-hanging start() recognizes its own
     // settlement as stale and discards it.
     let refusal: unknown = null;
-    const ending = endPersistentLogin(service, undefined, undefined, (error) => {
+    const ending = endPersistentLogin(loginKey, undefined, undefined, (error) => {
       refusal = error;
     });
-    const epoch = getPersistentLoginEpoch(service);
-    const ended = await ending;
-    // A newer attempt moved the epoch before this cancel settled; leave its state alone.
-    if (getPersistentLoginEpoch(service) !== epoch) return;
-    // The reset clears the typed credentials and the store; the failed-cancel error is written after
-    // it with no await between, so the reset cannot erase it.
-    resetAuthForm();
-    // A refusal the server named carries its reason; a cancel that never got an answer did not land.
-    if (!ended)
-      updatePersistentLoginState(service, (current) => ({
+    const cancelVersion = getPersistentLoginEpoch(loginKey);
+    cancelingVersionRef.current = cancelVersion;
+    let ended = true;
+    try {
+      ended = await ending;
+    } finally {
+      if (cancelingVersionRef.current === cancelVersion) cancelingVersionRef.current = null;
+    }
+    // A newer attempt, stop, or logout moved the epoch before this cancel settled; leave it alone.
+    if (getPersistentLoginEpoch(loginKey) !== cancelVersion) return true;
+    // A refusal the server named carries its reason, a cancel without an answer in time may still land, and any other did not.
+    if (!ended) {
+      updatePersistentLoginState(loginKey, (current) => ({
         ...current,
-        error:
-          refusal instanceof ApiError && refusal.body?.stageKey
+        error: isTimeoutError(refusal)
+          ? t('common.errors.changeNoAnswer')
+          : refusal instanceof ApiError && refusal.body?.stageKey
             ? getErrorMessage(refusal)
-            : t('prefill.persistent.loginNotCanceled'),
+            : t(
+                isPageKey
+                  ? 'prefill.errors.cancelLoginFailed'
+                  : 'prefill.persistent.loginNotCanceled'
+              ),
         endReason: 'cancelFailed'
       }));
-  }, [resetAuthForm, service, t]);
+      return false;
+    }
+    updatePersistentLoginState(loginKey, (current) => ({
+      ...current,
+      error: null,
+      refusedCodeError: null
+    }));
+    return true;
+  }, [clearCredentialFields, isPageKey, loginKey, t]);
 
   const cancelPendingRequest = useCallback(() => {
     void cancel();
   }, [cancel]);
 
   const dismissModal = useCallback(() => {
-    updatePersistentLoginState(service, (current) => ({ ...current, dismissed: true }));
-  }, [service]);
+    if (loginKey === null) return;
+    updatePersistentLoginState(loginKey, (current) => ({ ...current, dismissed: true }));
+  }, [loginKey]);
 
   const resumeModal = useCallback(() => {
-    updatePersistentLoginState(service, (current) => ({ ...current, dismissed: false }));
-  }, [service]);
+    if (loginKey === null) return;
+    updatePersistentLoginState(loginKey, (current) => ({ ...current, dismissed: false }));
+  }, [loginKey]);
 
   const handleAuthenticate = useCallback(async (): Promise<boolean> => {
-    if (isPersistentLoginSuspended()) return false;
+    if (loginKey === null || isPersistentLoginSuspended()) return false;
     if (
-      getPersistentLoginState(service).pendingChallenge &&
-      !ensurePersistentLoginTimeout(service, messages)
+      getPersistentLoginState(loginKey).pendingChallenge &&
+      !ensurePersistentLoginTimeout(loginKey, messages)
     )
       return false;
-    const attemptEpoch = getPersistentLoginEpoch(service);
+    let attemptEpoch = getPersistentLoginEpoch(loginKey);
     const flags = derivePersistentChallengeFlags(stored.pendingChallenge, stored.codeBoxOpen);
 
     if (flags.needsTwoFactor) {
@@ -536,10 +655,10 @@ export function usePersistentPrefillAuth(
         return false;
       }
       // A code sent beside the phone approval that Steam refuses comes back as a new ask, which shows this.
-      if (getPersistentLoginState(service).codeBoxOpen)
-        updatePersistentLoginState(service, (current) => ({
+      if (getPersistentLoginState(loginKey).codeBoxOpen)
+        updatePersistentLoginState(loginKey, (current) => ({
           ...current,
-          codeRejectedError: t('modals.steamAuth.errors.codeRejected')
+          codeSentDuringPhoneWait: true
         }));
       return submit(twoFactorCode);
     }
@@ -570,10 +689,11 @@ export function usePersistentPrefillAuth(
       if (!challenge) {
         return false;
       }
+      attemptEpoch = getPersistentLoginEpoch(loginKey);
 
       const stage = getAuthStage(challenge.credentialType);
       const credentialsStep =
-        stage === 'credentials' ? beginPersistentLoginStep(service, stage) : null;
+        stage === 'credentials' ? beginPersistentLoginStep(loginKey, stage) : null;
       if (stage === 'credentials' && !credentialsStep) return false;
 
       if (challenge.credentialType === 'username') {
@@ -606,12 +726,7 @@ export function usePersistentPrefillAuth(
         challenge = passwordResult.challenge;
       }
 
-      if (challenge.credentialType === 'device-confirmation') {
-        const confirmationResult = await submitChallenge(challenge, DEVICE_CONFIRMATION_CREDENTIAL);
-        return confirmationResult.status === 'authenticated';
-      }
-
-      return stored.authenticated;
+      return getPersistentLoginState(loginKey).authenticated;
     } catch (err) {
       if (isPersistentSessionConflictError(err)) {
         // Not a real failure - see the session-conflict handling above; avoid a second, unrelated
@@ -619,9 +734,9 @@ export function usePersistentPrefillAuth(
         return false;
       }
       if (
-        getPersistentLoginEpoch(service) !== attemptEpoch ||
+        getPersistentLoginEpoch(loginKey) !== attemptEpoch ||
         isPersistentLoginSuspended() ||
-        getPersistentLoginState(service).loginDeadline === null
+        getPersistentLoginState(loginKey).loginDeadline === null
       )
         return false;
       const message = getErrorMessage(err);
@@ -632,11 +747,10 @@ export function usePersistentPrefillAuth(
     authorizationCode,
     emailCode,
     fail,
+    loginKey,
     messages,
     password,
     start,
-    service,
-    stored.authenticated,
     stored.codeBoxOpen,
     stored.pendingChallenge,
     submit,
@@ -649,20 +763,22 @@ export function usePersistentPrefillAuth(
   // Opens the code box on the held ask; the daemon keeps waiting for the phone approval meanwhile.
   const heldCode = challengeFlags.waitingForMobileConfirmation ? stored.phoneWaitCode : null;
   const switchToManualCode = useCallback(() => {
-    const held = getPersistentLoginState(service).phoneWaitCode;
+    if (loginKey === null) return;
+    const held = getPersistentLoginState(loginKey).phoneWaitCode;
     if (!held) return;
-    updatePersistentLoginState(service, (current) => ({
+    updatePersistentLoginState(loginKey, (current) => ({
       ...current,
       phoneWaitCode: null,
+      phoneDeadline: null,
       codeBoxOpen: true
     }));
     applyChallenge(held);
-  }, [applyChallenge, service]);
+  }, [applyChallenge, loginKey]);
 
   const state: PersistentPrefillAuthState = {
     loading: stored.loading,
     ...challengeFlags,
-    useManualCode,
+    useManualCode: useManualCode || stored.codeBoxOpen,
     username,
     password,
     twoFactorCode,

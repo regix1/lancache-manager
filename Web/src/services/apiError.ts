@@ -202,3 +202,11 @@ export async function assertOk(response: Response): Promise<Response> {
   }
   return response;
 }
+
+/**
+ * {@link assertOk} for a delete, or another request that ends something. A 404 means it is gone
+ * already, for example after an earlier try whose answer was lost, so it counts as done.
+ */
+export async function assertOkOrGone(response: Response): Promise<void> {
+  if (response.status !== 404) await assertOk(response);
+}

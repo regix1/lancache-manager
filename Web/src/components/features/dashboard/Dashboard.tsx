@@ -214,7 +214,7 @@ const Dashboard: React.FC = () => {
   const { timeRange, getTimeRangeParams, customStartDate, customEndDate, selectedEventIds } =
     useTimeFilter();
   const { selectedEvent: _selectedEvent } = useEvents();
-  const { speedSnapshot, activeDownloadCount } = useSpeed();
+  const { speedSnapshot, isLoading: speedLoading } = useSpeed();
   const { mockMode } = useMockMode();
   const { isAdmin, sessionType } = useAuth();
   const canJumpToStorage = isAdmin && sessionType !== 'user';
@@ -529,8 +529,10 @@ const Dashboard: React.FC = () => {
 
     // Active stats read SpeedContext directly: the tracker's activity window now
     // follows real log-delivery cadence, so a reported value needs no extra smoothing here.
-    const activeClients = speedSnapshot?.clientSpeeds.length ?? 0;
-    const totalActiveDownloads = activeDownloadCount;
+    const speedUnknown =
+      !speedSnapshot || (!speedSnapshot.hasActiveDownloads && !speedSnapshot.isAvailable);
+    const activeClients = speedUnknown ? null : speedSnapshot.clientSpeeds.length;
+    const totalActiveDownloads = speedUnknown ? null : speedSnapshot.gameSpeeds.length;
 
     return {
       activeClients,
@@ -542,13 +544,18 @@ const Dashboard: React.FC = () => {
       uniqueClients: hasPeriodData ? dashboardStats.uniqueClients : null,
       periodDownloads: hasPeriodData ? dashboardStats.period.downloads : null
     };
-  }, [dashboardStats, speedSnapshot, activeDownloadCount]);
+  }, [dashboardStats, speedSnapshot]);
 
   // Compute "Games on Disk" aggregate from detection data.
   // Hold the previous stable value in a ref so the card doesn't jump
   // while game detection is running and returning intermediate results.
   const formattedLastDetectionTime = useFormattedDateTime(gameDetectionData?.lastDetectionTime);
   const hasCacheScan = cacheInfo?.hasCacheScan === true;
+  const diskNote = cacheInfo?.datasourcesNotAnswering?.length
+    ? t('dashboard.cards.diskNotAnswering', {
+        datasources: cacheInfo.datasourcesNotAnswering.join(', ')
+      })
+    : undefined;
   const gamesOnDiskStats = useMemo(() => {
     if (detectionFailed || !gameDetectionData?.hasCachedResults) {
       return null;
@@ -572,14 +579,17 @@ const Dashboard: React.FC = () => {
         value: cacheInfo ? formatBytes(cacheInfo.totalCacheSize) : '—',
         subtitle: failedSections.cache
           ? failedToLoadSubtitle
-          : [
-              cacheInfo?.configuredCacheSize && cacheInfo.configuredCacheSize > 0
-                ? t('dashboard.cards.driveCapacityValue', {
-                    size: formatBytes(cacheInfo.driveCapacity)
-                  })
-                : t('dashboard.cards.fullDiskLimit'),
-              t('dashboard.cards.onDiskNow')
-            ].join(' • '),
+          : diskNote !== undefined
+            ? diskNote
+            : [
+                cacheInfo?.configuredCacheSize && cacheInfo.configuredCacheSize > 0
+                  ? t('dashboard.cards.driveCapacityValue', {
+                      size: formatBytes(cacheInfo.driveCapacity)
+                    })
+                  : t('dashboard.cards.fullDiskLimit'),
+                t('dashboard.cards.onDiskNow')
+              ].join(' • '),
+        tone: diskNote !== undefined ? 'warning' : undefined,
         icon: Database,
         color: 'blue' as const,
         visible: cardVisibility.totalCache,
@@ -603,15 +613,18 @@ const Dashboard: React.FC = () => {
             ' • ' +
             t('dashboard.cards.snapshots', { count: cacheSnapshot.snapshotCount })
           : cacheInfo
-            ? cacheInfo.configuredCacheSize > 0 &&
-              cacheInfo.usedCacheSize > cacheInfo.totalCacheSize
-              ? t('dashboard.cards.overConfiguredLimit', {
-                  percent: formatPercent(cacheInfo.usagePercent)
-                })
-              : formatPercent(cacheInfo.usagePercent)
+            ? diskNote !== undefined
+              ? diskNote
+              : cacheInfo.configuredCacheSize > 0 &&
+                  cacheInfo.usedCacheSize > cacheInfo.totalCacheSize
+                ? t('dashboard.cards.overConfiguredLimit', {
+                    percent: formatPercent(cacheInfo.usagePercent)
+                  })
+                : formatPercent(cacheInfo.usagePercent)
             : failedSections.cache || cacheSnapshotFailed
               ? failedToLoadSubtitle
               : '—',
+        tone: diskNote !== undefined && !cacheSnapshot?.hasData ? 'warning' : undefined,
         icon: HardDrive,
         color: 'blue' as const,
         visible: cardVisibility.usedSpace,
@@ -653,7 +666,7 @@ const Dashboard: React.FC = () => {
       activeDownloads: {
         key: 'activeDownloads',
         title: t('dashboard.cards.activeDownloads'),
-        value: stats.totalActiveDownloads,
+        value: stats.totalActiveDownloads ?? '—',
         subtitle:
           !isHistoricalView && stats.periodDownloads != null
             ? t('dashboard.cards.downloadsInRange', { count: stats.periodDownloads })
@@ -667,7 +680,7 @@ const Dashboard: React.FC = () => {
       activeClients: {
         key: 'activeClients',
         title: t('dashboard.cards.activeClients'),
-        value: stats.activeClients,
+        value: stats.activeClients ?? '—',
         subtitle:
           !isHistoricalView && stats.uniqueClients != null
             ? t('dashboard.cards.uniqueClientsInRange', { count: stats.uniqueClients })
@@ -838,6 +851,7 @@ const Dashboard: React.FC = () => {
       formattedLastDetectionTime,
       formattedCacheScanTime,
       hasCacheScan,
+      diskNote,
       cacheFilesValue,
       isEditMode,
       staleScanBadge,
@@ -938,6 +952,7 @@ const Dashboard: React.FC = () => {
               {/* Hidden Cards Dropdown */}
               {dropdownPresent && (
                 <div
+                  data-closing={dropdownClosing ? '' : undefined}
                   className={`dash-hidden-dropdown absolute left-2 sm:left-auto sm:right-0 mt-2 w-72 max-w-[calc(100vw-1rem)] sm:w-80 themed-border-radius-sm border shadow-xl z-50 themed-card${dropdownClosing ? ' dash-hidden-dropdown--closing' : ''}`}
                 >
                   {/* Search - only show if more than 3 hidden cards */}
@@ -1146,12 +1161,12 @@ const Dashboard: React.FC = () => {
               onDrop={(e) => dragHandlers.onDrop(e, card.key)}
               onClick={() => dragHandlers.onCardTap(card.key)}
             >
-              {/* Desktop drag handle - smaller, hover-triggered */}
+              {/* Desktop drag handle - smaller, hover-triggered, in the free strip under the icon box */}
               {
                 <Tooltip
                   content={t('tooltips.dragToReorder')}
                   strategy="overlay"
-                  className="absolute top-2 left-2 opacity-0 group-hover:opacity-100 transition-opacity hidden md:block z-[5]"
+                  className="absolute top-[3.8125rem] right-[1.5625rem] opacity-0 group-hover:opacity-100 transition-opacity hidden md:block z-[5]"
                 >
                   <div className="p-1 themed-border-radius-sm cursor-grab hover:bg-themed-hover">
                     <GripVertical className="drag-handle-icon w-4 h-4" />
@@ -1159,9 +1174,9 @@ const Dashboard: React.FC = () => {
                 </Tooltip>
               }
 
-              {/* Mobile edit mode indicator - shows grab handle in edit mode */}
+              {/* Mobile edit mode indicator - shows grab handle in edit mode, in the same strip */}
               {isEditMode && (
-                <div className="absolute top-2 left-2 md:hidden z-[5] edit-mode-handle">
+                <div className="absolute top-[3.6875rem] right-[1.4375rem] md:hidden z-[5] edit-mode-handle">
                   <div
                     className={`edit-mode-handle-inner p-1.5 themed-border-radius-sm ${
                       draggedCard === card.key ? 'handle-active' : ''
@@ -1191,7 +1206,7 @@ const Dashboard: React.FC = () => {
                 color={card.color}
                 tooltip={card.tooltip}
                 footerControl={card.footerControl}
-                loading={loading && !isCurrentCard}
+                loading={isCurrentCard ? speedLoading : loading}
                 animateValue={!loading}
                 sparklineData={cardSparklineData}
               />
@@ -1199,7 +1214,7 @@ const Dashboard: React.FC = () => {
               <Tooltip
                 content={t('tooltips.hideThisCard')}
                 strategy="overlay"
-                className="absolute top-2 right-2 z-20 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity"
+                className="absolute top-[15px] right-[3.75rem] sm:top-2 sm:right-2 z-20 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity"
               >
                 <Button
                   type="button"
@@ -1257,6 +1272,7 @@ const Dashboard: React.FC = () => {
         <CacheGrowthTrend
           usedCacheSize={cacheInfo?.usedCacheSize || 0}
           totalCacheSize={cacheInfo?.totalCacheSize || 0}
+          diskNote={diskNote}
           badge={periodBadge}
         />
       </div>

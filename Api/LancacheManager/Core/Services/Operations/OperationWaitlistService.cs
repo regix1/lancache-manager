@@ -526,6 +526,8 @@ public sealed class OperationWaitlistService : IOperationWaitlist
             OperationType.GameDetection => typeof(GameDetectionRequestKey),
             OperationType.GameImageFetch => typeof(GameImageFetchRequestKey),
             OperationType.DepotMapping => typeof(DepotMappingRequestKey),
+            // The Remove mode's own removal carries its key; a removal a person asked for carries the plain one.
+            OperationType.EvictionRemoval when requestKey is RemoveModeRequestKey => typeof(RemoveModeRequestKey),
             _ => typeof(OperationRequestKey)
         };
         if (requestKey.GetType() != expected)
@@ -628,6 +630,14 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                     // Claim the entry before starting so a concurrent cancel cannot double-drive it.
                     if (!RemoveWaiter(waiter.WaitingId))
                     {
+                        continue;
+                    }
+
+                    // A cancel marked before promotion claimed the entry still has its RemoveWaiter running on
+                    // the thread pool. Finish the waiting row here so it never invokes Start() or joins another run.
+                    if (_tracker.GetOperation(waiter.WaitingId)?.Canceled == true)
+                    {
+                        _tracker.CancelParkedOperation(waiter.WaitingId);
                         continue;
                     }
 

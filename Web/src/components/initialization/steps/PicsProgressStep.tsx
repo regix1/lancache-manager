@@ -7,7 +7,7 @@ import { usePicsProgress } from '@contexts/usePicsProgress';
 import type { PicsProgress } from '@contexts/PicsProgressContext.types';
 import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
-import { getErrorMessage } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } from '@utils/statusVariant';
 
@@ -93,7 +93,7 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
         return;
       }
       console.error('Failed to cancel PICS rebuild:', getErrorMessage(error));
-      setCancelFailure(failedAttempt(getErrorMessage(error)));
+      setCancelFailure(failedAttempt(getChangeErrorMessage(error)));
     } finally {
       setCancelInFlight(false);
     }
@@ -123,7 +123,7 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
         }
       },
       (error: unknown) => {
-        setRetry({ run, started: false, error: getErrorMessage(error) });
+        setRetry({ run, started: false, error: getChangeErrorMessage(error) });
       }
     );
     retryStartRef.current.add(start);
@@ -135,6 +135,9 @@ export const PicsProgressStep: React.FC<PicsProgressStepProps> = ({
   useEffect(() => {
     const isProcessing = progress?.isProcessing || false;
     onProcessingStateChange?.(isProcessing);
+    return () => {
+      onProcessingStateChange?.(false);
+    };
   }, [progress?.isProcessing, onProcessingStateChange]);
 
   const isInitializing = () => {

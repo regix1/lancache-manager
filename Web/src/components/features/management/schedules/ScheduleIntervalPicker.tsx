@@ -1,13 +1,19 @@
 import { noAutofill } from '@utils/autofill';
 import React, { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { EnhancedDropdown, type DropdownOption } from '@components/ui/EnhancedDropdown';
 import { Button } from '@components/ui/Button';
+import { useAnchoredPanel } from '@hooks/useAnchoredPanel';
 import { useMediaQuery } from '@hooks/useMediaQuery';
+import { getFocusable } from '@utils/focus';
+import { POPOVER_GUTTER_PX } from '@utils/viewportClamp';
 import { getScheduleIntervalOptions } from './constants';
 import { formatIntervalLabel } from './scheduleFormatting';
 import CustomScheduleModal from './custom-schedule/CustomScheduleModal';
 import type { CustomSchedule } from './custom-schedule/types';
+import type { StoredTiming } from './scheduled-prefill/types';
+import type { SaveResult } from '@/types';
 import './ScheduleIntervalPicker.css';
 
 const CUSTOM_SENTINEL = 'custom' as const;
@@ -27,7 +33,10 @@ interface ScheduleIntervalPickerProps {
   customSchedule?: CustomSchedule | null;
   /** Omitted on a surface that cannot persist a schedule, which also hides the entry that
       opens the builder. */
-  onCustomScheduleChange?: (schedule: CustomSchedule) => void;
+  onCustomScheduleChange?: (
+    schedule: CustomSchedule,
+    expected: StoredTiming
+  ) => Promise<SaveResult<void, StoredTiming>>;
   /** 'field' keeps the bordered input look for forms and modals. 'ghost' renders the
       closed trigger as plain text for table rows; the field chrome returns on hover,
       keyboard focus and while the menu is open. */
@@ -53,6 +62,7 @@ const ScheduleIntervalPicker = memo(function ScheduleIntervalPicker({
 }: ScheduleIntervalPickerProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   // The ghost treatment only exists in the desktop table (its CSS is scoped to the
   // same breakpoint); on folded mobile tiles the picker is a plain full-width field.
@@ -142,10 +152,8 @@ const ScheduleIntervalPicker = memo(function ScheduleIntervalPicker({
   );
 
   const handleScheduleApply = useCallback(
-    (schedule: CustomSchedule) => {
-      setScheduleOpen(false);
-      onCustomScheduleChange?.(schedule);
-    },
+    (schedule: CustomSchedule, expected: StoredTiming) =>
+      onCustomScheduleChange!(schedule, expected),
     [onCustomScheduleChange]
   );
 
@@ -153,24 +161,39 @@ const ScheduleIntervalPicker = memo(function ScheduleIntervalPicker({
     setScheduleOpen(false);
   }, []);
 
-  // Focus lands in the input as soon as the popover mounts so Enter applies directly.
+  const closeCustom = useCallback((): void => setCustomOpen(false), []);
+  const focusTrigger = useCallback((): void => {
+    if (!containerRef.current) return;
+    getFocusable(containerRef.current)[0]?.focus();
+  }, []);
+
+  const { present, closing, position, anchorWidth } = useAnchoredPanel({
+    open: customOpen,
+    anchorRef: containerRef,
+    panelRef: popoverRef,
+    onClose: closeCustom,
+    onEscape: focusTrigger,
+    gutter: POPOVER_GUTTER_PX
+  });
+
+  // Focus lands in the input as soon as the portalled popover mounts so Enter applies directly.
   useEffect(() => {
-    if (!customOpen) return;
+    if (!customOpen || !present) return;
     const id = requestAnimationFrame(() => {
       inputRef.current?.focus();
       inputRef.current?.select();
     });
     return () => cancelAnimationFrame(id);
-  }, [customOpen]);
+  }, [customOpen, present]);
 
-  // Click-away dismissal, the same contract as the dropdown panel itself.
+  // Click-away dismissal checks both the trigger wrapper and the body-portalled popover.
   useEffect(() => {
     if (!customOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
       if (
-        containerRef.current &&
         event.target instanceof Node &&
-        !containerRef.current.contains(event.target)
+        !containerRef.current?.contains(event.target) &&
+        !popoverRef.current?.contains(event.target)
       ) {
         setCustomOpen(false);
       }
@@ -183,8 +206,9 @@ const ScheduleIntervalPicker = memo(function ScheduleIntervalPicker({
     const minutes = parseCustomMinutes(customMinutes);
     if (minutes === null) return;
     setCustomOpen(false);
+    focusTrigger();
     onChange(minutes / 60);
-  }, [customMinutes, onChange]);
+  }, [customMinutes, focusTrigger, onChange]);
 
   const handleInputKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -196,12 +220,18 @@ const ScheduleIntervalPicker = memo(function ScheduleIntervalPicker({
     [handleApply]
   );
 
-  const handlePopoverKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.stopPropagation();
+  const handlePopoverKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== 'Tab') return;
+      const controls = getFocusable(event.currentTarget);
+      if (controls.length === 0) return;
+      if (event.target !== controls[event.shiftKey ? 0 : controls.length - 1]) return;
       setCustomOpen(false);
-    }
-  }, []);
+      focusTrigger();
+      if (event.shiftKey) event.preventDefault();
+    },
+    [focusTrigger]
+  );
 
   const handleCustomInputChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     setCustomMinutes(event.target.value);
@@ -226,44 +256,62 @@ const ScheduleIntervalPicker = memo(function ScheduleIntervalPicker({
            full-width field again, so the menu should follow it. */
         dropdownWidth={variant === 'ghost' && isTableLayout ? '12rem' : undefined}
       />
-      {customOpen && (
-        <div
-          className="schedule-interval-popover themed-border-radius-sm"
-          role="group"
-          aria-label={t('management.schedules.customMinutes.aria')}
-          onKeyDown={handlePopoverKeyDown}
-        >
-          <input
-            {...noAutofill}
-            ref={inputRef}
-            type="number"
-            min={MIN_CUSTOM_MINUTES}
-            max={MAX_CUSTOM_MINUTES}
-            step={1}
-            value={customMinutes}
-            onChange={handleCustomInputChange}
-            onKeyDown={handleInputKeyDown}
-            disabled={isDisabled}
-            placeholder={t('management.schedules.customMinutes.placeholder')}
-            aria-label={t('management.schedules.customMinutes.aria')}
-            className={`schedule-interval-picker-input focus-ring${
-              customMinutesValue === null ? ' has-error' : ''
+      {present &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            data-closing={closing ? '' : undefined}
+            className={`schedule-interval-popover themed-border-radius-sm motion-reduce:animate-none ${
+              closing
+                ? position.openUpward
+                  ? 'animate-[dropdownSlideOutUp_0.14s_ease-in_forwards]'
+                  : 'animate-[dropdownSlideOutDown_0.14s_ease-in_forwards]'
+                : position.openUpward
+                  ? 'animate-[dropdownSlideUp_0.15s_cubic-bezier(0.16,1,0.3,1)]'
+                  : 'animate-[dropdownSlideDown_0.15s_cubic-bezier(0.16,1,0.3,1)]'
             }`}
-          />
-          <span className="schedule-interval-picker-suffix">
-            {t('management.schedules.customMinutes.suffix')}
-          </span>
-          <Button
-            variant="filled"
-            color="secondary"
-            size="sm"
-            onClick={handleApply}
-            disabled={isDisabled || customMinutesValue === null}
+            style={{
+              top: position.top,
+              left: position.left,
+              minWidth: anchorWidth || undefined,
+              pointerEvents: closing ? 'none' : undefined
+            }}
+            role="group"
+            aria-label={t('management.schedules.customMinutes.aria')}
+            onKeyDown={handlePopoverKeyDown}
           >
-            {t('management.schedules.customMinutes.apply')}
-          </Button>
-        </div>
-      )}
+            <input
+              {...noAutofill}
+              ref={inputRef}
+              type="number"
+              min={MIN_CUSTOM_MINUTES}
+              max={MAX_CUSTOM_MINUTES}
+              step={1}
+              value={customMinutes}
+              onChange={handleCustomInputChange}
+              onKeyDown={handleInputKeyDown}
+              disabled={isDisabled}
+              placeholder={t('management.schedules.customMinutes.placeholder')}
+              aria-label={t('management.schedules.customMinutes.aria')}
+              className={`schedule-interval-picker-input focus-ring${
+                customMinutesValue === null ? ' has-error' : ''
+              }`}
+            />
+            <span className="schedule-interval-picker-suffix">
+              {t('management.schedules.customMinutes.suffix')}
+            </span>
+            <Button
+              variant="filled"
+              color="secondary"
+              size="sm"
+              onClick={handleApply}
+              disabled={isDisabled || customMinutesValue === null}
+            >
+              {t('management.schedules.customMinutes.apply')}
+            </Button>
+          </div>,
+          document.body
+        )}
       {/* The builder is a Modal, which portals to the document body - a picker sitting in a table
           row or inside another modal would otherwise have its panel clipped by the scroll area.
           It is mounted only once someone asks for it: its body reads the browser's whole zone
@@ -273,8 +321,8 @@ const ScheduleIntervalPicker = memo(function ScheduleIntervalPicker({
       {onCustomScheduleChange && scheduleEverOpened.current && (
         <CustomScheduleModal
           opened={scheduleOpen}
+          intervalHours={intervalHours}
           schedule={customSchedule}
-          isDisabled={isDisabled}
           onClose={handleScheduleClose}
           onApply={handleScheduleApply}
         />

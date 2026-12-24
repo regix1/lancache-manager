@@ -244,15 +244,20 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
     const onStarted = pushed(handleDepotMappingStarted);
     const onProgress = pushed(handleDepotMappingProgress);
     const onComplete = pushed(handleDepotMappingComplete);
+    const onCrawlModeChanged = () => {
+      void fetchProgress();
+    };
 
     signalR.on('DepotMappingStarted', onStarted);
     signalR.on('DepotMappingProgress', onProgress);
     signalR.on('DepotMappingComplete', onComplete);
+    signalR.on('DepotCrawlModeChanged', onCrawlModeChanged);
 
     return () => {
       signalR.off('DepotMappingStarted', onStarted);
       signalR.off('DepotMappingProgress', onProgress);
       signalR.off('DepotMappingComplete', onComplete);
+      signalR.off('DepotCrawlModeChanged', onCrawlModeChanged);
     };
     // fetchProgress reads only mockMode and the auth state from its render, all listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps

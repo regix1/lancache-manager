@@ -412,6 +412,41 @@ public sealed class LogFileLockTests : IDisposable
     }
 
     [Fact]
+    public async Task StepWaitingBehindCountLetsOneImportPassRunThenGoesBeforeTheNextAsync()
+    {
+        await using var harness = await CreateHarnessAsync();
+        var owner = harness.Owner;
+        var stepContext = new PumpedContext();
+        var passContext = new PumpedContext();
+
+        var reader = await LockAsync(owner, LogFileLockKind.Read);
+        var step = stepContext.Run(() => LockAsync(owner, LogFileLockKind.Rewrite));
+        Assert.False(step.IsCompleted);
+
+        // A pass started while a count holds Read runs beside the count.
+        var firstPass = await LockAsync(owner, LogFileLockKind.Ingest).WaitAsync(_wait);
+
+        await reader.DisposeAsync();
+        await stepContext.RunNextAsync();
+        Assert.False(step.IsCompleted);
+
+        var secondPass = passContext.Run(() => LockAsync(owner, LogFileLockKind.Ingest));
+        Assert.False(secondPass.IsCompleted);
+
+        await firstPass.DisposeAsync();
+        await passContext.RunNextAsync();
+        Assert.False(secondPass.IsCompleted);
+
+        await stepContext.RunNextAsync();
+        var stepLock = await step.WaitAsync(_wait);
+        Assert.False(secondPass.IsCompleted);
+
+        await stepLock.DisposeAsync();
+        await passContext.RunNextAsync();
+        await using var secondLock = await secondPass.WaitAsync(_wait);
+    }
+
+    [Fact]
     public async Task WaitForLogStepCompletesOnlyOnTheMatchingChangeAsync()
     {
         await using var harness = await CreateHarnessAsync();
@@ -565,6 +600,96 @@ public sealed class LogFileLockTests : IDisposable
         Assert.Equal("errors.unmappedRemoval.repairRunning", refusal.StageKey);
         harness.Owner.EnsureNoUnmappedRemovalRunning();
         release.SetResult();
+    }
+
+    [Fact]
+    public async Task AManualPassWaitsForAResetBehindACountWhileALivePassGoesOnAsync()
+    {
+        await using OperationRepairTests.RepairHarness harness = await CreateHarnessAsync();
+        OperationStateService owner = harness.Owner;
+
+        LogFileLock count = await LockAsync(owner, LogFileLockKind.Read);
+        Assert.True(owner.TryBeginLogReset());
+        Task<LogFileLock> reset = LockAsync(owner, LogFileLockKind.Rows);
+        Assert.False(reset.IsCompleted);
+
+        Task<LogFileLock> pass = LockAsync(owner, LogFileLockKind.Ingest);
+        Assert.False(pass.IsCompleted, "the pass started before the reset wrote the position the person asked for");
+
+        using var liveCts = new CancellationTokenSource();
+        Guid liveId = harness.Tracker.RegisterOperation(
+            OperationType.LogProcessing,
+            "Log Processing",
+            liveCts,
+            liveIngest: true);
+        LogFileLock livePass = await owner.LockLogFilesAsync(
+            liveId,
+            OperationType.LogProcessing,
+            LogFileLockKind.Ingest,
+            CancellationToken.None).WaitAsync(_wait);
+        await livePass.DisposeAsync();
+
+        await count.DisposeAsync();
+        LogFileLock resetLock = await reset.WaitAsync(_wait);
+        Assert.False(pass.IsCompleted);
+
+        await resetLock.DisposeAsync();
+        owner.EndLogReset();
+        await using LogFileLock passLock = await pass.WaitAsync(_wait);
+    }
+
+    [Fact]
+    public async Task AResetGoesBeforeAManualPassAfterAnotherJobsStepAsync()
+    {
+        await using OperationRepairTests.RepairHarness harness = await CreateHarnessAsync();
+        OperationStateService owner = harness.Owner;
+        var jobContext = new PumpedContext();
+        var resetContext = new PumpedContext();
+        var passContext = new PumpedContext();
+
+        LogFileLock count = await LockAsync(owner, LogFileLockKind.Read);
+        Task<LogFileLock> job = jobContext.Run(() => LockAsync(owner, LogFileLockKind.Rewrite));
+        Assert.True(owner.TryBeginLogReset());
+        Task<LogFileLock> reset = resetContext.Run(() => LockAsync(owner, LogFileLockKind.Rows));
+        Task<LogFileLock> pass = passContext.Run(() => LockAsync(owner, LogFileLockKind.Ingest));
+        Assert.False(pass.IsCompleted);
+
+        await count.DisposeAsync();
+        await jobContext.RunNextAsync();
+        LogFileLock jobLock = await job.WaitAsync(_wait);
+        await jobLock.DisposeAsync();
+
+        await passContext.RunNextAsync();
+        Assert.False(pass.IsCompleted, "the pass went before the reset once the other job's step ended");
+        await resetContext.RunNextAsync();
+        LogFileLock resetLock = await reset.WaitAsync(_wait);
+
+        await resetLock.DisposeAsync();
+        owner.EndLogReset();
+        await passContext.RunNextAsync();
+        await using LogFileLock passLock = await pass.WaitAsync(_wait);
+    }
+
+    [Fact]
+    public async Task AManualPassBlockedByAResetWhileAReaderWaitsWakesWhenTheResetEndsAsync()
+    {
+        await using OperationRepairTests.RepairHarness harness = await CreateHarnessAsync();
+        OperationStateService owner = harness.Owner;
+
+        LogFileLock count = await LockAsync(owner, LogFileLockKind.Read);
+        Task<LogFileLock> otherStep = LockAsync(owner, LogFileLockKind.Rows);
+        Assert.False(otherStep.IsCompleted);
+        Assert.True(owner.TryBeginLogReset());
+
+        Task<LogFileLock> pass = LockAsync(owner, LogFileLockKind.Ingest);
+        Assert.False(pass.IsCompleted);
+
+        owner.EndLogReset();
+        await using (LogFileLock passLock = await pass.WaitAsync(_wait))
+        {
+        }
+        await count.DisposeAsync();
+        await using LogFileLock otherStepLock = await otherStep.WaitAsync(_wait);
     }
 
     private Task<OperationRepairTests.RepairHarness> CreateHarnessAsync() =>

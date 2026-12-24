@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { textsIn, elementsIn } from './component-tree.mjs';
-import { commandCard, mountPanel, runCard } from './prefill-panel.mjs';
+import { commandCard, confirmOpen, runCard } from './prefill-panel.mjs';
 
 /**
  * A size estimate for games already in the cache never reads as 0 B. With only cached games picked,
@@ -71,49 +70,6 @@ const UNSIZED = {
   ]
 };
 
-/** The Prefill page with the games of `status` picked, its estimate read and the confirm dialog open. */
-const confirmOpen = async (status) => {
-  const page = await mountPanel({
-    signalR: {
-      session: {
-        id: 'session-1',
-        status: 'Active',
-        expiresAt: '2999-01-01T00:00:00Z',
-        loginAttempt: null,
-        maxConcurrentRuns: 1
-      },
-      hubConnection: {
-        current: {
-          state: 'Connected',
-          invoke: async (target) => (target === 'GetSelectedAppsStatusAsync' ? status : undefined)
-        }
-      }
-    }
-  });
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
-  await page.propsOf('GameSelectionModal').onSave(status.apps.map((app) => app.appId));
-  await page.settle();
-  // The estimate read waits 400 ms after the pick.
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  await page.settle();
-  page.propsOf('PrefillCommandButtons').onCommandClick('prefill');
-  await page.settle();
-  const dialog = page.propsOf('ConfirmationModal').children;
-  const rows = elementsIn(dialog).filter(
-    (element) => element.key !== null && element.key !== undefined
-  );
-  const result = {
-    texts: textsIn(dialog),
-    rowTexts: (appId) => textsIn(rows.find((row) => row.key === appId)),
-    tooltips: elementsIn(dialog)
-      .filter((element) => element.type?.name === 'Tooltip')
-      .map((element) => element.props.content),
-    logs: page.logs.map((entry) => entry.message)
-  };
-  page.unmount();
-  return result;
-};
-
 test('an all-cached pick says nothing to download in the confirm dialog and the Activity Log, never 0 B', async () => {
   const shown = await confirmOpen(ALL_CACHED);
   assert.ok(
@@ -177,6 +133,35 @@ test('each confirm row names the reason its code gives and never the daemon sent
     !shown.texts.some((text) => text === '0 B'),
     `a row with a reason shows 0 B: ${JSON.stringify(shown.texts)}`
   );
+});
+
+test('a pick with no size that could be read says so in the confirm total, on the card and in the Activity Log', async () => {
+  const failed = UNSIZED.apps.find((app) => app.unavailableReasonCode === 'size-failed');
+  const picks = {
+    'every size failed': [failed, { ...failed, appId: '6', name: 'Failed too' }],
+    'one cached, one failed': [failed, ALL_CACHED.apps[0]]
+  };
+  for (const [name, apps] of Object.entries(picks)) {
+    const shown = await confirmOpen({ totalDownloadSize: 0, apps });
+    const failedRows = apps.filter((app) => app.unavailableReasonCode === 'size-failed').length;
+    assert.equal(
+      shown.texts.filter((text) => text === 'prefill.confirm.sizeFailed').length,
+      failedRows + 1,
+      `${name}: the confirm dialog shows ${JSON.stringify(shown.texts)}`
+    );
+    assert.ok(
+      shown.logs.includes('prefill.confirm.sizeFailed'),
+      `${name}: the Activity Log shows ${JSON.stringify(shown.logs)}`
+    );
+    const card = pickCard({ bytes: 0, loading: false, apps });
+    assert.ok(card.includes('prefill.confirm.sizeFailed'), `${name}: ${card}`);
+    for (const text of [...shown.texts, ...shown.logs, card])
+      assert.ok(!text.includes('0 B'), `${name}: 0 B is shown in ${text}`);
+  }
+
+  const partly = await confirmOpen(UNSIZED);
+  assert.ok(partly.logs.includes('prefill.log.estimatedSizeReady {"size":"7000 B"}'));
+  assert.ok(pickCard({ bytes: 7000, loading: false, apps: UNSIZED.apps }).includes('7000 B'));
 });
 
 /** The command card for a pick of exactly the games this estimate sizes. */

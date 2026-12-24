@@ -430,7 +430,7 @@ public sealed class DatabaseResetFullWipeTablesTests
 
         Assert.Contains("state.LogProcessing.Position = 0", body, StringComparison.Ordinal);
         Assert.Contains("DatasourcePositions.Clear()", body, StringComparison.Ordinal);
-        Assert.Contains("DatasourceTotalLines.Clear()", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("DatasourceTotalLines.Clear()", body, StringComparison.Ordinal);
         Assert.Contains("DatasourceSourcePositions.Clear()", body, StringComparison.Ordinal);
 
         var resetSource = ReadSource("Infrastructure", "Services", "System", "DatabaseService.cs");
@@ -439,6 +439,133 @@ public sealed class DatabaseResetFullWipeTablesTests
             resetSource,
             StringComparison.Ordinal);
         Assert.Contains("_stateRepository.ClearLogProcessingPositions();", resetSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ResettingGameImagesEvictsMemoryCacheOnceAfterCommitAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await using (AppDbContext seed = new AppDbContext(database.Options))
+        {
+            seed.GameImages.Add(new GameImage
+            {
+                AppId = "730",
+                Service = "steam",
+                ImageData = [1, 2, 3],
+                ContentType = "image/jpeg",
+                FetchedAtUtc = DateTime.UtcNow
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        int evictCalls = 0;
+        bool rowPresentAtEvict = false;
+        IImageCacheService imageCache = CacheScanGateHarness.CreateProxy<IImageCacheService>((method, _) =>
+        {
+            if (method.Name == nameof(IImageCacheService.EvictMemoryCache))
+            {
+                Interlocked.Increment(ref evictCalls);
+                using AppDbContext verify = new AppDbContext(database.Options);
+                rowPresentAtEvict = verify.GameImages.Any();
+            }
+
+            return method.ReturnType == typeof(Task) ? Task.CompletedTask : null;
+        });
+
+        ServiceCollection services = new ServiceCollection();
+        services.AddSingleton(imageCache);
+        await using ServiceProvider container = services.BuildServiceProvider();
+
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        UnifiedOperationTracker tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        await using AppDbContext serviceContext = new AppDbContext(database.Options);
+        DatabaseService service = new DatabaseService(
+            serviceContext,
+            notifications,
+            NullLogger<DatabaseService>.Instance,
+            pathResolver: null!,
+            dbContextFactory: new TestDbContextFactory(database.Options),
+            steamKit2Service: null!,
+            xboxCatalogMappingService: null!,
+            epicMappingService: null!,
+            serviceProvider: container,
+            cacheManagementService: null!,
+            stateRepository: null!,
+            datasourceService: null!,
+            operationTracker: tracker);
+        using CancellationTokenSource resetCancellation = new();
+        Guid operationId = tracker.RegisterOperation(
+            OperationType.DatabaseReset,
+            "Database reset",
+            resetCancellation);
+        MethodInfo reset = typeof(DatabaseService).GetMethod(
+            "DoResetAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)reset.Invoke(
+            service,
+            [operationId, new List<string> { "GameImages" }, false, CancellationToken.None])!;
+
+        Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
+        Assert.Equal(1, evictCalls);
+        Assert.False(rowPresentAtEvict);
+    }
+
+    [Fact]
+    public async Task ResettingAnotherTableDoesNotEvictGameImageMemoryCacheAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        int evictCalls = 0;
+        IImageCacheService imageCache = CacheScanGateHarness.CreateProxy<IImageCacheService>((method, _) =>
+        {
+            if (method.Name == nameof(IImageCacheService.EvictMemoryCache))
+            {
+                Interlocked.Increment(ref evictCalls);
+            }
+
+            return method.ReturnType == typeof(Task) ? Task.CompletedTask : null;
+        });
+
+        ServiceCollection services = new ServiceCollection();
+        services.AddSingleton(imageCache);
+        await using ServiceProvider container = services.BuildServiceProvider();
+
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        UnifiedOperationTracker tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        await using AppDbContext serviceContext = new AppDbContext(database.Options);
+        DatabaseService service = new DatabaseService(
+            serviceContext,
+            notifications,
+            NullLogger<DatabaseService>.Instance,
+            pathResolver: null!,
+            dbContextFactory: new TestDbContextFactory(database.Options),
+            steamKit2Service: null!,
+            xboxCatalogMappingService: null!,
+            epicMappingService: null!,
+            serviceProvider: container,
+            cacheManagementService: null!,
+            stateRepository: null!,
+            datasourceService: null!,
+            operationTracker: tracker);
+        using CancellationTokenSource resetCancellation = new();
+        Guid operationId = tracker.RegisterOperation(
+            OperationType.DatabaseReset,
+            "Database reset",
+            resetCancellation);
+        MethodInfo reset = typeof(DatabaseService).GetMethod(
+            "DoResetAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)reset.Invoke(
+            service,
+            [operationId, new List<string> { "EvictionScanCheckpoints" }, false, CancellationToken.None])!;
+
+        Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
+        Assert.Equal(0, evictCalls);
     }
 
     private static string ReadSource(params string[] segments)

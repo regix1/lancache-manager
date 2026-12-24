@@ -305,7 +305,7 @@ public class EpicDetectionRemovalTests
         var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)pathResolver).Root = root;
         var remover = pathResolver.GetRustEpicRemoverPath();
-        File.WriteAllText(
+        ExecutableFile.Write(
             remover,
             "#!/bin/bash\n"
             + "values=(); count=0; appid=''\n"
@@ -331,7 +331,6 @@ public class EpicDetectionRemovalTests
             + "  rm -f -- \"${files[@]}\"\n"
             + "  printf '{\"steam_app_id\":0,\"cache_files_deleted\":%s,\"total_bytes_freed\":%s}' \"$found\" \"$((found * 1024))\" > \"${values[3]}\"\n"
             + "fi\n");
-        File.SetUnixFileMode(remover, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return (manager, controller, operationState);
     }
 

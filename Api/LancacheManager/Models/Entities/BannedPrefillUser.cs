@@ -50,11 +50,6 @@ public class BannedPrefillUser
     public string? BannedBy { get; set; }
 
     /// <summary>
-    /// Optional expiry time. Null means permanent ban.
-    /// </summary>
-    public DateTime? ExpiresAtUtc { get; set; }
-
-    /// <summary>
     /// Whether the ban has been lifted
     /// </summary>
     public bool IsLifted { get; set; }

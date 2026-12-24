@@ -114,7 +114,18 @@ const drawnFor = async (service) => {
   drawn.push(['live service removal start', serviceRemoval.started.getMessage(byName)]);
   drawn.push(['live service removal progress', serviceRemoval.progress.getMessage(byName)]);
 
-  // A reload while a service removal and two corruption removals run.
+  // Live eviction removal of one service's records: its start (CacheReconciliationService.cs
+  // StartScopedEvictionRemovalAsync), which names the service as the `key` of its scope.
+  drawn.push([
+    'live eviction removal start',
+    entry('eviction_removal').started.getMessage({
+      operationId: 'live',
+      stageKey: 'signalr.evictionRemove.starting.service',
+      context: { scope: 'Service', key: service }
+    })
+  ]);
+
+  // A reload while a service removal, two corruption removals and an eviction removal run.
   const recover = createRecoveryRunner(async () => ({
     ok: true,
     status: 200,
@@ -124,12 +135,29 @@ const drawnFor = async (service) => {
       corruptionRemovals: [
         { operationId: 'cor-miss', service, detectionMethod: 'repeated_miss' },
         { operationId: 'cor-structural', service, detectionMethod: 'structural' }
-      ]
+      ],
+      evictionRemovals: [{ operationId: 'evict', scope: 'service', key: service }]
     })
   }));
-  await recover(new Set(['service_removal', 'corruption_removal']), (type, operationId, detail) =>
-    drawn.push([`recovered ${type} ${operationId}`, detail.message])
+  await recover(
+    new Set(['service_removal', 'corruption_removal', 'eviction_removal']),
+    (type, operationId, detail) => drawn.push([`recovered ${type} ${operationId}`, detail.message])
   );
+
+  // The card of a cache file count kept in the background, whose target is the service's key.
+  const counting = pushRun(
+    modules,
+    createRunStoreState(),
+    operationRunRow(`count-${service}`, {
+      operationType: 'cacheFileCount',
+      status: 'running',
+      message: 'signalr.cacheFileCount.running',
+      target: service,
+      targetKind: 'service',
+      targetKey: service
+    })
+  );
+  drawn.push(['cache file count', deriveNotifications(counting, [])[0]?.detailMessage]);
 
   // A bulk removal whose service never started leaves a warning on the last card.
   const state = pushRun(
@@ -187,4 +215,28 @@ test('removal cards name a service by its label, never by its key', async () => 
     }
   }
   assert.deepEqual(wrong, [], `a removal card names the service by its key:\n${wrong.join('\n')}`);
+});
+
+test('a card names a game by its app id or its name exactly as sent', () => {
+  assert.match(
+    entry('eviction_removal').started.getMessage({
+      operationId: 'live',
+      stageKey: 'signalr.evictionRemove.starting.entity',
+      context: { scope: 'Epic', key: 'fn9d1' }
+    }),
+    /'fn9d1'/
+  );
+  const counting = pushRun(
+    modules,
+    createRunStoreState(),
+    operationRunRow('count-game', {
+      operationType: 'cacheFileCount',
+      status: 'running',
+      message: 'signalr.cacheFileCount.running',
+      target: 'osu!',
+      targetKind: 'steam',
+      targetKey: '607260'
+    })
+  );
+  assert.equal(deriveNotifications(counting, [])[0].detailMessage, 'osu!');
 });

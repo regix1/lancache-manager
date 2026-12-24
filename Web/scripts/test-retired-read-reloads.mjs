@@ -170,6 +170,8 @@ test('CorruptionManager keeps a failed saved-scan read on screen when the scan s
         detectionMethod: 'repeated_miss',
         scanBlocked: false,
         scanRequestInFlightRef: { current: false },
+        scanRequestRef: { current: 0 },
+        waitForRunEnd: () => new Promise(() => undefined),
         setStartingScanAction: () => undefined,
         cachedReadPendingRef: { current: false },
         resultEpochRef: { current: 0 },
@@ -193,6 +195,7 @@ test('CorruptionManager keeps a failed saved-scan read on screen when the scan s
 test('StorageSection dropOlderEvictedReads schedules a reload only when no evicted removal is running', () => {
   const evictedItemsRequestRef = { current: 0 };
   const isAnyEvictedRemovalRunningRef = { current: false };
+  const hasLoadedEvictedItemsRef = { current: true };
   const scheduled = [];
   let fetchCalls = 0;
   const noop = () => undefined;
@@ -205,6 +208,7 @@ test('StorageSection dropOlderEvictedReads schedules a reload only when no evict
       setEvictedItemsRetrying: noop,
       setEvictedItemsError: noop,
       isAnyEvictedRemovalRunningRef,
+      hasLoadedEvictedItemsRef,
       scheduleEvictedItemsRefresh: (callback) => scheduled.push(callback),
       fetchEvictedItems: () => {
         fetchCalls += 1;
@@ -232,4 +236,10 @@ test('StorageSection dropOlderEvictedReads schedules a reload only when no evict
     1,
     'dropOlderEvictedReads must skip scheduling while an evicted removal is running'
   );
+
+  // Running, and the retired read was the first one: nothing else fills the list until the other
+  // removal ends, so it is read again now.
+  hasLoadedEvictedItemsRef.current = false;
+  dropOlderEvictedReads();
+  assert.equal(scheduled.length, 2, 'the first read was dropped with no read after it');
 });

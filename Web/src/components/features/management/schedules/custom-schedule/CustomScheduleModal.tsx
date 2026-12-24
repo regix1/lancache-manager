@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronRight } from 'lucide-react';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
+import { ChangedElsewhereAlert } from '@components/common/ChangedElsewhereAlert';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { EnhancedDropdown, type DropdownOption } from '@components/ui/EnhancedDropdown';
@@ -14,8 +15,14 @@ import { SegmentedControl } from '@components/ui/SegmentedControl';
 import { ToggleSwitch } from '@components/ui/ToggleSwitch';
 import { prefersReducedMotion } from '@components/features/management/status-check/helpers';
 import { useReaderClock } from '@hooks/useReaderClock';
+import { useRefusedSave } from '@hooks/useRefusedSave';
 import { formatTimestamp, type TimestampSettings } from '@utils/dateTimeFormat';
+import { getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { getEffectiveTimezone, getLocalTimezone, getServerTimezone } from '@utils/timezone';
+import type { SaveResult } from '@/types';
+import { formatIntervalLabel } from '../scheduleFormatting';
+import type { StoredTiming } from '../scheduled-prefill/types';
 import {
   CRON_POSITIONS,
   DEFAULT_SCHEDULE_DRAFT,
@@ -58,21 +65,56 @@ type CaretPlacement = 'start' | 'end' | 'all';
 /** Offered on its own because a schedule that must not move with the seasons is written in it. */
 const UTC_ZONE = 'UTC';
 
+interface CustomScheduleFormState {
+  draft: ScheduleDraft;
+  manualExpression: string | null;
+  typedPositions: string[] | null;
+  timeZoneId: string;
+  candidate: CustomSchedule;
+}
+
+function fillFromSchedule(
+  saved: CustomSchedule | null
+): Omit<CustomScheduleFormState, 'candidate'> {
+  const restored = saved ? readSchedule(saved) : null;
+  // readSchedule returns null for hand-written expressions, which would drop any saved window;
+  // pass a representable expression to reuse its window parsing.
+  const windowFromSaved =
+    saved && !restored ? readSchedule({ ...saved, expression: '0 0 * * *' }) : null;
+  return {
+    draft:
+      restored ??
+      (windowFromSaved
+        ? {
+            ...DEFAULT_SCHEDULE_DRAFT,
+            windowEnabled: windowFromSaved.windowEnabled,
+            windowStart: windowFromSaved.windowStart,
+            windowEnd: windowFromSaved.windowEnd
+          }
+        : DEFAULT_SCHEDULE_DRAFT),
+    manualExpression: saved && !restored ? saved.expression : null,
+    typedPositions: null,
+    timeZoneId: saved?.timeZoneId || getServerTimezone()
+  };
+}
+
 interface CustomScheduleModalProps {
   opened: boolean;
+  /** The interval shown on the row when the modal opened. */
+  intervalHours: number;
   /** The saved schedule to edit, or null to build a new one. */
   schedule: CustomSchedule | null;
-  isDisabled?: boolean;
-  /** A rejection sentence from the server, shown at the top of the body. */
-  errorMessage?: string | null;
   onClose: () => void;
-  onApply: (schedule: CustomSchedule) => void;
+  onApply: (
+    schedule: CustomSchedule,
+    expected: StoredTiming
+  ) => Promise<SaveResult<void, StoredTiming>>;
 }
 
 interface TimeFieldsProps {
   label: string;
   time: ClockTime;
-  disabled: boolean;
+  disabled?: boolean;
   /** False puts the hour on a 12-hour face with an AM/PM control beside it. */
   use24Hour: boolean;
   /** Drops the hour stepper for a repeat that has no hour of its own, leaving the minute. */
@@ -88,7 +130,7 @@ interface TimeFieldsProps {
 function TimeFields({
   label,
   time,
-  disabled,
+  disabled = false,
   use24Hour,
   minuteOnly = false,
   onChange
@@ -167,9 +209,8 @@ function TimeFields({
 
 function CustomScheduleModal({
   opened,
+  intervalHours,
   schedule,
-  isDisabled = false,
-  errorMessage = null,
   onClose,
   onApply
 }: CustomScheduleModalProps): React.ReactElement {
@@ -199,29 +240,30 @@ function CustomScheduleModal({
   // Anchoring the preview to the moment the modal opened keeps the five rows still while the
   // user works, instead of every keystroke re-reading the clock and shifting the list.
   const [previewFrom, setPreviewFrom] = useState<number>(() => Date.now());
+  const [openedVersion, setOpenedVersion] = useState<StoredTiming>(() => ({
+    intervalHours,
+    customSchedule: schedule
+  }));
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState<FailureAttempt | null>(null);
+  // A save without an answer may have been stored, so the opened version no longer says what the
+  // server holds and putting it back still needs a save.
+  const [saveUnanswered, setSaveUnanswered] = useState(false);
+  const saveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const focusSaveAfterPutBack = useRef(false);
 
-  // Read through a ref so a caller passing a fresh object literal each render cannot restart
-  // the form underneath the user.
+  // Read through refs so a caller passing fresh values each render cannot restart the form
+  // underneath the user.
   const scheduleRef = useRef<CustomSchedule | null>(schedule);
   scheduleRef.current = schedule;
+  const intervalHoursRef = useRef(intervalHours);
+  intervalHoursRef.current = intervalHours;
 
   // Read through a ref for the same reason: the global preference must seed the local face on
   // open without re-running this effect and resetting the form when it changes elsewhere.
   const clockPreferenceRef = useRef(readerClock.use24Hour);
   clockPreferenceRef.current = readerClock.use24Hour;
-
-  useEffect(() => {
-    if (!opened) return;
-    const saved = scheduleRef.current;
-    const restored = saved ? readSchedule(saved) : null;
-    setDraft(restored ?? DEFAULT_SCHEDULE_DRAFT);
-    setManualExpression(saved && !restored ? saved.expression : null);
-    setTypedPositions(null);
-    setAdvancedOpen(false);
-    setUse24Hour(clockPreferenceRef.current);
-    setTimeZoneId(saved?.timeZoneId || getServerTimezone());
-    setPreviewFrom(Date.now());
-  }, [opened]);
 
   const advancedRef = useRef<HTMLDivElement | null>(null);
 
@@ -306,8 +348,57 @@ function CustomScheduleModal({
     draft.windowEnabled &&
     draft.windowStart.hour === draft.windowEnd.hour &&
     draft.windowStart.minute === draft.windowEnd.minute;
-  const hasChanges = !isSameSchedule(candidate, schedule);
-  const canSave = !isDisabled && !needsDay && parseError === null && !neverRuns && hasChanges;
+  const hasChanges =
+    saveUnanswered || !isSameSchedule(candidate, openedVersion.customSchedule ?? null);
+  const canSave = !needsDay && parseError === null && !neverRuns && hasChanges;
+
+  const fillForm = useCallback((form: Omit<CustomScheduleFormState, 'candidate'>): void => {
+    setDraft(form.draft);
+    setManualExpression(form.manualExpression);
+    setTypedPositions(form.typedPositions);
+    setTimeZoneId(form.timeZoneId);
+  }, []);
+
+  const {
+    save: saveRefused,
+    refusal,
+    putBack,
+    startOver
+  } = useRefusedSave<CustomScheduleFormState, void, StoredTiming>({
+    values: { draft, manualExpression, typedPositions, timeZoneId, candidate },
+    send: (values, from) => onApply(values.candidate, from),
+    landed: (current, sentForm) =>
+      isSameSchedule(sentForm.candidate, current.customSchedule ?? null),
+    show: (current) => {
+      setOpenedVersion({
+        intervalHours: current.intervalHours,
+        customSchedule: current.customSchedule ?? null
+      });
+      setSaveError(null);
+      setSaveUnanswered(false);
+      if (current.customSchedule) fillForm(fillFromSchedule(current.customSchedule));
+    },
+    giveBack: fillForm
+  });
+  const startOverRef = useRef(startOver);
+  startOverRef.current = startOver;
+
+  useEffect(() => {
+    if (!opened) return;
+    const saved = scheduleRef.current;
+    setOpenedVersion({
+      intervalHours: intervalHoursRef.current,
+      customSchedule: saved
+    });
+    fillForm(fillFromSchedule(saved));
+    setAdvancedOpen(false);
+    setUse24Hour(clockPreferenceRef.current);
+    setPreviewFrom(Date.now());
+    setSaveError(null);
+    setSaveUnanswered(false);
+    focusSaveAfterPutBack.current = false;
+    startOverRef.current();
+  }, [opened, fillForm]);
 
   const stampSettings: TimestampSettings = {
     ...readerClock,
@@ -351,6 +442,14 @@ function CustomScheduleModal({
     setTypedPositions(null);
     setDraft((current) => ({ ...current, ...patch }));
   }, []);
+
+  // The window is stored beside the expression, so a change to it leaves a hand-written one alone.
+  const updateWindow = useCallback(
+    (patch: Partial<Pick<ScheduleDraft, 'windowEnabled' | 'windowStart' | 'windowEnd'>>): void => {
+      setDraft((current) => ({ ...current, ...patch }));
+    },
+    []
+  );
 
   const handleRepeatChange = useCallback((value: string): void => {
     const repeat: ScheduleRepeat | undefined = SCHEDULE_REPEATS.find((option) => option === value);
@@ -517,10 +616,50 @@ function CustomScheduleModal({
     [applyPositions, expressionPositions]
   );
 
-  const handleApply = useCallback((): void => {
-    if (!canSave) return;
-    onApply(candidate);
-  }, [canSave, candidate, onApply]);
+  const handleClose = useCallback((): void => {
+    if (savingRef.current) return;
+    onClose();
+  }, [onClose]);
+
+  const handlePutBack = (): void => {
+    // Save is still disabled while the newer version fills the form; focus it after putBack
+    // restores the typed values and React re-enables the button.
+    focusSaveAfterPutBack.current = true;
+    putBack();
+  };
+
+  useEffect(() => {
+    if (focusSaveAfterPutBack.current && !refusal && canSave) {
+      focusSaveAfterPutBack.current = false;
+      saveButtonRef.current?.focus();
+    }
+  }, [refusal, canSave]);
+
+  const handleApply = async (): Promise<void> => {
+    if (!canSave || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const result = await saveRefused(openedVersion);
+      if (result.status === 'saved') {
+        onClose();
+      }
+    } catch (failure: unknown) {
+      if (isUnansweredError(failure)) setSaveUnanswered(true);
+      setSaveError(
+        failedAttempt(
+          isTimeoutError(failure)
+            ? t('common.errors.changeNoAnswer')
+            : t('management.schedules.services.scheduledPrefill.config.saveError', {
+                error: getErrorMessage(failure)
+              })
+        )
+      );
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
 
   // The hourly shape fires at the same minute past every Nth hour, so its field is a minute
   // rather than a clock time and says so instead of labeling a lone number "Time".
@@ -564,7 +703,7 @@ function CustomScheduleModal({
 
   // What the effect above puts in `timeZoneId` when the modal opens, worked out the same way so
   // the menu can offer it even when the browser's zone list has never heard of it.
-  const openingZone = schedule?.timeZoneId || serverZone;
+  const openingZone = openedVersion.customSchedule?.timeZoneId || serverZone;
 
   /** Every zone the browser's own list offers, which is what tells a zone from a region row. */
   const offeredZones = useMemo((): Set<string> => {
@@ -667,21 +806,35 @@ function CustomScheduleModal({
   const previewLabelId = `${fieldId}-preview`;
   const expressionId = `${fieldId}-expression`;
 
-  const controlsDisabled = isDisabled || builderLocked;
+  const controlsDisabled = builderLocked;
 
   return (
     <Modal
       opened={opened}
-      onClose={onClose}
+      onClose={handleClose}
       title={t(`${BASE_KEY}.title`)}
       size="lg"
       bodyFlexLayout
     >
       <div className="modal-body-layout custom-schedule">
-        {errorMessage && (
-          <Alert color="error" className="custom-schedule-alert">
-            {errorMessage}
-          </Alert>
+        {(refusal || saveError) && (
+          <div className="flex flex-col gap-2">
+            {refusal &&
+              (openedVersion.customSchedule ? (
+                <ChangedElsewhereAlert key={refusal.attempt} onPutBack={handlePutBack} />
+              ) : (
+                <Alert key={refusal.attempt} color="error" className="custom-schedule-alert">
+                  {t(`${BASE_KEY}.nowInterval`, {
+                    interval: formatIntervalLabel(openedVersion.intervalHours, t)
+                  })}
+                </Alert>
+              ))}
+            {saveError && (
+              <Alert key={saveError.attempt} color="error" className="custom-schedule-alert">
+                {saveError.text}
+              </Alert>
+            )}
+          </div>
         )}
 
         <CustomScrollbar
@@ -706,7 +859,6 @@ function CustomScheduleModal({
                 customTriggerLabel={zoneTriggerLabel}
                 triggerAriaLabel={t(`${BASE_KEY}.timezone.label`)}
                 searchable
-                disabled={isDisabled}
                 variant="button"
                 dropdownWidth="w-72"
                 maxHeight="320px"
@@ -747,8 +899,7 @@ function CustomScheduleModal({
                     { value: 'true', label: t('common.on'), activeColor: 'info' }
                   ]}
                   value={draft.windowEnabled ? 'true' : 'false'}
-                  onChange={(value) => updateDraft({ windowEnabled: value === 'true' })}
-                  disabled={isDisabled}
+                  onChange={(value) => updateWindow({ windowEnabled: value === 'true' })}
                 />
               </div>
             </div>
@@ -767,9 +918,8 @@ function CustomScheduleModal({
                     <TimeFields
                       label={t(`${BASE_KEY}.window.from`)}
                       time={draft.windowStart}
-                      disabled={isDisabled}
                       use24Hour={use24Hour}
-                      onChange={(windowStart) => updateDraft({ windowStart })}
+                      onChange={(windowStart) => updateWindow({ windowStart })}
                     />
                   </div>
                   <div className="custom-schedule-field">
@@ -779,9 +929,8 @@ function CustomScheduleModal({
                     <TimeFields
                       label={t(`${BASE_KEY}.window.to`)}
                       time={draft.windowEnd}
-                      disabled={isDisabled}
                       use24Hour={use24Hour}
-                      onChange={(windowEnd) => updateDraft({ windowEnd })}
+                      onChange={(windowEnd) => updateWindow({ windowEnd })}
                     />
                   </div>
                 </div>
@@ -981,7 +1130,7 @@ function CustomScheduleModal({
                       variant="default"
                       size="sm"
                       onClick={handleResetExpression}
-                      disabled={isDisabled || isDefaultExpression}
+                      disabled={isDefaultExpression}
                     >
                       {t(`${BASE_KEY}.advanced.reset`)}
                     </Button>
@@ -1011,7 +1160,6 @@ function CustomScheduleModal({
                           onChange={(event) => handlePositionChange(index, event)}
                           onKeyDown={(event) => handlePositionKeyDown(index, event)}
                           onPaste={(event) => handlePositionPaste(index, event)}
-                          disabled={isDisabled}
                           spellCheck={false}
                           className={`themed-input control-h-md w-full px-2 tabular-nums custom-schedule-cron-input${
                             positionErrors?.[index] ? ' has-error' : ''
@@ -1038,14 +1186,16 @@ function CustomScheduleModal({
         </CustomScrollbar>
 
         <div className="confirmation-modal__actions">
-          <Button variant="default" size="md" onClick={onClose}>
+          <Button variant="default" size="md" onClick={handleClose}>
             {t(`${BASE_KEY}.cancel`)}
           </Button>
           <Button
+            ref={saveButtonRef}
             variant="filled"
             color="primary"
             size="md"
-            onClick={handleApply}
+            loading={saving}
+            onClick={() => void handleApply()}
             disabled={!canSave}
           >
             {t(`${BASE_KEY}.save`)}

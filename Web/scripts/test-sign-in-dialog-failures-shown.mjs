@@ -90,6 +90,7 @@ test('a failed account delete shows the reason inside the delete dialog', async 
     setDeleteError: shown.set,
     failedAttempt,
     getErrorMessage: (error) => error.message,
+    getChangeErrorMessage: (error) => error.message,
     notifyError: () => undefined,
     t: (key) => key
   });

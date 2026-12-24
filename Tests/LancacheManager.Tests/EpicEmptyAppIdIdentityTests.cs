@@ -1,8 +1,10 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,9 +30,9 @@ public class EpicEmptyAppIdIdentityTests
     /// <summary>
     /// Only MergeCdnPatternsAsync and ResolveDownloadsAsync are exercised here, which touch nothing on
     /// the auth/session dependencies, so those are stand-ins: a NullReturningProxy for interfaces and
-    /// null for the concrete EpicAuthStorageService, matching EpicMappingBannerArtTests.
+    /// an uninitialized EpicAuthStorageService, matching EpicMappingBannerArtTests.
     /// </summary>
-    private static EpicMappingService NewMappingService(DbContextOptions<AppDbContext> options)
+    internal static EpicMappingService NewMappingService(DbContextOptions<AppDbContext> options)
     {
         var epicApiClient = new EpicApiDirectClient(new HttpClient(), NullLogger<EpicApiDirectClient>.Instance);
         var notifications = (ISignalRNotificationService)DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
@@ -41,7 +43,7 @@ public class EpicEmptyAppIdIdentityTests
         return new EpicMappingService(
             NullLogger<EpicMappingService>.Instance,
             epicApiClient,
-            null!,
+            (EpicAuthStorageService)RuntimeHelpers.GetUninitializedObject(typeof(EpicAuthStorageService)),
             notifications,
             new TestDbContextFactory(options),
             tracker,
@@ -254,5 +256,40 @@ public class EpicEmptyAppIdIdentityTests
         var download = await db.Downloads.SingleAsync();
         Assert.Equal("Fortnite", download.EpicAppId);
         Assert.Equal("Fortnite", download.GameName);
+    }
+
+    [Fact]
+    public async Task ACdnPatternWithoutATitleNamesTheDownloadByItsEpicIdAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await using (AppDbContext seed = database.Factory.CreateDbContext())
+        {
+            seed.Downloads.Add(new Download
+            {
+                Service = "epicgames",
+                ClientIp = "127.0.0.1",
+                StartTimeUtc = DateTime.UtcNow.AddMinutes(-10),
+                EndTimeUtc = DateTime.UtcNow.AddMinutes(-5),
+                LastUrl = "http://epicgames-download1.akamaized.net/Builds/delisted/CloudDir/ChunksV4/00.chunk",
+                IsActive = false,
+                CacheHitBytes = 1024
+            });
+            await seed.SaveChangesAsync();
+        }
+        EpicMappingService service = NewMappingService(database.Options);
+
+        await service.MergeCdnPatternsAsync([new CdnInfo { AppId = "DelistedApp", Name = string.Empty, ChunkBaseUrl = "/Builds/delisted/" }]);
+        Assert.Equal(1, await service.ResolveDownloadsAsync());
+
+        await using (AppDbContext db = database.Factory.CreateDbContext())
+        {
+            Download download = await db.Downloads.SingleAsync();
+            Assert.Equal("DelistedApp", download.EpicAppId);
+            Assert.Equal("DelistedApp", download.GameName);
+        }
+
+        await service.MergeCdnPatternsAsync([new CdnInfo { AppId = "DelistedApp", Name = "Listed Again", ChunkBaseUrl = "/Builds/delisted/" }]);
+        await using AppDbContext renamed = database.Factory.CreateDbContext();
+        Assert.Equal("Listed Again", (await renamed.EpicCdnPatterns.SingleAsync(pattern => pattern.ChunkBaseUrl == "/Builds/delisted/")).Name);
     }
 }

@@ -16,6 +16,8 @@ internal sealed class GuestPrefillStart
     public bool Stopped { get; set; }
     public bool Active { get; set; } = true;
     public bool CreateDispatched { get; set; }
+    // Until then Docker may still finish a create it did not answer.
+    public DateTime CreateUnknownUntilUtc { get; set; }
     public bool Removed { get; set; }
     public bool ContainerRemoved { get; set; }
     public string? SessionId { get; set; }

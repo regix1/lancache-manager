@@ -5,11 +5,13 @@ import { Button } from '@components/ui/Button';
 import { Modal } from '@components/ui/Modal';
 import FormField from '@components/ui/FormField';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
+import { ChangedElsewhereAlert } from '@components/common/ChangedElsewhereAlert';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
-import { getErrorMessage } from '@utils/error';
+import { useRefusedSave } from '@hooks/useRefusedSave';
+import { getChangeErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
-import type { AccountConfirmation, AccountEditor } from './types';
+import type { AccountConfirmation, AccountEditor, UserAccount } from './types';
 import type { UserAccountsState } from './useUserAccounts';
 
 interface AccountDialogsProps {
@@ -45,13 +47,34 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
   // True while the delete dialog's request is out, so a repeat confirm sends nothing.
   const deleteInProgressRef = useRef(false);
+  const usernameRef = useRef<HTMLInputElement>(null);
+
+  const { save, refusal, putBack, startOver } = useRefusedSave({
+    values: shownEditor ?? { account: null, username: '', password: '' },
+    send: (values: AccountEditor, from: UserAccount) => saveAccount({ ...values, account: from }),
+    landed: (current: UserAccount, sent: AccountEditor) => {
+      const { username: storedName } = current;
+      const sentName = sent.username.trim();
+      return sent.password === '' && storedName === sentName;
+    },
+    show: (current: UserAccount) =>
+      onEditorChange({ account: current, username: current.username, password: '' }),
+    giveBack: (typed: AccountEditor) => {
+      if (shownEditor) {
+        onEditorChange({ ...shownEditor, username: typed.username, password: typed.password });
+      }
+    }
+  });
 
   // A dialog that opens again starts without the refusal its last opening showed. Cleared on
   // open rather than on close, so a closing dialog keeps its text while it fades.
   const [editorOpen, setEditorOpen] = useState(false);
   if ((editor !== null) !== editorOpen) {
     setEditorOpen(editor !== null);
-    if (editor !== null) setFormError(null);
+    if (editor !== null) {
+      setFormError(null);
+      startOver();
+    }
   }
   const [confirmationOpen, setConfirmationOpen] = useState(false);
   if ((confirmation !== null) !== confirmationOpen) {
@@ -62,12 +85,16 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   const submitEditor = async (open: AccountEditor) => {
     try {
       setSaving(true);
-      await saveAccount(open);
+      const answer = open.account ? await save(open.account) : await saveAccount(open);
+      if (answer.status === 'stale') {
+        setFormError(null);
+        return;
+      }
       onEditorClose();
     } catch (err: unknown) {
       // Shown in the form rather than as a notification: the refusal names the field the user is
       // looking at ("that username is already taken"), and the form stays open to be corrected.
-      setFormError(failedAttempt(getErrorMessage(err)));
+      setFormError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       setSaving(false);
     }
@@ -85,7 +112,7 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
       onConfirmationClose();
     } catch (err: unknown) {
       // The open dialog shows the reason, so a popup would repeat it.
-      setDeleteError(failedAttempt(getErrorMessage(err)));
+      setDeleteError(failedAttempt(getChangeErrorMessage(err)));
       notifyError(t('user.accounts.errors.delete'), err, {
         silent: true,
         logLabel: 'Failed to delete an account'
@@ -118,6 +145,7 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
                 {(field) => (
                   <input
                     {...field}
+                    ref={usernameRef}
                     type="text"
                     autoComplete="username"
                     className="w-full px-3 text-sm themed-input control-h-md"
@@ -153,6 +181,16 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
                 )}
               </FormField>
             </div>
+
+            {refusal && (
+              <ChangedElsewhereAlert
+                key={refusal.attempt}
+                onPutBack={() => {
+                  putBack();
+                  usernameRef.current?.focus();
+                }}
+              />
+            )}
 
             {formError && (
               <p key={formError.attempt} className="text-sm text-themed-error" role="alert">

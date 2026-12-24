@@ -224,18 +224,23 @@ ENV ASPNETCORE_ENVIRONMENT=Production
 ENV TZ=UTC
 ENV DOTNET_RUNNING_IN_CONTAINER=true
 ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false
+# Placed after the package layers because COMMIT changes on every build.
+ARG CHANNEL
+ARG COMMIT
+ENV LANCACHE_MANAGER_CHANNEL=${CHANNEL}
+ENV LANCACHE_MANAGER_COMMIT=${COMMIT}
 
 # PostgreSQL 17 binaries install to /usr/lib/postgresql/17/bin, but Debian/PGDG do not add that
-# directory to PATH. Without it, the slim-detection in scripts/postgres-setup.sh (command -v
-# pg_ctl) false-negatives on the full image and forces external mode (GitHub issue #25); it also
-# breaks the bare-name pg_isready/psql calls later in that script. Mirrors the official postgres image.
+# directory to PATH. Added here, as in the official postgres image, so a docker exec shell finds
+# pg_ctl and the other server programs by name. scripts/postgres-setup.sh does not depend on it: it
+# names pg_ctl and initdb by full path, and its su - postgres calls set a PATH of their own.
 ENV PATH="${PATH}:/usr/lib/postgresql/17/bin"
 
 # Enable server GC for better throughput (auto-detects CPU count)
 ENV DOTNET_gcServer=1
 
 # Health check
-HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5m --retries=3 \
   CMD curl -f http://localhost/health || exit 1
 
 # Volumes

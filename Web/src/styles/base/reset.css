@@ -43,22 +43,15 @@
     caret-color: var(--theme-text-primary);
   }
 
-  html {
-    /* Reserve space for scrollbar to prevent layout shift */
-    overflow-y: scroll;
-    scrollbar-gutter: stable;
-  }
-
   html.modal-open {
-    /* Lock scroll when a modal/drawer is open while preserving scrollbar gutter */
+    /* Lock scroll when a modal or drawer is open. */
     overflow-y: hidden !important;
-    scrollbar-gutter: stable !important;
   }
 
   body {
-    /* The body shows through the scrollbar gutter reserved above and during overscroll,
-       so it has to track the active theme instead of a fixed palette color. The fallbacks
-       cover the boot path where the head script cannot read localStorage and therefore
+    /* The body shows through the scrollbar gutter reserved below on desktop and during
+       overscroll, so it has to track the active theme instead of a fixed palette color. The
+       fallbacks cover the boot path where the head script cannot read localStorage and therefore
        never defines these properties. */
     background-color: var(--theme-bg-primary, #111827);
     color: var(--theme-text-primary, #ffffff);
@@ -149,8 +142,14 @@
   }
 }
 
-/* Scrollbar layout shift prevention - outside @layer so it cannot be overridden by Tailwind base */
-html {
-  overflow-y: scroll;
+/* Scrollbar layout shift prevention on desktop - outside @layer so Tailwind base cannot override it */
+@media (min-width: 1024px) {
+  html {
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+  }
+}
+
+html.scrollbar-held {
   scrollbar-gutter: stable;
 }

@@ -224,20 +224,6 @@ eventColor6 = "#F0E442"        # Bright yellow
 eventColor7 = "#7c3aed"        # Vivid violet
 eventColor8 = "#0891b2"        # Teal
 
-# Firework/celebration colors - Festive blues, ambers, purples (no red/green)
-fireworkColor1 = "#2563eb"     # Sapphire blue
-fireworkColor2 = "#e69f00"     # Warm amber
-fireworkColor3 = "#56B4E9"     # Sky blue
-fireworkColor4 = "#F0E442"     # Bright yellow
-fireworkColor5 = "#CC79A7"     # Mauve pink
-fireworkColor6 = "#0891b2"     # Teal
-fireworkColor7 = "#7c3aed"     # Vivid violet
-fireworkColor8 = "#ffffff"     # Bright white
-fireworkRocketColor = "#2563eb"  # Sapphire rocket body
-fireworkGlowColor = "#56B4E9"    # Sky blue glow
-rocketFlameColor = "#e69f00"     # Amber rocket exhaust (Okabe-Ito)
-rocketFlameCoreColor = "#F0E442" # Hotter yellow core (Okabe-Ito)
-
 [css]
 content = """
 /* Midnight Sapphire - Protanopia Accessible Theme */

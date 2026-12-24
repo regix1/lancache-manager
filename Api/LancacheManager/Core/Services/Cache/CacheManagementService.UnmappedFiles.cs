@@ -360,4 +360,11 @@ public partial class CacheManagementService
         {
             StageKey = "errors.unmappedRemoval.logsBehind"
         };
+
+    internal static ServiceUnavailableException LogCountFailed(string datasourceName) =>
+        new($"The log count for datasource '{datasourceName}' could not be read.")
+        {
+            StageKey = "errors.logs.countFailed",
+            Context = new Dictionary<string, object?> { ["datasource"] = datasourceName }
+        };
 }

@@ -110,12 +110,7 @@ public class LogsController : ControllerBase
                 : null;
             if (counts == null)
             {
-                throw new ServiceUnavailableException(
-                    $"The log count for datasource '{ds.Name}' could not be read.")
-                {
-                    StageKey = "errors.logs.countFailed",
-                    Context = new Dictionary<string, object?> { ["datasource"] = ds.Name }
-                };
+                throw CacheManagementService.LogCountFailed(ds.Name);
             }
 
             foreach (KeyValuePair<string, long> kvp in counts)
@@ -326,7 +321,12 @@ public class LogsController : ControllerBase
                                 cancellationToken: countBudget.Token);
                             long countedLines = countResult.LinesProcessed;
 
-                            if (ds.Enabled && countedLines > 0)
+                            if (countResult.UnreadableSources.Count > 0)
+                            {
+                                // An unread log counts 0 lines, so the count is short by an unknown number.
+                                totalLinesUnknown = true;
+                            }
+                            else if (ds.Enabled && countedLines > 0)
                             {
                                 string datasourceName = ds.Name;
                                 bool savedTotal = false;
@@ -375,6 +375,12 @@ public class LogsController : ControllerBase
                         position = _stateRepository.GetLogPosition(ds.Name);
                         totalLines = _stateRepository.GetLogTotalLines(ds.Name);
                         totalLinesUnknown = totalLines == 0 && position == 0;
+                    }
+                    catch (RustProcessException ex)
+                    {
+                        // One datasource that cannot be counted leaves the rows of the others readable.
+                        _logger.LogWarning(ex, "Failed to count the log lines of datasource '{Name}'", ds.Name);
+                        totalLinesUnknown = true;
                     }
                 }
             }
@@ -618,55 +624,56 @@ public class LogsController : ControllerBase
                 return Conflict(ProcessingActive());
             }
 
-            var reservation = await _rustLogProcessorService.TryReserveProcessingGateAsync();
-            if (reservation is null)
-            {
-                return Conflict(ProcessingActive());
-            }
+            // The Rows lock keeps live passes and position reductions out while reset-to-end counts
+            // and writes; the hidden LogProcessing run starts only after the lock is held so live
+            // passes keep running while the reset waits behind a count.
+            await using LogFileLock logLock = await _operationStateService.LockLogFilesAsync(
+                null,
+                OperationType.LogProcessing,
+                LogFileLockKind.Rows,
+                CancellationToken.None,
+                personLogAction: true);
+            logLockTaken = true;
 
+            Guid resetRunId = _rustLogProcessorService.BeginResetToEndRun();
             try
             {
-                // Inside the try, so a failure while it waits still frees the reservation.
-                // The reservation keeps the live import out; the lock keeps another job's position
-                // reduction from landing between this count and its write.
-                await using var logLock = await _operationStateService.LockLogFilesAsync(
-                    null,
-                    OperationType.LogProcessing,
-                    LogFileLockKind.Rows,
-                    CancellationToken.None,
-                    personLogAction: true);
-                logLockTaken = true;
-
                 IEnumerable<ResolvedDatasource> datasources = isSingleDatasource
                     ? new[] { _datasourceService.GetDatasource(datasourceName!)! }
                     : _datasourceService.GetDatasources();
 
                 // Every datasource is counted before any position is written, so a count that fails
                 // on a later datasource leaves the earlier ones where they were.
-                // Bound silent line counts while the Rows lock and processing gate are held.
+                // Bound silent line counts while the Rows lock and hidden run are held.
                 RustProcessHelper.ChildSilenceLimit.Value = RustProcessHelper.LogCountSilenceLimit;
-                var counts = new List<(ResolvedDatasource Datasource, LogLineCountResult Count)>();
+                var counts = new List<(ResolvedDatasource Datasource, LogLineCountResult Count, IReadOnlyList<string> Stems)>();
                 foreach (var ds in datasources)
                 {
-                    // Counting can take seconds on large or compressed logs. The reservation prevents a
+                    // Counting can take seconds on large or compressed logs. The Rows lock prevents a
                     // live pass from ingesting the lines being skipped and a purge from lowering positions
                     // before this older count writes them.
-                    counts.Add((ds, await _rustProcessHelper.CountLogLinesAsync(
-                        ds.LogPath)));
+                    LogLineCountResult count;
+                    try
+                    {
+                        count = await _rustProcessHelper.CountLogLinesAsync(ds.LogPath);
+                    }
+                    catch (RustProcessException ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to count the log lines of datasource '{Name}'", ds.Name);
+                        throw CacheManagementService.LogCountFailed(ds.Name);
+                    }
+                    if (count.UnreadableSources.Count > 0)
+                    {
+                        // An unread log counts 0 lines, which would set its start to the beginning.
+                        throw CacheManagementService.LogCountFailed(ds.Name);
+                    }
                     // Listed here, still before any position is written, so a mount that stops
-                    // answering ends the request with every datasource where it was.
-                    await LogMount.AskAsync(
-                        () =>
-                        {
-                            ds.RefreshLogSources();
-                            return true;
-                        },
-                        ds.LogPath,
-                        CancellationToken.None);
+                    // answering or cannot be read ends the request with every datasource where it was.
+                    counts.Add((ds, count, await RustLogProcessorService.ListLogSourcesAsync(ds, CancellationToken.None)));
                 }
 
                 long totalLines = 0;
-                foreach (var (ds, countResult) in counts)
+                foreach (var (ds, countResult, foundStems) in counts)
                 {
                     var lineCount = countResult.LinesProcessed;
 
@@ -674,7 +681,7 @@ public class LogsController : ControllerBase
                     // A series saved before and missing now keeps its position, including one stored
                     // at 0, so a removal still sees that the series is missing.
                     var positions = RustLogProcessorService.MissingSeriesPositions(
-                        _stateRepository.GetLogSourcePositions(ds.Name), ds.LogSourceStems);
+                        _stateRepository.GetLogSourcePositions(ds.Name), foundStems);
                     foreach (var (stem, lines) in countResult.SourceLineCounts)
                     {
                         // An empty series gets no key: the importer reads a missing key as 0, and a
@@ -708,7 +715,7 @@ public class LogsController : ControllerBase
             }
             finally
             {
-                _rustLogProcessorService.ReleaseProcessingGate(reservation.Value);
+                _rustLogProcessorService.EndResetToEndRun(resetRunId);
             }
         }
         finally
@@ -868,11 +875,7 @@ public class LogsController : ControllerBase
                 // it unchecked.
                 foreach (var path in hasPerServiceSources ? listed : new[] { accessLogPath })
                 {
-                    try
-                    {
-                        NginxWriterProbe.ReadIdentity(path);
-                    }
-                    catch (UnauthorizedAccessException)
+                    if (NginxWriterProbe.IsOpenRefused(path))
                     {
                         throw new ConflictException(
                             $"This app cannot open the log file {path}, so it cannot check that nothing is writing to it. Nothing was deleted.")
@@ -880,10 +883,6 @@ public class LogsController : ControllerBase
                             StageKey = "errors.logs.fileUnreadable",
                             Context = new Dictionary<string, object?> { ["path"] = path }
                         };
-                    }
-                    catch (IOException)
-                    {
-                        // Removed by logrotate since the listing; the reopen check below skips a missing file too.
                     }
                 }
                 return listed;
@@ -985,6 +984,11 @@ public class LogsController : ControllerBase
             counted = await _rustProcessHelper.CountLogLinesAsync(
                 datasource.LogPath,
                 RustLogProcessorService.ResumePath(_pathResolver, datasourceName));
+        }
+        catch (RustProcessException ex)
+        {
+            _logger.LogWarning(ex, "Failed to count the log lines of datasource '{Name}'", datasourceName);
+            throw CacheManagementService.LogCountFailed(datasourceName);
         }
         finally
         {

@@ -57,6 +57,9 @@ const removeAllReason = (overrides = {}) => {
     nginxReopenAvailable: true,
     nginxReopenUnavailableMessage: '',
     scanId: 'scan-1',
+    isLoading: false,
+    cachedLoadError: null,
+    hiddenScanId: null,
     projection: { total: 4 },
     t: (key) => key,
     ...overrides
@@ -88,6 +91,25 @@ test('Remove all names the missing or read-only folder that disables it', () => 
     'management.corruption.checkingPermissions'
   );
   assert.equal(removeAllReason(), '');
+});
+
+test('with no rows loaded, Remove all says there is no saved scan only once the server said so', () => {
+  const empty = { scanId: null, projection: { total: 0 } };
+  assert.equal(
+    removeAllReason({ ...empty, isLoading: true }),
+    'management.corruption.loadingCachedData'
+  );
+  assert.equal(
+    removeAllReason({ ...empty, cachedLoadError: 'Server unreachable' }),
+    'management.corruption.errors.loadCachedData'
+  );
+  assert.equal(
+    removeAllReason({ ...empty, hiddenScanId: 'scan-1' }),
+    'management.corruption.emptyStates.hiddenScan.title'
+  );
+  assert.equal(removeAllReason(empty), 'management.corruption.emptyStates.noCachedData.title');
+  // A background read behind loaded rows never blocks Remove.
+  assert.equal(removeAllReason({ isLoading: true }), '');
 });
 
 const mockReason = 'management.sections.settings.mockModeActive';
@@ -291,6 +313,9 @@ const menuBase = {
   diskObjectsAvailable: true,
   diskObjectReason: 'No cache-key scheme for datasource default',
   scanId: 'scan-1',
+  isLoading: false,
+  cachedLoadError: null,
+  hiddenScanId: null,
   projection: { total: 4 },
   selectedServices: ['steam'],
   allVisibleSelected: false,
@@ -776,6 +801,7 @@ test('a refused Remove all evicted keeps its dialog open with the reason; an acc
       setRemoveAllRunning: dialog.setBusy,
       setRemoveAllEvictedError: dialog.setError,
       getErrorMessage,
+      getChangeErrorMessage: getErrorMessage,
       failedAttempt,
       ApiService: {
         removeAllEvicted: () =>
@@ -810,6 +836,7 @@ test('a refused evicted-records removal keeps its dialog open with the reason; a
         throw new Error('only a service is removed here');
       },
       getErrorMessage,
+      getChangeErrorMessage: getErrorMessage,
       t: (key) => key,
       FAILED_TO_REMOVE_GAME_I18N_KEY: 'failed',
       scheduleRemovalRefresh: () => {
@@ -863,6 +890,7 @@ test('a refused game or service removal keeps its dialog open with the reason; a
         [setterName]: dialog.setOpened,
         setRemovalError: dialog.setError,
         getErrorMessage,
+        getChangeErrorMessage: getErrorMessage,
         failedAttempt,
         t: (key) => key,
         scheduleRemovalRefresh: () => undefined,
@@ -883,6 +911,9 @@ test('a refused game or service removal keeps its dialog open with the reason; a
 });
 
 const { detectionGameKey } = await import(await compileToUrl('../src/utils/gameDetection.ts'));
+const { formatServiceLabel } = await import(
+  await compileToUrl('../src/utils/serviceDisplayName.ts')
+);
 
 test('the evicted-records dialog names the edition key beside the title, as the cache removal dialog does', () => {
   const storageSource = parseSource(storagePath, typescript.ScriptKind.TSX);
@@ -900,7 +931,8 @@ test('the evicted-records dialog names the edition key beside the title, as the 
         shownEvicted,
         shownEvictedCount: 3,
         t: translator(locale),
-        detectionGameKey
+        detectionGameKey,
+        formatServiceLabel
       })();
 
     const halo = describe({
@@ -924,7 +956,7 @@ test('the evicted-records dialog names the edition key beside the title, as the 
     const service = describe({ service_name: 'steam', evicted_downloads_count: 3 });
     assert.equal(
       service,
-      translator(locale)('modals.cacheRemoval.confirmEvicted', { name: 'steam', count: 3 })
+      translator(locale)('modals.cacheRemoval.confirmEvicted', { name: 'Steam', count: 3 })
     );
   }
 });

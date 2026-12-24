@@ -72,10 +72,7 @@ public sealed class CallerCancellationPropagationTests
     [Fact]
     public async Task DaemonWaitForChallengeCallerCancelThrowsWhileOwnedTimeoutReturnsNullAsync()
     {
-        using SocketDaemonClient client = new("/nonexistent.sock", "secret", null)
-        {
-            SignInLostStageKey = "errors.steam.signInLost"
-        };
+        using SocketDaemonClient client = DaemonTestMethods.NewSocketClient();
 
         using CancellationTokenSource uncanceled = new();
         CredentialChallenge? timedOut = await client

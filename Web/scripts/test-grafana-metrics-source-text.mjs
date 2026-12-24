@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
 import { hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
-import { compileTree, make } from './transpile-module.mjs';
+import { compileTree, make, translator } from './transpile-module.mjs';
 
 /**
  * The Grafana card's Endpoint Access row says where the metrics sign-in rule comes from: a UI
@@ -23,13 +22,7 @@ const { METRICS_SOURCE_KEYS } = await import(
   await compileTree('../src/components/features/management/grafana/metricsSourceKeys.ts')
 );
 
-const english = JSON.parse(
-  readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')
-);
-const translate = (key) => {
-  const text = key.split('.').reduce((node, part) => node?.[part], english);
-  return typeof text === 'string' ? text : `no en text for ${key}`;
-};
+const translate = translator('en');
 
 /** Lets every handler continuation that is already due run. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -65,6 +58,7 @@ const endpointAccessSource = async (security) => {
     assertOk: async (response) => response,
     getErrorMessage: (error) => String(error),
     isAbortError: () => false,
+    isTimeoutError: () => false,
     copyText: async () => true
   });
 
@@ -130,7 +124,6 @@ test('the Endpoint Access source line follows where the metrics rule comes from'
   for (const [name, answer] of Object.entries(answers))
     shown[name] = await endpointAccessSource(answer);
 
-  for (const text of Object.values(shown)) assert.doesNotMatch(text, /no en text for/, text);
   assert.match(
     shown.configTrue,
     /config file|environment variable/i,

@@ -81,7 +81,8 @@ public sealed class GuestOwnRateSaveLockTests
                 stateService: null!,
                 signalR: notifications,
                 new ConfigurationBuilder().Build()),
-            state);
+            state,
+            pathResolver: null!);
         var httpContext = new DefaultHttpContext();
         httpContext.Items["Session"] = new UserSession
         {

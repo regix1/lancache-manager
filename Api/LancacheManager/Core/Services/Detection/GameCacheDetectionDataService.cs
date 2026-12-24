@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using DetectionOperationResponse = LancacheManager.Core.Services.GameCacheDetectionService.DetectionOperationResponse;
@@ -209,7 +210,8 @@ public sealed partial class GameCacheDetectionDataService
         // separately via namedEvictedMap below - otherwise they'd be double-claimed by both the
         // service and the game eviction accounting.
         var serviceEvictedMap = await dbContext.Downloads
-            .Where(d => d.IsEvicted && d.SteamAppId == null && d.EpicAppId == null && d.Service != null && d.GameName == null)
+            .WhereServiceWithoutGame()
+            .Where(d => d.IsEvicted)
             .GroupBy(d => d.Service!.ToLower())
             .Select(g => new
             {
@@ -581,11 +583,8 @@ public sealed partial class GameCacheDetectionDataService
             ? new List<string>()
             : await dbContext.Downloads
                 .AsNoTracking()
-                .Where(d => d.SteamAppId == null
-                         && d.EpicAppId == null
-                         && d.Service != null
-                         && d.GameName == null
-                         && missingServiceKeys.Contains(d.Service.ToLower())
+                .WhereServiceWithoutGame()
+                .Where(d => missingServiceKeys.Contains(d.Service.ToLower())
                          && !d.IsEvicted
                          && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0))
                 .Select(d => d.Service!.ToLower())
@@ -779,11 +778,8 @@ public sealed partial class GameCacheDetectionDataService
         {
             var serviceIdentity = await dbContext.Downloads
                 .AsNoTracking()
-                .Where(d => d.SteamAppId == null
-                         && d.EpicAppId == null
-                         && d.Service != null
-                         && d.GameName == null
-                         && partialServiceKeys.Contains(d.Service.ToLower()))
+                .WhereServiceWithoutGame()
+                .Where(d => partialServiceKeys.Contains(d.Service.ToLower()))
                 .GroupBy(d => d.Service!.ToLower())
                 .Select(g => new
                 {
@@ -1105,16 +1101,6 @@ public sealed partial class GameCacheDetectionDataService
         summary.IdentifiedServiceCount = 0;
         summary.ComputedAtUtc = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
-    }
-
-    public async Task InvalidateCacheAsync(CancellationToken cancellationToken = default)
-    {
-        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await dbContext.CachedGameDetections.ExecuteDeleteAsync(cancellationToken);
-        await dbContext.CachedServiceDetections.ExecuteDeleteAsync(cancellationToken);
-        await ClearDetectionSummaryAsync(dbContext, cancellationToken);
-        _logger.LogInformation(
-            "[GameDetection] Cache invalidated - all cached games and services deleted from database");
     }
 
     /// <summary>
@@ -1676,11 +1662,8 @@ public sealed partial class GameCacheDetectionDataService
         await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         var evictedServices = await dbContext.Downloads
+            .WhereServiceWithoutGame()                // FIX (Q2): named games recover as (Service,GameName), not a service row
             .Where(d => d.IsEvicted
-                     && d.SteamAppId == null
-                     && d.EpicAppId == null
-                     && d.Service != null
-                     && d.GameName == null            // FIX (Q2): named games recover as (Service,GameName), not a service row
                      && !dbContext.Downloads.Any(other =>
                          other.SteamAppId == null
                          && other.EpicAppId == null

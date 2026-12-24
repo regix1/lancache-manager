@@ -44,6 +44,12 @@ public class HealthEndpointStatusContractTests
         Assert.Contains("setup-required", handler, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TheHealthCheckHasAFiveMinuteStartPeriod()
+    {
+        Assert.Contains("--start-period=5m", HealthCheckCommand(), StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// The URL path the image's HEALTHCHECK asks for, read out of the Dockerfile rather than
     /// assumed, so moving the probe moves what these tests check.

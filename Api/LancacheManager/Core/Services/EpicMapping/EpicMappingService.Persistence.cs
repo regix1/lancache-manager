@@ -277,9 +277,9 @@ public partial class EpicMappingService
     /// propagates to Downloads table.
     /// </summary>
     /// <returns>
-    /// How many image URLs were updated. Zero when nothing needed updating, when the run could
-    /// not start (not authenticated, the saved refresh token was rejected) and when another login
-    /// replaced this one during the token refresh. A failed read throws, so the caller can warn.
+    /// How many image URLs were updated. Zero when nothing needed updating, when nobody is signed in and
+    /// when another login replaced this one during the token refresh. A failed read and a refused saved
+    /// login throw, so the caller can warn.
     /// </returns>
     public async Task<int> RefreshImagesAsync(CancellationToken cancellationToken = default)
     {
@@ -293,6 +293,9 @@ public partial class EpicMappingService
         if (_currentTokens.ExpiresAt <= DateTime.UtcNow)
         {
             _logger.LogInformation("Access token expired, refreshing before image URL update...");
+            // Read before the token it guards: a login saved after this line moves the version, so a refusal of the older
+            // token never clears it.
+            long version = _authStorage.GetIntegrationSnapshot().Version;
             // The release check refuses the write once a logout began, so a cleared record never gets a refresh token back.
             var releaseVersion = _authStorage.IntegrationReleaseVersion;
             var refreshedAccountId = _currentTokens.AccountId;
@@ -314,12 +317,9 @@ public partial class EpicMappingService
             catch (ValidationException ex)
             {
                 _logger.LogWarning(ex, "Saved Epic refresh token was rejected during image URL refresh");
-                _authStorage.InvalidateAuthData();
-                SetIsAuthenticated(false);
-                _displayName = null;
-                _gamesDiscovered = 0;
-                _currentTokens = null;
-                return 0;
+                bool signedOut = _authStorage.TryInvalidateAuth(version, DropSignIn);
+                if (signedOut) await _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged);
+                throw;
             }
             // the write was refused because another login or a logout replaced this one; its tokens stay
             catch (ConflictException)
@@ -330,7 +330,7 @@ public partial class EpicMappingService
 
         // Re-fetch owned games (this calls GetBestImageUrl which selects correct landscape images)
         _logger.LogInformation("Fetching owned games from Epic catalog...");
-        List<OwnedGame> games = await _epicApiClient.GetOwnedGamesAsync(_currentTokens.AccessToken, static (_, _) => Task.CompletedTask, cancellationToken);
+        (List<OwnedGame> games, int failedGames) = await _epicApiClient.GetOwnedGamesAsync(_currentTokens.AccessToken, static (_, _) => Task.CompletedTask, cancellationToken);
         _logger.LogInformation("Got {Count} games from Epic catalog", games.Count);
 
         if (games.Count == 0)
@@ -369,6 +369,11 @@ public partial class EpicMappingService
         });
 
         _logger.LogInformation("=== RefreshImageUrlsAsync END === Updated {Count} games", totalUpdated);
+
+        if (failedGames > 0)
+        {
+            throw new InvalidOperationException($"Epic catalog reads failed for {failedGames} game(s)");
+        }
 
         return totalUpdated;
     }
@@ -434,7 +439,8 @@ public partial class EpicMappingService
                 var newPattern = new EpicCdnPattern
                 {
                     AppId = info.AppId,
-                    Name = info.Name,
+                    // the daemon sends no title for a game Epic no longer lists; the Epic id stands in
+                    Name = string.IsNullOrWhiteSpace(info.Name) ? info.AppId : info.Name,
                     CdnHost = info.CdnHost,
                     ChunkBaseUrl = info.ChunkBaseUrl,
                     DiscoveredAtUtc = now,

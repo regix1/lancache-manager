@@ -1,6 +1,11 @@
 import React from 'react';
 import { eventHub, hookStore, turn } from './component-hooks.mjs';
 import { featureTree, inert } from './component-tree.mjs';
+import { authModule, compileToUrl, compileTree, englishI18n } from './transpile-module.mjs';
+
+const { isTimeoutError } = await import(
+  await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
+);
 
 /**
  * The shipped refresh-rate provider in one window, on a hook store. Moved unchanged from
@@ -28,16 +33,39 @@ export const mountWindow = async ({ auth, own, server }) => {
   const { hooks, draw } = hookStore();
   const hub = eventHub();
   const saves = [];
-  globalThis.window = { dispatchEvent: () => true };
+  const toasts = [];
+  const { url: authUrl, auth: queueAuth } = await authModule(auth.sessionId);
+  // A test signs another person in by changing `auth`; the queue reads the session id at that moment.
+  Object.defineProperty(queueAuth, 'sessionId', { get: () => auth.sessionId });
+  const { saveInTurn, SAVE_TIMEOUT_MS } = await import(
+    await compileToUrl('../src/utils/saveQueue.ts', { '@services/auth.service': authUrl })
+  );
+  globalThis.window = {
+    dispatchEvent: (event) => {
+      if (event?.type === 'show-toast') toasts.push(event.detail);
+      return true;
+    }
+  };
   globalThis.fetch = (url, options) => {
     const method = options?.method ?? 'GET';
     if (method === 'GET' && url === '/api/system/refresh-rate')
       return Promise.resolve(Response.json({ refreshRate: server.systemRate }));
     if (method === 'GET' && url === '/api/system/default-guest-refresh-rate')
       return Promise.resolve(Response.json({ locked: false, refreshRate: server.guestDefault }));
-    return new Promise((resolve) =>
-      saves.push({ url, method, body: JSON.parse(options?.body ?? 'null'), resolve })
-    );
+    return new Promise((resolve, reject) => {
+      const save = {
+        url,
+        method,
+        body: JSON.parse(options?.body ?? 'null'),
+        signal: options?.signal,
+        resolve,
+        reject
+      };
+      options?.signal?.addEventListener('abort', () => reject(options.signal.reason), {
+        once: true
+      });
+      saves.push(save);
+    });
   };
   const ContextValue = inert('ContextValue');
   const { Root: RefreshRates } = await featureTree(
@@ -56,6 +84,9 @@ export const mountWindow = async ({ auth, own, server }) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
       getErrorMessage: (error) => error.message,
+      isTimeoutError,
+      saveInTurn,
+      SAVE_TIMEOUT_MS,
       useSignalR: () => hub,
       useReconnectRefetch: () => undefined,
       useAuth: () => auth,
@@ -88,7 +119,18 @@ export const mountWindow = async ({ auth, own, server }) => {
     );
     await settle();
   };
-  return { value, settle, shown, answer, saves, hub };
+  return { value, settle, shown, answer, saves, hub, toasts };
+};
+
+/** A window whose rate starts at RELAXED: the install-wide rate for an admin, its own row for the others. */
+export const openAtRelaxed = async (auth) => {
+  const own = {
+    row: auth === ADMIN ? null : { refreshRate: 'RELAXED', refreshRateLocked: false }
+  };
+  const server = { systemRate: 'RELAXED', guestDefault: 'STANDARD' };
+  const client = await mountWindow({ auth, own, server });
+  await client.settle();
+  return { client, own, server };
 };
 
 /**

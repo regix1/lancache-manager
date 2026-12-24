@@ -4750,7 +4750,7 @@ public sealed class OperationRepairTests : IDisposable
         }
     }
 
-    private sealed class HostLifetime : IHostApplicationLifetime
+    internal sealed class HostLifetime : IHostApplicationLifetime
     {
         private readonly CancellationTokenSource _started = new();
         private readonly CancellationTokenSource _stopping = new();

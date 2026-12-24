@@ -5,6 +5,7 @@ import {
   fakeHub,
   server,
   settle,
+  stripNulls,
   translator
 } from './transpile-module.mjs';
 
@@ -31,6 +32,12 @@ export const showTab = async (page, tab, shown = async () => true) => {
   return showed;
 };
 
+/** Goes to the Dashboard and waits until nothing matches `selector`; fails when the old page stays. */
+export const leaveTab = async (page, selector) => {
+  await showTab(page, 'dashboard');
+  await page.locator(selector).first().waitFor({ state: 'detached' });
+};
+
 /** Waits up to 1.5 s for `selector` on the page, for `showTab`. */
 export const showing = (page, selector) => () =>
   page
@@ -41,6 +48,19 @@ export const showing = (page, selector) => () =>
       () => true,
       () => false
     );
+
+/** Opens the app in a new page of `context` and shows `tab`, with `openTab`'s `route` and `shown`. */
+export const addPage = async (context, { route, tab, shown }) => {
+  const page = await context.newPage();
+  await page.route('**/*', route);
+  const hub = await fakeHub(page);
+  await page.goto(`${builtAppOrigin}/`);
+  const tabShown = typeof shown === 'string' ? showing(page, shown) : shown;
+  if (!(await showTab(page, tab, tabShown))) {
+    throw new Error(`the ${tab} tab never showed ${shown}`);
+  }
+  return { page, hub };
+};
 
 /**
  * Opens one tab of the built app (run `npm run build` first) in Chromium, the way the browser tests
@@ -77,15 +97,7 @@ export const openTab = async (
     },
     { lancache_language: language, ...stored }
   );
-  const page = await context.newPage();
-  await page.route('**/*', route);
-  const hub = await fakeHub(page);
-  await page.goto(`${builtAppOrigin}/`);
-  const tabShown = typeof shown === 'string' ? showing(page, shown) : shown;
-  if (!(await showTab(page, tab, tabShown))) {
-    throw new Error(`the ${tab} tab never showed ${shown}`);
-  }
-  return { context, page, hub };
+  return { context, ...(await addPage(context, { route, tab, shown })) };
 };
 
 /** Opens the Users page with `openTab`'s options and waits for its list. */
@@ -119,21 +131,57 @@ export const sharpCornersRow = (page, translate) =>
   });
 
 /**
+ * The faked server of `stub` (defaulting to `answers()`), handing `method` requests for `path` to
+ * `handle` (a Playwright route handler). Every other request falls through to `server(stub)`.
+ */
+export const answerRequest = (method, path, handle, stub = answers()) => {
+  const base = server(stub);
+  return async (route) => {
+    const request = route.request();
+    if (request.method() === method && new URL(request.url()).pathname === path) {
+      return handle(route);
+    }
+    return base(route);
+  };
+};
+
+/** `answerRequest` for the GET requests of `path`. */
+export const answerGet = (path, handle, stub) => answerRequest('GET', path, handle, stub);
+
+/** Answers a save the way the server refuses it when `current` was stored since the page read it. */
+export const refuseSave = (route, current) =>
+  route.fulfill({ status: 409, json: stripNulls({ error: 'changed-elsewhere', current }) });
+
+/** The button of `dialog` that gives the typed values back after a refused save. */
+export const putBackButton = (dialog) =>
+  dialog.getByRole('button', { name: t('common.changedElsewhere.putBack') });
+
+/**
  * The faked server of `stub`, answering the GET of `path` as `reads.mode` says when it arrives: at
  * once (`'now'`), 500 ms late (`'late'`) or with a 503 (`'fail'`). Every write is answered 503 by
  * `server`.
  */
-export const lateServer = (stub, path, reads) => {
-  const answer = server(stub);
-  return async (route) => {
-    const request = route.request();
-    if (new URL(request.url()).pathname !== path || request.method() !== 'GET') {
-      return answer(route);
-    }
-    if (reads.mode === 'fail') return route.fulfill({ status: 503, json: {} });
-    if (reads.mode === 'late') await new Promise((resolve) => setTimeout(resolve, 500));
-    return route.fulfill({ json: stub[path] });
-  };
+export const lateServer = (stub, path, reads) =>
+  answerGet(
+    path,
+    async (route) => {
+      if (reads.mode === 'fail') return route.fulfill({ status: 503, json: {} });
+      if (reads.mode === 'late') await new Promise((resolve) => setTimeout(resolve, 500));
+      return route.fulfill({ json: stub[path] });
+    },
+    stub
+  );
+
+/**
+ * Polls `check` (sync or async) every 50 ms for up to 10 s; fails with `message` if it never
+ * returns true. Counts time in Node, so it keeps running while a page clock is paused.
+ */
+export const waitFor = async (check, message) => {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(message);
 };
 
 /**
@@ -144,6 +192,25 @@ export const pickRow = async (page, translate, title) => {
   await showList(page, translate);
   await listRow(page, title).click();
   await page.evaluate(settle);
+};
+
+/**
+ * Chooses the split view's list filter whose label has the key `filterKey`, going back to the list
+ * first on a phone, then settles.
+ */
+export const pickFilter = async (page, translate, filterKey) => {
+  await showList(page, translate);
+  await page
+    .locator('.split-view .segmented-control-button', { hasText: translate(filterKey) })
+    .first()
+    .click();
+  await page.evaluate(settle);
+};
+
+/** Picks the list row titled `title`, after the list filter `filterKey` when one is given. */
+export const openPane = async (page, translate, title, filterKey = null) => {
+  if (filterKey !== null) await pickFilter(page, translate, filterKey);
+  await pickRow(page, translate, title);
 };
 
 /** The visible detail pane of the split view. */
@@ -448,7 +515,7 @@ export const readTooltipOnFocus = async (page, trigger) => {
   await page.keyboard.press('Tab');
   // Tab forward until trigger receives keyboard focus (so :focus-visible matches).
   for (let step = 0; step < 25; step += 1) {
-    const focused = await trigger.evaluate((el) => globalThis.document.activeElement === el);
+    const focused = await isFocused(trigger);
     if (focused) break;
     await page.keyboard.press('Tab');
   }
@@ -467,6 +534,14 @@ export const readTooltipOnFocus = async (page, trigger) => {
   return (await tooltip.innerText()).trim();
 };
 
+/** Opens the dropdown of `trigger` and picks its first option that holds `label`, then settles. */
+export const pickOption = async (page, trigger, label) => {
+  await trigger.click();
+  await page.evaluate(settle);
+  await page.locator('.ed-dropdown [role="option"]', { hasText: label }).first().click();
+  await page.evaluate(settle);
+};
+
 /** Clicks the tab of the card `card` whose English label key is `key`, falling back to its dropdown below 640 px. */
 export const showCardTab = async (page, card, key) => {
   const label = t(key);
@@ -476,9 +551,7 @@ export const showCardTab = async (page, card, key) => {
   } else {
     const trigger = page.locator(`${card} .ed-trigger`).first();
     if (await trigger.isVisible().catch(() => false)) {
-      await trigger.click();
-      await page.evaluate(settle);
-      await page.locator('.ed-dropdown [role="option"]', { hasText: label }).first().click();
+      await pickOption(page, trigger, label);
     } else {
       await segment.click();
     }
@@ -490,6 +563,34 @@ export const showCardTab = async (page, card, key) => {
 export const closeMenu = async (page) => {
   await page.keyboard.press('Escape');
   await page.evaluate(settle);
+};
+
+/** Resolves true when `locator` is the document's active element. */
+export const isFocused = (locator) =>
+  locator.evaluate((el) => el === globalThis.document.activeElement);
+
+/** Describes the page's active element for focus failure messages. */
+export const activeLabel = (page) =>
+  page.evaluate(() => {
+    const el = globalThis.document.activeElement;
+    return `${el?.tagName ?? 'NONE'}.${String(el?.className ?? '').slice(0, 60)} (${el?.getAttribute('aria-label') ?? el?.textContent?.trim().slice(0, 30) ?? ''})`;
+  });
+
+/** Waits up to 1 s for no element to match `selector`, leaving any assertion to the caller. */
+export const waitGone = (page, selector) =>
+  page
+    .waitForFunction((sel) => globalThis.document.querySelectorAll(sel).length === 0, selector, {
+      timeout: 1000
+    })
+    .catch(() => undefined);
+
+/** Waits up to 5 s until the page holds `count` dialogs; fails when it does not. */
+export const waitForDialogClosed = async (page, count = 0) => {
+  await page.waitForFunction(
+    (expected) => globalThis.document.querySelectorAll('[role="dialog"]').length === expected,
+    count,
+    { timeout: 5000 }
+  );
 };
 
 /** Sets the viewport to `width`, 844 px tall on a phone and 900 px otherwise, then settles. */
@@ -602,6 +703,9 @@ const ownSessionId = '7822aea4-66f6-4a1a-891c-3473a6fd64a5';
 
 /** The main admin `answers` signs in as; its own session row on the Users page carries this title. */
 export const adminName = 'uitest-admin';
+
+/** The fields of `/api/auth/status` that make the page's reader a guest. */
+export const GUEST = { sessionType: 'guest', accountId: null, isMainAdmin: false };
 
 /** The Management page's section ids, in the order its navigation lists them. */
 export const sectionIds = [
@@ -879,6 +983,21 @@ export const epicMappings = (count = 25) =>
     lastSeenAtUtc: '2026-12-07T08:00:00Z'
   }));
 
+/** Clicks the page's Expand all button, then settles. */
+export const expandAll = async (page) => {
+  await page
+    .getByRole('button', { name: t('management.gameDetection.expandAll'), exact: true })
+    .first()
+    .click();
+  await page.evaluate(settle);
+};
+
+/** Goes to the Management section whose navigation label has the key `management.nav.<name>`, then settles. */
+export const openSection = async (page, name) => {
+  await page.getByRole('tab', { name: t(`management.nav.${name}`) }).click();
+  await page.evaluate(settle);
+};
+
 /** The expand button of the collapsible section whose title has the English label key `titleKey`. */
 export const sectionToggle = (page, titleKey) =>
   page
@@ -970,6 +1089,17 @@ export const touchDrag = async (page, x, y, dy, dx = 0) => {
 
 export const DRAG_PX = 200;
 export const MIN_SCROLL_PX = 150;
+
+/** Scrolls the page so `locator`'s bottom edge sits `px` above the viewport bottom, then settles. */
+export const scrollBottomAbove = async (locator, px) => {
+  await locator.evaluate((el, offset) => {
+    globalThis.scrollBy({
+      top: el.getBoundingClientRect().bottom - (globalThis.innerHeight - offset),
+      behavior: 'instant'
+    });
+  }, px);
+  await locator.page().evaluate(settle);
+};
 
 /**
  * Scrolls the page so element `index` (negative counts from the end) matching `selector` sits in

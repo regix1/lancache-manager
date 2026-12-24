@@ -48,7 +48,7 @@ public class PhoneConfirmAfterAFailedSendTests
             ? await controller.GetChallengeAsync(PrefillPlatform.Steam, sessionId: SessionId)
             : null;
         firstSend.SetException(new IOException("Not connected to daemon"));
-        await Assert.ThrowsAsync<IOException>(() => confirm);
+        await Assert.ThrowsAsync<DaemonCommandException>(() => confirm);
         Assert.Equal(DaemonAuthState.DeviceConfirmationRequired, session.AuthState);
 
         var reread = readDuringTheSend ?? await controller.GetChallengeAsync(PrefillPlatform.Steam, sessionId: SessionId);

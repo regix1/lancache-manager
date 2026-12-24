@@ -7,6 +7,7 @@ import {
   bindLifted,
   collectNodes,
   compileToUrl,
+  englishI18n,
   findSoleNode,
   liftHookCallback,
   moduleUrl,
@@ -14,10 +15,14 @@ import {
   transpile
 } from './transpile-module.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
+import { ApiError } from './login-hook-drivers.mjs';
 
 const componentPath = 'src/components/features/prefill/PrefillHomePage.tsx';
 const panelPath = 'src/components/features/prefill/PrefillPanel.tsx';
-const panelUtil = await shippedUtils(panelPath);
+const panelUtil = await shippedUtils(panelPath, {
+  '@/i18n': englishI18n,
+  '@services/auth.service': moduleUrl('export default { sessionId: null };')
+});
 const eventPath = 'src/components/features/prefill/hooks/usePrefillEventHandlers.ts';
 const signalRPath = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
 const prefillTypes = await import(
@@ -68,8 +73,10 @@ const PrefillHomePage = new Function(
   'useState',
   'useTranslation',
   'useMediaQuery',
+  'useMockMode',
   'PREFILL_SERVICES',
   'Button',
+  'DisabledActionGate',
   'CollapsibleRegion',
   'Shield',
   'ChevronDown',
@@ -82,8 +89,10 @@ const PrefillHomePage = new Function(
   (initial) => [initial, () => undefined],
   () => ({ t: (key) => key }),
   () => false,
+  () => ({ mockMode: false }),
   services,
   Button,
+  Symbol('DisabledActionGate'),
   Symbol('CollapsibleRegion'),
   Symbol('Shield'),
   Symbol('ChevronDown'),
@@ -383,39 +392,73 @@ test('a failed settings save raises one popup, and a guest sends no save', async
 });
 
 test('a failed End Session or Cancel Login reaches an admin as one popup and a guest as one log line', async () => {
-  const failure = new Error('Hub down');
-  for (const [invoked, key] of [
-    ["'EndSessionAsync'", 'prefill.errors.endSessionFailed'],
-    ["'CancelLoginAsync'", 'prefill.errors.cancelLoginFailed']
-  ]) {
-    for (const isAdmin of [true, false]) {
-      const notified = [];
-      const logged = [];
-      await bindLifted(liftHookCallback(panelPath, 'useCallback', invoked), {
+  const failure = new Error('Server down');
+  for (const isAdmin of [true, false]) {
+    const notified = [];
+    const logged = [];
+    await bindLifted(liftHookCallback(panelPath, 'useCallback', 'ApiService.endPrefillSession'), {
+      isAdmin,
+      signalR: { session: { id: 'session-a' } },
+      endingSessionsRef: { current: new Set() },
+      serviceBasePath: 'steam-daemon',
+      ApiError,
+      ApiService: {
+        endPrefillSession: async () => {
+          throw failure;
+        }
+      },
+      addLog: (type, message) => logged.push([type, message]),
+      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message,
+      isTimeoutError: () => false,
+      notifyError: (...popup) => notified.push(popup),
+      t: (text) => text
+    })();
+    const errorLines = logged.filter(([type]) => type === 'error');
+    assert.deepEqual(
+      notified,
+      isAdmin ? [['prefill.errors.endSessionFailed', failure]] : [],
+      `End session admin ${isAdmin}`
+    );
+    assert.deepEqual(
+      errorLines,
+      isAdmin ? [] : [['error', 'prefill.errors.endSessionFailed']],
+      `End session admin ${isAdmin}`
+    );
+  }
+  for (const isAdmin of [true, false]) {
+    const notified = [];
+    const logged = [];
+    await bindLifted(
+      liftHookCallback(panelPath, 'useCallback', "addLog('info', t('prefill.log.loginCanceled'))"),
+      {
         isAdmin,
-        signalR: {
-          session: { id: 'session-a' },
-          hubConnection: {
-            current: {
-              invoke: async () => {
-                throw failure;
-              }
-            }
-          }
-        },
-        setShowAuthModal: () => undefined,
-        authActions: { resetAuthForm: () => undefined },
-        authLoginAttemptRef: { current: null },
+        loginKey: 'Steam:session-a',
+        serviceId: 'steam',
+        hasActivePersistentLogin: () => true,
+        getPersistentLoginState: () => ({
+          authenticated: false,
+          error: 'prefill.errors.cancelLoginFailed'
+        }),
+        steamAuth: { actions: { cancel: async () => false } },
+        epicAuth: { cancelLogin: async () => false },
+        xboxAuth: { cancelLogin: async () => false },
         addLog: (type, message) => logged.push([type, message]),
-        getErrorMessage: (error) => error.message,
         notifyError: (...popup) => notified.push(popup),
         t: (text) => text
-      })();
-      const errorLines = logged.filter(([type]) => type === 'error');
-      assert.deepEqual(notified, isAdmin ? [[key, failure]] : [], `${invoked} admin ${isAdmin}`);
-      // The hub's error is an English sentence, so a guest gets the same key the admin's popup shows.
-      assert.deepEqual(errorLines, isAdmin ? [] : [['error', key]], `${invoked} admin ${isAdmin}`);
-    }
+      }
+    )();
+    const errorLines = logged.filter(([type]) => type === 'error');
+    assert.deepEqual(
+      notified,
+      isAdmin ? [['prefill.errors.cancelLoginFailed']] : [],
+      `cancelLogin admin ${isAdmin}`
+    );
+    assert.deepEqual(
+      errorLines,
+      isAdmin ? [] : [['error', 'prefill.errors.cancelLoginFailed']],
+      `cancelLogin admin ${isAdmin}`
+    );
   }
 });
 
@@ -423,23 +466,27 @@ test('an End Session the server answers with a failure key reaches an admin as o
   for (const isAdmin of [true, false]) {
     const notified = [];
     const logged = [];
-    await bindLifted(liftHookCallback(panelPath, 'useCallback', "'EndSessionAsync'"), {
+    await bindLifted(liftHookCallback(panelPath, 'useCallback', 'ApiService.endPrefillSession'), {
       isAdmin,
-      signalR: {
-        session: { id: 'session-a' },
-        hubConnection: {
-          current: {
-            invoke: async () => ({
-              stageKey: 'errors.prefill.containerRemovalFailed',
-              context: { service: 'Steam' }
-            })
-          }
+      signalR: { session: { id: 'session-a' } },
+      endingSessionsRef: { current: new Set() },
+      serviceBasePath: 'steam-daemon',
+      ApiError,
+      ApiService: {
+        endPrefillSession: async () => {
+          throw new ApiError(503, {
+            error: 'Docker did not remove the container.',
+            stageKey: 'errors.prefill.containerRemovalFailed',
+            context: { service: 'Steam' }
+          });
         }
       },
       addLog: (type, message) => logged.push([type, message]),
-      getErrorMessage: (error) => error.message,
+      getErrorMessage: ({ body }) => `${body.stageKey}|${body.context.service}`,
+      getChangeErrorMessage: ({ body }) => `${body.stageKey}|${body.context.service}`,
+      isTimeoutError: () => false,
       notifyError: (...popup) => notified.push(popup),
-      t: (key, values) => (values ? `${key}|${values.service}` : key)
+      t: (key) => key
     })();
     const shown = 'errors.prefill.containerRemovalFailed|Steam';
     assert.deepEqual(notified, isAdmin ? [[shown]] : [], `admin ${isAdmin}`);
@@ -451,59 +498,105 @@ test('an End Session the server answers with a failure key reaches an admin as o
   }
 });
 
+test('a 404 on End Session ends the session only while the page still holds it', async () => {
+  for (const [label, heldId, expectedEnds] of [
+    ['same session', 'session-a', 1],
+    ['other session', 'session-b', 0],
+    ['no session', null, 0]
+  ]) {
+    const notified = [];
+    const logged = [];
+    let ended = 0;
+    await bindLifted(liftHookCallback(panelPath, 'useCallback', 'ApiService.endPrefillSession'), {
+      isAdmin: true,
+      signalR: { session: { id: 'session-a' } },
+      sessionRef: { current: heldId ? { id: heldId } : null },
+      endSession: () => {
+        ended += 1;
+      },
+      endingSessionsRef: { current: new Set() },
+      serviceBasePath: 'steam-daemon',
+      ApiError,
+      ApiService: {
+        endPrefillSession: async () => {
+          throw new ApiError(404, { error: 'Session not found' });
+        }
+      },
+      addLog: (type, message) => logged.push([type, message]),
+      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: (error) => error.message,
+      isTimeoutError: () => false,
+      notifyError: (...popup) => notified.push(popup),
+      t: (key) => key
+    })();
+    assert.equal(ended, expectedEnds, label);
+    assert.deepEqual(notified, [], label);
+    assert.deepEqual(
+      logged.filter(([type]) => type === 'error'),
+      [],
+      label
+    );
+  }
+});
+
 test('Cancel Login logs a cancel only when the sign-in was canceled', async () => {
   for (const [answer, expected] of [
     [false, []],
     [true, [['info', 'prefill.log.loginCanceled']]]
   ]) {
     const logged = [];
-    await bindLifted(liftHookCallback(panelPath, 'useCallback', "'CancelLoginAsync'"), {
-      isAdmin: true,
-      signalR: {
-        session: { id: 'session-a' },
-        hubConnection: { current: { invoke: async () => answer } }
-      },
-      setShowAuthModal: () => undefined,
-      authActions: { resetAuthForm: () => undefined },
-      authLoginAttemptRef: { current: null },
-      addLog: (type, message) => logged.push([type, message]),
-      getErrorMessage: (error) => error.message,
-      notifyError: () => undefined,
-      t: (text) => text
-    })();
-    assert.deepEqual(logged, expected, `hub answered ${answer}`);
+    await bindLifted(
+      liftHookCallback(panelPath, 'useCallback', "addLog('info', t('prefill.log.loginCanceled'))"),
+      {
+        isAdmin: true,
+        loginKey: 'Steam:session-a',
+        serviceId: 'steam',
+        hasActivePersistentLogin: () => true,
+        getPersistentLoginState: () => ({
+          authenticated: false,
+          error: 'prefill.errors.cancelLoginFailed'
+        }),
+        steamAuth: { actions: { cancel: async () => answer } },
+        epicAuth: { cancelLogin: async () => answer },
+        xboxAuth: { cancelLogin: async () => answer },
+        addLog: (type, message) => logged.push([type, message]),
+        notifyError: () => undefined,
+        t: (text) => text
+      }
+    )();
+    assert.deepEqual(logged, expected, `cancel answered ${answer}`);
   }
 });
 
-test("the person's Cancel names the dialog's own sign-in once it has one", async () => {
-  for (const [attempt, expected] of [
-    [7, [['CancelLoginAttemptAsync', 'session-a', 7]]],
-    [null, [['CancelLoginAsync', 'session-a']]]
-  ]) {
-    const invoked = [];
-    await bindLifted(liftHookCallback(panelPath, 'useCallback', "'CancelLoginAsync'"), {
+test('Cancel Login with no sign-in running sends nothing and logs nothing', async () => {
+  let called = 0;
+  const logged = [];
+  const notified = [];
+  await bindLifted(
+    liftHookCallback(panelPath, 'useCallback', "addLog('info', t('prefill.log.loginCanceled'))"),
+    {
       isAdmin: true,
-      signalR: {
-        session: { id: 'session-a' },
-        hubConnection: {
-          current: {
-            invoke: async (...args) => {
-              invoked.push(args);
-              return true;
-            }
+      loginKey: 'Steam:session-a',
+      serviceId: 'steam',
+      hasActivePersistentLogin: () => false,
+      steamAuth: {
+        actions: {
+          cancel: async () => {
+            called += 1;
+            return true;
           }
         }
       },
-      setShowAuthModal: () => undefined,
-      authActions: { resetAuthForm: () => undefined },
-      authLoginAttemptRef: { current: attempt },
-      addLog: () => undefined,
-      getErrorMessage: (error) => error.message,
-      notifyError: () => undefined,
+      epicAuth: { cancelLogin: async () => true },
+      xboxAuth: { cancelLogin: async () => true },
+      addLog: (type, message) => logged.push([type, message]),
+      notifyError: (...popup) => notified.push(popup),
       t: (text) => text
-    })();
-    assert.deepEqual(invoked, expected, `attempt ${attempt}`);
-  }
+    }
+  )();
+  assert.equal(called, 0);
+  assert.deepEqual(logged, []);
+  assert.deepEqual(notified, []);
 });
 
 test('an expiring session writes no second error beside the expired panel', () => {
@@ -554,12 +647,13 @@ test('a session with no time left logs no "expires in" line, and one with time l
   const shared = (logged) => ({
     addLog: (_type, message) => logged.push(message),
     t: (key) => key,
+    ApiService: { mockMode: false },
     setHubConnectFailed: noop,
     setSession: noop,
     setTimeRemaining: noop,
     setIsLoggedIn: noop,
     formatTimeRemaining: (seconds) => `${seconds}s`,
-    serviceId: 'steam',
+    requiresLogin: true,
     serviceNameKey: 'steam',
     getErrorMessage: (error) => error.message
   });
@@ -618,6 +712,7 @@ test('a create the server refuses with a key shows that key translated with its 
   const create = bindLifted(liftHookCallback(hookPath, 'useCallback', "'OpenSessionAsync'"), {
     addLog: (_type, message) => logged.push(message),
     t: (key, values) => `${key}|${values?.service ?? ''}`,
+    ApiService: { mockMode: false },
     setHubConnectFailed: noop,
     setSession: (session) => sessions.push(session),
     setTimeRemaining: noop,

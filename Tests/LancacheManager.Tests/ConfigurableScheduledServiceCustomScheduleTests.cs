@@ -2,13 +2,10 @@
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
-using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
@@ -637,21 +634,25 @@ public class ConfigurableScheduledServiceCustomScheduleTests
     /// test can read NextRunUtc at the point the loop has actually committed to it rather than racing
     /// the mid-run value.
     /// </summary>
-    private sealed class CustomScheduleProbeService : ConfigurableScheduledService
+    internal sealed class CustomScheduleProbeService : ConfigurableScheduledService
     {
         private readonly TaskCompletionSource _firstRun =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _runCount;
 
-        public CustomScheduleProbeService(TimeSpan interval)
-            : this(interval, new WarningCountingLogger())
+        public CustomScheduleProbeService(TimeSpan interval, IStateService? stateService = null)
+            : this(interval, new WarningCountingLogger(), stateService)
         {
         }
 
-        private CustomScheduleProbeService(TimeSpan interval, WarningCountingLogger logger)
+        private CustomScheduleProbeService(TimeSpan interval, WarningCountingLogger logger, IStateService? stateService)
             : base(logger, interval)
         {
             Logger = logger;
+            if (stateService is not null)
+            {
+                LoadStateOverrides(stateService, nameof(CustomScheduleProbeService));
+            }
         }
 
         public WarningCountingLogger Logger { get; }
@@ -677,21 +678,25 @@ public class ConfigurableScheduledServiceCustomScheduleTests
     /// allowlisted service so the registry actually tracks it, and it does not run on startup so the
     /// loop's skip-first branch is the one under test.
     /// </summary>
-    private sealed class OtherBaseProbeService : ScheduledBackgroundService
+    internal sealed class OtherBaseProbeService : ScheduledBackgroundService
     {
         private readonly TimeSpan _interval;
         private int _runCount;
 
-        public OtherBaseProbeService(TimeSpan interval)
-            : this(interval, new WarningCountingLogger())
+        public OtherBaseProbeService(TimeSpan interval, IStateService? stateService = null)
+            : this(interval, new WarningCountingLogger(), stateService)
         {
         }
 
-        private OtherBaseProbeService(TimeSpan interval, WarningCountingLogger logger)
+        private OtherBaseProbeService(TimeSpan interval, WarningCountingLogger logger, IStateService? stateService)
             : base(logger, new ConfigurationBuilder().Build())
         {
             _interval = interval;
             Logger = logger;
+            if (stateService is not null)
+            {
+                LoadStateOverrides(stateService);
+            }
         }
 
         public WarningCountingLogger Logger { get; }
@@ -730,7 +735,7 @@ public class ConfigurableScheduledServiceCustomScheduleTests
         protected override Task ExecuteWorkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
-    private sealed class WarningCountingLogger : ILogger
+    internal sealed class WarningCountingLogger : ILogger
     {
         private readonly List<string> _warnings = new();
 
@@ -836,20 +841,7 @@ public class ConfigurableScheduledServiceCustomScheduleTests
             Directory.CreateDirectory(_root);
         }
 
-        public StateService CreateStateService()
-        {
-            var pathResolver = new TempDirPathResolver(_root);
-            var configuration = new ConfigurationBuilder().Build();
-            var apiKeyService = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver);
-            var dataProtection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-            var encryption = new SecureStateEncryptionService(
-                dataProtection, apiKeyService, NullLogger<SecureStateEncryptionService>.Instance);
-            var steamAuthStorage = new SteamAuthStorageService(
-                NullLogger<SteamAuthStorageService>.Instance, pathResolver, encryption);
-
-            return new StateService(
-                NullLogger<StateService>.Instance, pathResolver, encryption, steamAuthStorage);
-        }
+        public StateService CreateStateService() => StateTestMethods.CreateStateService(_root);
 
         public void Dispose()
         {
@@ -863,22 +855,5 @@ public class ConfigurableScheduledServiceCustomScheduleTests
                 // green test over; the OS reclaims it.
             }
         }
-    }
-
-    private sealed class TempDirPathResolver : PathResolverBase
-    {
-        private readonly string _basePath;
-
-        public TempDirPathResolver(string basePath) : base(NullLogger.Instance)
-        {
-            _basePath = basePath;
-        }
-
-        protected override string BasePath => _basePath;
-        protected override string RustExecutableExtension => string.Empty;
-
-        public override string ResolvePath(string relativePath) => relativePath;
-        public override string NormalizePath(string path) => path;
-        public override bool IsDockerSocketAvailable() => false;
     }
 }

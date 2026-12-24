@@ -303,7 +303,7 @@ const SCREENS = {
     'the prefill game picker',
     {
       values: {},
-      rereads: ['reloadGamesOnce'],
+      rereads: ['refreshGames'],
       rereadsOn: ['PrefillCacheChanged', undefined],
       tables: ['PrefillCachedApps'],
       elsewhere: ['Events']

@@ -34,115 +34,117 @@ const batchFor = (scanStale) => ({
   cache: { totalCacheSize: 8192, usedCacheSize: 4096, hasCacheScan: true, scanStale }
 });
 
-test('a removal start refetches the dashboard batch on a 24h range, so the outdated mark shows before the removal ends', async () => {
-  const server = { scanStale: false };
-  const handlers = new Map();
-  const signalR = {
-    isConnected: true,
-    on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-    off: (name, handler) =>
-      handlers.set(
-        name,
-        (handlers.get(name) ?? []).filter((registered) => registered !== handler)
-      )
-  };
-  const timers = [];
-  const setTimeout = (run) => {
-    const timer = { run, done: false };
-    timers.push(timer);
-    return timer;
-  };
-  const clearTimeout = (timer) => {
-    if (timer) timer.done = true;
-  };
-  let batches = 0;
-  // One object each, as the app's providers hand the same values to every draw.
-  const timeFilter = {
-    getTimeRangeParams: () => LAST_DAY,
-    timeRange: '24h',
-    customStartDate: null,
-    customEndDate: null,
-    selectedEventIds: [],
-    setSelectedEventIds: () => undefined,
-    setTimeRange: () => undefined
-  };
-  const refreshRate = { getRefreshInterval: () => 1000 };
-  const scheduleLiveRefresh = (run) => setTimeout(run);
-  const store = hookStore();
-  const DashboardState = make(
-    DASHBOARD_STATE,
-    'DashboardDataProvider',
-    withStubs(DASHBOARD_STATE, {
-      React: { ...React, ...store.hooks },
-      ...store.hooks,
-      setTimeout,
-      clearTimeout,
-      i18n: { t: (key) => key },
-      ApiService: {
-        getDashboardBatch: async () => {
-          batches += 1;
-          return batchFor(server.scanStale);
+for (const eventName of ['CacheSizeOutdated', 'DatasourceCacheSizeChanged']) {
+  test(`${eventName} refetches the dashboard batch on a 24h range, so the figure updates right away`, async () => {
+    const server = { scanStale: false };
+    const handlers = new Map();
+    const signalR = {
+      isConnected: true,
+      on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
+      off: (name, handler) =>
+        handlers.set(
+          name,
+          (handlers.get(name) ?? []).filter((registered) => registered !== handler)
+        )
+    };
+    const timers = [];
+    const setTimeout = (run) => {
+      const timer = { run, done: false };
+      timers.push(timer);
+      return timer;
+    };
+    const clearTimeout = (timer) => {
+      if (timer) timer.done = true;
+    };
+    let batches = 0;
+    // One object each, as the app's providers hand the same values to every draw.
+    const timeFilter = {
+      getTimeRangeParams: () => LAST_DAY,
+      timeRange: '24h',
+      customStartDate: null,
+      customEndDate: null,
+      selectedEventIds: [],
+      setSelectedEventIds: () => undefined,
+      setTimeRange: () => undefined
+    };
+    const refreshRate = { getRefreshInterval: () => 1000 };
+    const scheduleLiveRefresh = (run) => setTimeout(run);
+    const store = hookStore();
+    const DashboardState = make(
+      DASHBOARD_STATE,
+      'DashboardDataProvider',
+      withStubs(DASHBOARD_STATE, {
+        React: { ...React, ...store.hooks },
+        ...store.hooks,
+        setTimeout,
+        clearTimeout,
+        i18n: { t: (key) => key },
+        ApiService: {
+          getDashboardBatch: async () => {
+            batches += 1;
+            return batchFor(server.scanStale);
+          },
+          getEvents: async () => []
         },
-        getEvents: async () => []
-      },
-      ApiError: class ApiError extends Error {},
-      getErrorMessage: (error) => error.message,
-      isAbortError: (error) => error?.name === 'AbortError',
-      ...batchModule,
-      buildDetectionLookupMaps: detectionModule.buildDetectionLookupMaps,
-      SIGNALR_REFRESH_EVENTS: signalRTypes.SIGNALR_REFRESH_EVENTS,
-      isSkippedRun: signalRTypes.isSkippedRun,
-      DISCONNECTED_POLL_MS: speedConstants.DISCONNECTED_POLL_MS,
-      useTimeFilter: () => timeFilter,
-      useRefreshRate: () => refreshRate,
-      useRefreshThrottle: () => scheduleLiveRefresh,
-      useSignalR: () => signalR,
-      useAuth: () => ({ hasSession: true, isLoading: false }),
-      useConnectionLost: () => false,
-      useReconnectRefetch: () => undefined,
-      // The removal runs on for the whole case: the mark must not wait for its end.
-      useRepairEnd: () => undefined,
-      useTimezone: () => undefined,
-      getEffectiveTimezone: () => 'UTC',
-      DashboardDataContext: { Provider: inert('DashboardDataContextProvider') },
-      DownloadFilterFetchContext: { Provider: inert('DownloadFilterFetchProvider') }
-    })
-  );
+        ApiError: class ApiError extends Error {},
+        getErrorMessage: (error) => error.message,
+        isAbortError: (error) => error?.name === 'AbortError',
+        ...batchModule,
+        buildDetectionLookupMaps: detectionModule.buildDetectionLookupMaps,
+        SIGNALR_REFRESH_EVENTS: signalRTypes.SIGNALR_REFRESH_EVENTS,
+        isSkippedRun: signalRTypes.isSkippedRun,
+        DISCONNECTED_POLL_MS: speedConstants.DISCONNECTED_POLL_MS,
+        useTimeFilter: () => timeFilter,
+        useRefreshRate: () => refreshRate,
+        useRefreshThrottle: () => scheduleLiveRefresh,
+        useSignalR: () => signalR,
+        useAuth: () => ({ hasSession: true, isLoading: false }),
+        useConnectionLost: () => false,
+        useReconnectRefetch: () => undefined,
+        // The removal runs on for the whole case: the mark must not wait for its end.
+        useRepairEnd: () => undefined,
+        useTimezone: () => undefined,
+        getEffectiveTimezone: () => 'UTC',
+        DashboardDataContext: { Provider: inert('DashboardDataContextProvider') },
+        DownloadFilterFetchContext: { Provider: inert('DownloadFilterFetchProvider') }
+      })
+    );
 
-  let value = null;
-  const draw = () =>
-    store.draw(() => {
-      value = DashboardState({ children: null }).props.value;
-    });
-  const settle = async () => {
-    for (let pass = 0; pass < 8; pass += 1) {
-      await turn();
-      draw();
-      for (const timer of timers.filter((due) => !due.done)) {
-        timer.done = true;
-        timer.run();
+    let value = null;
+    const draw = () =>
+      store.draw(() => {
+        value = DashboardState({ children: null }).props.value;
+      });
+    const settle = async () => {
+      for (let pass = 0; pass < 8; pass += 1) {
+        await turn();
+        draw();
+        for (const timer of timers.filter((due) => !due.done)) {
+          timer.done = true;
+          timer.run();
+        }
       }
-    }
-  };
+    };
 
-  draw();
-  await settle();
-  assert.equal(
-    value.cacheInfo?.scanStale,
-    false,
-    'the dashboard did not load the current scan before the removal, so this case proves nothing'
-  );
-  const loaded = batches;
+    draw();
+    await settle();
+    assert.equal(
+      value.cacheInfo?.scanStale,
+      false,
+      'the dashboard did not load the current scan before the removal, so this case proves nothing'
+    );
+    const loaded = batches;
 
-  // The removal starts: the server marks the scan outdated, then sends the event.
-  server.scanStale = true;
-  (handlers.get('CacheSizeOutdated') ?? []).forEach((handler) => handler());
-  await settle();
+    // The server marks the scan outdated or changes a datasource size limit, then sends the event.
+    server.scanStale = true;
+    (handlers.get(eventName) ?? []).forEach((handler) => handler());
+    await settle();
 
-  assert.equal(
-    value.cacheInfo?.scanStale,
-    true,
-    `after CacheSizeOutdated on a 24h range the page fetched ${batches - loaded} batch(es) and still ` +
-      'showed the Cache Size figure as current while the removal ran'
-  );
-});
+    assert.equal(
+      value.cacheInfo?.scanStale,
+      true,
+      `after ${eventName} on a 24h range the page fetched ${batches - loaded} batch(es) and still ` +
+        'showed the old Cache Size figure'
+    );
+  });
+}

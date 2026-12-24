@@ -23,6 +23,7 @@ const createWithFailingOpen = async (stateAfterThrow) => {
       if (type === 'error') errorsLogged.push(message);
     },
     t: (key) => key,
+    ApiService: { mockMode: false },
     setHubConnectFailed: noop,
     setSession: noop,
     setTimeRemaining: noop,

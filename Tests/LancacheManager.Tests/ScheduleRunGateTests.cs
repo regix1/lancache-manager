@@ -2128,31 +2128,39 @@ public class ScheduleRunGateTests
         // Booting the app runs Program.cs, whose schedule registry sets the gate too, with no assignment in the
         // booting class's own file.
         var bootsTheApp = new System.Text.RegularExpressions.Regex(@"\bnew EndpointAuthorizationHost\b|\bWebApplicationFactory<");
+        var testAttribute = new System.Text.RegularExpressions.Regex(@"\[(?:Fact|Theory)\b");
         var collectionName = new System.Text.RegularExpressions.Regex(@"\[Collection\(nameof\((\w+)\)\)\]");
         var nonParallel = DetectionLockHoldersRunApartTests.NonParallelCollections();
-        var filesByPrefix = Directory.EnumerateFiles(testsDir, "*.cs", SearchOption.TopDirectoryOnly)
+        var groups = Directory.EnumerateFiles(testsDir, "*.cs", SearchOption.TopDirectoryOnly)
             .GroupBy(path =>
             {
                 var fileName = Path.GetFileName(path);
                 var dot = fileName.IndexOf('.', StringComparison.Ordinal);
                 return dot > 0 ? fileName[..dot] : fileName;
-            });
+            })
+            .Select(group => (Name: group.Key, Texts: group.Select(File.ReadAllText).ToList()))
+            .ToList();
+        var helperPatterns = groups
+            .Where(group => !group.Texts.Any(testAttribute.IsMatch)
+                && group.Texts.Any(text => gateAssignment.IsMatch(text) || bootsTheApp.IsMatch(text)))
+            .Select(group => new System.Text.RegularExpressions.Regex($@"\b{System.Text.RegularExpressions.Regex.Escape(group.Name)}\."))
+            .ToList();
 
         var missingCollection = new List<string>();
         var checkedGroups = 0;
-        foreach (var group in filesByPrefix)
+        foreach (var group in groups.Where(group => group.Texts.Any(testAttribute.IsMatch)))
         {
-            var texts = group.Select(File.ReadAllText).ToList();
-            if (!texts.Any(text => gateAssignment.IsMatch(text) || bootsTheApp.IsMatch(text)))
+            if (!group.Texts.Any(text => gateAssignment.IsMatch(text) || bootsTheApp.IsMatch(text)
+                || helperPatterns.Any(helper => helper.IsMatch(text))))
             {
                 continue;
             }
 
             checkedGroups++;
-            if (!texts.Any(text => text.Contains("[Collection(nameof(DownloadsEndedEventCollection))]", StringComparison.Ordinal)
+            if (!group.Texts.Any(text => text.Contains("[Collection(nameof(DownloadsEndedEventCollection))]", StringComparison.Ordinal)
                 || collectionName.Matches(text).Any(match => nonParallel.Contains(match.Groups[1].Value))))
             {
-                missingCollection.Add(group.Key);
+                missingCollection.Add(group.Name);
             }
         }
 

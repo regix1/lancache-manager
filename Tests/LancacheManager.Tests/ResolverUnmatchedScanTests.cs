@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.BattleNet;
@@ -579,7 +580,7 @@ public sealed class ResolverUnmatchedScanTests
         return new EpicMappingService(
             logger,
             new EpicApiDirectClient(new HttpClient(), NullLogger<EpicApiDirectClient>.Instance),
-            null!,
+            (EpicAuthStorageService)RuntimeHelpers.GetUninitializedObject(typeof(EpicAuthStorageService)),
             notifications,
             new TestDbContextFactory(options),
             tracker,

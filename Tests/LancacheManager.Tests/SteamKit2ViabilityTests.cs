@@ -46,9 +46,9 @@ public class SteamKit2ViabilityTests
     [InlineData(1, 0, true, false)]
     [InlineData(0, 1, true, false)]
     [InlineData(1, 1, false, false)]
-    public void CommittedBaselineRequiresMatchingCatalogs(int dbCount, int jsonCount, bool cursorMatches, bool expected)
+    public void CommittedBaselineRequiresMatchingCatalogs(int dbCount, int jsonCount, bool coversCursor, bool expected)
     {
-        Assert.Equal(expected, new SteamKit2Service.DepotBaseline(dbCount, jsonCount, 42, cursorMatches, true).HasUsableBaseline);
+        Assert.Equal(expected, new SteamKit2Service.DepotBaseline(dbCount, jsonCount, 42, coversCursor, true).HasUsableBaseline);
     }
 
     [Fact]

@@ -6,6 +6,8 @@ import { ActionMenuItem, ActionMenuDivider, ActionMenuDangerItem } from '@compon
 import { RowActionsMenu } from '@components/ui/RowActionsMenu';
 import Badge from '@components/ui/Badge';
 import { Tooltip } from '@components/ui/Tooltip';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
+import { useMockMode } from '@contexts/useMockMode';
 
 interface ThemeCardProps {
   theme: Theme;
@@ -41,6 +43,8 @@ export const ThemeCard: React.FC<ThemeCardProps> = ({
   onMenuToggle
 }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
+  const mockModeReason = mockMode ? t('management.sections.settings.mockModeActive') : '';
   const isMenuOpen = themeActionMenu === currentMenuId;
 
   const colorPreview = [
@@ -157,15 +161,24 @@ export const ThemeCard: React.FC<ThemeCardProps> = ({
                 </ActionMenuItem>
               )}
               {!isSystem && isAdmin && (
-                <ActionMenuItem
-                  onClick={() => {
-                    onEdit(theme);
-                    close();
-                  }}
-                  icon={<Edit className="w-3.5 h-3.5" />}
+                <DisabledActionGate
+                  disabled={mockMode}
+                  reason={mockModeReason}
+                  label={t('management.themes.actions.editTheme')}
+                  position="left"
+                  className="block w-full"
                 >
-                  {t('management.themes.actions.editTheme')}
-                </ActionMenuItem>
+                  <ActionMenuItem
+                    disabled={mockMode}
+                    onClick={() => {
+                      onEdit(theme);
+                      close();
+                    }}
+                    icon={<Edit className="w-3.5 h-3.5" />}
+                  >
+                    {t('management.themes.actions.editTheme')}
+                  </ActionMenuItem>
+                </DisabledActionGate>
               )}
               <ActionMenuItem
                 onClick={() => {
@@ -179,15 +192,24 @@ export const ThemeCard: React.FC<ThemeCardProps> = ({
               {!isSystem && isAdmin && (
                 <>
                   <ActionMenuDivider />
-                  <ActionMenuDangerItem
-                    onClick={() => {
-                      onDelete(currentMenuId, theme.meta.name);
-                      close();
-                    }}
-                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                  <DisabledActionGate
+                    disabled={mockMode}
+                    reason={mockModeReason}
+                    label={t('management.themes.actions.delete')}
+                    position="left"
+                    className="block w-full"
                   >
-                    {t('management.themes.actions.delete')}
-                  </ActionMenuDangerItem>
+                    <ActionMenuDangerItem
+                      disabled={mockMode}
+                      onClick={() => {
+                        onDelete(currentMenuId, theme.meta.name);
+                        close();
+                      }}
+                      icon={<Trash2 className="w-3.5 h-3.5" />}
+                    >
+                      {t('management.themes.actions.delete')}
+                    </ActionMenuDangerItem>
+                  </DisabledActionGate>
                 </>
               )}
             </>

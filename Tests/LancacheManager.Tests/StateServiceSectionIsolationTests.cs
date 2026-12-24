@@ -6,9 +6,6 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -95,7 +92,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         var stateJson = BuildStateJson(root =>
         {
             ScheduledPrefillSteam(root)["Enabled"] = true; // valid, distinctive: must survive (default is false)
-            root["CrawlIntervalHours"] = "not-a-number";   // invalid double: this section must degrade
+            root["TopGameCount"] = "not-a-number";   // invalid int: this section must degrade
         });
 
         var (loaded, logger) = LoadWrittenState(stateJson);
@@ -105,9 +102,9 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         Assert.True(loaded.ScheduledPrefill.Steam.Enabled);
 
         // The corrupt section fell back to its default.
-        Assert.Equal(1.0, loaded.CrawlIntervalHours);
+        Assert.Equal(50, loaded.TopGameCount);
 
-        AssertWarningNamingSection(logger, nameof(AppState.CrawlIntervalHours));
+        AssertWarningNamingSection(logger, nameof(AppState.TopGameCount));
     }
 
     // A4: a clean state file loads every section unchanged with no recovery path and no warning, byte-for-byte
@@ -118,7 +115,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         var stateJson = BuildStateJson(root =>
         {
             ScheduledPrefillSteam(root)["Enabled"] = true;
-            root["CrawlIntervalHours"] = 3.5;
+            root["TopGameCount"] = 77;
         });
 
         var (loaded, logger) = LoadWrittenState(stateJson);
@@ -126,7 +123,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         Assert.True(loaded.SetupCompleted);
         Assert.Equal(250, loaded.AdminPersistentLoginValidityDays);
         Assert.Equal("host", loaded.StatusCheckResolverMode);
-        Assert.Equal(3.5, loaded.CrawlIntervalHours);
+        Assert.Equal(77, loaded.TopGameCount);
         Assert.NotNull(loaded.ScheduledPrefill);
         Assert.True(loaded.ScheduledPrefill.Steam.Enabled);
 
@@ -168,7 +165,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
     [InlineData("LogProcessing", "LogProcessing")]
     [InlineData("DepotProcessing", "DepotProcessing")]
     [InlineData("ExcludedClientRules", "ExcludedClientRules,ExcludedClientIps")]
-    [InlineData("CrawlIntervalHours", "CrawlIntervalHours")]
+    [InlineData("TopGameCount", "TopGameCount")]
     [InlineData("StatusCheckResolverMode", "StatusCheckResolverMode")]
     [InlineData("RequireAuthForMetrics", "RequireAuthForMetrics")]
     public void RecoveryLoad_CorruptingOneSection_PreservesEveryOtherSection(string sectionKey, string affectedProps)
@@ -516,8 +513,9 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         PrefillMarkingCursorsUtc = new() { ["alpha"] = new DateTime(2030, 4, 5, 6, 7, 8, DateTimeKind.Utc) },
         CacheSliceSizeBytes = 8 * 1024 * 1024,
         CacheRemovalMode = CacheRemovalMode.Fast,
-        CrawlIntervalHours = 7.5,
+        CacheDeleteMode = CacheDeleteMode.Full,
         TopGameCount = 123,
+        MetricsUpdateIntervalSeconds = 25,
         CrawlIncrementalMode = false,
         LastUpdated = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         HasDataLoaded = true,
@@ -732,8 +730,8 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
             case "StatusCheckResolverMode":
                 root["StatusCheckResolverMode"] = 123;
                 break;
-            case "CrawlIntervalHours":
-                root["CrawlIntervalHours"] = "not-a-number";
+            case "TopGameCount":
+                root["TopGameCount"] = "not-a-number";
                 break;
             case "RequireAuthForMetrics":
                 root["RequireAuthForMetrics"] = "not-a-bool";
@@ -754,25 +752,8 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
 
     private (StateService Service, RecordingLogger<StateService> Logger) CreateStateService()
     {
-        var configuration = new ConfigurationBuilder().Build();
-
-        var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
-        ((PathResolverProxy)(object)pathResolver).Root = _root;
-
-        var dataProtection = DataProtectionProvider.Create(
-            new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-        var apiKeyService = new ApiKeyService(
-            NullLogger<ApiKeyService>.Instance,
-            configuration,
-            pathResolver);
-        var encryption = new SecureStateEncryptionService(
-            dataProtection,
-            apiKeyService,
-            NullLogger<SecureStateEncryptionService>.Instance);
-        var steamAuthStorage = new SteamAuthStorageService(
-            NullLogger<SteamAuthStorageService>.Instance,
-            pathResolver,
-            encryption);
+        (IPathResolver pathResolver, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuthStorage) =
+            OperationRepairTests.StateParts(_root);
 
         var logger = new RecordingLogger<StateService>();
         var service = new StateService(logger, pathResolver, encryption, steamAuthStorage);

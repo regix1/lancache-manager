@@ -38,11 +38,7 @@ public sealed class UnreadLogCountAnswerTests
             + failed + "), so the Log Removal card shows \"0 entries\" and \"No services with log entries\" with no error");
     }
 
-    private static void WriteChild(string path, string body)
-    {
-        File.WriteAllText(path, "#!/bin/sh\n" + body);
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    }
+    internal static void WriteChild(string path, string body) => ExecutableFile.Write(path, "#!/bin/sh\n" + body);
 
     /// <summary>The status and body the page receives.</summary>
     private static string Answer(ActionResult<List<DatasourceServiceCountsResponse>> reply)

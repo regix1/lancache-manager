@@ -51,13 +51,19 @@ const loadStore = async (nonce, context) => {
     '../src/components/features/management/schedules/scheduled-prefill/typeGuards.ts'
   );
   const authStageUrl = await compileToUrl('../src/hooks/authStage.ts');
+  const timeoutUrl = await compileToUrl('../src/hooks/loginAttemptTimeout.ts');
+  const constantsUrl = await compileToUrl(
+    '../src/components/features/prefill/persistentPrefillConstants.ts'
+  );
   const storeUrl = `${await compileToUrl(
     '../src/components/features/management/schedules/scheduled-prefill/persistentLoginStore.ts',
     {
       react: reactUrl,
       '@services/api.service': apiUrl,
+      '@components/features/prefill/persistentPrefillConstants': constantsUrl,
       '@utils/storage': `${await compileToUrl('../src/utils/storage.ts')}#${nonce}`,
       '@hooks/authStage': authStageUrl,
+      '@hooks/loginAttemptTimeout': timeoutUrl,
       './typeGuards': guardsUrl
     }
   )}#${nonce}`;
@@ -241,12 +247,17 @@ test('an account change clears a pending saved-login reuse without changing shar
       privateAvailabilityIdentityAppliedRef: { current: 'authenticated:account-a:session-a' },
       privateAvailabilityIdentity: 'authenticated:account-b:session-b',
       login: {
-        current: {
-          serviceKey: 'steam',
-          sessionId: 'shared-session',
-          identity: 'authenticated:account-a:session-a',
-          visible: true
-        }
+        current: new Map([
+          [
+            'steam',
+            {
+              serviceKey: 'steam',
+              sessionId: 'shared-session',
+              identity: 'authenticated:account-a:session-a',
+              visible: true
+            }
+          ]
+        ])
       },
       SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS: ['steam', 'epic', 'xbox'],
       isPersistentLoginIntegrationReuse: store.isPersistentLoginIntegrationReuse,

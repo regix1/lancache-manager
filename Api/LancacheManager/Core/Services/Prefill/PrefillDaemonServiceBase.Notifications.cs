@@ -1,5 +1,6 @@
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Models;
 using System.Text.Json;
 
@@ -59,16 +60,7 @@ public abstract partial class PrefillDaemonServiceBase
                     && session.Capabilities?.Features?.Contains("phoneApprovalCode", StringComparer.Ordinal) == true)
                     challenge.DuringPhoneApproval = true;
 
-                if (!challenge.DuringPhoneApproval) session.AuthState = challenge.CredentialType switch
-                {
-                    "username" => DaemonAuthState.UsernameRequired,
-                    "password" => DaemonAuthState.PasswordRequired,
-                    "2fa" => DaemonAuthState.TwoFactorRequired,
-                    "steamguard" => DaemonAuthState.SteamGuardRequired,
-                    "device-confirmation" => DaemonAuthState.DeviceConfirmationRequired,
-                    "authorization-url" => DaemonAuthState.AuthorizationUrlRequired,
-                    _ => session.AuthState
-                };
+                session.AuthState = AuthStateForChallenge(challenge, session.AuthState);
 
                 if (challenge.ExpiresAt != default && !challenge.DuringPhoneApproval)
                 {
@@ -87,6 +79,20 @@ public abstract partial class PrefillDaemonServiceBase
             _logger.LogWarning(ex, "Error handling socket credential challenge for session {SessionId}", session.Id);
         }
     }
+
+    private static DaemonAuthState AuthStateForChallenge(CredentialChallenge challenge, DaemonAuthState currentAuthState)
+        => challenge.DuringPhoneApproval
+            ? currentAuthState
+            : challenge.CredentialType switch
+            {
+                "username" => DaemonAuthState.UsernameRequired,
+                "password" => DaemonAuthState.PasswordRequired,
+                "2fa" => DaemonAuthState.TwoFactorRequired,
+                "steamguard" => DaemonAuthState.SteamGuardRequired,
+                "device-confirmation" => DaemonAuthState.DeviceConfirmationRequired,
+                "authorization-url" => DaemonAuthState.AuthorizationUrlRequired,
+                _ => currentAuthState
+            };
 
     /// <summary>
     /// Applies a daemon status. A status read passes <paramref name="signOutCount"/> and
@@ -129,7 +135,8 @@ public abstract partial class PrefillDaemonServiceBase
                 previousAuthState = session.AuthState;
                 var reportedAuthState = status.Status switch
                 {
-                    "awaiting-login" => DaemonAuthState.NotAuthenticated,
+                    // The Epic and Xbox daemons push auth-required when the account they are signed in with is refused.
+                    "awaiting-login" or "auth-required" => DaemonAuthState.NotAuthenticated,
                     "not-logged-in" when Platform.RequiresLogin() => DaemonAuthState.NotAuthenticated,
                     "logged-in" => DaemonAuthState.Authenticated,
                     _ => session.AuthState
@@ -177,15 +184,47 @@ public abstract partial class PrefillDaemonServiceBase
                         session.SignOutCount++;
                     }
 
-                    // The daemon reports a refused sign-in as "awaiting-login" with the `login-failed` error code.
-                    // Record it before the auth-state change below ends the tracked sign-in, so that sign-in
-                    // ends as a failure rather than a cancel.
-                    if (newAuthState == DaemonAuthState.NotAuthenticated && TryGetLoginFailureMessage(status, out var failureMessage))
+                    // The Steam, Epic and Xbox daemons report a refused sign-in as "awaiting-login" with the
+                    // `login-failed` error code. Steam sends no code when an approval or a prompt ran out of time, and
+                    // an older Steam daemon sends none at all. Record the failure text before the auth-state change
+                    // ends the tracked sign-in, and clear any cached prompt so the next start begins a fresh sign-in
+                    // instead of resuming a dead prompt.
+                    if (newAuthState == DaemonAuthState.NotAuthenticated)
                     {
-                        session.LastLoginFailureMessage = failureMessage;
-                        // A refused sign-in answers no prompt it left open, so the next start begins a new sign-in
-                        // instead of resuming this one.
-                        ClearPendingLoginChallenge(session);
+                        if (TryGetLoginFailureMessage(status, out string failureMessage))
+                        {
+                            session.LastLoginFailureMessage = failureMessage;
+                            ClearPendingLoginChallenge(session);
+                        }
+                        // An auth-lost push on an interactive Steam sign-in means Steam could not be reached or
+                        // dropped the connection; record its key before the state announcement ends the
+                        // run. Saved sign-ins suppress prompts and keep their own drop key, and a cancel owns its own
+                        // Canceled ending.
+                        else if (status.ErrorCode == "auth-lost"
+                            && Platform == PrefillPlatform.Steam
+                            && session.LoginOperationId is not null
+                            && !session.SuppressLoginChallengePublication
+                            && !session.LoginCanceling)
+                        {
+                            session.LastLoginFailure = RunWarning.FromKey("errors.steam.connectionFailed");
+                            session.LastLoginFailureMessage = session.LastLoginFailureKey;
+                            ClearPendingLoginChallenge(session);
+                        }
+                        // A banned name leaves the session signed out while the daemon still waits at its name prompt,
+                        // and a status read answers signed out while a prompt is open. So the prompt goes when the
+                        // daemon's push says it ended, or, for a push missed while the connection was down, when the
+                        // read comes from a restarted daemon or the prompt's own time has passed.
+                        else if (previousAuthState != DaemonAuthState.NotAuthenticated
+                            || signOutCount is null
+                            || (status.DaemonInstanceId is { } readInstance
+                                && session.Capabilities?.DaemonInstanceId is { } knownInstance
+                                && readInstance != knownInstance)
+                            || (session.PendingLoginChallenge is { } prompt
+                                && prompt.ExpiresAt != default
+                                && prompt.ExpiresAt <= CacheStatusClock.GetUtcNow().UtcDateTime))
+                        {
+                            ClearPendingLoginChallenge(session);
+                        }
                     }
 
                     if (newAuthState == DaemonAuthState.Authenticated
@@ -304,9 +343,9 @@ public abstract partial class PrefillDaemonServiceBase
             }
 
             // A log-off reports a signed-in container signed out without the drop code while the daemon keeps the
-            // saved login (Steam as awaiting-login, Epic and Xbox through the status read as not logged in), so the
-            // stored mark keeps a restart or a recreate from signing it in again. A drop code, also one that follows
-            // that report, says the connection dropped instead.
+            // saved login (Steam as awaiting-login, Epic and Xbox as auth-required or through the status read as not
+            // logged in), so the stored mark keeps a restart or a recreate from signing it in again. A drop code, also
+            // one that follows that report, says the connection dropped instead.
             if (newAuthState == DaemonAuthState.NotAuthenticated && session.IsPersistent)
             {
                 bool signedOut;
@@ -327,13 +366,6 @@ public abstract partial class PrefillDaemonServiceBase
 
             if (session.AuthState != previousAuthState)
             {
-                // A sign-in the daemon ended at a prompt sends no further challenge, yet a browser's hub wait for one
-                // runs to its timeout, and SignalR runs one hub call per connection at a time, so that wait would hold
-                // the browser's next Log in. At LoggingIn or Authenticated the waiter can be a login command's own.
-                if (previousAuthState is not (DaemonAuthState.NotAuthenticated or DaemonAuthState.LoggingIn or DaemonAuthState.Authenticated))
-                {
-                    session.Client.ClearPendingChallenges();
-                }
                 await NotifyAuthStateChangeAsync(session);
 
                 if (!IsSessionLive(session) || session.AuthState != newAuthState)
@@ -456,43 +488,7 @@ public abstract partial class PrefillDaemonServiceBase
             FireAndForgetAsync(() => RefreshRunsAsync(session.Id), nameof(RefreshRunsAsync));
             return;
         }
-        lock (session.PrefillLock)
-        {
-            if (!IsSessionLive(session) || !ReferenceEquals(session.Client, daemonClient)
-                || session.Status is DaemonSessionStatus.Failed or DaemonSessionStatus.Canceled
-                || session.CancellationTokenSource.IsCancellationRequested)
-                return;
-            session.Status = DaemonSessionStatus.Failed;
-        }
-        _logger.LogWarning("Socket disconnected for session {SessionId}", session.Id);
-        try
-        {
-            var failure = new DaemonCommandException();
-            // A sign-in waiting at a prompt has no daemon left to answer it, and neither expiry sweep looks
-            // at a Failed session, so the disconnect ends it here as a failure.
-            if (session.LoginOperationId is not null)
-            {
-                session.LastLoginFailureMessage = failure.Message;
-                // A tracked sign-in that suppresses challenges is a person's saved sign-in: the automatic try suppresses
-                // them too but never raises an operation. It names the drop as a saved sign-in does.
-                session.LastLoginFailureKey = session.SuppressLoginChallengePublication
-                    ? "prefill.persistent.loginDisconnected"
-                    : failure.StageKey;
-                CompleteLoginOperation(session);
-            }
-            DaemonSessionDto snapshot;
-            lock (session.PrefillLock)
-            {
-                if (!IsSessionLive(session) || !ReferenceEquals(session.Client, daemonClient))
-                    return;
-                snapshot = DaemonSessionDto.FromSession(session);
-            }
-            await NotifyHubAsync(session, EventSessionUpdated, snapshot);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to notify the socket disconnect for session {SessionId}", session.Id);
-        }
+        if (!await FailLostSessionAsync(session, daemonClient)) return;
         // A temporary session keeps no saved login and no sweep ends an errored session, so it is ended here and its
         // container removed. Not awaited: the end drains this session's events, this handler among them.
         if (!session.IsPersistent)
@@ -502,6 +498,53 @@ public abstract partial class PrefillDaemonServiceBase
                     reasonKey: "signalr.prefillSession.daemonDisconnected"),
                 nameof(TerminateSessionAsync));
         }
+    }
+
+    /// <summary>
+    /// Marks a session whose daemon is gone as failed, ends its open sign-in and tells the pages. False when the
+    /// session already ended, was replaced or had failed before.
+    /// </summary>
+    private async Task<bool> FailLostSessionAsync(DaemonSession session, IDaemonClient daemonClient)
+    {
+        lock (session.PrefillLock)
+        {
+            if (!IsSessionLive(session) || !ReferenceEquals(session.Client, daemonClient)
+                || session.Status is DaemonSessionStatus.Failed or DaemonSessionStatus.Canceled
+                || session.CancellationTokenSource.IsCancellationRequested)
+                return false;
+            session.Status = DaemonSessionStatus.Failed;
+        }
+        _logger.LogWarning("Lost the daemon of session {SessionId}", session.Id);
+        try
+        {
+            var failure = new DaemonCommandException();
+            // A sign-in waiting at a prompt has no daemon left to answer it, and neither expiry sweep looks
+            // at a Failed session's sign-in, so it ends here as a failure.
+            if (session.LoginOperationId is not null)
+            {
+                session.LastLoginFailureMessage = failure.Message;
+                // A tracked sign-in that suppresses challenges is a person's saved sign-in: the automatic try suppresses
+                // them too but never raises an operation. It names the drop as a saved sign-in does.
+                session.LastLoginFailure = session.SuppressLoginChallengePublication
+                    ? RunWarning.FromKey("prefill.persistent.loginDisconnected")
+                    : ScheduledServiceBase.RefusalReason(failure);
+                CompleteLoginOperation(session);
+            }
+            await ReportPlatformActivityAsync();
+            DaemonSessionDto snapshot;
+            lock (session.PrefillLock)
+            {
+                if (!IsSessionLive(session) || !ReferenceEquals(session.Client, daemonClient))
+                    return false;
+                snapshot = DaemonSessionDto.FromSession(session);
+            }
+            await NotifyHubAsync(session, EventSessionUpdated, snapshot);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to notify the lost daemon of session {SessionId}", session.Id);
+        }
+        return true;
     }
 
     #endregion
@@ -724,6 +767,7 @@ public abstract partial class PrefillDaemonServiceBase
                 NotificationMode = row.NotificationMode,
                 ParentOperationId = row.ParentOperationId,
                 Options = options,
+                TakenBack = true,
                 Snapshot = snapshot,
                 // The options hold the start value, and the daemon may run another one after a change, so the
                 // current value is unknown and the pass after recovery sends the Auto share.
@@ -788,6 +832,8 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
+    private const int StoppedContainerReadLimit = 2;
+
     public async Task RefreshRunsAsync(string sessionId,
         TimeSpan? readLimit = null, CancellationToken cancellationToken = default)
     {
@@ -844,6 +890,21 @@ public abstract partial class PrefillDaemonServiceBase
                         nameof(TerminateSessionAsync));
                     return;
                 }
+                // An always-on container that is down for a moment, as during a docker restart, comes back by itself,
+                // so only a second read in a row that finds it stopped fails its session. Open runs end on their own
+                // checks first. A Docker that does not answer throws and says nothing about the container.
+                if (session.IsPersistent && session.StoppedContainerReads < StoppedContainerReadLimit
+                    && session.Runs.Values.All(run => run.TerminalCompletedFlag != 0))
+                {
+                    bool running = await IsContainerRunningAsync(session, cancellationToken);
+                    bool stopped;
+                    lock (session.PrefillLock)
+                    {
+                        session.StoppedContainerReads = running ? 0 : session.StoppedContainerReads + 1;
+                        stopped = session.StoppedContainerReads == StoppedContainerReadLimit;
+                    }
+                    if (stopped) await FailLostSessionAsync(session, session.Client);
+                }
                 if (requested) session.RecoveryRequested = true;
                 // The capabilities a skipped pass did not apply may name the old daemon, so no run is sent until
                 // a read answers.
@@ -859,12 +920,37 @@ public abstract partial class PrefillDaemonServiceBase
                 await SendRecoveryUpdateAsync(session, statusNullNowUtc);
                 return;
             }
-            // A drop pushed while the socket to the daemon was down reaches the app only through a read.
-            // Only an always-on Steam session acts on it; applying it to other sessions would send them a
-            // status message every sweep. A running automatic sign-in applies its own outcome when it ends.
-            if (session.IsPersistent
-                && Platform == PrefillPlatform.Steam
-                && (session.LoginOperationId is null || status.Status == "logged-in")
+            // A failed session whose container was started again in Docker is back. Its automatic sign-in ended when
+            // it met the failed session, so it starts again here.
+            bool returned;
+            lock (session.PrefillLock)
+            {
+                returned = session.StoppedContainerReads >= StoppedContainerReadLimit
+                    && session.Status == DaemonSessionStatus.Failed && IsSessionLive(session);
+                session.StoppedContainerReads = 0;
+                if (returned)
+                {
+                    session.Status = DaemonSessionStatus.Active;
+                    session.ErrorMessage = null;
+                    if (session.SignInAgainAfterDrop is { IsCompleted: true })
+                    {
+                        session.SignInAgainAfterDrop = null;
+                        StartSignInAgain(session);
+                    }
+                }
+            }
+            if (returned)
+            {
+                await ReportPlatformActivityAsync();
+                await NotifyHubAsync(session, EventSessionUpdated, DaemonSessionDto.FromSession(session));
+            }
+            // A drop pushed while the socket to the daemon was down reaches the app only through a read for an
+            // always-on Steam session, and a sign-in that finished while the socket was down reaches any session with
+            // an open sign-in the same way. Applying other reads to every session would send a status message every
+            // sweep, and awaiting-login cannot tell a finished sign-in from a running one. A running automatic sign-in
+            // applies its own outcome when it ends.
+            if (((session.IsPersistent && Platform == PrefillPlatform.Steam && session.LoginOperationId is null)
+                    || (session.LoginOperationId is not null && status.Status == "logged-in"))
                 && !session.SigningInAutomatically)
             {
                 // It saves the sign-in state, and its own daemon calls do not use the check's token.
@@ -1027,6 +1113,7 @@ public abstract partial class PrefillDaemonServiceBase
                     SessionId = session.Id,
                     DaemonInstanceId = snapshot.DaemonInstanceId,
                     Options = page.Options,
+                    TakenBack = true,
                     Snapshot = snapshot with { Sequence = 0 },
                     Recovering = true,
                     // A run adopted with no saved row has no logged request left to read except after a log
@@ -1403,7 +1490,11 @@ public abstract partial class PrefillDaemonServiceBase
     {
         foreach (var item in changed)
         {
-            if (item.Result == "completed")
+            // A removal or clear changes the generation before its first delete and does not wait for a run no list
+            // showed, so the files of a taken-back run's games may be gone. The next prefill checks those games again.
+            // A run this app started keeps its records: only a removal of another service runs beside it.
+            if (item.Result == "completed"
+                && (!run.TakenBack || run.Options.CacheGeneration == _stateService.GetCacheGeneration()))
             {
                 try
                 {
@@ -1447,8 +1538,8 @@ public abstract partial class PrefillDaemonServiceBase
             await RaisePrefillProgressAsync(session, run.LastProgress!, run.Snapshot.Sequence);
             await BroadcastToSubscribersAsync(session, EventPrefillProgress, progressEvent);
         }
-        // The admin Prefill Sessions list re-reads this session's games only when a save changed one of them. The
         var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
+        // The admin Prefill Sessions list re-reads this session's games only when a save changed one of them. The
         // history and account-holder sends go to every allowed page, so they also reach a run that ends after its session
         // left the live list.
         if (terminal || changed.Count > 0)

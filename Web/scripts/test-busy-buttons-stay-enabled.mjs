@@ -69,11 +69,20 @@ const BUSY_BUTTON_SITES = [
   {
     file: 'src/components/initialization/steps/DepotInitStep.tsx',
     label: 'DepotInitStep download',
-    match: 'onClick={handleDownload}',
+    match: ['onClick={handleDownload}', "'initialization.depotInit.download'"],
     state: {
       initializing: true,
       selectedMethod: 'cloud',
       usingSteamAuth: false
+    }
+  },
+  {
+    file: 'src/components/initialization/steps/DepotInitStep.tsx',
+    label: 'DepotInitStep retry',
+    match: ['onClick={handleDownload}', "'common.retry'"],
+    state: {
+      initializing: true,
+      selectedMethod: 'cloud'
     }
   },
   {
@@ -163,7 +172,8 @@ const BUSY_BUTTON_SITES = [
     state: {
       validating: true,
       hasValidInput: true,
-      importing: false
+      importing: false,
+      disabled: false
     }
   },
   {
@@ -174,7 +184,8 @@ const BUSY_BUTTON_SITES = [
       importing: true,
       validating: false,
       validationResult: { valid: true, recordCount: 10 },
-      formatCount: String
+      formatCount: String,
+      disabled: false
     }
   },
   {
@@ -193,7 +204,8 @@ const BUSY_BUTTON_SITES = [
     label: 'PrefillSessionsSection lift ban',
     match: 'onClick={onLiftBan}',
     state: {
-      isLifting: true
+      isLifting: true,
+      mockMode: false
     }
   },
   {
@@ -210,7 +222,8 @@ const BUSY_BUTTON_SITES = [
     match: 'onClick={handleSaveEviction}',
     state: {
       isEvictionDirty: true,
-      evictionSaving: true
+      evictionSaving: true,
+      mockMode: false
     }
   },
   {
@@ -232,7 +245,8 @@ const BUSY_BUTTON_SITES = [
       isImporting: true,
       isImported: false,
       isInstalled: false,
-      theme: {}
+      theme: {},
+      mockMode: false
     }
   },
   {
@@ -241,7 +255,8 @@ const BUSY_BUTTON_SITES = [
     match: "'management.themes.browseFiles'",
     state: {
       isUploading: true,
-      fileInputRef: { current: null }
+      fileInputRef: { current: null },
+      mockMode: false
     }
   },
   {

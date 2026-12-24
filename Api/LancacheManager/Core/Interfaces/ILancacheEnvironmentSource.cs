@@ -28,4 +28,8 @@ public sealed class EnvValueResult
 public interface ILancacheEnvironmentSource
 {
     Task<EnvValueResult> GetValueAsync(string key, CancellationToken cancellationToken);
+
+    /// <summary>With <paramref name="rereadAfterFailure"/> the kept answer of a failed Docker read is not used and
+    /// Docker is read again. A prefill start asks for this, because its container keeps the value it is given.</summary>
+    Task<EnvValueResult> GetValueAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken);
 }

@@ -140,13 +140,8 @@ public sealed class SharedUrlPurgePerDatasourceTests
         await CacheScanDetectionPhaseTests.WaitForTerminalAsync(run.Tracker, removalId);
         await run.WaitForCompletedRepairAsync(removalId);
 
-        List<string?> PurgedFrom(string datasource) => run.Rust.Runs
-            .Where(purge => Path.GetFileName(Path.TrimEndingDirectorySeparator(purge.Logs)) == datasource)
-            .SelectMany(purge => JsonDocument.Parse(purge.Input).RootElement.GetProperty("urls").EnumerateArray()
-                .Select(url => url.GetString()))
-            .ToList();
-        var alpha = PurgedFrom("alpha");
-        var beta = PurgedFrom("beta");
+        List<string> alpha = run.Rust.PurgedFrom("alpha");
+        List<string> beta = run.Rust.PurgedFrom("beta");
         Assert.True(
             alpha.Contains(SharedUrl) && !beta.Contains(SharedUrl),
             $"{removal}: alpha's purge must remove {SharedUrl}, held only by beta's download, and beta's must keep it; " +

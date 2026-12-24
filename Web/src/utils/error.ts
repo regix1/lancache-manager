@@ -34,6 +34,38 @@ export function isRefusal(error: unknown): error is ApiError {
 }
 
 /**
+ * True when a failure names no reason: an {@link ApiError} whose body has no `stageKey`,
+ * `message` or `error`, or a `fetch` `TypeError` that never reached the server. Does not inspect
+ * the HTTP status.
+ */
+export function isErrorWithoutReason(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    const body = error.body;
+    if (body?.stageKey) {
+      return false;
+    }
+    return !(
+      body &&
+      ((typeof body.message === 'string' && body.message.trim()) ||
+        (typeof body.error === 'string' && body.error.trim()))
+    );
+  }
+  // fetch() rejects with a TypeError when the server cannot be reached, worded differently by each
+  // browser.
+  return (
+    error instanceof TypeError && /failed to fetch|load failed|network ?error/i.test(error.message)
+  );
+}
+
+/**
+ * True when a failed change may still have been stored: its time ran out, or the failure names no
+ * reason, such as a lost connection or a gateway page.
+ */
+export function isUnansweredError(error: unknown): boolean {
+  return isTimeoutError(error) || isErrorWithoutReason(error);
+}
+
+/**
  * Extract a display message from an unknown error. For a typed {@link ApiError} whose body names a
  * reason, the already-composed `.message` wins - `pickErrorMessage` built it with the one documented
  * precedence (`message + details + suggestion` -> `message` -> `error`), so returning it preserves
@@ -51,16 +83,11 @@ export function isRefusal(error: unknown): error is ApiError {
  */
 export function getErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    const body = error.body;
-    if (body?.stageKey) {
-      return i18n.t(body.stageKey, body.context);
-    }
-    // A body that names a reason is the server's own sentence, already composed by pickErrorMessage.
-    if (
-      body &&
-      ((typeof body.message === 'string' && body.message.trim()) ||
-        (typeof body.error === 'string' && body.error.trim()))
-    ) {
+    if (!isErrorWithoutReason(error)) {
+      if (error.body?.stageKey) {
+        return i18n.t(error.body.stageKey, error.body.context);
+      }
+      // A body that names a reason is the server's own sentence, already composed by pickErrorMessage.
       return error.message;
     }
     // No reason in the body: an empty proxy 502, an HTML gateway page, a bare 401 challenge or a
@@ -76,12 +103,7 @@ export function getErrorMessage(error: unknown): string {
   if (isTimeoutError(error)) {
     return i18n.t('errors.http.timeout');
   }
-  // fetch() rejects with a TypeError when the server cannot be reached, worded differently by each
-  // browser.
-  if (
-    error instanceof TypeError &&
-    /failed to fetch|load failed|network ?error/i.test(error.message)
-  ) {
+  if (isErrorWithoutReason(error)) {
     return i18n.t('common.errors.serverUnreachable');
   }
   const message = error instanceof Error ? error.message : String(error);
@@ -89,4 +111,12 @@ export function getErrorMessage(error: unknown): string {
     return i18n.t('common.unknownError');
   }
   return message;
+}
+
+/**
+ * {@link getErrorMessage} for a request that changes something. One that ran out of time may still
+ * go through on the server, so its text says that instead of "timed out".
+ */
+export function getChangeErrorMessage(error: unknown): string {
+  return isTimeoutError(error) ? i18n.t('common.errors.changeNoAnswer') : getErrorMessage(error);
 }

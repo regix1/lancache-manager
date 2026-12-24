@@ -1,10 +1,12 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -54,9 +56,8 @@ public class EpicMappingBannerArtTests
     /// and PropagateGameImagesAsync are exercised by these tests - neither touches the
     /// auth/session dependencies, so those are stand-ins: a NullReturningProxy for interfaces
     /// (established pattern - see NullReturningProxy.cs, used the same way in
-    /// AccountDisplayNameCaptureTests.cs) and null for the concrete EpicAuthStorageService (the
-    /// login-only path, matching the null! convention already used for unexercised dependencies in
-    /// CacheSizeConfigurationTests.cs).
+    /// AccountDisplayNameCaptureTests.cs) and an uninitialized EpicAuthStorageService, since the
+    /// constructor only subscribes to its events.
     /// </summary>
     private static EpicMappingService NewService(DbContextOptions<AppDbContext> options)
     {
@@ -69,7 +70,7 @@ public class EpicMappingBannerArtTests
         return new EpicMappingService(
             NullLogger<EpicMappingService>.Instance,
             epicApiClient,
-            null!,
+            (EpicAuthStorageService)RuntimeHelpers.GetUninitializedObject(typeof(EpicAuthStorageService)),
             notifications,
             new TestDbContextFactory(options),
             tracker,

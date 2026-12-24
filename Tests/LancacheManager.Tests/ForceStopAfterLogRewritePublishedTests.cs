@@ -98,11 +98,10 @@ public sealed class ForceStopAfterLogRewritePublishedTests
             };
             var binaryPath = host.Services.GetRequiredService<IPathResolver>().GetRustLogManagerPath();
             Directory.CreateDirectory(Path.GetDirectoryName(binaryPath)!);
-            await File.WriteAllTextAsync(binaryPath, string.Join('\n',
+            ExecutableFile.Write(binaryPath, string.Join('\n',
                 new[] { "#!/bin/sh", "eval \"progress_path=\\${$#}\"", $"echo $$ > \"{childIdPath}\"" }
                     .Concat(published ? publish.Concat(stop) : stop.Concat(publish))
                     .Append("exit 0")) + "\n");
-            File.SetUnixFileMode(binaryPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
             var cache = (CacheManagementService)RuntimeHelpers.GetUninitializedObject(typeof(CacheManagementService));
             foreach (var (field, value) in new (string, object)[]

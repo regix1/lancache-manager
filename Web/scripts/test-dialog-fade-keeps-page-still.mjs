@@ -37,6 +37,7 @@ const fakeDocument = () => {
     body: {},
     getElementById: (id) => (id === 'root' ? root : null),
     documentElement: {
+      clientWidth: 1440,
       classList: {
         add: (name) => classes.add(name),
         remove: (name) => classes.delete(name),
@@ -84,7 +85,8 @@ const { Root: Modal } = await featureTree('src/components/ui/Modal.tsx', 'Modal'
   ...hooks,
   createPortal: (node) => node,
   useTranslation: () => ({ t: (key) => key }),
-  MODAL_EXIT_MS
+  MODAL_EXIT_MS,
+  useDialogFocus: () => undefined
 });
 
 /** One dialog on its own hook store, drawn with whatever `opened` it was last given. */
@@ -123,7 +125,9 @@ const STEPS = ['open', 'close', 'fade ends'];
 
 test('the page behind a fading dialog stays scroll-locked and hidden from screen readers until the dialog is gone, in every order two dialogs open, close and finish fading', () => {
   const shippedDocument = globalThis.document;
+  const shippedWindow = globalThis.window;
   const shippedElement = globalThis.HTMLElement;
+  globalThis.window = { innerWidth: 1440 };
   globalThis.HTMLElement = class {};
   const wrong = [];
   let orders = 0;
@@ -184,6 +188,7 @@ test('the page behind a fading dialog stays scroll-locked and hidden from screen
     }
   } finally {
     globalThis.document = shippedDocument;
+    globalThis.window = shippedWindow;
     globalThis.HTMLElement = shippedElement;
   }
 

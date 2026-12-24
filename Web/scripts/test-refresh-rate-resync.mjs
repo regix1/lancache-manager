@@ -6,6 +6,8 @@ import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.m
 import {
   bindLifted,
   compileToUrl,
+  compileTree,
+  englishI18n,
   findSoleNode,
   moduleUrl,
   parseSource
@@ -90,6 +92,11 @@ const reconnectRefetchUrl = await compileToUrl('../src/hooks/useReconnectRefetch
   react: redrawingReactUrl
 });
 
+const errorModuleUrl = await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n });
+const saveQueueUrl = await compileToUrl('../src/utils/saveQueue.ts', {
+  '@services/auth.service': moduleUrl('export default { sessionId: null };')
+});
+
 /**
  * A data-URL import resolves no path alias, so every dependency is substituted by its own URL. The
  * provider holds JSX, which the shared compiler does not emit, so it is compiled here instead.
@@ -113,7 +120,8 @@ const compileProvider = () => {
     '@utils/constants': constantsUrl,
     '@services/api.service': apiStubUrl,
     '@services/apiError': apiErrorStubUrl,
-    '@utils/error': moduleUrl(`export const getErrorMessage = (error) => error.message;`),
+    '@utils/error': errorModuleUrl,
+    '@utils/saveQueue': saveQueueUrl,
     '@contexts/SignalRContext/useSignalR': signalRStubUrl,
     '@hooks/useReconnectRefetch': reconnectRefetchUrl,
     '@contexts/useAuth': authStubUrl,

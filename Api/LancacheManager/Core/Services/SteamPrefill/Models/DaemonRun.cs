@@ -45,6 +45,11 @@ public sealed class DaemonRun
     /// <summary>A cancel arrived while Start waited for the daemon's admission; Start sends it once admission ends.</summary>
     public bool CancelAfterAdmission { get; set; }
     public bool HistoryIncomplete { get; set; }
+    /// <summary>
+    /// The run was listed from its saved row or from the daemon, not by a Start, so a removal or clear of its files may
+    /// have run while no list showed it.
+    /// </summary>
+    public bool TakenBack { get; init; }
     public string? ErrorStageKey { get; set; }
     public string? ErrorMessage { get; set; }
     public DateTime? CompletedAtUtc { get; set; }

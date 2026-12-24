@@ -1,6 +1,7 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Infrastructure.Services;
 using Microsoft.Extensions.Options;
@@ -97,7 +98,10 @@ public partial class SteamDaemonService : PrefillDaemonServiceBase
 
         if (await _sessionService.IsUsernameBannedAsync(auth.Username))
         {
-            throw new UnauthorizedAccessException("This Steam account has been banned from using prefill.");
+            throw new ForbiddenException("This Steam account has been banned from using prefill.")
+            {
+                StageKey = "errors.prefill.banned"
+            };
         }
 
         EnsureCurrentSession(session);
@@ -162,17 +166,26 @@ public partial class SteamDaemonService : PrefillDaemonServiceBase
             // Check if this user is banned
             if (await _sessionService.IsUsernameBannedAsync(credential))
             {
-                _logger.LogWarning("Blocked banned Steam user {Username} from logging in. Session: {SessionId}",
-                    credential, sessionId);
+                _logger.LogWarning("Blocked banned Steam user from logging in. Session: {SessionId}",
+                    sessionId);
 
                 // Clean up the pending challenge so the next login attempt starts fresh
                 session.Client.ClearPendingChallenges();
 
-                // Reset auth state to allow for a clean error display
-                session.AuthState = DaemonAuthState.NotAuthenticated;
+                // Record the banned refusal before pushing the auth-state change so the run ending and
+                // the pushed update both carry errors.prefill.banned instead of expiring as canceled.
+                lock (session.PrefillLock)
+                {
+                    session.AuthState = DaemonAuthState.NotAuthenticated;
+                    session.LastLoginFailure = RunWarning.FromKey("errors.prefill.banned");
+                    session.LastLoginFailureMessage = "This Steam account has been banned from using prefill.";
+                }
                 await NotifyAuthStateChangeAsync(session);
 
-                throw new UnauthorizedAccessException("This Steam account has been banned from using prefill.");
+                throw new ForbiddenException("This Steam account has been banned from using prefill.")
+                {
+                    StageKey = "errors.prefill.banned"
+                };
             }
         }
 

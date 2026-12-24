@@ -42,6 +42,7 @@ const recorder = () => {
 const shared = () => ({
   t: (key) => key,
   getErrorMessage: (error) => error.message,
+  getChangeErrorMessage: (error) => error.message,
   onError: recorder(),
   onSuccess: recorder(),
   onDataRefresh: recorder()
@@ -889,11 +890,12 @@ test('a table reset tells a waiting reset from one already running by its status
 test('each gated control is disabled exactly when its gate is', () => {
   const attribute = (sourceFile, element, name) =>
     attributeOf(sourceFile, element, name)?.initializer?.getText(sourceFile);
-  // Reposition and Process twice each; Clear, Remove Selected and Delete log file; orphan Remove.
+  // Reposition and Process twice each; Clear, Remove Selected and Delete log file; orphan Remove, and
+  // the eviction scan, reset and save, which demo mode turns off.
   for (const [path, count] of [
     [datasourcesPath, 4],
     [logRemovalPath, 5],
-    [storagePath, 1]
+    [storagePath, 4]
   ]) {
     const sourceFile = parseSource(path, typescript.ScriptKind.TSX);
     const gates = collectNodes(
@@ -910,14 +912,26 @@ test('each gated control is disabled exactly when its gate is', () => {
       assert.ok(control, path);
       const gateDisabled = attribute(sourceFile, gate, 'disabled');
       assert.ok(gateDisabled, path);
+      if (gateDisabled === '{mockMode}') {
+        // Such a control has reasons of its own as well, so demo mode is one of them.
+        const [inner] = collectNodes(
+          gate,
+          (node) =>
+            (typescript.isJsxElement(node) || typescript.isJsxSelfClosingElement(node)) &&
+            attribute(sourceFile, node, 'disabled') !== undefined &&
+            node !== gate
+        );
+        assert.match(attribute(sourceFile, inner, 'disabled'), /\|\|\s+mockMode\b/, path);
+        continue;
+      }
       assert.equal(attribute(sourceFile, control, 'disabled'), gateDisabled, path);
     }
   }
 });
 
 test('a Start from End count or a processing pass gives Reposition and Process a reason', async () => {
-  // The count holds the processing gate as a tracked log processing run, the same type a pass
-  // runs as, so the page's processing check is what disables these controls during it.
+  // The count registers a hidden tracked log processing run once it holds the Rows lock, the same
+  // type a pass runs as, so the page's processing check disables these controls during the count.
   const server = await readFile(
     new URL(
       '../../Api/LancacheManager/Infrastructure/Services/Rust/RustLogProcessorService.cs',
@@ -925,9 +939,9 @@ test('a Start from End count or a processing pass gives Reposition and Process a
     ),
     'utf8'
   );
-  const reserve = server.slice(server.indexOf('Task<Guid?> TryReserveProcessingGateAsync'));
+  const start = server.slice(server.indexOf('Guid BeginResetToEndRun()'));
   assert.match(
-    reserve.slice(0, reserve.indexOf('\n    }\n')),
+    start.slice(0, start.indexOf('\n\n')),
     /RegisterOperation\(\s*OperationType\.LogProcessing/
   );
   const busy = declarationText(datasourcesPath, 'isProcessing');
@@ -959,6 +973,7 @@ test('a Start from End count or a processing pass gives Reposition and Process a
   assert.equal(
     evaluateDeclaration(datasourcesPath, 'processAllReason', {
       mockMode: false,
+      logResetReason: '',
       logsInUseReason: 'management.datasources.logsInUse',
       loading: false,
       checkingPermissions: false,
@@ -1048,15 +1063,18 @@ test('Process, Process All and Reposition all say why in Demo Mode, while loadin
   const mockReason = 'management.sections.settings.mockModeActive';
   const loadingReason = 'management.datasources.repositionLoading';
   const sendingReason = 'management.datasources.processStarting';
+  const resetRunningReason = 'management.datasources.resetRunning';
   const processAllReason = ({
     mockMode = false,
     isProcessing = false,
+    resetRunning = false,
     loading = false,
     checkingPermissions = false,
     actionLoading = null
   }) =>
     evaluateDeclaration(datasourcesPath, 'processAllReason', {
       mockMode,
+      logResetReason: resetRunning ? resetRunningReason : '',
       logsInUseReason: isProcessing ? 'management.datasources.logsInUse' : '',
       loading,
       checkingPermissions,
@@ -1065,11 +1083,37 @@ test('Process, Process All and Reposition all say why in Demo Mode, while loadin
     });
   assert.equal(processAllReason({ mockMode: true }), mockReason);
   assert.equal(processAllReason({ mockMode: true, loading: true }), mockReason);
+  assert.equal(processAllReason({ resetRunning: true }), resetRunningReason);
+  assert.equal(processAllReason({ mockMode: true, resetRunning: true }), mockReason);
   assert.equal(processAllReason({ loading: true }), loadingReason);
   assert.equal(processAllReason({ checkingPermissions: true }), loadingReason);
   assert.equal(processAllReason({ actionLoading: 'access-alpha' }), sendingReason);
   assert.equal(processAllReason({ actionLoading: 'all' }), sendingReason);
   assert.equal(processAllReason({}), '');
+  assert.equal(
+    evaluateDeclaration(datasourcesPath, 'processAllDisabled', {
+      loading: false,
+      actionLoading: null,
+      isProcessing: false,
+      logResetRunning: true,
+      mockMode: false,
+      isAdmin: true,
+      checkingPermissions: false
+    }),
+    true
+  );
+  assert.equal(
+    evaluateDeclaration(datasourcesPath, 'processAllDisabled', {
+      loading: false,
+      actionLoading: null,
+      isProcessing: false,
+      logResetRunning: false,
+      mockMode: false,
+      isAdmin: true,
+      checkingPermissions: false
+    }),
+    false
+  );
   assert.equal(
     evaluateDeclaration(datasourcesPath, 'repositionAllReason', {
       mockMode: true,
@@ -1101,9 +1145,15 @@ test('Process, Process All and Reposition all say why in Demo Mode, while loadin
         typescript.isJsxAttribute(property) && property.name.getText(sourceFile) === 'reason'
     )
     .initializer.expression.getText(sourceFile);
-  const rowProcessReason = (actionLoading, mockMode = false, isProcessing = false) =>
+  const rowProcessReason = (
+    actionLoading,
+    mockMode = false,
+    isProcessing = false,
+    resetRunning = false
+  ) =>
     bindLifted(`() => (${rowReasonText})`, {
       mockMode,
+      logResetReason: resetRunning ? resetRunningReason : '',
       logsInUseReason: isProcessing ? 'management.datasources.logsInUse' : '',
       position: { totalLines: 5 },
       actionLoading,
@@ -1112,6 +1162,7 @@ test('Process, Process All and Reposition all say why in Demo Mode, while loadin
   assert.equal(rowProcessReason('access-beta'), sendingReason);
   assert.equal(rowProcessReason('all'), sendingReason);
   assert.equal(rowProcessReason(null), '');
+  assert.equal(rowProcessReason(null, false, false, true), resetRunningReason);
   // Demo Mode disables both row buttons, so it gives both their reason first.
   assert.equal(rowProcessReason(null, true), mockReason);
   assert.equal(rowProcessReason('all', true, true), mockReason);

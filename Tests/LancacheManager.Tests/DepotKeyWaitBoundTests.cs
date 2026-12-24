@@ -59,7 +59,7 @@ public sealed class DepotKeyWaitBoundTests
         await using var database = await TestDatabase.CreateAsync();
         var service = DepotOwnerLockTests.NewService(database.Options);
         const long appId = 100;
-        var holder = await DepotOwnerLockTests.HoldKeyAsync(database, unchecked((long)0x4C434D0000000000UL | (uint)appId));
+        var holder = await DepotOwnerLockTests.HoldKeyAsync(database, PrefillCacheService.SteamAppLockKey(appId));
 
         var record = Task.Run(() => service.RecordSteamCacheAsync(appId, "Prefill game", 1, null, [DepotOwnerLockTests.Depot(1000)]));
 

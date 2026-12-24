@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { adminAnswers, dashboardBatch, emptyRows } from './live-refetch-harness.mjs';
-import { openTab } from './tab-page.mjs';
+import { isFocused, openTab } from './tab-page.mjs';
 import { builtAppOrigin, server, withBrowser } from './transpile-module.mjs';
 
 // The Downloads page shows an error box with Retry when its rows fail to load. A Retry that fails
@@ -85,10 +85,7 @@ test(
         null,
         'the message node is the one drawn before the Retry, so a screen reader stays silent'
       );
-      assert.ok(
-        await retry.evaluate((element) => element === globalThis.document.activeElement),
-        'keyboard focus left the Retry button'
-      );
+      assert.ok(await isFocused(retry), 'keyboard focus left the Retry button');
       await context.close();
     });
   }

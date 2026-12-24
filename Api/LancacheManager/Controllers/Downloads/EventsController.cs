@@ -20,6 +20,12 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
 {
     private readonly IEventsService _eventsService;
 
+    // Held from the stamp check to the write it guards, so two saves started from the same copy
+    // cannot both pass the check; the second reads the stamp the first wrote and is turned down.
+    // Delete takes it too, so it cannot land between the read and the write of a save.
+    // Hooks start their pushes without waiting for them under this lock.
+    private static readonly SemaphoreSlim _stampedWriteLock = new(1, 1);
+
     protected override string ResourceName => "Event";
 
     public EventsController(
@@ -70,19 +76,22 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
 
     // ===== SignalR Notifications =====
 
-    protected override async Task OnCreatedAsync(Event entity, Event dto)
+    protected override Task OnCreatedAsync(Event entity, Event dto)
     {
-        await _notifications.NotifyAllAsync(SignalREvents.EventCreated, dto);
+        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.EventCreated, dto));
+        return Task.CompletedTask;
     }
 
-    protected override async Task OnUpdatedAsync(Event entity, Event dto)
+    protected override Task OnUpdatedAsync(Event entity, Event dto)
     {
-        await _notifications.NotifyAllAsync(SignalREvents.EventUpdated, dto);
+        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.EventUpdated, dto));
+        return Task.CompletedTask;
     }
 
-    protected override async Task OnDeletedAsync(long id)
+    protected override Task OnDeletedAsync(long id)
     {
-        await _notifications.NotifyAllAsync(SignalREvents.EventDeleted, id);
+        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.EventDeleted, id));
+        return Task.CompletedTask;
     }
 
     // ===== CRUD Endpoints =====
@@ -152,8 +161,30 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     [HttpPut("{id:long}")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(typeof(Event), StatusCodes.Status200OK)]
-    public override Task<IActionResult> UpdateAsync(long id, [FromBody] UpdateEventRequest request)
-        => base.UpdateAsync(id, request);
+    public override async Task<IActionResult> UpdateAsync(long id, [FromBody] UpdateEventRequest request)
+    {
+        await _stampedWriteLock.WaitAsync();
+        try
+        {
+            Event stored = await _eventsService.GetByIdOrThrowAsync(id, ResourceName);
+
+            DateTime currentStamp = stored.UpdatedAtUtc ?? stored.CreatedAtUtc;
+            if (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt
+                && !currentStamp.IsUnchangedSince(expectedUpdatedAt))
+            {
+                return Conflict(new ChangedElsewhereResponse<Event>
+                {
+                    Current = ToDto(stored)
+                });
+            }
+
+            return await base.UpdateAsync(id, request);
+        }
+        finally
+        {
+            _stampedWriteLock.Release();
+        }
+    }
 
     /// <summary>
     /// Delete an event
@@ -161,8 +192,18 @@ public class EventsController : CrudControllerBase<Event, Event, CreateEventRequ
     [HttpDelete("{id:long}")]
     [Authorize(Policy = "AccountHolder")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public override Task<IActionResult> DeleteAsync(long id)
-        => base.DeleteAsync(id);
+    public override async Task<IActionResult> DeleteAsync(long id)
+    {
+        await _stampedWriteLock.WaitAsync();
+        try
+        {
+            return await base.DeleteAsync(id);
+        }
+        finally
+        {
+            _stampedWriteLock.Release();
+        }
+    }
 
     /// <summary>
     /// Get downloads for an event

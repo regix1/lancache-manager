@@ -52,12 +52,6 @@ public abstract class DaemonClientBase : IDaemonClient
     // Queue for credential challenges received via socket
     private readonly ConcurrentQueue<CredentialChallenge> _challengeQueue = new();
     private TaskCompletionSource<CredentialChallenge>? _challengeWaiter;
-
-    // True while the CURRENT _challengeWaiter belongs to an in-flight StartLoginAsync login command.
-    // The slot is shared between the login command and the challenge poll; without ownership a poll
-    // could take over the slot and receive the login's challenge while the login orphans to its
-    // timeout. Guarded by _challengeLock; set and cleared only by StartLoginAsync.
-    private bool _challengeWaiterOwnedByLogin;
     private readonly object _challengeLock = new();
 
     /// <summary>
@@ -290,7 +284,7 @@ public abstract class DaemonClientBase : IDaemonClient
         if (!response.Success)
         {
             _isAuthenticated = false;
-            throw new UnauthorizedAccessException($"Socket authentication failed: {response.Error}");
+            throw new InvalidOperationException($"Socket authentication failed: {response.Error}");
         }
 
         _isAuthenticated = true;
@@ -911,7 +905,6 @@ public abstract class DaemonClientBase : IDaemonClient
         lock (_challengeLock)
         {
             _challengeWaiter = challengeTcs;
-            _challengeWaiterOwnedByLogin = true;
         }
 
         TaskCompletionSource? dispatchCompletion = null;
@@ -972,13 +965,7 @@ public abstract class DaemonClientBase : IDaemonClient
         {
             lock (_challengeLock)
             {
-                // Release ownership; clear the slot only if it still holds this login's waiter (the
-                // challenge dispatch or ClearPendingChallenges may already have consumed it).
-                if (ReferenceEquals(_challengeWaiter, challengeTcs))
-                {
-                    _challengeWaiter = null;
-                }
-                _challengeWaiterOwnedByLogin = false;
+                _challengeWaiter = null;
             }
         }
     }
@@ -996,15 +983,6 @@ public abstract class DaemonClientBase : IDaemonClient
             challenge.ServerPublicKey,
             credential,
             HkdfInfo);
-
-        // An ask that arrived while nothing waited sits in the queue, and the next wait would hand it back as a new ask.
-        lock (_challengeLock)
-        {
-            var kept = _challengeQueue.Where(queued => queued.ChallengeId != challenge.ChallengeId).ToList();
-            _challengeQueue.Clear();
-            foreach (var queued in kept)
-                _challengeQueue.Enqueue(queued);
-        }
 
         var response = await SendCommandAsync("provide-credential", new Dictionary<string, string>
         {
@@ -1041,7 +1019,6 @@ public abstract class DaemonClientBase : IDaemonClient
         lock (_challengeLock)
         {
             _challengeWaiter = challengeTcs;
-            _challengeWaiterOwnedByLogin = true;
         }
 
         try
@@ -1081,11 +1058,7 @@ public abstract class DaemonClientBase : IDaemonClient
         {
             lock (_challengeLock)
             {
-                if (ReferenceEquals(_challengeWaiter, challengeTcs))
-                {
-                    _challengeWaiter = null;
-                }
-                _challengeWaiterOwnedByLogin = false;
+                _challengeWaiter = null;
             }
         }
     }
@@ -1231,7 +1204,8 @@ public abstract class DaemonClientBase : IDaemonClient
                 ["nonce"] = encrypted.Nonce,
                 ["tag"] = encrypted.Tag
             },
-            timeout: TimeSpan.FromSeconds(30),
+            // The Steam daemon answers only when the whole sign-in is over: connection, log-on and license list.
+            timeout: TimeSpan.FromMinutes(2),
             cancellationToken,
             onCommandDispatched);
 
@@ -1273,16 +1247,6 @@ public abstract class DaemonClientBase : IDaemonClient
                 return existingChallenge;
             }
 
-            // An in-flight login command owns the shared waiter slot. Its challenge belongs to the
-            // login caller; taking over the slot here would hand that challenge to this poll and
-            // orphan the login until its timeout. Report "no challenge available" instead - once the
-            // challenge arrives it is published via the event channel/manager cache, which the next
-            // poll reads.
-            if (_challengeWaiterOwnedByLogin)
-            {
-                return null;
-            }
-
             _challengeWaiter = challengeTcs;
         }
 
@@ -1302,13 +1266,7 @@ public abstract class DaemonClientBase : IDaemonClient
         {
             lock (_challengeLock)
             {
-                // Clear only this poll's own waiter: a login command may have installed ITS waiter
-                // after this poll's (superseding it) - clobbering the slot to null here would strand
-                // that login's challenge in the queue until the login timed out.
-                if (ReferenceEquals(_challengeWaiter, challengeTcs))
-                {
-                    _challengeWaiter = null;
-                }
+                _challengeWaiter = null;
             }
         }
     }
@@ -1384,7 +1342,7 @@ public abstract class DaemonClientBase : IDaemonClient
     /// <summary>
     /// Get CDN info for owned games.
     /// </summary>
-    public async Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default)
+    public async Task<CdnInfoResult> GetCdnInfoAsync(CancellationToken cancellationToken = default)
     {
         var response = await SendCommandAsync("get-cdn-info",
             timeout: TimeSpan.FromMinutes(10),
@@ -1395,11 +1353,10 @@ public abstract class DaemonClientBase : IDaemonClient
 
         if (response.Data is JsonElement element)
         {
-            var result = JsonSerializer.Deserialize<CdnInfoResult>(element.GetRawText(), _jsonOptions);
-            return result?.Apps ?? new List<CdnInfo>();
+            return JsonSerializer.Deserialize<CdnInfoResult>(element.GetRawText(), _jsonOptions) ?? new CdnInfoResult();
         }
 
-        return new List<CdnInfo>();
+        return new CdnInfoResult();
     }
 
     /// <summary>
@@ -1413,7 +1370,7 @@ public abstract class DaemonClientBase : IDaemonClient
         }, cancellationToken: cancellationToken);
 
         if (!response.Success)
-            throw new InvalidOperationException(response.Error ?? "Failed to set selected apps");
+            throw new DaemonCommandException(response.ErrorCode, response.RequiresLogin == true, SignInLostStageKey);
     }
 
     private static string FormatOperatingSystems(IReadOnlyList<string>? operatingSystems)

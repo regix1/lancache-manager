@@ -5,9 +5,6 @@ using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -83,11 +80,8 @@ public sealed class FullCrawlAppListCancelTests
     {
         var paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)paths).Root = root;
-        var encryption = new SecureStateEncryptionService(
-            DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "dp-keys"))),
-            new ApiKeyService(NullLogger<ApiKeyService>.Instance, new ConfigurationBuilder().Build(), paths),
-            NullLogger<SecureStateEncryptionService>.Instance);
-        var storage = new SteamAuthStorageService(NullLogger<SteamAuthStorageService>.Instance, paths, encryption);
+        (_, SecureStateEncryptionService encryption, SteamAuthStorageService storage) =
+            OperationRepairTests.StateParts(root);
         if (withApiKey) storage.UpdateAuthData(auth => auth.SteamApiKey = "steam-api-key", saveSavedLogin: false);
         var state = new StateService(NullLogger<StateService>.Instance, paths, encryption, storage);
         state.SetSetupCompleted(true);

@@ -2,14 +2,9 @@ using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
-using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Models;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
+using static LancacheManager.Tests.TestableSteamDaemonService;
 
 namespace LancacheManager.Tests;
 
@@ -39,7 +34,7 @@ public class PersistentLoginChallengeResumeTests
     {
         using var logger = new HeldChallengeLogger(waitingChallenge);
         var client = waitingChallenge ? (IDaemonClient)new WaitingChallengeDaemonClient() : new SingleChallengeDaemonClient();
-        var (daemon, session) = CreateSessionWithClient(client, logger);
+        var (daemon, session) = CreateSessionWithClient(client, logger: logger);
 
         var login = Task.Run(() => daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None));
         try
@@ -60,7 +55,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task OnCredentialChallenge_AfterConfirmedCancel_DoesNotChangeLoginState()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge());
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"));
         var notifications = DispatchProxy.Create<ISignalRNotificationService, HeldNotificationProxy>();
         var (daemon, session) = CreateSessionWithClient(client, notifications: notifications);
         await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
@@ -69,7 +64,7 @@ public class PersistentLoginChallengeResumeTests
         var settled = session.LoginSettled;
         var expires = session.LoginExpiresAtUtc;
 
-        await ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session,
+        await daemon.InvokeOnCredentialChallengeAsync(session,
             new CredentialChallenge
             {
                 ChallengeId = "late-challenge",
@@ -87,7 +82,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task OnCredentialChallenge_DuringFailedCancel_CachesNoFollowOnChallenge()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge())
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"))
         {
             HoldCancelLogin = true,
             CancelAcknowledged = false
@@ -99,7 +94,7 @@ public class PersistentLoginChallengeResumeTests
         var authState = session.AuthState;
         var settled = session.LoginSettled;
 
-        await ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session,
+        await daemon.InvokeOnCredentialChallengeAsync(session,
             new CredentialChallenge { ChallengeId = "during-cancel", CredentialType = "password" });
         Assert.Null(session.PendingLoginChallenge);
         Assert.Equal(authState, session.AuthState);
@@ -111,7 +106,7 @@ public class PersistentLoginChallengeResumeTests
         // The daemon is marked for replacement, so a challenge it still sends is not offered to anyone.
         Assert.Equal(DaemonSessionStatus.Failed, session.Status);
         var followOn = new CredentialChallenge { ChallengeId = "after-failed-cancel", CredentialType = "password" };
-        await ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session, followOn);
+        await daemon.InvokeOnCredentialChallengeAsync(session, followOn);
         Assert.Null(session.PendingLoginChallenge);
     }
 
@@ -125,11 +120,11 @@ public class PersistentLoginChallengeResumeTests
         await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
 
         var current = new CredentialChallenge { ChallengeId = "current", CredentialType = "password" };
-        await ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session, current);
+        await daemon.InvokeOnCredentialChallengeAsync(session, current);
         Assert.Same(current, session.PendingLoginChallenge);
         Assert.Equal(session.LoginAttempt, current.LoginAttempt);
 
-        await ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session,
+        await daemon.InvokeOnCredentialChallengeAsync(session,
             new CredentialChallenge { ChallengeId = "old", CredentialType = "username", LoginAttempt = oldAttempt });
         Assert.Same(current, session.PendingLoginChallenge);
         Assert.Equal(DaemonAuthState.PasswordRequired, session.AuthState);
@@ -145,7 +140,7 @@ public class PersistentLoginChallengeResumeTests
         session.SubscribedConnections.Add("test-connection");
 
         var challenge = new CredentialChallenge { ChallengeId = "fanout", CredentialType = "password" };
-        var delivery = ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session, challenge);
+        var delivery = daemon.InvokeOnCredentialChallengeAsync(session, challenge);
         await proxy.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(await daemon.CancelLoginAsync(session.Id, session.LoginAttempt, cancellationToken: CancellationToken.None));
         proxy.ReleaseSend.TrySetResult();
@@ -166,7 +161,7 @@ public class PersistentLoginChallengeResumeTests
         proxy.ReleaseSend.TrySetResult();
 
         var challenge = new CredentialChallenge { ChallengeId = "current", CredentialType = "password" };
-        await ((TestableSteamDaemonService)daemon).InvokeOnCredentialChallengeAsync(session, challenge);
+        await daemon.InvokeOnCredentialChallengeAsync(session, challenge);
 
         Assert.Equal(1, proxy.ChallengeSubscriberCalls);
         Assert.Equal(1, proxy.ChallengeAdminCalls);
@@ -255,7 +250,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task CancelLoginAsync_DaemonDoesNotAcknowledgeCancel_ThrowsTypedConflictAndMarksSessionForReplacement()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge()) { CancelAcknowledged = false };
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username")) { CancelAcknowledged = false };
         var (daemon, session) = CreateSessionWithClient(client);
 
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
@@ -279,7 +274,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task StartLoginAsync_UnansweredRepeatCancelMarksSessionForReplacement()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge()) { CancelAcknowledged = false };
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username")) { CancelAcknowledged = false };
         var (daemon, session) = CreateSessionWithClient(client);
         session.LoginCancelUnconfirmed = true;
 
@@ -299,7 +294,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task AnUnansweredCancelOfASignInThatFinishedRestoresNoChallengeAsync()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge())
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"))
         {
             CancelAcknowledged = false,
             HoldCancelLogin = true
@@ -340,7 +335,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task AnUnansweredCancelOfASignInThatEndedSignedOutRestoresNoChallengeAsync()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge())
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"))
         {
             CancelAcknowledged = false,
             HoldCancelLogin = true
@@ -390,7 +385,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task CancelLoginAsync_ForOlderAttempt_ChangesNothing()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge());
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"));
         var (daemon, session) = CreateSessionWithClient(client);
 
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
@@ -405,24 +400,24 @@ public class PersistentLoginChallengeResumeTests
     }
 
     [Fact]
-    public async Task CancelLoginAsync_BlocksNewLoginUntilCancelSettles()
+    public async Task CancelLoginAsync_NewLoginWaitsUntilCancelSettles()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge()) { HoldCancelLogin = true };
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username")) { HoldCancelLogin = true };
         var (daemon, session) = CreateSessionWithClient(client);
 
         var first = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
         Task<bool> cancel = daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var error = await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
-            () => daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None));
-        Assert.Equal("errors.prefill.loginInProgress", error.StageKey);
+        Task<CredentialChallenge?> secondTask = daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
+        await Task.Delay(50);
+        Assert.False(secondTask.IsCompleted);
         Assert.Equal(1, client.StartLoginCallCount);
 
         client.ReleaseCancelLogin.SetResult();
         Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(5)));
 
-        var second = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
+        var second = await secondTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(2, client.StartLoginCallCount);
         Assert.Equal(2, second!.LoginAttempt);
         Assert.NotNull(session.PendingLoginChallenge);
@@ -432,7 +427,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task CancelLoginAsync_ConcurrentCallSharesDaemonRefusal()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge())
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"))
         {
             HoldCancelLogin = true,
             CancelAcknowledged = false
@@ -456,7 +451,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task CancelLoginAsync_ConcurrentCallSharesDaemonSuccess()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge())
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"))
         {
             HoldCancelLogin = true
         };
@@ -479,7 +474,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task CancelLoginAsync_JoinerCancellationDoesNotCancelOwner()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge())
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"))
         {
             HoldCancelLogin = true
         };
@@ -516,7 +511,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task CancelLoginAsync_UnacknowledgedOlderCancelDoesNotRestoreChallenge()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge())
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"))
         {
             HoldCancelLogin = true,
             CancelAcknowledged = false
@@ -527,8 +522,9 @@ public class PersistentLoginChallengeResumeTests
         Task<bool> cancel = daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
-            () => daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Task<CredentialChallenge?> waitingStart = daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
+        await Task.Delay(50);
+        Assert.False(waitingStart.IsCompleted);
         Assert.Null(session.PendingLoginChallenge);
 
         client.ReleaseCancelLogin.SetResult();
@@ -539,7 +535,7 @@ public class PersistentLoginChallengeResumeTests
         Assert.Null(session.PendingLoginChallenge);
 
         var refusal = await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
-            () => daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None));
+            () => waitingStart.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal("prefill.errors.sessionErrored", refusal.StageKey);
         Assert.Equal(1, client.StartLoginCallCount);
     }
@@ -547,7 +543,7 @@ public class PersistentLoginChallengeResumeTests
     [Fact]
     public async Task CancelLoginAsync_UnacknowledgedCancelKeepsFollowOnChallenge()
     {
-        var client = new ScriptedLoginDaemonClient(challengeOnLogin: LoginChallenge())
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username"))
         {
             HoldCancelLogin = true,
             CancelAcknowledged = false
@@ -558,7 +554,7 @@ public class PersistentLoginChallengeResumeTests
         Task<bool> cancel = daemon.CancelLoginAsync(session.Id, first!.LoginAttempt, cancellationToken: CancellationToken.None);
         await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var followOn = LoginChallenge();
+        var followOn = PersistentLoginSessionPinningTests.NewChallenge("chal-1", "username");
         followOn.ChallengeId = "chal-2";
         session.PendingLoginChallenge = followOn;
         client.ReleaseCancelLogin.SetResult();
@@ -567,14 +563,6 @@ public class PersistentLoginChallengeResumeTests
             () => cancel.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Same(followOn, session.PendingLoginChallenge);
     }
-
-    private static CredentialChallenge LoginChallenge() => new()
-    {
-        ChallengeId = "chal-1",
-        CredentialType = "username",
-        CreatedAt = DateTime.UtcNow,
-        ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-    };
 
     [Fact]
     public async Task NotifyAuthStateChangeAsync_TransitionToAuthenticated_ClearsPendingChallenge()
@@ -587,7 +575,7 @@ public class PersistentLoginChallengeResumeTests
         Assert.NotNull(session.PendingLoginChallenge);
 
         session.AuthState = DaemonAuthState.Authenticated;
-        await ((TestableSteamDaemonService)daemon).InvokeNotifyAuthStateChangeAsync(session);
+        await daemon.InvokeNotifyAuthStateChangeAsync(session);
 
         Assert.Null(session.PendingLoginChallenge);
     }
@@ -602,7 +590,7 @@ public class PersistentLoginChallengeResumeTests
         Assert.NotNull(challenge);
         Assert.NotNull(session.PendingLoginChallenge);
 
-        var result = await ((TestableSteamDaemonService)daemon)
+        var result = await daemon
             .InvokeFailLoginFastAsync(session, session.Id, "Login failed: some daemon error.");
 
         Assert.Null(result);
@@ -640,7 +628,7 @@ public class PersistentLoginChallengeResumeTests
     }
 
     [Fact]
-    public async Task WaitForChallengeAsync_ServesCachedChallengeImmediately_WithoutCallingClient()
+    public async Task ReadLoginChallengeAsync_ServesCachedChallenge_WithoutCallingClient()
     {
         var client = new SingleChallengeDaemonClient();
         var (daemon, session) = CreateSessionWithClient(client);
@@ -648,10 +636,8 @@ public class PersistentLoginChallengeResumeTests
         var challenge = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
         Assert.NotNull(challenge);
 
-        // WaitForChallengeAsync on the fake client throws NotSupportedException if invoked (it isn't
-        // overridden by SingleChallengeDaemonClient), so reaching a non-throwing result proves the
-        // cached challenge was served instead of falling through to the daemon.
-        var polled = await daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromSeconds(5), CancellationToken.None);
+        // The fake client's status read says "not-logged-in", so only the cached challenge can be the answer.
+        (CredentialChallenge? polled, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null, CancellationToken.None);
 
         Assert.NotNull(polled);
         Assert.Equal(SingleChallengeDaemonClient.Challenge.ChallengeId, polled!.ChallengeId);
@@ -670,8 +656,7 @@ public class PersistentLoginChallengeResumeTests
     {
         var client = new MultiStepLoginDaemonClient();
         var (daemon, session) = CreateSessionWithClient(client);
-        var testableDaemon = (TestableSteamDaemonService)daemon;
-        client.AttachDaemon(testableDaemon, session);
+        client.AttachDaemon(daemon, session);
 
         var usernameChallenge = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
         Assert.Equal("chal-username", usernameChallenge!.ChallengeId);
@@ -681,7 +666,7 @@ public class PersistentLoginChallengeResumeTests
 
         // The follow-on (password) challenge must be what a poll/GET now serves - never the
         // already-answered username challenge that was cached before submission.
-        var polled = await daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromSeconds(5), CancellationToken.None);
+        (CredentialChallenge? polled, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null, CancellationToken.None);
         Assert.NotNull(polled);
         Assert.Equal("chal-password", polled!.ChallengeId);
         Assert.NotEqual(usernameChallenge.ChallengeId, polled.ChallengeId);
@@ -691,7 +676,7 @@ public class PersistentLoginChallengeResumeTests
     /// <summary>
     /// Drives the full Steam-shaped multi-step
     /// flow (username -> password -> 2FA -> authenticated) purely through the REST-facing service
-    /// methods (<c>StartLoginAsync</c>/<c>ProvideCredentialAsync</c>/<c>WaitForChallengeAsync</c>) with
+    /// methods (<c>StartPersistentLoginAsync</c>/<c>ProvideCredentialAsync</c>/<c>ReadLoginChallengeAsync</c>) with
     /// no SignalR hub assertions at all, proving the flow completes correctly on REST alone (i.e. it
     /// does not depend on the SignalR push mirror to advance) and that no step ever observes a stale
     /// challenge from an earlier step.
@@ -701,18 +686,17 @@ public class PersistentLoginChallengeResumeTests
     {
         var client = new MultiStepLoginDaemonClient();
         var (daemon, session) = CreateSessionWithClient(client);
-        var testableDaemon = (TestableSteamDaemonService)daemon;
-        client.AttachDaemon(testableDaemon, session);
+        client.AttachDaemon(daemon, session);
 
         var challenge = await daemon.StartLoginAsync(session.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
         Assert.Equal("username", challenge!.CredentialType);
 
         await daemon.ProvideCredentialAsync(session.Id, challenge, "user1", CancellationToken.None);
-        challenge = await daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromSeconds(5), CancellationToken.None);
+        (challenge, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null, CancellationToken.None);
         Assert.Equal("password", challenge!.CredentialType);
 
         await daemon.ProvideCredentialAsync(session.Id, challenge, "pass1", CancellationToken.None);
-        challenge = await daemon.WaitForChallengeAsync(session.Id, TimeSpan.FromSeconds(5), CancellationToken.None);
+        (challenge, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null, CancellationToken.None);
         Assert.Equal("2fa", challenge!.CredentialType);
 
         await daemon.ProvideCredentialAsync(session.Id, challenge, "123456", CancellationToken.None);
@@ -727,7 +711,7 @@ public class PersistentLoginChallengeResumeTests
         // NotifyAuthStateChangeAsync_TransitionToAuthenticated_ClearsPendingChallenge above) -
         // simulated here to close the loop end-to-end for this scenario.
         session.AuthState = DaemonAuthState.Authenticated;
-        await testableDaemon.InvokeNotifyAuthStateChangeAsync(session);
+        await daemon.InvokeNotifyAuthStateChangeAsync(session);
         Assert.Null(session.PendingLoginChallenge);
     }
 
@@ -744,130 +728,6 @@ public class PersistentLoginChallengeResumeTests
         await daemon.TerminateSessionAsync(session.Id, "test cleanup", force: true);
 
         Assert.Null(session.PendingLoginChallenge);
-    }
-
-    private static (PrefillDaemonServiceBase Daemon, DaemonSession Session) CreateSessionWithClient(
-        IDaemonClient client, ILogger<SteamDaemonService>? logger = null,
-        ISignalRNotificationService? notifications = null)
-    {
-        var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"login_challenge_resume_{Guid.NewGuid():N}")
-            .Options;
-        var dbFactory = new TestDbContextFactory(dbOptions);
-        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-        var cacheService = new PrefillCacheService(dbFactory, NullLogger<PrefillCacheService>.Instance);
-        notifications ??= DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
-        var configuration = new ConfigurationBuilder().Build();
-        var pathResolver = (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>();
-        var stateService = (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>();
-        var networkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions());
-
-        var daemon = new TestableSteamDaemonService(
-            logger ?? NullLogger<SteamDaemonService>.Instance, notifications, configuration, pathResolver,
-            stateService, sessionService, cacheService, networkOptions);
-
-        var session = new DaemonSession
-        {
-            Id = Guid.NewGuid().ToString("N")[..16],
-            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
-            Status = DaemonSessionStatus.Active,
-            IsPersistent = true,
-            AuthState = DaemonAuthState.NotAuthenticated,
-            CreatedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddDays(30),
-            Client = client
-        };
-        daemon.InjectSession(session);
-
-        return (daemon, session);
-    }
-
-    private sealed class StaticOptionsMonitor<T> : IOptionsMonitor<T>
-    {
-        public StaticOptionsMonitor(T value)
-        {
-            CurrentValue = value;
-        }
-
-        public T CurrentValue { get; }
-
-        public T Get(string? name) => CurrentValue;
-
-        public IDisposable OnChange(Action<T, string?> listener) => NullDisposable.Instance;
-
-        private sealed class NullDisposable : IDisposable
-        {
-            public static readonly NullDisposable Instance = new();
-            public void Dispose() { }
-        }
-    }
-
-    /// <summary>
-    /// Base fake <see cref="IDaemonClient"/> exposing the same event surface as the real transports;
-    /// every member outside a scenario's login-flow scope throws <see cref="NotSupportedException"/> so
-    /// an unexpected call fails loudly (mirrors TestDaemonClientBase in PersistentLoginFailFastTests.cs).
-    /// </summary>
-    private abstract class TestDaemonClientBase : IDaemonClient
-    {
-        public event Func<CredentialChallenge, Task>? OnCredentialChallenge { add { } remove { } }
-        public event Func<DaemonStatus, Task>? OnStatusUpdate { add { } remove { } }
-        public event Func<SocketPrefillProgress, Task>? OnProgressUpdate { add { } remove { } }
-        public event Func<string, Task>? OnError { add { } remove { } }
-        public event Func<Task>? OnDisconnected { add { } remove { } }
-
-        public Task ConnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        // A status the daemon did not answer, as the real client returns it: a Log in reads it before it signs in.
-        public virtual Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult<DaemonStatus?>(null);
-
-        public Task<CommandResponse> SendCommandAsync(
-            string type, Dictionary<string, string>? parameters = null, TimeSpan? timeout = null,
-            CancellationToken cancellationToken = default)
-            => throw new NotSupportedException($"Unexpected SendCommandAsync({type}) in this test.");
-
-        public abstract Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default);
-
-        public virtual Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideAutoLoginAsync(string sessionId, string username, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideEpicAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<bool> ProvideXboxAutoLoginAsync(string sessionId, string refreshToken, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public virtual Task<CredentialChallenge?> WaitForChallengeAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("Unexpected WaitForChallengeAsync in this scenario.");
-
-        public virtual Task CancelLoginAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public virtual Task<bool> LogoutAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("Unexpected LogoutAsync in this scenario.");
-
-        public Task<List<OwnedGame>> GetOwnedGamesAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<List<CdnInfo>> GetCdnInfoAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task SetSelectedAppsAsync(List<string> appIds, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task ShutdownAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        public void ClearPendingChallenges() { }
-
-        public void Dispose() { }
     }
 
     /// <summary>
@@ -936,7 +796,7 @@ public class PersistentLoginChallengeResumeTests
         }
     }
 
-    private sealed class WaitingChallengeDaemonClient : TestDaemonClientBase
+    private sealed class WaitingChallengeDaemonClient : LoginDaemonClientBase
     {
         public override Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null,
             CancellationToken cancellationToken = default) => Task.FromResult<CredentialChallenge?>(null);
@@ -946,7 +806,7 @@ public class PersistentLoginChallengeResumeTests
                 new CredentialChallenge { ChallengeId = "waiting-challenge", CredentialType = "username" });
     }
 
-    private sealed class SingleChallengeDaemonClient : TestDaemonClientBase
+    private sealed class SingleChallengeDaemonClient : LoginDaemonClientBase
     {
         public static readonly CredentialChallenge Challenge = new()
         {
@@ -980,7 +840,7 @@ public class PersistentLoginChallengeResumeTests
     /// Scenario: returns a fresh, distinct challenge on every call - used to prove a NEW daemon login is
     /// issued once the pending-challenge cache has been cleared (cancel-login).
     /// </summary>
-    private sealed class MultiCallChallengeDaemonClient : TestDaemonClientBase
+    internal sealed class MultiCallChallengeDaemonClient : LoginDaemonClientBase
     {
         public int StartLoginCallCount { get; private set; }
 
@@ -1001,7 +861,7 @@ public class PersistentLoginChallengeResumeTests
     /// <see cref="MultiCallChallengeDaemonClient.StartLoginCallCount"/>-style counting distinguishes a
     /// resumed cached challenge (count stays 1) from a fresh daemon login being issued (count reaches 2).
     /// </summary>
-    private sealed class ThrowingCancelDaemonClient : TestDaemonClientBase
+    internal sealed class ThrowingCancelDaemonClient : LoginDaemonClientBase
     {
         public int StartLoginCallCount { get; private set; }
         public int CancelLoginCallCount { get; private set; }
@@ -1038,7 +898,7 @@ public class PersistentLoginChallengeResumeTests
     /// real socket event loop would - proving the manager-side cache tracks whichever challenge the
     /// daemon most recently emitted, not just the first one of the attempt.
     /// </summary>
-    private sealed class MultiStepLoginDaemonClient : TestDaemonClientBase
+    private sealed class MultiStepLoginDaemonClient : LoginDaemonClientBase
     {
         private static readonly string[] Steps = { "username", "password", "2fa" };
         private TestableSteamDaemonService? _daemon;

@@ -161,11 +161,6 @@ public class DepotsController : ControllerBase
             return Conflict(startConflict);
         }
 
-        if (started)
-        {
-            _steamKit2Service.EnablePeriodicCrawls();
-        }
-
         return Accepted(new DepotRebuildStartResponse
         {
             Started = started,
@@ -298,7 +293,6 @@ public class DepotsController : ControllerBase
                 }
 
                 await localImport!;
-                _steamKit2Service.EnablePeriodicCrawls();
 
                 return Ok(new DepotImportResponse
                 {
@@ -337,8 +331,6 @@ public class DepotsController : ControllerBase
 
             if (success)
             {
-                _steamKit2Service.EnablePeriodicCrawls();
-
                 _logger.LogInformation("Pre-created depot data downloaded and imported successfully from GitHub");
 
                 return Ok(new DepotImportResponse
@@ -404,7 +396,9 @@ public class DepotsController : ControllerBase
     [Authorize(Policy = "AccountHolder")]
     [HttpPut("rebuild/config/interval")]
     [ProducesResponseType(typeof(CrawlIntervalResponse), StatusCodes.Status200OK)]
-    public ActionResult<CrawlIntervalResponse> SetCrawlInterval([FromBody] double intervalHours)
+    public async Task<ActionResult<CrawlIntervalResponse>> SetCrawlIntervalAsync(
+        [FromBody] double intervalHours,
+        [FromServices] IServiceScheduleRegistry schedules)
     {
         _logger.LogInformation("Received crawl interval request: {IntervalHours} hours", intervalHours);
 
@@ -418,10 +412,16 @@ public class DepotsController : ControllerBase
             });
         }
 
-        _steamKit2Service.CrawlIntervalHours = intervalHours;
+        if (schedules.Get(_steamKit2Service.ScheduleServiceKey) is null)
+        {
+            return NotFound(ApiResponse.NotFound("Schedule"));
+        }
 
-        var actualInterval = _steamKit2Service.CrawlIntervalHours;
-        _logger.LogInformation("Crawl interval set. Requested: {Requested}, Actual: {Actual}", intervalHours, actualInterval);
+        schedules.SetInterval(_steamKit2Service.ScheduleServiceKey, intervalHours);
+        await schedules.BroadcastSchedulesAsync();
+
+        double savedInterval = _steamKit2Service.ConfiguredInterval.TotalHours;
+        _logger.LogInformation("Crawl interval set. Requested: {Requested}, Actual: {Actual}", intervalHours, savedInterval);
 
         if (intervalHours == 0)
         {
@@ -439,7 +439,7 @@ public class DepotsController : ControllerBase
 
         return Ok(new CrawlIntervalResponse
         {
-            IntervalHours = (int)_steamKit2Service.CrawlIntervalHours,
+            IntervalHours = savedInterval,
             Message = intervalHours == 0
                 ? "Automatic schedule disabled"
                 : intervalHours < 1

@@ -95,9 +95,15 @@ internal sealed class LogPurgeRunner
             {
                 return new PurgeLogEntriesReport();
             }
+            // The child counts a log it may not open as a permission error and rewrites the others, so a
+            // refused log is left out of the check and its lines stay.
+            IReadOnlyList<string> openedLogPaths = await LogMount.AskAsync(
+                () => affectedLogPaths.Where(path => !NginxWriterProbe.IsOpenRefused(path)).ToList(),
+                datasource.LogPath,
+                cancellationToken);
             await using var reopenCheck = await _nginxLogRotationService.PrepareReopenCheckAsync(
                 new[] { datasource },
-                affectedLogPaths,
+                openedLogPaths,
                 expectsPublication: true,
                 cancellationToken);
             await LogMount.AskAsync(

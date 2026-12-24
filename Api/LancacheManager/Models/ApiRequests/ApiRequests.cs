@@ -54,6 +54,14 @@ public class UpdateEventRequest
     public long StartTime { get; set; }
     public long EndTime { get; set; }
     public int? ColorIndex { get; set; }
+
+    /// <summary>
+    /// The event's stamp as the caller last read it (its creation time if it has never been edited).
+    /// The write is turned down when the event has moved on since. Null means the caller is not
+    /// tracking the stamp and the write goes through unconditionally, which is how clients written
+    /// before this existed keep working.
+    /// </summary>
+    public DateTime? ExpectedUpdatedAtUtc { get; set; }
 }
 
 #endregion
@@ -257,7 +265,6 @@ public class TerminateSessionRequest
 public class BanRequest
 {
     public string? Reason { get; set; }
-    public DateTime? ExpiresAt { get; set; }
 }
 
 public class BanByUsernameRequest
@@ -265,7 +272,6 @@ public class BanByUsernameRequest
     public string Username { get; set; } = string.Empty;
     public string? Reason { get; set; }
     public Guid? SessionId { get; set; }
-    public DateTime? ExpiresAt { get; set; }
 }
 
 #endregion

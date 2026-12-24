@@ -100,8 +100,11 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         public long BytesServed;
     }
 
-    // Configurable update interval (default 15 seconds)
-    private int _updateIntervalSeconds = 15;
+    // Configurable update interval, stored in the state
+    private const int MinUpdateIntervalSeconds = 5;
+    private const int MaxUpdateIntervalSeconds = 60;
+    private readonly IStateService _stateService;
+    private int _updateIntervalSeconds;
     private readonly object _intervalLock = new();
     private int _updateCount;
 
@@ -262,6 +265,10 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     {
         _timestamp = timestamp;
         _readActivity = readActivity;
+        // Clamped on read because state.json is a plain file an operator can edit by hand.
+        _stateService = services.GetRequiredService<IStateService>();
+        _updateIntervalSeconds = Math.Clamp(
+            _stateService.GetMetricsUpdateInterval(), MinUpdateIntervalSeconds, MaxUpdateIntervalSeconds);
         _uptimeStopwatch = Stopwatch.StartNew();
 
         // Get version from environment or assembly
@@ -838,12 +845,14 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     public void SetUpdateInterval(int seconds)
     {
         // Clamp to valid range
-        seconds = Math.Clamp(seconds, 5, 60);
+        seconds = Math.Clamp(seconds, MinUpdateIntervalSeconds, MaxUpdateIntervalSeconds);
 
         lock (_intervalLock)
         {
             if (_updateIntervalSeconds != seconds)
             {
+                // Stored first, so a refused save leaves the running rate as it was.
+                _stateService.SetMetricsUpdateInterval(seconds);
                 _logger.LogInformation("Metrics update interval changed from {Old}s to {New}s", _updateIntervalSeconds, seconds);
                 _updateIntervalSeconds = seconds;
             }
@@ -869,10 +878,14 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         {
             return;
         }
-        Interlocked.Exchange(ref _lastRefreshTicks, _timestamp());
+        long refreshStartedTicks = _timestamp();
 
         _updateCount++;
         await UpdateMetricsAsync(scopedServices, cancellationToken);
+
+        // Stored only after the refresh, so a failed one is tried again. It is the start time, so a
+        // scrape that arrived meanwhile is newer.
+        Interlocked.Exchange(ref _lastRefreshTicks, refreshStartedTicks);
 
         // Update timestamp
         Interlocked.Exchange(ref _lastUpdateTimestamp, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
@@ -970,15 +983,19 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         // ============================================
         try
         {
-            var cacheInfo = await cacheService.GetCacheInfoAsync();
-            Interlocked.Exchange(ref _cacheCapacityBytes, cacheInfo.TotalCacheSize);
-            Interlocked.Exchange(ref _cacheUsedBytes, cacheInfo.UsedCacheSize);
-            Interlocked.Exchange(ref _cacheFreeBytes, cacheInfo.FreeCacheSize);
+            CacheInfo cacheInfo = await cacheService.GetCacheInfoAsync();
+            // Sizes without one disk would export as a drop, so the last full ones stay.
+            if (cacheInfo.DatasourcesNotAnswering.Count == 0)
+            {
+                Interlocked.Exchange(ref _cacheCapacityBytes, cacheInfo.TotalCacheSize);
+                Interlocked.Exchange(ref _cacheUsedBytes, cacheInfo.UsedCacheSize);
+                Interlocked.Exchange(ref _cacheFreeBytes, cacheInfo.FreeCacheSize);
 
-            var usageRatio = cacheInfo.TotalCacheSize > 0
-                ? (double)cacheInfo.UsedCacheSize / cacheInfo.TotalCacheSize
-                : 0;
-            Interlocked.Exchange(ref _cacheUsageRatioBits, BitConverter.DoubleToInt64Bits(usageRatio));
+                double usageRatio = cacheInfo.TotalCacheSize > 0
+                    ? (double)cacheInfo.UsedCacheSize / cacheInfo.TotalCacheSize
+                    : 0;
+                Interlocked.Exchange(ref _cacheUsageRatioBits, BitConverter.DoubleToInt64Bits(usageRatio));
+            }
         }
         catch (Exception ex)
         {
