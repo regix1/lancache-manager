@@ -6,6 +6,7 @@ import { deferred } from './login-hook-drivers.mjs';
 import { fillAndSubmitSteam, makeChallenge, secondsLeft } from './prefill-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
+const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const t = translator('en');
 const CONFIG = 'management.schedules.services.scheduledPrefill.config';
 const LOGGING_IN = t(`${CONFIG}.serviceStatus.loggingIn`);
@@ -412,433 +413,498 @@ const assertOldClock = (before, after, service) => {
 };
 
 for (const [service, step] of ALL_STATES) {
-  test(`P1 ${service}, ${step}: reload keeps Logging in, reads with attempt, opens same step with old clock`, async () => {
-    await withBrowser(async (browser) => {
-      const daemon = signInServer(Object.keys(SERVICES));
-      const flow = await openSchedules(browser, daemon);
-      try {
-        await reachState(flow, daemon, service, step);
-        await flow.page.waitForTimeout(2000);
-        const before = await flow.clock();
-        assert.notEqual(before, null);
-        daemon.calls.length = 0;
-        await flow.reload();
+  test(
+    `P1 ${service}, ${step}: reload keeps Logging in, reads with attempt, opens same step with old clock`,
+    runsIfPlaywright,
+    async () => {
+      await withBrowser(async (browser) => {
+        const daemon = signInServer(Object.keys(SERVICES));
+        const flow = await openSchedules(browser, daemon);
+        try {
+          await reachState(flow, daemon, service, step);
+          await flow.page.waitForTimeout(2000);
+          const before = await flow.clock();
+          assert.notEqual(before, null);
+          daemon.calls.length = 0;
+          await flow.reload();
 
-        assert.equal(await flow.dialogs.count(), 0, 'a dialog opened by itself after reload');
-        assert.match(await flow.rowText(service), new RegExp(LOGGING_IN));
-        const reads = daemon.named('challenge', service);
-        assert.equal(reads.length, 1, `expected one read, got ${JSON.stringify(reads)}`);
-        assert.equal(reads[0].loginAttempt, '1');
-        assert.equal(daemon.named('login', service).length, 0);
+          assert.equal(await flow.dialogs.count(), 0, 'a dialog opened by itself after reload');
+          assert.match(await flow.rowText(service), new RegExp(LOGGING_IN));
+          const reads = daemon.named('challenge', service);
+          assert.equal(reads.length, 1, `expected one read, got ${JSON.stringify(reads)}`);
+          assert.equal(reads[0].loginAttempt, '1');
+          assert.equal(daemon.named('login', service).length, 0);
 
-        await flow.openContainer(service);
-        assert.match(await flow.dialogs.first().innerText(), new RegExp(LOGGING_IN));
-        assert.equal(await flow.reuseButton().isDisabled(), true);
-        assert.equal(await flow.logInButton(service).isDisabled(), false);
+          await flow.openContainer(service);
+          assert.match(await flow.dialogs.first().innerText(), new RegExp(LOGGING_IN));
+          assert.equal(await flow.reuseButton().isDisabled(), true);
+          assert.equal(await flow.logInButton(service).isDisabled(), false);
 
-        daemon.calls.length = 0;
-        await flow.logIn(service);
-        assert.equal(daemon.named('login', service).length, 0);
-        await assertStepShown(flow, service, step);
-        assertOldClock(before, await flow.clock(), service);
-
-        if (step === 'sent password') {
-          daemon.ask(flow.hub, 'Steam', { credentialType: 'device-confirmation' });
-          await waitFor(
-            async () =>
-              (await flow.dialogs.last().innerText()).includes(
-                t('modals.steamAuth.mobileConfirmation.title')
-              ),
-            'next prompt did not replace the waiting form'
-          );
+          daemon.calls.length = 0;
+          await flow.logIn(service);
+          assert.equal(daemon.named('login', service).length, 0);
+          await assertStepShown(flow, service, step);
           assertOldClock(before, await flow.clock(), service);
+
+          if (step === 'sent password') {
+            daemon.ask(flow.hub, 'Steam', { credentialType: 'device-confirmation' });
+            await waitFor(
+              async () =>
+                (await flow.dialogs.last().innerText()).includes(
+                  t('modals.steamAuth.mobileConfirmation.title')
+                ),
+              'next prompt did not replace the waiting form'
+            );
+            assertOldClock(before, await flow.clock(), service);
+          }
+        } finally {
+          await flow.context.close();
         }
-      } finally {
-        await flow.context.close();
-      }
-    });
-  });
-}
-
-test('P1 Steam, sent password: a failed challenge read (500) keeps Logging in with old clock', async () => {
-  await withBrowser(async (browser) => {
-    const daemon = signInServer(Object.keys(SERVICES));
-    const flow = await openSchedules(browser, daemon);
-    try {
-      await reachState(flow, daemon, 'Steam', 'sent password');
-      await flow.page.waitForTimeout(2000);
-      const before = await flow.clock();
-      daemon.failChallenge = true;
-      daemon.calls.length = 0;
-      await flow.reload();
-
-      assert.equal(await flow.dialogs.count(), 0);
-      assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
-      assert.equal(daemon.named('challenge', 'Steam').length, 1);
-      assert.equal(daemon.named('login', 'Steam').length, 0);
-      await flow.openContainer('Steam');
-      await flow.logIn('Steam');
-      await assertStepShown(flow, 'Steam', 'sent password');
-      assertOldClock(before, await flow.clock(), 'Steam');
-    } finally {
-      await flow.context.close();
+      });
     }
-  });
-});
-
-for (const [service, step] of ALL_STATES) {
-  test(`P2 ${service}, ${step}: pushed sign-in after reload marks row Logged in and clears record`, async () => {
-    await withBrowser(async (browser) => {
-      const daemon = signInServer(Object.keys(SERVICES));
-      const flow = await openSchedules(browser, daemon);
-      try {
-        await reachState(flow, daemon, service, step);
-        await flow.reload();
-        assert.match(await flow.rowText(service), new RegExp(LOGGING_IN));
-        daemon.authenticate(flow.hub, service);
-        await waitFor(
-          async () => (await flow.rowText(service)).includes(LOGGED_IN),
-          `${service} row did not show ${LOGGED_IN}`
-        );
-        const matches = (await flow.rowText(service)).match(new RegExp(LOGGED_IN, 'g')) ?? [];
-        assert.equal(matches.length, 1);
-        assert.equal(await flow.record(service), null);
-      } finally {
-        await flow.context.close();
-      }
-    });
-  });
+  );
 }
 
-for (const [service, step] of ALL_STATES) {
-  test(`P3 ${service}, ${step}: pushed refusal after reload shows failure and clears record`, async () => {
-    await withBrowser(async (browser) => {
-      const daemon = signInServer(Object.keys(SERVICES));
-      const flow = await openSchedules(browser, daemon);
-      try {
-        await reachState(flow, daemon, service, step);
-        await flow.reload();
-        assert.match(await flow.rowText(service), new RegExp(LOGGING_IN));
-        daemon.calls.length = 0;
-        daemon.end(flow.hub, service, { status: 'failed', stageKey: REFUSED_STAGE_KEY });
-        await waitFor(
-          async () => (await flow.rowText(service)).includes(LOGIN_FAILED),
-          `${service} row did not show ${LOGIN_FAILED}`
-        );
-        await flow.openContainer(service);
-        assert.ok((await flow.dialogs.first().innerText()).includes(REFUSED_TEXT));
-        assert.equal(await flow.record(service), null);
-        assert.equal(daemon.named('cancel-login', service).length, 0);
-      } finally {
-        await flow.context.close();
-      }
-    });
-  });
-}
-
-for (const [service, step] of ALL_STATES) {
-  test(`P3 ended read ${service}, ${step}: refusal during reload is shown from read with no cancel`, async () => {
-    await withBrowser(async (browser) => {
-      const daemon = signInServer(Object.keys(SERVICES));
-      const flow = await openSchedules(browser, daemon);
-      try {
-        await reachState(flow, daemon, service, step);
-        daemon.end(null, service, { status: 'failed', stageKey: REFUSED_STAGE_KEY });
-        daemon.calls.length = 0;
-        await flow.reload();
-        await waitFor(
-          async () => (await flow.rowText(service)).includes(LOGIN_FAILED),
-          `${service} row did not show ${LOGIN_FAILED} from ended read`
-        );
-        await flow.openContainer(service);
-        assert.ok((await flow.dialogs.first().innerText()).includes(REFUSED_TEXT));
-        assert.equal(await flow.record(service), null);
-        assert.equal(daemon.named('cancel-login', service).length, 0);
-      } finally {
-        await flow.context.close();
-      }
-    });
-  });
-}
-
-for (const [service, step] of ALL_STATES) {
-  test(`P4 ${service}, ${step}: saved end expiring after reload cancels with signInExpired and shows timeout once`, async () => {
-    await withBrowser(async (browser) => {
-      const daemon = signInServer(Object.keys(SERVICES));
-      const flow = await openSchedules(browser, daemon);
-      try {
-        await reachState(flow, daemon, service, step);
-        await flow.page.addInitScript((key) => {
-          const raw = globalThis.sessionStorage.getItem(key);
-          if (!raw) return;
-          const saved = JSON.parse(raw);
-          // Counted from the load, with time to open the dialog on a busy machine: an end that
-          // passes before that click makes it start a new sign-in.
-          saved.deadline = Date.now() + 8000;
-          globalThis.sessionStorage.setItem(key, JSON.stringify(saved));
-        }, `persistent-login-deadline:${service}`);
-        daemon.calls.length = 0;
-        await flow.reload();
-        await flow.openContainer(service);
-        await flow.logIn(service);
-        await waitFor(
-          () => daemon.named('cancel-login', service).length === 1,
-          'expired sign-in did not cancel'
-        );
-        await flow.page.evaluate(settle);
-        const cancels = daemon.named('cancel-login', service);
-        assert.equal(cancels.length, 1);
-        assert.equal(cancels[0].stopReason, EXPIRED_REASON);
-        const dialogText = await flow.dialogs.last().innerText();
-        const timeoutMatches = dialogText.split(TIMED_OUT_TEXT).length - 1;
-        assert.equal(timeoutMatches, 1, `expected timeout once in: ${dialogText}`);
-      } finally {
-        await flow.context.close();
-      }
-    });
-  });
-}
-
-for (const [service, step] of ALL_STATES) {
-  test(`P5 ${service}, ${step}: Cancel after reload sends session, first loginId, and attempt number`, async () => {
-    await withBrowser(async (browser) => {
-      const daemon = signInServer(Object.keys(SERVICES));
-      const flow = await openSchedules(browser, daemon);
-      try {
-        await reachState(flow, daemon, service, step);
-        const [firstStart] = daemon.named('login', service);
-        assert.ok(firstStart?.loginId);
-        daemon.calls.length = 0;
-        await flow.reload();
-        await flow.openContainer(service);
-        await flow.logIn(service);
-        await flow.dialogs.last().getByRole('button', { name: 'Cancel', exact: true }).click();
-        await waitFor(
-          () => daemon.named('cancel-login', service).length === 1,
-          'cancel-login was not sent'
-        );
-        await waitFor(
-          async () => (await flow.rowText(service)).includes(LOGIN_REQUIRED),
-          `row did not return to ${LOGIN_REQUIRED}`
-        );
-        const [cancel] = daemon.named('cancel-login', service);
-        assert.equal(cancel.sessionId, `pc-${service}`);
-        assert.equal(cancel.loginId, firstStart.loginId);
-        assert.equal(cancel.loginAttempt, 1);
-      } finally {
-        await flow.context.close();
-      }
-    });
-  });
-}
-
-test('P6 Steam: phone prompt arriving while page reloads sends exactly one confirm after read', async () => {
-  await withBrowser(async (browser) => {
-    const daemon = signInServer(Object.keys(SERVICES));
-    const flow = await openSchedules(browser, daemon);
-    try {
-      await reachState(flow, daemon, 'Steam', 'sent password');
-      const phone = daemon.ask(null, 'Steam', { credentialType: 'device-confirmation' });
-      daemon.calls.length = 0;
-      await flow.reload();
-      await waitFor(
-        () =>
-          daemon
-            .named('credential', 'Steam')
-            .some(({ id, credential }) => id === phone.challengeId && credential === 'confirm'),
-        'confirm did not go out after read'
-      );
-      const confirms = daemon
-        .named('credential', 'Steam')
-        .filter(({ id, credential }) => id === phone.challengeId && credential === 'confirm');
-      assert.equal(confirms.length, 1);
-    } finally {
-      await flow.context.close();
-    }
-  });
-});
-
-test('P7 Steam: rebuilt phone wait after reload still ends signed in', async () => {
-  await withBrowser(async (browser) => {
-    const daemon = signInServer(Object.keys(SERVICES));
-    const flow = await openSchedules(browser, daemon);
-    try {
-      await flow.openContainer('Steam');
-      await flow.logIn('Steam');
-      await sendPassword(flow, daemon);
-      daemon.ask(flow.hub, 'Steam', { credentialType: 'device-confirmation' });
-      await waitFor(() => daemon.named('credential').length >= 3, 'the confirm never went out');
-      await flow.page.evaluate(settle);
-      daemon.calls.length = 0;
-      await flow.reload();
-      assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
-      daemon.authenticate(flow.hub, 'Steam');
-      await waitFor(
-        async () => (await flow.rowText('Steam')).includes(LOGGED_IN),
-        'rebuilt phone wait did not end signed in'
-      );
-      assert.equal(await flow.record('Steam'), null);
-    } finally {
-      await flow.context.close();
-    }
-  });
-});
-
-test('P8 a: held read with pushed prompt from another operation clears record and writes no error', async () => {
-  await withBrowser(async (browser) => {
-    const daemon = signInServer(Object.keys(SERVICES));
-    const flow = await openSchedules(browser, daemon);
-    try {
-      await reachState(flow, daemon, 'Steam', 'phone wait');
-      daemon.end(null, 'Steam', { status: 'failed', stageKey: REFUSED_STAGE_KEY });
-      daemon.holdChallenge = deferred();
-      daemon.calls.length = 0;
-      await flow.reload();
-      await waitFor(() => daemon.named('challenge', 'Steam').length === 1, 'read never went out');
-      daemon.otherSignIn(flow.hub, 'Steam', { credentialType: 'username' });
-      await waitFor(
-        async () => (await flow.rowText('Steam')).includes(LOGIN_REQUIRED),
-        'row did not return to Login required on foreign push'
-      );
-      daemon.holdChallenge.resolve();
-      await flow.page.waitForTimeout(300);
-      assert.match(await flow.rowText('Steam'), new RegExp(LOGIN_REQUIRED));
-      assert.equal(await flow.record('Steam'), null);
-      assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
-      await flow.openContainer('Steam');
-      assert.equal((await flow.dialogs.first().innerText()).includes(REFUSED_TEXT), false);
-    } finally {
-      await flow.context.close();
-    }
-  });
-});
-
-test('P8 b: read returning another operation prompt clears record and writes no error', async () => {
-  await withBrowser(async (browser) => {
-    const daemon = signInServer(Object.keys(SERVICES));
-    const flow = await openSchedules(browser, daemon);
-    try {
-      await reachState(flow, daemon, 'Steam', 'phone wait');
-      daemon.end(null, 'Steam', { status: 'failed', stageKey: REFUSED_STAGE_KEY });
-      daemon.otherSignIn(null, 'Steam', { credentialType: 'username' });
-      daemon.calls.length = 0;
-      await flow.reload();
-      await waitFor(
-        async () => (await flow.rowText('Steam')).includes(LOGIN_REQUIRED),
-        'row did not return to Login required on foreign read'
-      );
-      assert.equal(await flow.record('Steam'), null);
-      assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
-      await flow.openContainer('Steam');
-      assert.equal(
-        (await flow.dialogs.first().innerText()).includes(t('prefill.persistent.errors.noResult')),
-        false
-      );
-    } finally {
-      await flow.context.close();
-    }
-  });
-});
-
-for (const mode of ['NotAuthenticated', 'LoggingIn', 'omitted']) {
-  test(`P9 Steam, sent password: 204 followed by session list ${mode}`, async () => {
+test(
+  'P1 Steam, sent password: a failed challenge read (500) keeps Logging in with old clock',
+  runsIfPlaywright,
+  async () => {
     await withBrowser(async (browser) => {
       const daemon = signInServer(Object.keys(SERVICES));
       const flow = await openSchedules(browser, daemon);
       try {
         await reachState(flow, daemon, 'Steam', 'sent password');
-        const steam = daemon.containers.get('Steam');
-        if (mode === 'omitted') steam.omitFromSessions = true;
-        else steam.authState = mode;
+        await flow.page.waitForTimeout(2000);
+        const before = await flow.clock();
+        daemon.failChallenge = true;
         daemon.calls.length = 0;
         await flow.reload();
-        if (mode === 'NotAuthenticated') {
-          await waitFor(
-            async () => (await flow.rowText('Steam')).includes(LOGIN_REQUIRED),
-            'NotAuthenticated did not clear running sign-in'
-          );
-          assert.equal(await flow.record('Steam'), null);
-          assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
-        } else {
-          await flow.page.waitForTimeout(300);
-          assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
-        }
+
+        assert.equal(await flow.dialogs.count(), 0);
+        assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
+        assert.equal(daemon.named('challenge', 'Steam').length, 1);
+        assert.equal(daemon.named('login', 'Steam').length, 0);
+        await flow.openContainer('Steam');
+        await flow.logIn('Steam');
+        await assertStepShown(flow, 'Steam', 'sent password');
+        assertOldClock(before, await flow.clock(), 'Steam');
       } finally {
         await flow.context.close();
       }
     });
-  });
+  }
+);
+
+for (const [service, step] of ALL_STATES) {
+  test(
+    `P2 ${service}, ${step}: pushed sign-in after reload marks row Logged in and clears record`,
+    runsIfPlaywright,
+    async () => {
+      await withBrowser(async (browser) => {
+        const daemon = signInServer(Object.keys(SERVICES));
+        const flow = await openSchedules(browser, daemon);
+        try {
+          await reachState(flow, daemon, service, step);
+          await flow.reload();
+          assert.match(await flow.rowText(service), new RegExp(LOGGING_IN));
+          daemon.authenticate(flow.hub, service);
+          await waitFor(
+            async () => (await flow.rowText(service)).includes(LOGGED_IN),
+            `${service} row did not show ${LOGGED_IN}`
+          );
+          const matches = (await flow.rowText(service)).match(new RegExp(LOGGED_IN, 'g')) ?? [];
+          assert.equal(matches.length, 1);
+          assert.equal(await flow.record(service), null);
+        } finally {
+          await flow.context.close();
+        }
+      });
+    }
+  );
 }
 
-test('P10 Steam phone wait survives another page and back, sees missed refusal, and stays independent of Epic', async () => {
-  await withBrowser(async (browser) => {
-    const daemon = signInServer(Object.keys(SERVICES));
-    const flow = await openSchedules(browser, daemon);
-    try {
-      await reachState(flow, daemon, 'Steam', 'phone wait');
-      await flow.page.waitForTimeout(2000);
-      const before = await flow.clock();
-      await flow.reload();
-      await flow.leave();
-      await flow.backToSchedules();
-      assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
-      await flow.openContainer('Steam');
-      await flow.logIn('Steam');
-      assertOldClock(before, await flow.clock(), 'Steam');
-
-      // Reload without canceling so Steam stays active while Epic starts beside it.
-      await flow.reload();
-      await flow.openContainer('Epic');
-      await flow.logIn('Epic');
-      assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
-      assert.match(await flow.rowText('Epic'), new RegExp(LOGGING_IN));
-
-      await flow.leave();
-      daemon.end(null, 'Steam', { status: 'failed', stageKey: REFUSED_STAGE_KEY });
-      await flow.backToSchedules();
-      await waitFor(
-        async () => !(await flow.rowText('Steam')).includes(LOGGING_IN),
-        'Steam still reads Logging in after a missed refusal'
-      );
-    } finally {
-      await flow.context.close();
+for (const [service, step] of ALL_STATES) {
+  test(
+    `P3 ${service}, ${step}: pushed refusal after reload shows failure and clears record`,
+    runsIfPlaywright,
+    async () => {
+      await withBrowser(async (browser) => {
+        const daemon = signInServer(Object.keys(SERVICES));
+        const flow = await openSchedules(browser, daemon);
+        try {
+          await reachState(flow, daemon, service, step);
+          await flow.reload();
+          assert.match(await flow.rowText(service), new RegExp(LOGGING_IN));
+          daemon.calls.length = 0;
+          daemon.end(flow.hub, service, { status: 'failed', stageKey: REFUSED_STAGE_KEY });
+          await waitFor(
+            async () => (await flow.rowText(service)).includes(LOGIN_FAILED),
+            `${service} row did not show ${LOGIN_FAILED}`
+          );
+          await flow.openContainer(service);
+          assert.ok((await flow.dialogs.first().innerText()).includes(REFUSED_TEXT));
+          assert.equal(await flow.record(service), null);
+          assert.equal(daemon.named('cancel-login', service).length, 0);
+        } finally {
+          await flow.context.close();
+        }
+      });
     }
-  });
-});
+  );
+}
 
-test('P11 a tab without a record ignores another person sign-in push', async () => {
-  await withBrowser(async (browser) => {
-    const daemon = signInServer(Object.keys(SERVICES));
-    daemon.containers.get('Steam').authState = 'LoggingIn';
-    const flow = await openSchedules(browser, daemon);
-    try {
-      daemon.ask(flow.hub, 'Steam', { credentialType: 'username' });
-      await flow.page.waitForTimeout(300);
-      assert.match(await flow.rowText('Steam'), new RegExp(LOGIN_REQUIRED));
-      assert.equal(daemon.named('challenge', 'Steam').length, 0);
-      assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
-    } finally {
-      await flow.context.close();
+for (const [service, step] of ALL_STATES) {
+  test(
+    `P3 ended read ${service}, ${step}: refusal during reload is shown from read with no cancel`,
+    runsIfPlaywright,
+    async () => {
+      await withBrowser(async (browser) => {
+        const daemon = signInServer(Object.keys(SERVICES));
+        const flow = await openSchedules(browser, daemon);
+        try {
+          await reachState(flow, daemon, service, step);
+          daemon.end(null, service, { status: 'failed', stageKey: REFUSED_STAGE_KEY });
+          daemon.calls.length = 0;
+          await flow.reload();
+          await waitFor(
+            async () => (await flow.rowText(service)).includes(LOGIN_FAILED),
+            `${service} row did not show ${LOGIN_FAILED} from ended read`
+          );
+          await flow.openContainer(service);
+          assert.ok((await flow.dialogs.first().innerText()).includes(REFUSED_TEXT));
+          assert.equal(await flow.record(service), null);
+          assert.equal(daemon.named('cancel-login', service).length, 0);
+        } finally {
+          await flow.context.close();
+        }
+      });
     }
-  });
-});
+  );
+}
 
-test('P12 saved login in flight disables Log in to Steam after another page and back', async () => {
-  await withBrowser(async (browser) => {
-    const daemon = signInServer(Object.keys(SERVICES));
-    const flow = await openSchedules(browser, daemon);
-    try {
-      await flow.openContainer('Steam');
-      daemon.holdStart = true;
-      await flow.reuseButton().click();
-      await waitFor(() => daemon.named('login', 'Steam').length === 1, 'saved login never started');
-      assert.equal(await flow.logInButton('Steam').isDisabled(), true);
-      await flow.leave();
-      await flow.backToSchedules();
-      await flow.openContainer('Steam');
-      assert.equal(await flow.logInButton('Steam').isDisabled(), true);
-    } finally {
-      await flow.context.close();
+for (const [service, step] of ALL_STATES) {
+  test(
+    `P4 ${service}, ${step}: saved end expiring after reload cancels with signInExpired and shows timeout once`,
+    runsIfPlaywright,
+    async () => {
+      await withBrowser(async (browser) => {
+        const daemon = signInServer(Object.keys(SERVICES));
+        const flow = await openSchedules(browser, daemon);
+        try {
+          await reachState(flow, daemon, service, step);
+          await flow.page.addInitScript((key) => {
+            const raw = globalThis.sessionStorage.getItem(key);
+            if (!raw) return;
+            const saved = JSON.parse(raw);
+            // Counted from the load, with time to open the dialog on a busy machine: an end that
+            // passes before that click makes it start a new sign-in.
+            saved.deadline = Date.now() + 8000;
+            globalThis.sessionStorage.setItem(key, JSON.stringify(saved));
+          }, `persistent-login-deadline:${service}`);
+          daemon.calls.length = 0;
+          await flow.reload();
+          await flow.openContainer(service);
+          await flow.logIn(service);
+          await waitFor(
+            () => daemon.named('cancel-login', service).length === 1,
+            'expired sign-in did not cancel'
+          );
+          await flow.page.evaluate(settle);
+          const cancels = daemon.named('cancel-login', service);
+          assert.equal(cancels.length, 1);
+          assert.equal(cancels[0].stopReason, EXPIRED_REASON);
+          const dialogText = await flow.dialogs.last().innerText();
+          const timeoutMatches = dialogText.split(TIMED_OUT_TEXT).length - 1;
+          assert.equal(timeoutMatches, 1, `expected timeout once in: ${dialogText}`);
+        } finally {
+          await flow.context.close();
+        }
+      });
     }
-  });
-});
+  );
+}
+
+for (const [service, step] of ALL_STATES) {
+  test(
+    `P5 ${service}, ${step}: Cancel after reload sends session, first loginId, and attempt number`,
+    runsIfPlaywright,
+    async () => {
+      await withBrowser(async (browser) => {
+        const daemon = signInServer(Object.keys(SERVICES));
+        const flow = await openSchedules(browser, daemon);
+        try {
+          await reachState(flow, daemon, service, step);
+          const [firstStart] = daemon.named('login', service);
+          assert.ok(firstStart?.loginId);
+          daemon.calls.length = 0;
+          await flow.reload();
+          await flow.openContainer(service);
+          await flow.logIn(service);
+          await flow.dialogs.last().getByRole('button', { name: 'Cancel', exact: true }).click();
+          await waitFor(
+            () => daemon.named('cancel-login', service).length === 1,
+            'cancel-login was not sent'
+          );
+          await waitFor(
+            async () => (await flow.rowText(service)).includes(LOGIN_REQUIRED),
+            `row did not return to ${LOGIN_REQUIRED}`
+          );
+          const [cancel] = daemon.named('cancel-login', service);
+          assert.equal(cancel.sessionId, `pc-${service}`);
+          assert.equal(cancel.loginId, firstStart.loginId);
+          assert.equal(cancel.loginAttempt, 1);
+        } finally {
+          await flow.context.close();
+        }
+      });
+    }
+  );
+}
+
+test(
+  'P6 Steam: phone prompt arriving while page reloads sends exactly one confirm after read',
+  runsIfPlaywright,
+  async () => {
+    await withBrowser(async (browser) => {
+      const daemon = signInServer(Object.keys(SERVICES));
+      const flow = await openSchedules(browser, daemon);
+      try {
+        await reachState(flow, daemon, 'Steam', 'sent password');
+        const phone = daemon.ask(null, 'Steam', { credentialType: 'device-confirmation' });
+        daemon.calls.length = 0;
+        await flow.reload();
+        await waitFor(
+          () =>
+            daemon
+              .named('credential', 'Steam')
+              .some(({ id, credential }) => id === phone.challengeId && credential === 'confirm'),
+          'confirm did not go out after read'
+        );
+        const confirms = daemon
+          .named('credential', 'Steam')
+          .filter(({ id, credential }) => id === phone.challengeId && credential === 'confirm');
+        assert.equal(confirms.length, 1);
+      } finally {
+        await flow.context.close();
+      }
+    });
+  }
+);
+
+test(
+  'P7 Steam: rebuilt phone wait after reload still ends signed in',
+  runsIfPlaywright,
+  async () => {
+    await withBrowser(async (browser) => {
+      const daemon = signInServer(Object.keys(SERVICES));
+      const flow = await openSchedules(browser, daemon);
+      try {
+        await flow.openContainer('Steam');
+        await flow.logIn('Steam');
+        await sendPassword(flow, daemon);
+        daemon.ask(flow.hub, 'Steam', { credentialType: 'device-confirmation' });
+        await waitFor(() => daemon.named('credential').length >= 3, 'the confirm never went out');
+        await flow.page.evaluate(settle);
+        daemon.calls.length = 0;
+        await flow.reload();
+        assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
+        daemon.authenticate(flow.hub, 'Steam');
+        await waitFor(
+          async () => (await flow.rowText('Steam')).includes(LOGGED_IN),
+          'rebuilt phone wait did not end signed in'
+        );
+        assert.equal(await flow.record('Steam'), null);
+      } finally {
+        await flow.context.close();
+      }
+    });
+  }
+);
+
+test(
+  'P8 a: held read with pushed prompt from another operation clears record and writes no error',
+  runsIfPlaywright,
+  async () => {
+    await withBrowser(async (browser) => {
+      const daemon = signInServer(Object.keys(SERVICES));
+      const flow = await openSchedules(browser, daemon);
+      try {
+        await reachState(flow, daemon, 'Steam', 'phone wait');
+        daemon.end(null, 'Steam', { status: 'failed', stageKey: REFUSED_STAGE_KEY });
+        daemon.holdChallenge = deferred();
+        daemon.calls.length = 0;
+        await flow.reload();
+        await waitFor(() => daemon.named('challenge', 'Steam').length === 1, 'read never went out');
+        daemon.otherSignIn(flow.hub, 'Steam', { credentialType: 'username' });
+        await waitFor(
+          async () => (await flow.rowText('Steam')).includes(LOGIN_REQUIRED),
+          'row did not return to Login required on foreign push'
+        );
+        daemon.holdChallenge.resolve();
+        await flow.page.waitForTimeout(300);
+        assert.match(await flow.rowText('Steam'), new RegExp(LOGIN_REQUIRED));
+        assert.equal(await flow.record('Steam'), null);
+        assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
+        await flow.openContainer('Steam');
+        assert.equal((await flow.dialogs.first().innerText()).includes(REFUSED_TEXT), false);
+      } finally {
+        await flow.context.close();
+      }
+    });
+  }
+);
+
+test(
+  'P8 b: read returning another operation prompt clears record and writes no error',
+  runsIfPlaywright,
+  async () => {
+    await withBrowser(async (browser) => {
+      const daemon = signInServer(Object.keys(SERVICES));
+      const flow = await openSchedules(browser, daemon);
+      try {
+        await reachState(flow, daemon, 'Steam', 'phone wait');
+        daemon.end(null, 'Steam', { status: 'failed', stageKey: REFUSED_STAGE_KEY });
+        daemon.otherSignIn(null, 'Steam', { credentialType: 'username' });
+        daemon.calls.length = 0;
+        await flow.reload();
+        await waitFor(
+          async () => (await flow.rowText('Steam')).includes(LOGIN_REQUIRED),
+          'row did not return to Login required on foreign read'
+        );
+        assert.equal(await flow.record('Steam'), null);
+        assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
+        await flow.openContainer('Steam');
+        assert.equal(
+          (await flow.dialogs.first().innerText()).includes(
+            t('prefill.persistent.errors.noResult')
+          ),
+          false
+        );
+      } finally {
+        await flow.context.close();
+      }
+    });
+  }
+);
+
+for (const mode of ['NotAuthenticated', 'LoggingIn', 'omitted']) {
+  test(
+    `P9 Steam, sent password: 204 followed by session list ${mode}`,
+    runsIfPlaywright,
+    async () => {
+      await withBrowser(async (browser) => {
+        const daemon = signInServer(Object.keys(SERVICES));
+        const flow = await openSchedules(browser, daemon);
+        try {
+          await reachState(flow, daemon, 'Steam', 'sent password');
+          const steam = daemon.containers.get('Steam');
+          if (mode === 'omitted') steam.omitFromSessions = true;
+          else steam.authState = mode;
+          daemon.calls.length = 0;
+          await flow.reload();
+          if (mode === 'NotAuthenticated') {
+            await waitFor(
+              async () => (await flow.rowText('Steam')).includes(LOGIN_REQUIRED),
+              'NotAuthenticated did not clear running sign-in'
+            );
+            assert.equal(await flow.record('Steam'), null);
+            assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
+          } else {
+            await flow.page.waitForTimeout(300);
+            assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
+          }
+        } finally {
+          await flow.context.close();
+        }
+      });
+    }
+  );
+}
+
+test(
+  'P10 Steam phone wait survives another page and back, sees missed refusal, and stays independent of Epic',
+  runsIfPlaywright,
+  async () => {
+    await withBrowser(async (browser) => {
+      const daemon = signInServer(Object.keys(SERVICES));
+      const flow = await openSchedules(browser, daemon);
+      try {
+        await reachState(flow, daemon, 'Steam', 'phone wait');
+        await flow.page.waitForTimeout(2000);
+        const before = await flow.clock();
+        await flow.reload();
+        await flow.leave();
+        await flow.backToSchedules();
+        assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
+        await flow.openContainer('Steam');
+        await flow.logIn('Steam');
+        assertOldClock(before, await flow.clock(), 'Steam');
+
+        // Reload without canceling so Steam stays active while Epic starts beside it.
+        await flow.reload();
+        await flow.openContainer('Epic');
+        await flow.logIn('Epic');
+        assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
+        assert.match(await flow.rowText('Epic'), new RegExp(LOGGING_IN));
+
+        await flow.leave();
+        daemon.end(null, 'Steam', { status: 'failed', stageKey: REFUSED_STAGE_KEY });
+        await flow.backToSchedules();
+        await waitFor(
+          async () => !(await flow.rowText('Steam')).includes(LOGGING_IN),
+          'Steam still reads Logging in after a missed refusal'
+        );
+      } finally {
+        await flow.context.close();
+      }
+    });
+  }
+);
+
+test(
+  'P11 a tab without a record ignores another person sign-in push',
+  runsIfPlaywright,
+  async () => {
+    await withBrowser(async (browser) => {
+      const daemon = signInServer(Object.keys(SERVICES));
+      daemon.containers.get('Steam').authState = 'LoggingIn';
+      const flow = await openSchedules(browser, daemon);
+      try {
+        daemon.ask(flow.hub, 'Steam', { credentialType: 'username' });
+        await flow.page.waitForTimeout(300);
+        assert.match(await flow.rowText('Steam'), new RegExp(LOGIN_REQUIRED));
+        assert.equal(daemon.named('challenge', 'Steam').length, 0);
+        assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
+      } finally {
+        await flow.context.close();
+      }
+    });
+  }
+);
+
+test(
+  'P12 saved login in flight disables Log in to Steam after another page and back',
+  runsIfPlaywright,
+  async () => {
+    await withBrowser(async (browser) => {
+      const daemon = signInServer(Object.keys(SERVICES));
+      const flow = await openSchedules(browser, daemon);
+      try {
+        await flow.openContainer('Steam');
+        daemon.holdStart = true;
+        await flow.reuseButton().click();
+        await waitFor(
+          () => daemon.named('login', 'Steam').length === 1,
+          'saved login never started'
+        );
+        assert.equal(await flow.logInButton('Steam').isDisabled(), true);
+        await flow.leave();
+        await flow.backToSchedules();
+        await flow.openContainer('Steam');
+        assert.equal(await flow.logInButton('Steam').isDisabled(), true);
+      } finally {
+        await flow.context.close();
+      }
+    });
+  }
+);

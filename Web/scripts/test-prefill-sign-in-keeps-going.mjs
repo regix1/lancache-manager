@@ -30,6 +30,7 @@ import { fakeHub, server, settle, translator, withBrowser } from './transpile-mo
  * only `LoggingIn`, `NotAuthenticated` and `Authenticated`; a prompt comes as `CredentialChallenge`.
  */
 
+const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const t = translator('en');
 const DIALOG = '[role="dialog"]';
 const LOG_CARD = '.prefill-log-card';
@@ -338,7 +339,7 @@ const CLOSE = {
   'a click beside it': (page) => page.mouse.click(20, 450)
 };
 
-test('Prefill page sign-in keeps going', async (group) => {
+test('Prefill page sign-in keeps going', runsIfPlaywright, async (group) => {
   await withBrowser(async (browser) => {
     const scene = (name, service, body, options) =>
       group.test(name, async () => {

@@ -13,6 +13,7 @@ import {
 } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
+const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const OPENED = '2026-12-01T10:00:00.123456Z';
 const NEWER = '2026-12-02T10:00:00.654321Z';
 
@@ -133,51 +134,59 @@ const viewports = [
   { width: 390, theme: 'light-default', language: 'en' }
 ];
 for (const view of viewports) {
-  test(`a refused save shows the newer name and gives the typed values back (${Object.values(view).join(', ')})`, () =>
-    withDialog({ ...renamedAtFirstSave, ...view }, async (d) => {
+  test(
+    `a refused save shows the newer name and gives the typed values back (${Object.values(view).join(', ')})`,
+    runsIfPlaywright,
+    () =>
+      withDialog({ ...renamedAtFirstSave, ...view }, async (d) => {
+        await d.password.fill('New-Pass-1');
+        await d.save.click();
+        await seen(d.box);
+        await d.page.evaluate(settle);
+        assert.equal(await d.name.inputValue(), 'renamed-elsewhere');
+        assert.equal(await d.password.inputValue(), '');
+        await putBackButton(d.dialog).click();
+        assert.equal(await d.name.inputValue(), 'member');
+        assert.equal(await d.password.inputValue(), 'New-Pass-1');
+        assert.equal(await d.box.count(), 0);
+        assert.ok(await isFocused(d.name), 'the focus is not on the name');
+        await d.save.click();
+        await d.closed();
+        assert.deepEqual(
+          d.store.sent.map((body) => body.expectedUpdatedAtUtc),
+          [OPENED, NEWER]
+        );
+        assert.equal(d.store.member.username, 'member');
+        await d.open('member');
+        assert.equal(await d.box.count(), 0, 'the box of the last opening is still there');
+      })
+  );
+}
+
+test(
+  'a list read again while the dialog is open keeps the time it opened with',
+  runsIfPlaywright,
+  () =>
+    withDialog({}, async (d) => {
+      rename(d.store.member);
+      const read = d.page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/accounts') && response.request().method() === 'GET'
+      );
+      d.hub.send('AccountsChanged');
+      await read;
+      await d.page.evaluate(settle);
       await d.password.fill('New-Pass-1');
       await d.save.click();
       await seen(d.box);
-      await d.page.evaluate(settle);
-      assert.equal(await d.name.inputValue(), 'renamed-elsewhere');
-      assert.equal(await d.password.inputValue(), '');
-      await putBackButton(d.dialog).click();
-      assert.equal(await d.name.inputValue(), 'member');
-      assert.equal(await d.password.inputValue(), 'New-Pass-1');
-      assert.equal(await d.box.count(), 0);
-      assert.ok(await isFocused(d.name), 'the focus is not on the name');
-      await d.save.click();
-      await d.closed();
       assert.deepEqual(
-        d.store.sent.map((body) => body.expectedUpdatedAtUtc),
-        [OPENED, NEWER]
+        d.store.sent.map((body) => [body.username, body.expectedUpdatedAtUtc]),
+        [['member', OPENED]]
       );
-      assert.equal(d.store.member.username, 'member');
-      await d.open('member');
-      assert.equal(await d.box.count(), 0, 'the box of the last opening is still there');
-    }));
-}
+    })
+);
 
-test('a list read again while the dialog is open keeps the time it opened with', () =>
-  withDialog({}, async (d) => {
-    rename(d.store.member);
-    const read = d.page.waitForResponse(
-      (response) =>
-        response.url().endsWith('/api/accounts') && response.request().method() === 'GET'
-    );
-    d.hub.send('AccountsChanged');
-    await read;
-    await d.page.evaluate(settle);
-    await d.password.fill('New-Pass-1');
-    await d.save.click();
-    await seen(d.box);
-    assert.deepEqual(
-      d.store.sent.map((body) => [body.username, body.expectedUpdatedAtUtc]),
-      [['member', OPENED]]
-    );
-  }));
-
-test('a lost rename and then another name shows no box', () =>
+test('a lost rename and then another name shows no box', runsIfPlaywright, () =>
   withDialog({ lose: [1] }, async (d) => {
     await d.name.fill('first');
     await d.save.click();
@@ -187,9 +196,10 @@ test('a lost rename and then another name shows no box', () =>
     await d.closed();
     assert.equal(d.store.sent.length, 3);
     assert.equal(d.store.member.username, 'second');
-  }));
+  })
+);
 
-test('a lost password and then another password shows the box', () =>
+test('a lost password and then another password shows the box', runsIfPlaywright, () =>
   withDialog({ lose: [1] }, async (d) => {
     await d.password.fill('New-Pass-1');
     await d.save.click();
@@ -198,9 +208,10 @@ test('a lost password and then another password shows the box', () =>
     await d.save.click();
     await seen(d.box);
     assert.equal(await d.failure.count(), 1, 'the older failure text stands beside the box');
-  }));
+  })
+);
 
-test('a lost password and the same password again closes', () =>
+test('a lost password and the same password again closes', runsIfPlaywright, () =>
   withDialog({ lose: [1] }, async (d) => {
     await d.password.fill('New-Pass-1');
     await d.save.click();
@@ -209,13 +220,15 @@ test('a lost password and the same password again closes', () =>
     await d.closed();
     assert.equal(d.store.sent.length, 2);
     assert.equal(d.store.sent[1].expectedUpdatedAtUtc, OPENED);
-  }));
+  })
+);
 
-test('a taken name keeps the typed name and shows the reason without a box', () =>
+test('a taken name keeps the typed name and shows the reason without a box', runsIfPlaywright, () =>
   withDialog({ taken: 'admin' }, async (d) => {
     await d.name.fill('admin');
     await d.save.click();
     await seen(d.failure);
     assert.equal(await d.box.count(), 0);
     assert.equal(await d.name.inputValue(), 'admin');
-  }));
+  })
+);
