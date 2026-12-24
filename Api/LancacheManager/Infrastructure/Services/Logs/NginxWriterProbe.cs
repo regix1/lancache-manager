@@ -6,7 +6,8 @@ namespace LancacheManager.Infrastructure.Services;
 internal static class NginxWriterProbe
 {
     private const int SetLease = 1024;
-    private const int SetOwner = 8;
+    private const int SetOwner = 15;
+    private const int OwnerThread = 0;
     private const int ReadLease = 0;
     private const int UnlockLease = 2;
     private const int BlockSignal = 0;
@@ -117,6 +118,9 @@ internal static class NginxWriterProbe
         private readonly string _path;
         private readonly ManualResetEventSlim _ready = new(false);
         private readonly Thread _thread;
+        // Once the lease thread has ended, the C library can give its native id to a new thread, which does not
+        // block the signal. The lease thread therefore clears the id before it ends, never during a wake-up.
+        private readonly object _wakeUpLock = new();
         private Exception? _error;
         private nuint _nativeThread;
         private int _broken;
@@ -167,7 +171,10 @@ internal static class NginxWriterProbe
                     FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete);
                 var descriptor = stream.SafeFileHandle.DangerousGetHandle().ToInt32();
-                if (Fcntl(descriptor, SetOwner, GetThreadId()) != 0)
+                // This thread blocks the signal, so an early one waits for sigwait. Sent to the process, it could
+                // reach a thread that does not block it, and its default action ends the app.
+                var owner = new LinuxSignalOwner { Type = OwnerThread, Id = GetThreadId() };
+                if (Fcntl(descriptor, SetOwner, ref owner) != 0)
                 {
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
                 }
@@ -193,6 +200,10 @@ internal static class NginxWriterProbe
             }
             finally
             {
+                lock (_wakeUpLock)
+                {
+                    _nativeThread = 0;
+                }
                 stream?.Dispose();
                 _ready.Set();
             }
@@ -205,14 +216,17 @@ internal static class NginxWriterProbe
                 return;
             }
 
-            if (_thread.IsAlive && _nativeThread != 0)
+            lock (_wakeUpLock)
             {
-                var signalResult = PthreadKill(_nativeThread, IoSignal);
-                if (signalResult != 0)
+                if (_nativeThread != 0)
                 {
-                    throw new IOException(
-                        "Could not release the lease signal wait",
-                        new System.ComponentModel.Win32Exception(signalResult));
+                    var signalResult = PthreadKill(_nativeThread, IoSignal);
+                    if (signalResult != 0)
+                    {
+                        throw new IOException(
+                            "Could not release the lease signal wait",
+                            new System.ComponentModel.Win32Exception(signalResult));
+                    }
                 }
             }
             _thread.Join();
@@ -264,6 +278,9 @@ internal static class NginxWriterProbe
 
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
     private static extern int Fcntl(int descriptor, int command, int argument);
+
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int Fcntl(int descriptor, int command, ref LinuxSignalOwner owner);
 
     [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
     private static extern int Fstat(int descriptor, out LinuxStat status);
@@ -340,6 +357,13 @@ internal static class NginxWriterProbe
     {
         internal long Seconds;
         internal long Nanoseconds;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LinuxSignalOwner
+    {
+        internal int Type;
+        internal int Id;
     }
 
     [StructLayout(LayoutKind.Sequential, Size = 128)]

@@ -82,8 +82,14 @@ jobs:
       - name: Check cancellation tokens
         run: dotnet run --project scripts/check-cancellation-tokens
 
+      # Error level only: the log then names the exit code of a test program that died (128 plus the signal number).
       - name: Run backend tests
-        run: dotnet test lancache-manager.sln --no-restore -p:SkipRustBuild=true
+        id: backend-tests
+        run: dotnet test lancache-manager.sln --no-restore -p:SkipRustBuild=true "--diag:TestResults/host.log;tracelevel=error"
+
+      - name: Show the exit code of a crashed test program
+        if: failure() && steps.backend-tests.outcome == 'failure'
+        run: grep -hs 'exited with exitcode' TestResults/host.log || echo "No crash of the test program was logged."
 
   rust:
     name: Rust

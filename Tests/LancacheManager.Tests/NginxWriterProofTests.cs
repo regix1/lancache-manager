@@ -167,6 +167,54 @@ public sealed class NginxWriterProofTests : IDisposable
         Assert.Equal("originalbreak", File.ReadAllText(target));
     }
 
+    // A failure here ends the whole test program ("Test host process crashed") and names no failed test: the
+    // kernel sends the lease break signal to a thread that does not block it, and its default action ends the process.
+    [Fact]
+    public void LinuxProof_ReleasedWhileAWriterOpensTheLog_KeepsTheProgramRunning()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        // Written before the first lease: a child process another test starts during a write holds a copy of the
+        // write handle until it runs its own program, and the kernel refuses a lease on that file until then.
+        string[] targets = Enumerable.Range(0, 250)
+            .Select(index => Path.Combine(_root, $"access-{index}.log"))
+            .ToArray();
+        foreach (string target in targets)
+        {
+            File.WriteAllText(target, "original");
+        }
+
+        foreach (string target in targets)
+        {
+            bool acquired = NginxWriterProbe.TryAcquire(
+                new[] { target },
+                out IReadOnlyList<NginxHeldProof> proofs,
+                out string? error);
+            Assert.True(acquired, error);
+            using var together = new Barrier(2);
+            var writer = new Thread(() =>
+            {
+                together.SignalAndWait();
+                using var log = new FileStream(
+                    target,
+                    FileMode.Append,
+                    FileAccess.Write,
+                    FileShare.ReadWrite | FileShare.Delete);
+                log.Write("break"u8);
+            });
+            writer.Start();
+
+            together.SignalAndWait();
+            Assert.Single(proofs).Dispose();
+            writer.Join();
+
+            Assert.Equal("originalbreak", File.ReadAllText(target));
+        }
+    }
+
     [NativeHostWritersRun("ONE")]
     public Task NativeHostWriters_ReopenPublishedLogs_OneWriterAsync() =>
         ReopenNativeHostPublishedLogsAsync("ONE");
