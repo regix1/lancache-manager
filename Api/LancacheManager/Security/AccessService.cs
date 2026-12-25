@@ -427,6 +427,7 @@ public sealed class AccessService
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync();
         List<UserAccount> accounts;
+        HashSet<Guid> ids;
         // A conflict means another request changed or deleted an account between this attempt's load and
         // its save. Three attempts clear the case seen, one other request deleting an account, with room
         // for a second.
@@ -440,10 +441,8 @@ public sealed class AccessService
 
             // Before the rows go, as the account reset does: a clear that fails deletes no account and can
             // be retried, while a clear after the delete would leave files no later wipe reaches.
-            var ids = accounts.Select(account => account.Id).ToHashSet();
-            await services.GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
-            await services.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
-            await services.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
+            ids = accounts.Select(account => account.Id).ToHashSet();
+            await ClearGameLoginsAsync(services, ids, CancellationToken.None);
             var now = DateTime.UtcNow;
             context.UserAccounts.RemoveRange(accounts);
             context.IdentityAuditEntries.AddRange(accounts.Select(account => new IdentityAuditEntry
@@ -467,21 +466,37 @@ public sealed class AccessService
         // The accounts are already gone. Open the hour before the session clear or the sign-in link
         // removal can throw, or first-admin stays refused until a restart.
         services.GetRequiredService<AccountClaimWindow>().Reopen();
-        // After the delete is saved, so a failed save leaves every account its sign-in links.
-        ForgetAccounts(accounts.Select(account => account.Id));
-
-        // The delete is saved, so a clear that fails must not report it as failed or skip the push below;
-        // the caller is told the sessions were kept.
-        // A removed account's sessions are refused anyway, because their account is gone.
         var sessionsKept = false;
         try
         {
-            await services.GetRequiredService<SessionService>().ClearAllSessionsAsync(services);
+            // After the delete is saved, so a failed save leaves every account its sign-in links.
+            ForgetAccounts(accounts.Select(account => account.Id));
+
+            // The delete is saved, so a clear that fails must not report it as failed or skip the push below;
+            // the caller is told the sessions were kept.
+            // A removed account's sessions are refused anyway, because their account is gone.
+            try
+            {
+                await services.GetRequiredService<SessionService>().ClearAllSessionsAsync(services);
+            }
+            catch (Exception ex)
+            {
+                sessionsKept = true;
+                _logger.LogError(ex, "Sessions were not all ended after every account was deleted");
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            sessionsKept = true;
-            _logger.LogError(ex, "Sessions were not all ended after every account was deleted");
+            // Until its session ended an account could still store a game login after the clear above, also
+            // when the removal of the sign-in links throws.
+            try
+            {
+                await ClearGameLoginsAsync(services, ids, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Game logins were not all cleared after every account was deleted");
+            }
         }
 
         // One broadcast for the whole table rather than one per removed row: the list is reloaded
@@ -489,6 +504,17 @@ public sealed class AccessService
         await services.GetRequiredService<ISignalRNotificationService>().NotifyAllAsync(SignalREvents.AccountsChanged);
         return new AccountWipeResult(accounts.Count, sessionsKept);
     }
+
+    /// <summary>
+    /// Removes the Steam, Epic and Xbox logins the accounts stored and ends a game sign-in they have open.
+    /// Every store is cleared even when another one fails; the failure is thrown afterwards.
+    /// </summary>
+    internal static Task ClearGameLoginsAsync(
+        IServiceProvider services, IReadOnlySet<Guid> accountIds, CancellationToken cancellationToken)
+        => Task.WhenAll(
+            services.GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(accountIds, cancellationToken),
+            services.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(accountIds, cancellationToken),
+            services.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(accountIds, cancellationToken));
 
     public AccessSetupResponse Apply(AccessSetupRequest request, Guid? ownerAccountId)
     {

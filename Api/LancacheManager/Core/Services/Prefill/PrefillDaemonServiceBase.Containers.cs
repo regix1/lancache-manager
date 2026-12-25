@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -214,14 +215,41 @@ public abstract partial class PrefillDaemonServiceBase
     /// persistent session reappears (with its daemon-reported auth state) after a restart instead of the
     /// admin having to click Start again. Each container is reconnected in isolation: one failing
     /// container never aborts the others or startup. A labeled container that is not running is left for
-    /// the admin to Start. Returns the session ids of every persistent container the list returned,
-    /// adopted or not, less the ones this method removed; null when Docker is not connected or the
-    /// list or the re-adopt failed, since then nothing proves which containers exist.
+    /// the admin to Start. A database error says nothing about the container, so a running one is kept and
+    /// the next image check calls this again. Returns the session ids of every persistent container the list
+    /// returned, adopted or not, less the ones this method removed; null when Docker is not connected, a
+    /// persistent session is already listed, or the list or a read before the re-adopt failed, since then
+    /// nothing proves which containers exist.
     /// </summary>
     private async Task<IReadOnlySet<string>?> ReadoptPersistentContainersAsync(CancellationToken cancellationToken)
     {
         if (!_containerGateway.IsAvailable) return null;
 
+        await _persistentStartLock.WaitAsync(cancellationToken);
+        try
+        {
+            // A Start that came before the image check already has the container.
+            if (GetActivePersistentSession() is not null)
+            {
+                SetReadoptOwed(false);
+                return null;
+            }
+
+            // A Docker timeout ends this call before the mark is written, so an owed re-adopt stays owed.
+            (IReadOnlySet<string>? listedSessionIds, bool databaseFailed) =
+                await ReadoptPersistentContainersUnderStartLockAsync(cancellationToken);
+            SetReadoptOwed(databaseFailed);
+            return listedSessionIds;
+        }
+        finally
+        {
+            _persistentStartLock.Release();
+        }
+    }
+
+    private async Task<(IReadOnlySet<string>? ListedSessionIds, bool DatabaseFailed)> ReadoptPersistentContainersUnderStartLockAsync(
+        CancellationToken cancellationToken)
+    {
         try
         {
             // Prefix-based (not exact-name) filter deliberately: this also catches leftover
@@ -277,7 +305,7 @@ public abstract partial class PrefillDaemonServiceBase
                         ServiceName);
                     await RecreatePersistentContainerAsync(latestRow, targetToRemove: null, cancellationToken);
                 }
-                return listedSessionIds;
+                return (listedSessionIds, false);
             }
 
             var decision = PersistentSingletonGates.DecideExistingContainerAction(
@@ -306,7 +334,7 @@ public abstract partial class PrefillDaemonServiceBase
                         "Startup re-adopt: removing stopped persistent {ServiceName} container {Id} (no running container to adopt)",
                         ServiceName, ShortContainerId(decision.Target!.ID));
                     await RemoveListedAsync(decision.Target!);
-                    return listedSessionIds;
+                    return (listedSessionIds, false);
 
                 case PersistentContainerAction.Recreate:
                     // FullPersistence, enabled service whose container died involuntarily while the manager
@@ -316,7 +344,7 @@ public abstract partial class PrefillDaemonServiceBase
                         "Startup re-adopt: persistent {ServiceName} container {Id} died while the manager was down; FullPersistence is enabled and the last session ended involuntarily, so removing it and recreating from the saved volume login",
                         ServiceName, ShortContainerId(decision.Target!.ID));
                     await RecreatePersistentContainerAsync(latestRow, targetToRemove: decision.Target, cancellationToken);
-                    return listedSessionIds;
+                    return (listedSessionIds, false);
 
                 case PersistentContainerAction.Adopt:
                     break;
@@ -324,7 +352,7 @@ public abstract partial class PrefillDaemonServiceBase
                 default:
                     // CreateFresh (already adopted or nothing to do) / RetryLater (mid-removal - the
                     // next Start attempt or restart will re-decide) - nothing more to do at startup.
-                    return listedSessionIds;
+                    return (listedSessionIds, false);
             }
 
             var target = decision.Target!;
@@ -334,7 +362,7 @@ public abstract partial class PrefillDaemonServiceBase
                     "Startup re-adopt: removing running persistent {ServiceName} container {Id}; its session {SessionId} was stopped",
                     ServiceName, ShortContainerId(target.ID), target.Labels[SessionIdLabelKey]);
                 await RemoveListedAsync(target);
-                return listedSessionIds;
+                return (listedSessionIds, false);
             }
 
             _logger.LogInformation(
@@ -370,8 +398,15 @@ public abstract partial class PrefillDaemonServiceBase
                     ServiceName, ShortContainerId(target.ID));
                 await RemoveListedAsync(target);
             }
+            catch (Exception ex) when (IsDatabaseError(ex) && !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex,
+                    "The database failed while persistent {ServiceName} container {Id} was re-adopted; it keeps running and the next image check re-adopts it",
+                    ServiceName, ShortContainerId(target.ID));
+                return (listedSessionIds, true);
+            }
             // A Docker call that times out says nothing about the container, so it is kept for the next Start
-            // to adopt, and the timeout reaches the startup catch.
+            // to adopt, and the timeout reaches the caller.
             catch (Exception ex) when (ex is not TimeoutException && !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex,
@@ -380,13 +415,28 @@ public abstract partial class PrefillDaemonServiceBase
                 await RemoveListedAsync(target);
             }
 
-            return listedSessionIds;
+            return (listedSessionIds, false);
         }
         catch (Exception ex) when (ex is not TimeoutException && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error during persistent {ServiceName} container re-adoption", ServiceName);
-            return null;
+            return (null, IsDatabaseError(ex));
         }
+    }
+
+    // EF Core and RunStoreException wrap the database's own exception, so the whole chain is searched. A timeout
+    // with no database exception in it can be Docker's or the daemon's and is no database error.
+    private static bool IsDatabaseError(Exception exception)
+    {
+        for (Exception? current = exception; current != null; current = current.InnerException)
+        {
+            if (current is DbException)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -432,9 +482,9 @@ public abstract partial class PrefillDaemonServiceBase
     /// Removes a dead persistent container (when <paramref name="targetToRemove"/> is non-null) and
     /// creates a fresh one for a FullPersistence service from the image already on the machine so the
     /// daemon self-authenticates from its named auth volume. When no local image exists or the lookup
-    /// fails, it removes and creates nothing, closes the last session's open runs, and marks the recreate
-    /// as owed for the image service. A create failure is logged, marks the recreate as owed, and never
-    /// aborts startup.
+    /// fails, it removes and creates nothing, marks the recreate as owed for the image service, and closes
+    /// the last session's open runs. A create failure is logged, marks the recreate as owed, and never
+    /// aborts startup. The caller holds <see cref="_persistentStartLock"/>.
     /// </summary>
     private async Task RecreatePersistentContainerAsync(
         PrefillSession? latestRow,
@@ -452,11 +502,12 @@ public abstract partial class PrefillDaemonServiceBase
         }
         catch (Exception ex)
         {
+            // Owed before the runs are closed, so a close the database refuses does not lose the recreate.
+            SetRecreateOwed(true);
             if (latestRow is not null)
             {
                 await CloseSessionRunsAsync(latestRow, cancellationToken);
             }
-            SetRecreateOwed(true);
             _logger.LogWarning(ex,
                 "Could not find local {ServiceName} image while recreating persistent container; will retry on the next image check",
                 ServiceName);
@@ -465,18 +516,17 @@ public abstract partial class PrefillDaemonServiceBase
 
         if (localImage is null || string.IsNullOrWhiteSpace(localImage.ID))
         {
+            SetRecreateOwed(true);
             if (latestRow is not null)
             {
                 await CloseSessionRunsAsync(latestRow, cancellationToken);
             }
-            SetRecreateOwed(true);
             _logger.LogInformation(
                 "No local {ServiceName} image is available to recreate the persistent container; waiting for the image check",
                 ServiceName);
             return;
         }
 
-        await _persistentStartLock.WaitAsync(cancellationToken);
         try
         {
             await RecreatePersistentContainerUnderStartLockAsync(latestRow, targetToRemove, localImage.ID, cancellationToken);
@@ -490,10 +540,6 @@ public abstract partial class PrefillDaemonServiceBase
             _logger.LogError(ex,
                 "Failed to recreate persistent {ServiceName} container after outage; will retry on the next image check",
                 ServiceName);
-        }
-        finally
-        {
-            _persistentStartLock.Release();
         }
     }
 

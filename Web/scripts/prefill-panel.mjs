@@ -13,6 +13,7 @@ import {
   compileTree,
   englishI18n,
   make,
+  moduleUrl,
   translator
 } from './transpile-module.mjs';
 
@@ -50,13 +51,25 @@ export const t = (key, values) => (values ? `${key} ${JSON.stringify(values)}` :
 /** The byte formatter, without the app's translations module the harness does not load. */
 export const formatBytes = (bytes) => `${bytes} B`;
 
+/** The shipped name of a game in a list: its own, or its app number. */
+export const shownGameName = make('src/utils/shownGameName.ts', 'shownGameName', {});
+
+const { ALL_LANGUAGES, RIOT_LANGUAGES, shownLanguageName } = await import(
+  await compileTree('../src/components/features/prefill/types.ts', {
+    '@/i18n': moduleUrl("export default { language: 'en', t: (key) => key };")
+  })
+);
+
+/** The shipped list of Riot languages, the pick for all of them, and their names in English. */
+export const riotLanguages = { ALL_LANGUAGES, RIOT_LANGUAGES, shownLanguageName };
+
 const ESTIMATE_TEXT = 'src/components/features/prefill/estimateText.ts';
 
 /** The shipped estimate helpers, on the harness byte formatter. */
 export const estimateText = {
-  cachedEstimateText: make(ESTIMATE_TEXT, 'cachedEstimateText', { formatBytes }),
   ESTIMATE_REASON_KEYS: make(ESTIMATE_TEXT, 'ESTIMATE_REASON_KEYS', { formatBytes }),
-  isSizeUnread: make(ESTIMATE_TEXT, 'isSizeUnread', { formatBytes })
+  isSizeUnread: make(ESTIMATE_TEXT, 'isSizeUnread', { formatBytes }),
+  partialEstimateText: make(ESTIMATE_TEXT, 'partialEstimateText', { formatBytes })
 };
 
 const REACT_HOOKS = [
@@ -257,6 +270,7 @@ export const gameSelectionModalHtml = (props) => {
       useErrorHandler: () => ({ notifyError: () => undefined }),
       noAutofill: {},
       formatBytes,
+      shownGameName,
       CACHE_REASON_KEYS,
       resolveCacheStatus
     }
@@ -294,6 +308,8 @@ export const commandCard = (fields) =>
       PREFILL_COMMANDS: [{ id: 'prefill', icon, variant: 'filled' }],
       UTILITY_COMMANDS: [],
       OS_OPTIONS: [],
+      ...riotLanguages,
+      resolveDisplayLocale: () => 'en',
       getThreadOptions: () => [],
       resolveCacheStatus
     },
@@ -320,10 +336,12 @@ export const commandCard = (fields) =>
         ]
       },
       mode: null,
+      languages: null,
       onCommandClick: () => undefined,
       onSelectedOSChange: () => undefined,
       onMaxConcurrencyChange: () => undefined,
       onModeChange: () => undefined,
+      onLanguagesChange: () => undefined,
       ...fields
     }
   );
@@ -350,6 +368,7 @@ export const runCard = (run, props) =>
       isPrefillRunActive,
       getPrefillProgressStateKey,
       getPrefillRunReasonKey,
+      shownGameName,
       formatSpeed: (value) => `${value} b/s`,
       formatPercent: (value) => `${value}%`,
       formatCount: String,
@@ -375,6 +394,7 @@ export const mountPanel = async ({
   cancelLogin,
   fetch: fetchOverride,
   saveInTurn: sharedSaveInTurn,
+  unfinishedSave: sharedUnfinishedSave,
   bindings = {}
 } = {}) => {
   let store = hookStore();
@@ -387,6 +407,8 @@ export const mountPanel = async ({
     '@services/auth.service': authUrl
   });
   const saveInTurn = sharedSaveInTurn ?? utils('saveInTurn');
+  // From the module of `saveInTurn`: a page that shares the one shares the other.
+  const unfinishedSave = sharedUnfinishedSave ?? utils('unfinishedSave');
   const server = {
     stored: {
       operatingSystems: ['windows'],
@@ -394,6 +416,7 @@ export const mountPanel = async ({
       maxThreadLimit: null,
       autoMaxConcurrency: 16,
       mode: 'full',
+      languages: ['en'],
       ...stored
     },
     reads: 0,
@@ -557,9 +580,12 @@ export const mountPanel = async ({
     getChangeErrorMessage: (error) => error.message,
     isTimeoutError: utils('isTimeoutError'),
     saveInTurn,
+    unfinishedSave,
     LONG_CHANGE_TIMEOUT_MS: 120000,
     formatBytes,
+    ...riotLanguages,
     ...estimateText,
+    shownGameName,
     formatTimeRemaining: (seconds) => `${seconds} s`,
     ...bindings
   });
@@ -617,6 +643,7 @@ export const mountPanel = async ({
     logs,
     notified,
     saveInTurn,
+    unfinishedSave,
     queueAuth,
     authFormResets: () => authFormResets,
     settle,

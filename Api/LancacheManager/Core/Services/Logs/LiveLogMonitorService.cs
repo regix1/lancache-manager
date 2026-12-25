@@ -97,6 +97,16 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         if (datasources.Count == 0)
         {
             _logger.LogWarning("No datasources configured, LiveLogMonitorService will not monitor any log files");
+            // Datasources are read once per start, so a later start seeds the first one from this moment.
+            try
+            {
+                _stateService.StoreFirstStartTime();
+            }
+            catch (Exception ex)
+            {
+                // Nothing was stored; the next start stores its own time.
+                _logger.LogWarning(ex, "Failed to save the time of the first start");
+            }
             return;
         }
 
@@ -165,12 +175,17 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         {
             measuredSizes = await LogMount.AskAsync<List<(string FilePath, long Size)>?>(() =>
             {
-                ds.RefreshLogSources();
+                IReadOnlyList<string>? listed = ds.RefreshLogSources();
                 if (!LogFolderExists(ds.LogPath))
                 {
                     return null;
                 }
 
+                if (listed is null && _stateService.IsLogStartUnset(ds.Name))
+                {
+                    // The folder answers again by now, but the stems the failed listing left can miss a source.
+                    throw new IOException($"The log files in '{ds.LogPath}' could not be listed");
+                }
                 if (ds.LogSourceStems.Count == 0 && _stateService.IsLogSeedPending(ds.Name))
                 {
                     // Bare-metal logs sit in this child, and the refresh answers "no logs" for one it may not list.
@@ -216,6 +231,12 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         if (measuredSizes is null)
         {
             _logger.LogWarning("Datasource '{Name}': Log directory does not exist at '{LogPath}', skipping monitoring for this datasource", ds.Name, ds.LogPath);
+            if (_stateService.IsLogStartUnset(ds.Name))
+            {
+                // The folder can come back with the old log in it, so the datasource waits for its start position.
+                _seedRetries[ds.Name] = (DateTime.UtcNow + ErrorRetryDelay, null);
+                return (false, null);
+            }
         }
         else
         {
@@ -340,7 +361,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
             }
         }
 
-        // Reached and not seeded (no log folder, no logs yet, or positions already saved): nothing on
+        // Reached and not seeded (a folder with no logs yet, or positions already saved): nothing on
         // disk is skipped, so a later reset or import reads it from line 1.
         try
         {

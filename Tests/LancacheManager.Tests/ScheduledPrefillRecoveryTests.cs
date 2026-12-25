@@ -481,7 +481,7 @@ public sealed class ScheduledPrefillRecoveryTests
         Assert.Equal(3, fixture.Client.StartCount);
         Assert.False(firstTask.IsCompleted);
         Assert.False(secondTask.IsCompleted);
-        Assert.Equal(ScheduledPrefillServiceRunResult.Unavailable, await StartService(MakeRun("40", platform: platform)));
+        Assert.Equal(ScheduledPrefillServiceRunResult.Skipped, await StartService(MakeRun("40", platform: platform)));
         var firstRun = daemon.GetRun(fixture.Session.Id, first.OperationId)!;
         var secondRun = daemon.GetRun(fixture.Session.Id, second.OperationId)!;
         fixture.Client.Set(firstRun, "completed", 100, "completed");
@@ -520,9 +520,9 @@ public sealed class ScheduledPrefillRecoveryTests
         Assert.False(firstTask.IsCompleted);
         Assert.False(secondTask.IsCompleted);
         var refused = await Start(scheduler, fixture, MakeRun("40"));
-        Assert.Equal(ScheduledPrefillServiceRunResult.Unavailable, refused);
+        Assert.Equal(ScheduledPrefillServiceRunResult.Skipped, refused);
         Assert.Equal(3, fixture.Client.StartCount);
-        Assert.Equal(ScheduledPrefillServiceRunResult.Unavailable,
+        Assert.Equal(ScheduledPrefillServiceRunResult.Skipped,
             await Start(scheduler, fixture, MakeRun("50", first.ServiceConfig.ScheduleId)));
         var firstRun = fixture.Daemon.GetRun(fixture.Session.Id, first.OperationId)!;
         var secondRun = fixture.Daemon.GetRun(fixture.Session.Id, second.OperationId)!;
@@ -646,6 +646,40 @@ public sealed class ScheduledPrefillRecoveryTests
         fixture.Client.Set(run, "canceled", 12, "canceled");
         await fixture.RefreshAsync();
         Assert.Equal(ScheduledPrefillServiceRunResult.Canceled, await task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    // The watch reads this clock after its first look at the app's stop and before it sends a cancel.
+    [Fact]
+    public async Task AnAppStopBetweenTheTwoChecksDetachesTheRunAndSendsNoCancelAsync()
+    {
+        var clock = new PicsDataServiceCacheTests.SteppedClock(DateTimeOffset.UtcNow);
+        await using RunFixture fixture = await RunFixture.CreateAsync(persistent: true, cacheStatusClock: clock);
+        await using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+        using ScheduledPrefillService scheduler = CreateScheduler(services);
+        using var runToken = new CancellationTokenSource();
+        DaemonRun run = await fixture.StartAsync("20");
+        ScheduledPrefillServiceRun serviceRun = MakeRun("20") with
+        {
+            OperationId = run.PrefillRunId,
+            OperationIdString = run.PrefillRunId.ToString(),
+            Token = runToken.Token
+        };
+        Task? stop = null;
+        clock.BeforeRead = () =>
+        {
+            clock.BeforeRead = null;
+            // The scheduler links a run's token to its own stop, so the stop cancels both.
+            stop = scheduler.StopAsync(CancellationToken.None);
+            runToken.Cancel();
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => Watch(scheduler, fixture, run, serviceRun).WaitAsync(TimeSpan.FromSeconds(5)));
+
+        await stop!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(serviceRun.State.Detached);
+        Assert.Empty(fixture.Client.Canceled);
+        Assert.False(run.CancelRequested);
     }
 
     [Theory]
@@ -1573,7 +1607,7 @@ public sealed class ScheduledPrefillRecoveryTests
     }
 
     // A Stop or an image update takes the session out of the daemon before its teardown starts.
-    private static void EndSession(PrefillDaemonServiceBase daemon, DaemonSession session)
+    internal static void EndSession(PrefillDaemonServiceBase daemon, DaemonSession session)
         => ((ConcurrentDictionary<string, DaemonSession>)typeof(PrefillDaemonServiceBase)
             .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(daemon)!)
             .TryRemove(session.Id, out _);

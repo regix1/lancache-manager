@@ -19,6 +19,9 @@ public abstract partial class PrefillDaemonServiceBase
     private string? _desiredImageId;
     private bool _recreateOwed;
     private bool _firstImageCheckOwed;
+    // A database error kept a running container this app does not list. Never _recreateOwed: a recreate removes
+    // the container that holds the name.
+    private bool _readoptOwed;
     private PersistentImageChange? _pendingImageChange;
 
     internal bool HasPersistentImageWork
@@ -29,6 +32,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 return _firstImageCheckOwed
                     || _recreateOwed
+                    || _readoptOwed
                     || _pendingImageChange is not null
                     || GetActivePersistentSession() is not null;
             }
@@ -41,7 +45,8 @@ public abstract partial class PrefillDaemonServiceBase
         {
             lock (_imageStateLock)
             {
-                return _recreateOwed && _firstImageCheckOwed;
+                return (_recreateOwed && _firstImageCheckOwed)
+                    || (_readoptOwed && GetActivePersistentSession() is null);
             }
         }
     }
@@ -51,6 +56,14 @@ public abstract partial class PrefillDaemonServiceBase
         lock (_imageStateLock)
         {
             _recreateOwed = owed;
+        }
+    }
+
+    private void SetReadoptOwed(bool owed)
+    {
+        lock (_imageStateLock)
+        {
+            _readoptOwed = owed;
         }
     }
 
@@ -288,6 +301,17 @@ public abstract partial class PrefillDaemonServiceBase
 
         try
         {
+            // Before the image is asked for, so a registry that does not answer does not hold the container up.
+            bool readoptOwed;
+            lock (_imageStateLock)
+            {
+                readoptOwed = _readoptOwed;
+            }
+            if (readoptOwed)
+            {
+                await ReadoptPersistentContainersAsync(cancellationToken);
+            }
+
             string? desiredImageId;
             try
             {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mount, turns } from './component-hooks.mjs';
 import { resolveTokens } from './contrast.mjs';
-import { answerGet, answers, openTab, waitFor } from './tab-page.mjs';
+import { answerGet, answers, openTab, rectsOverlap, waitFor } from './tab-page.mjs';
 import { loadApi, server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 /**
@@ -162,12 +162,6 @@ const readFooter = async (page) => {
     warningColor: tokens['--theme-warning-text']
   };
 };
-
-const rectsOverlap = (a, b) =>
-  a.left < b.right - 0.5 &&
-  a.right > b.left + 0.5 &&
-  a.top < b.bottom - 0.5 &&
-  a.bottom > b.top + 0.5;
 
 for (const item of footerCases) {
   test(

@@ -250,15 +250,15 @@ public partial class OperationStateService
     public Task MarkLogRewriteStartedAsync(Guid operationId, string datasource)
     {
         // A step on a datasource with no start position yet has none to lower. Saved now, because the first-start
-        // seed can store one after a restart and before the repair runs.
-        // A step begun again after the seed has one, so it asks for the reset again: each caller's source asked for
-        // one when it was stored. An eviction removal's redo also marks its finished sources, which keep their answer.
+        // seed can store one before the repair runs. The answer holds for every later try of the step: the seeded
+        // position is the line the install starts at, and a reset would import every line before it.
+        // An eviction removal's redo also marks its finished sources, which keep their answer.
         bool startUnset = _stateService.IsLogStartUnset(datasource);
         return SaveRepairSourceAsync(operationId, datasource, source =>
         {
-            if (!source.LogPositionsKept)
+            if (startUnset && !source.LogPositionsKept)
             {
-                source.ResetLogPositions = !startUnset && (source.ResetLogPositions || source.LogRewriteStarted);
+                source.ResetLogPositions = false;
             }
             source.LogRewriteStarted = true;
         });
@@ -297,11 +297,12 @@ public partial class OperationStateService
         bool success,
         bool canceled,
         string? error,
-        Action<OperationRepair>? update)
+        Action<OperationRepair>? update,
+        bool owesNoRepair = false)
     {
         var stoppingToken = _applicationLifetime.ApplicationStopping;
         await WaitForRecoveryOwnershipAsync(stoppingToken);
-        await RecordOutcomeAsync(operationId, success, canceled, error, update, forceStop: false, stoppingToken);
+        await RecordOutcomeAsync(operationId, success, canceled, error, update, forceStop: false, owesNoRepair, stoppingToken);
         // A stop that saved its cancel first owns the ending, live as after a restart: a force stop's saved outcome, or
         // X or a force stop while the job's run went on after its outcome save. The run ends canceled before this
         // job's own completion can show another one.
@@ -336,6 +337,8 @@ public partial class OperationStateService
             error: null,
             update: null,
             forceStop: true,
+            // The job may still be writing.
+            owesNoRepair: false,
             stoppingToken);
         // The force stop completes the card before the owner's own run end, so the Cache Size cards read the
         // stopped run's scan rule on that Complete event; an owner that already saved applies it itself.
@@ -405,6 +408,7 @@ public partial class OperationStateService
         string? error,
         Action<OperationRepair>? update,
         bool forceStop,
+        bool owesNoRepair,
         CancellationToken cancellationToken)
     {
         OperationRepair? saved = null;
@@ -491,8 +495,9 @@ public partial class OperationStateService
                 return !continuing;
             }
 
-            // A prepared record never started its work, so it owes no repair; a log pass that owes
-            // only a downloads refresh sends it here instead of through a repair.
+            // A prepared record never started its work, so it owes no repair, and neither does a job that says it
+            // left nothing half done; a log pass that owes only a downloads refresh sends it here instead of
+            // through a repair.
             var current = GetRequiredRepair(operationId);
             // A force stop whose own save failed has already ended the run canceled; the job's later save keeps that
             // ending, so a restart restores the canceled card the session showed.
@@ -503,7 +508,7 @@ public partial class OperationStateService
                 canceled = true;
                 error = null;
             }
-            if (phase == OperationRepairPhase.Prepared || IsDownloadsRefreshOnly(current))
+            if (phase == OperationRepairPhase.Prepared || owesNoRepair || IsDownloadsRefreshOnly(current))
             {
                 nextPhase = OperationRepairPhase.Completed;
             }
@@ -564,6 +569,7 @@ public partial class OperationStateService
                     error,
                     update,
                     forceStop,
+                    owesNoRepair,
                     cancellationToken);
                 startRetry = _pendingOutcomes.TryAdd(operationId, retry);
                 if (!startRetry && !forceStop)
@@ -1038,7 +1044,10 @@ public partial class OperationStateService
                         : null,
                     NativeLaunchAuthorized = true,
                     LogRewriteStarted = true,
-                    ResetLogPositions = true,
+                    // Without a saved position there is none to set back, and a saved 0 would end a first start
+                    // that has not found its start line yet. The list of datasources still to seed is written later.
+                    ResetLogPositions = _stateService.GetLogSourcePositions(datasource.Name).Count > 0
+                        || _stateService.GetLogPosition(datasource.Name) > 0,
                     RefreshDownloads = true,
                     ReconcileCache = true,
                     RefreshDetection = true,
@@ -1232,6 +1241,7 @@ public partial class OperationStateService
                 {
                     _repairFailures[operationId] = RepairAttemptLimit;
                     failure = OverlapRefusalKey;
+                    await ResetRefusedRepairAsync(restored, cancellationToken);
                     return;
                 }
             }
@@ -1356,6 +1366,43 @@ public partial class OperationStateService
             {
                 _admissionGate.Release();
             }
+        }
+    }
+
+    /// <summary>
+    /// A repair refused at the start waits for a Retry. Its unfinished log step can have left the log shorter than the
+    /// saved position, so the import would skip new lines until then. An error is logged and leaves the refusal as it
+    /// is, because the Retry resets the positions again.
+    /// </summary>
+    private async Task ResetRefusedRepairAsync(OperationRepair repair, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using AsyncServiceScope scope = _scopes.CreateAsyncScope();
+            IServiceProvider services = scope.ServiceProvider;
+            DatasourceService datasourceService = services.GetRequiredService<DatasourceService>();
+            List<OperationRepairSource> launchedSources = repair.Sources
+                .Where(source => source.NativeLaunchAuthorized
+                    && UnchangedDatasource(repair.Id, source, datasourceService) is not null)
+                .ToList();
+            try
+            {
+                await ResetUnfinishedLogStepsAsync(repair, launchedSources, services, cancellationToken);
+            }
+            finally
+            {
+                // A Datasources row that asked while the reset held the log reads its count again.
+                await services.GetRequiredService<ISignalRNotificationService>()
+                    .NotifyAllAsync(SignalREvents.ServiceCountsChanged);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not reset the log positions of the refused repair of operation {OperationId}", repair.Id);
         }
     }
 
@@ -2318,25 +2365,12 @@ public partial class OperationStateService
         {
             var datasourceService = services.GetRequiredService<DatasourceService>();
             var capabilityService = services.GetRequiredService<DatasourceCapabilityService>();
-            var pathComparison = OperatingSystem.IsWindows()
-                ? StringComparison.OrdinalIgnoreCase
-                : StringComparison.Ordinal;
             var sourcesToVerify = new List<(OperationRepairSource Source, ResolvedDatasource Current)>();
             foreach (OperationRepairSource source in applied.Sources.Where(source => source.NativeLaunchAuthorized).ToList())
             {
-                ResolvedDatasource? current = datasourceService.GetDatasource(source.Datasource);
-                if (current is null
-                    || (source.LogRoot is not null
-                        && !string.Equals(source.LogRoot, current.LogPath, pathComparison))
-                    || (source.CacheRoot is not null
-                        && !string.Equals(source.CacheRoot, current.CachePath, pathComparison)))
+                ResolvedDatasource? current = UnchangedDatasource(repair.Id, source, datasourceService);
+                if (current is null)
                 {
-                    // Repairing it now would touch another datasource's files or log, so it abstains and
-                    // nothing else waits for it.
-                    _logger.LogWarning(
-                        "Skipped datasource {Datasource} in operation repair {OperationId} because it was removed or changed after the repair was prepared",
-                        source.Datasource,
-                        repair.Id);
                     applied.Sources.Remove(source);
                     removedOrChanged.Add(source.Datasource);
                 }
@@ -2393,33 +2427,7 @@ public partial class OperationStateService
             .Where(source => source.NativeLaunchAuthorized)
             .ToList();
 
-        // A log step that started and did not keep its positions is redone by the family resume, so
-        // its datasource imports from the start again. Only such a source takes the lock, so a clean
-        // repair never pauses the import.
-        if (launchedSources.Any(source => source.ResetLogPositions && LogStepUnfinished(source)))
-        {
-            await using (await LockLogFilesAsync(repair.Id, repair.Type, LogFileLockKind.Rows, cancellationToken))
-            {
-                // Read again under the lock: an owner marks its source kept before it releases it.
-                var appliedNames = launchedSources
-                    .Select(source => source.Datasource)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var logProcessor = services.GetRequiredService<RustLogProcessorService>();
-                foreach (var source in GetRequiredRepair(repair.Id).Sources
-                    .Where(source => source.ResetLogPositions
-                        && LogStepUnfinished(source)
-                        && appliedNames.Contains(source.Datasource)))
-                {
-                    await logProcessor.ResetLogPosition(source.Datasource, cancellationToken);
-                    // A cache clear has no log step to redo, so its reset is the whole step and a
-                    // retried attempt leaves the positions the import has read since.
-                    if (repair.Type == OperationType.CacheClearing)
-                    {
-                        await MarkLogPositionsKeptAsync(repair.Id, source.Datasource);
-                    }
-                }
-            }
-        }
+        await ResetUnfinishedLogStepsAsync(repair, launchedSources, services, cancellationToken);
 
         // A clean in-session removal changed only what its own steps recorded, so the repair
         // refreshes that and skips the full scan; a startup repair cannot prove what happened and
@@ -2575,6 +2583,68 @@ public partial class OperationStateService
         {
             await services.GetRequiredService<ISignalRNotificationService>()
                 .NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+        }
+    }
+
+    /// <summary>The source's datasource, or null when it was removed or has other folders than the stored ones.</summary>
+    private ResolvedDatasource? UnchangedDatasource(
+        Guid operationId,
+        OperationRepairSource source,
+        DatasourceService datasourceService)
+    {
+        StringComparison pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        ResolvedDatasource? current = datasourceService.GetDatasource(source.Datasource);
+        if (current is null
+            || (source.LogRoot is not null
+                && !string.Equals(source.LogRoot, current.LogPath, pathComparison))
+            || (source.CacheRoot is not null
+                && !string.Equals(source.CacheRoot, current.CachePath, pathComparison)))
+        {
+            // Repairing it now would touch another datasource's files or log, so it abstains and
+            // nothing else waits for it.
+            _logger.LogWarning(
+                "Skipped datasource {Datasource} in operation repair {OperationId} because it was removed or changed after the repair was prepared",
+                source.Datasource,
+                operationId);
+            return null;
+        }
+        return current;
+    }
+
+    private async Task ResetUnfinishedLogStepsAsync(
+        OperationRepair repair,
+        List<OperationRepairSource> launchedSources,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        // A log step that started and did not keep its positions is redone by the family resume, so
+        // its datasource imports from the start again. Only such a source takes the lock, so a clean
+        // repair never pauses the import.
+        if (launchedSources.Any(source => source.ResetLogPositions && LogStepUnfinished(source)))
+        {
+            await using (await LockLogFilesAsync(repair.Id, repair.Type, LogFileLockKind.Rows, cancellationToken))
+            {
+                // Read again under the lock: an owner marks its source kept before it releases it.
+                HashSet<string> appliedNames = launchedSources
+                    .Select(source => source.Datasource)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                RustLogProcessorService logProcessor = services.GetRequiredService<RustLogProcessorService>();
+                foreach (OperationRepairSource source in GetRequiredRepair(repair.Id).Sources
+                    .Where(source => source.ResetLogPositions
+                        && LogStepUnfinished(source)
+                        && appliedNames.Contains(source.Datasource)))
+                {
+                    await logProcessor.ResetLogPosition(source.Datasource, cancellationToken);
+                    // A cache clear has no log step to redo, so its reset is the whole step and a
+                    // retried attempt leaves the positions the import has read since.
+                    if (repair.Type == OperationType.CacheClearing)
+                    {
+                        await MarkLogPositionsKeptAsync(repair.Id, source.Datasource);
+                    }
+                }
+            }
         }
     }
 

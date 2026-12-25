@@ -18,7 +18,8 @@ const row = (logsWritable, logsDiskFull) => ({
   logsWritable,
   logsDiskFull,
   countFailed: false,
-  serviceCounts: { steam: 12 }
+  serviceCounts: { steam: 12 },
+  unreadableLogs: []
 });
 
 test('a full logs disk keeps Delete Log File available and names the full disk on a removal row', async () => {

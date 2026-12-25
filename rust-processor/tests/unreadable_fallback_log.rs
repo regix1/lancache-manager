@@ -1,14 +1,15 @@
 //! The bare-metal catch-all log (`fallback-access.log`) is never imported. While the app may not open
 //! it, an import still ends as completed and names no file, and a log purge that keeps unread lines
-//! still purges the services' logs. A service log the app may not open still fails the import.
+//! still purges the services' logs. An import fails when the only service log is one the app may not open.
 #![cfg(target_os = "linux")]
 
 mod deny_open;
 mod ingest_run;
+mod purge_run;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use ingest_run::IngestSchema;
 use lancache_processor::{log_purge, log_resume};
@@ -127,6 +128,146 @@ async fn an_import_still_fails_while_a_service_log_is_refused() {
     assert!(named.contains("steam-access.log"), "{named}");
 }
 
+#[tokio::test]
+async fn an_import_with_nothing_new_goes_on_beside_a_refused_service_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let shim = deny_open::compile_open_deny_shim(temp.path());
+    let logs = temp.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let steam = logs.join("steam-access.log");
+    let refused = logs.join("riot-access.log");
+    fs::write(&steam, steam_line("/lancache-heartbeat")).unwrap();
+    fs::write(&refused, steam_line("/lancache-heartbeat")).unwrap();
+
+    let schema = IngestSchema::create("beside_refused_").await;
+    let nothing_new = import(&schema, &shim, &logs, temp.path(), &json!({}), &refused);
+    let record = log_resume::load(&temp.path().join("rust_resume_default.json"));
+    let read = fs::read_to_string(&steam).unwrap();
+    fs::write(&steam, read + &steam_line("/depot/480/chunk/a")).unwrap();
+    let one_new = import(
+        &schema,
+        &shim,
+        &logs,
+        temp.path(),
+        &nothing_new["source_positions"],
+        &refused,
+    );
+    schema.drop().await;
+
+    assert_eq!(record.stems["steam-access.log"].position, 1);
+    for (progress, entries, steam_position) in [(&nothing_new, 0, 1), (&one_new, 1, 2)] {
+        assert_eq!(progress["terminal_status"], "partial", "{progress}");
+        assert_eq!(progress["entries_saved"], entries, "{progress}");
+        let named = progress["files_with_errors"].as_array().unwrap();
+        assert_eq!(named.len(), 1, "{progress}");
+        assert!(named[0].as_str().unwrap().contains("riot-access.log"));
+        assert_eq!(progress["files_left_unread"], 1, "{progress}");
+        assert_eq!(progress["refused_files_left_unread"], 1, "{progress}");
+        assert_eq!(
+            progress["saved_nothing_beside_refused_log"],
+            entries == 0,
+            "{progress}"
+        );
+        assert_eq!(
+            progress["source_positions"],
+            json!({ "steam-access.log": steam_position, "riot-access.log": 0 })
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_import_reads_the_rotated_log_of_a_series_whose_current_log_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let shim = deny_open::compile_open_deny_shim(temp.path());
+    let logs = temp.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let refused = logs.join("steam-access.log");
+    fs::write(
+        logs.join("steam-access.log.1"),
+        steam_line("/lancache-heartbeat"),
+    )
+    .unwrap();
+    fs::write(&refused, steam_line("/depot/480/chunk/a")).unwrap();
+
+    let schema = IngestSchema::create("rotated_beside_refused_").await;
+    let progress = import(&schema, &shim, &logs, temp.path(), &json!({}), &refused);
+    schema.drop().await;
+
+    assert_eq!(progress["terminal_status"], "partial", "{progress}");
+    assert_eq!(progress["refused_files_left_unread"], 1, "{progress}");
+    assert_eq!(
+        progress["source_positions"],
+        json!({ "steam-access.log": 1 })
+    );
+}
+
+/// A pass that resumes past the log never opens it again, so it counts the log from its own listing.
+#[tokio::test]
+async fn a_refused_rotated_log_counts_as_refused_in_later_imports_too() {
+    let temp = tempfile::tempdir().unwrap();
+    let shim = deny_open::compile_open_deny_shim(temp.path());
+    let logs = temp.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let current = logs.join("steam-access.log");
+    let refused = logs.join("steam-access.log.1");
+    fs::write(&refused, steam_line("/depot/480/chunk/a")).unwrap();
+    fs::write(&current, steam_line("/lancache-heartbeat")).unwrap();
+
+    let schema = IngestSchema::create("rotated_refused_").await;
+    let first = import(&schema, &shim, &logs, temp.path(), &json!({}), &refused);
+    let read = fs::read_to_string(&current).unwrap();
+    fs::write(&current, read + &steam_line("/depot/480/chunk/b")).unwrap();
+    let second = import(
+        &schema,
+        &shim,
+        &logs,
+        temp.path(),
+        &first["source_positions"],
+        &refused,
+    );
+    schema.drop().await;
+
+    assert_eq!(first["terminal_status"], "partial", "{first}");
+    assert_eq!(second["terminal_status"], "completed", "{second}");
+    for progress in [&first, &second] {
+        assert_eq!(progress["files_left_unread"], 1, "{progress}");
+        assert_eq!(progress["refused_files_left_unread"], 1, "{progress}");
+        assert_eq!(progress["saved_nothing_beside_refused_log"], false);
+    }
+}
+
+/// The status of the log fails with an I/O error, which says nothing about the app's rights.
+#[tokio::test]
+async fn a_log_unread_for_another_reason_does_not_count_as_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let shim = deny_open::compile_open_deny_shim(temp.path());
+    let logs = temp.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let failing = logs.join("riot-access.log");
+    fs::write(
+        logs.join("steam-access.log"),
+        steam_line("/lancache-heartbeat"),
+    )
+    .unwrap();
+    fs::write(&failing, steam_line("/lancache-heartbeat")).unwrap();
+
+    let schema = IngestSchema::create("status_fails_").await;
+    let progress = schema.import(
+        &logs,
+        temp.path(),
+        &json!({}),
+        &[
+            ("LD_PRELOAD", shim.as_os_str()),
+            ("LANCACHE_TEST_STATUS_ERROR_PATH", failing.as_os_str()),
+        ],
+    );
+    schema.drop().await;
+
+    assert_eq!(progress["terminal_status"], "failed", "{progress}");
+    assert_eq!(progress["files_left_unread"], 1, "{progress}");
+    assert_eq!(progress["refused_files_left_unread"], 0, "{progress}");
+}
+
 #[test]
 fn a_purge_does_not_refuse_over_the_fallback_log() {
     let temp = tempfile::tempdir().unwrap();
@@ -171,19 +312,22 @@ fn a_purge_does_not_refuse_over_the_fallback_log() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_cache_purge_log_entries"))
-        .arg(&logs)
-        .arg(&request)
-        .arg(temp.path().join("report.json"))
-        .arg("--stem-positions")
-        .arg(&positions)
-        .arg("--resume")
-        .arg(&resume_path)
-        .arg("--keep-unread-lines")
-        .env("LD_PRELOAD", &shim)
-        .env("LANCACHE_TEST_DENY_PATH", &refused)
-        .output()
-        .unwrap();
+    let output = purge_run::run_log_purge(
+        &logs,
+        &request,
+        &temp.path().join("report.json"),
+        &[
+            OsStr::new("--stem-positions"),
+            positions.as_os_str(),
+            OsStr::new("--resume"),
+            resume_path.as_os_str(),
+            OsStr::new("--keep-unread-lines"),
+        ],
+        &[
+            ("LD_PRELOAD", shim.as_os_str()),
+            ("LANCACHE_TEST_DENY_PATH", refused.as_os_str()),
+        ],
+    );
 
     assert!(
         output.status.success(),

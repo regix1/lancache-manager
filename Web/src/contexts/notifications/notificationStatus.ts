@@ -24,6 +24,9 @@ export function isTerminalNotificationStatus(
   return TERMINAL_STATUSES.some((terminal) => terminal === status);
 }
 
-// A repairing card's job already ended, so no cancel can reach it, as with a terminal card.
+// The job of a card whose repair runs already ended, so no cancel can reach it, as with a terminal
+// card. A canceled scan's card reads "canceling" until that repair ends.
 export const cancelUnreachable = (notification: UnifiedNotification): boolean =>
-  isTerminalNotificationStatus(notification.status) || notification.status === 'repairing';
+  isTerminalNotificationStatus(notification.status) ||
+  notification.status === 'repairing' ||
+  notification.details?.repairing === true;

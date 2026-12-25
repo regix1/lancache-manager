@@ -388,7 +388,8 @@ export function buildScheduledRunEntry(
             stageKey: `${i18nBase}.running`,
             context: countable ? { processed: 10, total: 100 } : {}
           },
-          { stageKey: `${i18nBase}.complete`, context: {} }
+          { stageKey: `${i18nBase}.complete`, context: {} },
+          { stageKey: `${i18nBase}.canceled`, context: {} }
         ]
       },
       apiEndpoint: `/api/system/schedules/${serviceKey}/run-status`,
@@ -423,7 +424,9 @@ export function buildScheduledRunEntry(
     } satisfies RegistryProgressConfig<ScheduledRunProgressEvent>,
     complete: {
       getSuccessMessage: skippedOrStageKeyMessage<ScheduledRunCompleteEvent>(),
-      getFailureMessage: errorOrStageKeyMessage<ScheduledRunCompleteEvent>()
+      getFailureMessage: errorOrStageKeyMessage<ScheduledRunCompleteEvent>(),
+      // The server sends the `.complete` key on a cancel too, so its key cannot word this ending.
+      getCanceledMessage: () => i18n.t(`${i18nBase}.canceled`)
     } satisfies RegistryCompleteConfig<ScheduledRunCompleteEvent>
   };
 }

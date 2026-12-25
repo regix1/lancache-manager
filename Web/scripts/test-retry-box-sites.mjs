@@ -447,6 +447,7 @@ test('hostnames: the box stays through Retry until the read answers', async () =
       mockModeRef: { current: false },
       attemptRef: { current: 0 },
       setLoading: noop,
+      setLoaded: noop,
       setError: errors.set,
       ApiService: { getClientHostnames: () => read.promise },
       setHostnameLookup: noop,

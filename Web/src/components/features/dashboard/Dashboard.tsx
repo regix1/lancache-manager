@@ -379,6 +379,7 @@ const Dashboard: React.FC = () => {
     isEditMode,
     showDragHint,
     dragHandlers,
+    swapCardOrder,
     resetCardOrder,
     hideDragHint,
     toggleEditMode,
@@ -388,6 +389,7 @@ const Dashboard: React.FC = () => {
     storageKey: STORAGE_KEYS.DASHBOARD_CARD_ORDER,
     dragHintStorageKey: 'dashboard-hide-drag-hint'
   });
+  const [cardMoveText, setCardMoveText] = useState('');
 
   // The chip on a stale card is the way back to the card that reruns the scan; both of those live
   // in the Management tab's Storage section. It goes inert while cards are being rearranged or for
@@ -869,6 +871,27 @@ const Dashboard: React.FC = () => {
   }, [cardOrder, allStatCards]);
 
   const visibleCards = orderedStatCards.filter((card: StatCardData) => card.visible);
+  const handleCardKeyDown = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+    card: StatCardData,
+    cardIndex: number
+  ): void => {
+    let step = 0;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') step = -1;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') step = 1;
+    if (step === 0) return;
+    event.preventDefault();
+    const neighborIndex = cardIndex + step;
+    if (neighborIndex < 0 || neighborIndex >= visibleCards.length) return;
+    swapCardOrder(card.key, visibleCards[neighborIndex].key);
+    setCardMoveText(
+      t('dashboard.cardMoved', {
+        card: card.title,
+        position: neighborIndex + 1,
+        total: visibleCards.length
+      })
+    );
+  };
   const hiddenCards = orderedStatCards.filter((card: StatCardData) => !card.visible);
   const hiddenCardsCount = hiddenCards.length;
 
@@ -1166,9 +1189,15 @@ const Dashboard: React.FC = () => {
                 <Tooltip
                   content={t('tooltips.dragToReorder')}
                   strategy="overlay"
-                  className="absolute top-[3.8125rem] right-[1.5625rem] opacity-0 group-hover:opacity-100 transition-opacity hidden md:block z-[5]"
+                  className="absolute top-[3.8125rem] right-[1.5625rem] opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity hidden md:block z-[5]"
                 >
-                  <div className="p-1 themed-border-radius-sm cursor-grab hover:bg-themed-hover">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-label={t('dashboard.moveCard', { card: card.title })}
+                    onKeyDown={(event) => handleCardKeyDown(event, card, cardIndex)}
+                    className="p-1 themed-border-radius-sm cursor-grab hover:bg-themed-hover focus-ring"
+                  >
                     <GripVertical className="drag-handle-icon w-4 h-4" />
                   </div>
                 </Tooltip>
@@ -1178,7 +1207,11 @@ const Dashboard: React.FC = () => {
               {isEditMode && (
                 <div className="absolute top-[3.6875rem] right-[1.4375rem] md:hidden z-[5] edit-mode-handle">
                   <div
-                    className={`edit-mode-handle-inner p-1.5 themed-border-radius-sm ${
+                    role="button"
+                    tabIndex={0}
+                    aria-label={t('dashboard.moveCard', { card: card.title })}
+                    onKeyDown={(event) => handleCardKeyDown(event, card, cardIndex)}
+                    className={`edit-mode-handle-inner p-1.5 themed-border-radius-sm focus-ring ${
                       draggedCard === card.key ? 'handle-active' : ''
                     }`}
                   >
@@ -1232,6 +1265,10 @@ const Dashboard: React.FC = () => {
             </div>
           );
         })}
+      </div>
+
+      <div className="sr-only" aria-live="polite">
+        {cardMoveText}
       </div>
 
       {/* Charts Row - Pass the actual data arrays */}

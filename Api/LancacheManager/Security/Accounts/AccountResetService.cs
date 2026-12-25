@@ -1,5 +1,4 @@
 using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -78,9 +77,7 @@ public sealed class AccountResetService(
         var targets = reset.AccountIds.Where(id => !access.IsAllowedByEnvironment(id)).ToHashSet();
         if (targets.Count > 0)
         {
-            await services.GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(targets, cancellationToken);
-            await services.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(targets, cancellationToken);
-            await services.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(targets, cancellationToken);
+            await AccessService.ClearGameLoginsAsync(services, targets, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             access.ForgetAccounts(targets);
         }

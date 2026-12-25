@@ -36,4 +36,11 @@ public class LogRemovalProgress : RustProgressBase
     /// </summary>
     [JsonPropertyName("lines_removed_before_position_by_stem")]
     public Dictionary<string, long>? LinesRemovedBeforePositionByStem { get; set; }
+
+    /// <summary>
+    /// The names of the logs that can hold the service and whose status could not be read; the child then
+    /// changed no log. It leaves an empty list out of its file.
+    /// </summary>
+    [JsonPropertyName("unreadable_sources")]
+    public List<string>? UnreadableSources { get; set; }
 }

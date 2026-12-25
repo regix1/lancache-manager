@@ -174,7 +174,26 @@ public sealed class ExternalSignInService
             _accessService.SetOidcOwnerAccount(settings.Id, account.Id, settings.Revision);
         }
 
-        var session = await _sessionService.CreateAccountSessionAsync(httpContext, account, SignInMethod.External);
+        (string RawToken, UserSession Session) session;
+        try
+        {
+            session = await _sessionService.CreateAccountSessionAsync(httpContext, account, SignInMethod.External);
+        }
+        catch when (accountCreated)
+        {
+            // Only the row goes. ForgetAccounts would also take the person off the allowed list and clear the
+            // owner's identity; with the login's settings kept, the next try makes the account again.
+            try
+            {
+                await RemoveUnusedAccountAsync(account.Id);
+                await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not remove account {AccountId} after its first sign-in failed", account.Id);
+            }
+            throw;
+        }
 
         // The switch to sign-in off deletes the accounts it finds once its mode is saved. A sign-in that
         // reads sign-in still on here saved before that delete, which removes it; one that reads it off
@@ -276,27 +295,31 @@ public sealed class ExternalSignInService
     public async Task CancelAsync(ExternalSignInResult signIn)
     {
         await _sessionService.RevokeSessionAsync(signIn.SessionId);
-        if (signIn.AccountCreated)
+        if (signIn.AccountCreated && !_accessService.HasOwnerAccount(signIn.AccountId))
         {
-            await using var context = await _dbContextFactory.CreateDbContextAsync();
-            var accountInUse = _accessService.HasOwnerAccount(signIn.AccountId)
-                || await context.UserSessions.AnyAsync(session =>
-                    session.AccountId == signIn.AccountId
-                    && session.Id != signIn.SessionId
-                    && !session.IsRevoked);
-            var account = accountInUse
-                ? null
-                : await context.UserAccounts.SingleOrDefaultAsync(candidate => candidate.Id == signIn.AccountId);
-            if (account is not null)
-            {
-                context.UserAccounts.Remove(account);
-                await context.SaveChangesAsync();
-            }
+            await RemoveUnusedAccountAsync(signIn.AccountId);
         }
 
         // The sign-in already told open Users pages about this session, and about the account when
         // it was new. The revoke sends no list event, and this one reloads both lists.
         await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
+    }
+
+    /// <summary>Removes the row of an account a sign-in created, unless a session that is not revoked uses it.</summary>
+    private async Task RemoveUnusedAccountAsync(Guid accountId)
+    {
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
+        if (await context.UserSessions.AnyAsync(session => session.AccountId == accountId && !session.IsRevoked))
+        {
+            return;
+        }
+
+        UserAccount? account = await context.UserAccounts.SingleOrDefaultAsync(candidate => candidate.Id == accountId);
+        if (account is not null)
+        {
+            context.UserAccounts.Remove(account);
+            await context.SaveChangesAsync();
+        }
     }
 
     /// <summary>

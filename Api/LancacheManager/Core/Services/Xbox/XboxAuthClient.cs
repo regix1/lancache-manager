@@ -194,7 +194,7 @@ public class XboxAuthClient
         var token = JsonSerializer.Deserialize<XboxMsaTokenResponse>(json, _readOptions);
         if (form["grant_type"] == "refresh_token"
             && response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Unauthorized
-            && token?.Error == "invalid_grant")
+            && token?.Error is "invalid_grant" or "invalid_token" or "interaction_required")
             throw new ValidationException("The Xbox refresh token was rejected")
             {
                 StageKey = "errors.integration.reauthenticationRequired"
@@ -239,9 +239,9 @@ public class XboxAuthClient
     /// <summary>
     /// Enumerates the account's owned titles via titlehub and resolves each title to its per-file CDN
     /// fragments via DisplayCatalog + the signed GetBasePackage call. Returns the <see cref="CdnInfo"/> list
-    /// to feed into <c>MergeDaemonCatalogAsync</c> and how many titles could not be read; a title Microsoft
-    /// lists no package for is not one of them. <paramref name="onProgress"/> gets (titles read, titles
-    /// owned) after every title, skipped ones included.
+    /// to feed into <c>MergeDaemonCatalogAsync</c> and how many titles could not be read in full; the paths that
+    /// came for such a title are in the list. A title Microsoft lists no package for is not one of them.
+    /// <paramref name="onProgress"/> gets (titles read, titles owned) after every title, skipped ones included.
     /// </summary>
     internal async Task<(List<CdnInfo> Titles, int Failed)> HarvestTitlesAsync(
         XboxAccountTokens account, XblRequestSigner signer, Func<int, int, Task> onProgress, CancellationToken cancellationToken = default)
@@ -257,10 +257,18 @@ public class XboxAuthClient
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                if (!string.IsNullOrEmpty(title.ProductId)
-                    && await ResolveTitleAsync(title, title.ProductId, account.UpdateHeader, signer, cancellationToken) is { } resolved)
+                if (!string.IsNullOrEmpty(title.ProductId))
                 {
-                    cdnInfos.Add(resolved);
+                    (CdnInfo? resolved, bool incomplete) = await ResolveTitleAsync(
+                        title, title.ProductId, account.UpdateHeader, signer, cancellationToken);
+                    if (resolved != null) cdnInfos.Add(resolved);
+                    if (incomplete)
+                    {
+                        failed++;
+                        _logger.LogWarning(
+                            "Xbox left out files of product {ProductId} ({Title}); only the paths that came are stored",
+                            title.ProductId, title.Name);
+                    }
                 }
             }
             // An HttpClient timeout is a canceled task with an inner TimeoutException: a slow request, not a cancel, so it fails this title only.
@@ -278,29 +286,36 @@ public class XboxAuthClient
         return (cdnInfos, failed);
     }
 
-    private async Task<CdnInfo?> ResolveTitleAsync(
+    // Incomplete: a package was found, and Xbox left out its file list, the name or address of a file, or every file.
+    private async Task<(CdnInfo? Title, bool Incomplete)> ResolveTitleAsync(
         XboxTitleHubTitle title, string productId, string updateHeader, XblRequestSigner signer, CancellationToken cancellationToken)
     {
         List<string> contentIds = await GetContentIdsAsync(productId, cancellationToken);
         if (contentIds.Count == 0)
         {
-            return null;
+            return (null, false);
         }
 
         var allFiles = new List<XboxPackageFile>();
+        bool listMissing = false;
+        bool emptyPackage = false;
         foreach (var contentId in contentIds)
         {
             XboxGetBasePackageResponse package = await GetBasePackageAsync(contentId, updateHeader, signer, cancellationToken);
-            if (package.PackageFound && package.PackageFiles != null)
+            if (!package.PackageFound) continue;
+            if (package.PackageFiles == null)
             {
-                allFiles.AddRange(package.PackageFiles);
+                listMissing = true;
+                continue;
             }
+            emptyPackage |= package.PackageFiles.Count == 0;
+            allFiles.AddRange(package.PackageFiles);
         }
 
-        var fragments = CollectFilePathFragments(allFiles, out var cdnHost);
+        List<string> fragments = CollectFilePathFragments(allFiles, out string? cdnHost, out bool fileIncomplete);
         if (fragments.Count == 0)
         {
-            return null;
+            return (null, listMissing || fileIncomplete || emptyPackage);
         }
 
         var resolved = new CdnInfo
@@ -313,7 +328,7 @@ public class XboxAuthClient
 
         // Gentle pacing between titles, mirroring EpicApiDirectClient's catalog loop.
         await Task.Delay(100, cancellationToken);
-        return resolved;
+        return (resolved, listMissing || fileIncomplete);
     }
 
     private async Task<string> AuthenticateUserAsync(string accessToken, CancellationToken cancellationToken)
@@ -425,8 +440,16 @@ public class XboxAuthClient
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var titleHub = JsonSerializer.Deserialize<XboxTitleHubResponse>(json, _readOptions);
 
+        // An account without games gets an empty list. An answer without the list did not answer the question; the key
+        // ends the refresh as failed, where an error without one only counts as a failed step.
+        List<XboxTitleHubTitle> titles = titleHub?.Titles
+            ?? throw new ServiceUnavailableException("Xbox answered the owned titles request without a title list")
+            {
+                StageKey = "signalr.xboxMapping.failed"
+            };
+
         // Only MS-Store/Xbox titles (non-null pfn AND productId) are resolvable to a package; de-dup by ProductId.
-        return (titleHub?.Titles ?? new List<XboxTitleHubTitle>())
+        return titles
             .Where(t => !string.IsNullOrEmpty(t.Pfn) && !string.IsNullOrEmpty(t.ProductId))
             .GroupBy(t => t.ProductId!, StringComparer.OrdinalIgnoreCase)
             .Select(g => g.First())
@@ -446,8 +469,12 @@ public class XboxAuthClient
         string json = await response.Content.ReadAsStringAsync(cancellationToken);
         var catalog = JsonSerializer.Deserialize<XboxDisplayCatalogResponse>(json, _readOptions);
 
+        // A product without a package is answered with an empty list. Without the list the product was not read.
+        List<XboxDisplayCatalogProduct> products = catalog?.Products
+            ?? throw new InvalidOperationException($"The Microsoft Store catalog answered for product {productId} without a product list");
+
         var contentIds = new List<string>();
-        foreach (var product in catalog?.Products ?? new List<XboxDisplayCatalogProduct>())
+        foreach (XboxDisplayCatalogProduct product in products)
         {
             foreach (var skuAvailability in product.DisplaySkuAvailabilities ?? new List<XboxDisplaySkuAvailability>())
             {
@@ -591,11 +618,14 @@ public class XboxAuthClient
     /// path (query stripped), and outputs the first file's host as <paramref name="cdnHost"/>. Mirrors the
     /// daemon's <c>ManifestHandler.CollectFilePathFragments</c> (minus the slice expansion the manager does
     /// not need). Each fragment is a <c>/filestreamingservice/files/&lt;GUID&gt;</c> or assets1 package path
-    /// that <c>XboxMappingService.IsValidFragment</c> validates downstream.
+    /// that <c>XboxMappingService.IsValidFragment</c> validates downstream. <paramref name="fileIncomplete"/> is true
+    /// when a file came without its name or a usable address.
     /// </summary>
-    internal static List<string> CollectFilePathFragments(IEnumerable<XboxPackageFile> files, out string? cdnHost)
+    internal static List<string> CollectFilePathFragments(
+        IEnumerable<XboxPackageFile> files, out string? cdnHost, out bool fileIncomplete)
     {
         cdnHost = null;
+        fileIncomplete = false;
         var fragments = new List<string>();
 
         foreach (var file in files)
@@ -605,10 +635,21 @@ public class XboxAuthClient
                 continue;
             }
 
-            var cdnRoot = file.CdnRootPaths![0].TrimEnd('/');
-            var fullUrl = $"{cdnRoot}/{file.RelativeUrl!.TrimStart('/')}";
+            if (string.IsNullOrEmpty(file.FileName)
+                || string.IsNullOrEmpty(file.RelativeUrl)
+                || file.CdnRootPaths == null
+                || file.CdnRootPaths.Length == 0
+                || string.IsNullOrEmpty(file.CdnRootPaths[0]))
+            {
+                fileIncomplete = true;
+                continue;
+            }
+
+            string cdnRoot = file.CdnRootPaths[0].TrimEnd('/');
+            string fullUrl = $"{cdnRoot}/{file.RelativeUrl.TrimStart('/')}";
             if (!Uri.TryCreate(fullUrl, UriKind.Absolute, out var uri))
             {
+                fileIncomplete = true;
                 continue;
             }
 
@@ -625,17 +666,7 @@ public class XboxAuthClient
     }
 
     private static bool ShouldSkipPackageFile(XboxPackageFile file)
-    {
-        if (string.IsNullOrEmpty(file.FileName)
-            || string.IsNullOrEmpty(file.RelativeUrl)
-            || file.CdnRootPaths == null
-            || file.CdnRootPaths.Length == 0
-            || string.IsNullOrEmpty(file.CdnRootPaths[0]))
-        {
-            return true;
-        }
-        return _excludedExtensions.Any(ext => file.FileName.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
-    }
+        => _excludedExtensions.Any(ext => file.FileName?.EndsWith(ext, StringComparison.OrdinalIgnoreCase) == true);
 
     #endregion
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { answers, openTab } from './tab-page.mjs';
+import { answers, cardOrder, openTab } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked.
@@ -81,11 +81,7 @@ test(
             await page.getByRole('button', { name: t('dashboard.edit'), exact: true }).click();
             await page.locator('.edit-mode-handle').first().waitFor({ state: 'visible' });
             await page.evaluate(settle);
-            const cardKeys = await page.evaluate(() =>
-              [...globalThis.document.querySelectorAll('[data-card-key]')].map(
-                (el) => el.dataset.cardKey
-              )
-            );
+            const cardKeys = await cardOrder(page);
             assert.ok(cardKeys.length > 0, `${language} ${width} px: expected dashboard cards`);
             let checkedHere = 0;
             for (const cardKey of cardKeys) {
@@ -116,11 +112,7 @@ test(
           });
           try {
             await page.evaluate(settle);
-            const cardKeys = await page.evaluate(() =>
-              [...globalThis.document.querySelectorAll('[data-card-key]')].map(
-                (el) => el.dataset.cardKey
-              )
-            );
+            const cardKeys = await cardOrder(page);
             assert.ok(cardKeys.length > 0, `${language} ${width} px: expected dashboard cards`);
             let checkedHere = 0;
             for (const cardKey of cardKeys) {

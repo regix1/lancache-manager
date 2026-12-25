@@ -167,7 +167,13 @@ pub fn discover_log_files<P: AsRef<Path>>(
     }
 
     log_files.retain(|log_file| is_listed_file(&log_file.path, unreadable));
+    order_log_series(&mut log_files);
 
+    Ok(log_files)
+}
+
+/// Puts the logs of one series from oldest to newest, with one copy of each rotation.
+pub(crate) fn order_log_series(log_files: &mut Vec<LogFile>) {
     // During logrotate's compression window, one rotation exists as both a complete plain file
     // and an archive that is still being written. Logrotate removes the plain file afterwards.
     // Keeping the plain copy here gives every consumer one series and one line count.
@@ -185,6 +191,4 @@ pub fn discover_log_files<P: AsRef<Path>>(
 
     // Sort from oldest to newest
     log_files.sort();
-
-    Ok(log_files)
 }

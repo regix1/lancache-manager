@@ -8,12 +8,14 @@ import {
   english as translate,
   liftConstArrow,
   liftHookCallback,
+  MemoryStorage,
   parseSource,
   compileToUrl,
   moduleUrl
 } from './transpile-module.mjs';
-import { hookStore } from './component-hooks.mjs';
+import { hookStore, turns } from './component-hooks.mjs';
 import { failedAttempt, shownTexts } from './failure-attempt.mjs';
+import { ask, challenge, deferred, openTabOn } from './login-hook-drivers.mjs';
 
 const { supportsConcurrentPrefill, canStartPrefill, getPrefillRunProgress } = await import(
   await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
@@ -537,3 +539,126 @@ test('while a cancel is ending the old login, the status line says so and Log in
     loginStore.canceling = false;
   }
 });
+
+/** A container's sign-in at its password step, with the read after a reconnect still out. */
+const reconnectReadOut = async (t) => {
+  const flow = await openTabOn(t);
+  await flow.start();
+  const read = deferred();
+  flow.poll = () => read.promise;
+  flow.reconnect();
+  return {
+    flow,
+    answer: async (question) => {
+      read.resolve({ ...question, sessionId: 'session' });
+      await turns(3);
+    },
+    question: () => flow.store.getPersistentLoginState('Steam').pendingChallenge.challengeId
+  };
+};
+
+test('a code step pushed while the read after a reconnect is out stays when the older answer comes', async (t) => {
+  const { flow, answer, question } = await reconnectReadOut(t);
+  assert.equal(question(), 'first');
+  flow.handlers.get('challenge:Steam')({
+    sessionId: 'session',
+    challenge: challenge('code', '2fa')
+  });
+  await answer(challenge('first', 'password'));
+  assert.equal(question(), 'code');
+  assert.equal(flow.render().state.needsTwoFactor, true, 'the code step left the window');
+});
+
+test('a session update without a step during the read after a reconnect keeps its code step', async (t) => {
+  const { flow, answer, question } = await reconnectReadOut(t);
+  flow.handlers.get('session:Steam')({
+    id: 'session',
+    authState: 'LoggingIn',
+    loginAttempt: 7,
+    loginWaitKey: null
+  });
+  await answer(challenge('code', '2fa'));
+  assert.equal(question(), 'code');
+  assert.equal(flow.render().state.needsTwoFactor, true, 'the missed code step never showed');
+});
+
+/** What the server pushes while the read after a page reload is out, with the read's answer and the step to show. */
+const DURING_RELOAD_READ = {
+  'a code step stays when the older answer comes': {
+    push: ['challenge:Steam', { sessionId: 'session', challenge: challenge('code', '2fa') }],
+    answered: challenge('first', 'password')
+  },
+  'a session update without a step keeps the code step of the answer': {
+    push: ['session:Steam', { id: 'session', authState: 'LoggingIn', loginAttempt: 7 }],
+    answered: challenge('code', '2fa')
+  }
+};
+
+for (const [order, { push, answered }] of Object.entries(DURING_RELOAD_READ))
+  test(`pushed while the read after a page reload is out: ${order}`, async (t) => {
+    const storage = new MemoryStorage();
+    const left = await openTabOn(t, storage);
+    await left.start();
+    left.hide();
+    left.depart();
+
+    const flow = await openTabOn(t, storage);
+    const texts = flow.store.persistentLoginMessages((key) => key, 'Steam');
+    assert.equal(flow.store.restorePersistentLoginClock('Steam', 'session', texts), true);
+    const read = deferred();
+    flow.poll = () => read.promise;
+    const reading = flow.store.reconcilePersistentLoginFromServer('Steam', 'session', texts);
+    const [name, body] = push;
+    flow.handlers.get(name)(body);
+    read.resolve({ ...answered, sessionId: 'session' });
+    assert.equal(await reading, 'challenge', 'a container window opens only for a step');
+    assert.equal(flow.store.getPersistentLoginState('Steam').pendingChallenge.challengeId, 'code');
+    assert.equal(flow.render().state.needsTwoFactor, true, 'the code step is not in the window');
+  });
+
+/** What reaches the page after the Cancel, before or as the first step of the canceled sign-in. */
+const AFTER_EARLY_CANCEL = {
+  'the step is the next message': async ({ page, step }) => page.prompt(step),
+  'a subscribe answers with the number from before': async ({ page, step }) => {
+    page.session({ authState: 'NotAuthenticated', loginAttempt: 0 });
+    page.prompt(step);
+  },
+  'a session update carries the canceled number': async ({ page, step }) => {
+    page.session({ authState: 'LoggingIn', loginAttempt: 1 });
+    page.prompt(step);
+  },
+  'a sign-in state carries the canceled number': async ({ page, step }) => {
+    page.state('LoggingIn', 1);
+    page.prompt(step);
+  },
+  'the step is read instead of pushed': async ({ flow, page, step }) => {
+    flow.poll = async () => step;
+    await page.read();
+  }
+};
+
+for (const [order, arrive] of Object.entries(AFTER_EARLY_CANCEL))
+  test(`a sign-in canceled before its number is known stays closed: ${order}`, async (t) => {
+    const flow = await openTabOn(t);
+    flow.startReply = () => new Promise(() => undefined);
+    const page = await flow.sessionDriver();
+    void page.logIn();
+    await turns(2);
+    await page.render().actions.cancel();
+    assert.equal(page.sent('cancel').length, 1, 'the cancel was not sent');
+
+    await arrive({ flow, page, step: ask('canceled', '2fa', { attempt: 1 }) });
+    await turns(2);
+    assert.equal(page.entry.pendingChallenge, null, 'the canceled sign-in opened its step');
+
+    flow.startReply = async () => ask('own', '2fa', { attempt: 2 });
+    void page.logIn();
+    await turns(4);
+    assert.equal(
+      page.entry.pendingChallenge?.challengeId,
+      'own',
+      'the Log in after the cancel did not open its own step'
+    );
+    page.prompt(ask('own-next', 'steamguard', { attempt: 2 }));
+    assert.equal(page.entry.pendingChallenge.challengeId, 'own-next');
+  });

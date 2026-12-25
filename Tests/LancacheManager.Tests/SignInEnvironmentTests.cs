@@ -860,9 +860,8 @@ public sealed class SignInEnvironmentTests : IDisposable
             context.UserAccounts.Add(AccountResetTests.Account(member));
             await context.SaveChangesAsync();
         }
-        var failing = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(database.Options)
-            .AddInterceptors(new AccountDeleteFails())
-            .Options);
+        TestDbContextFactory failing = AccountManagementTests.DeletingContexts(
+            database, () => throw new DbUpdateException("The account delete could not be saved"));
 
         // The key has already changed when the delete fails, so the rotation still answers with the
         // new key, and tells the owner the other accounts were kept.
@@ -1320,7 +1319,13 @@ public sealed class SignInEnvironmentTests : IDisposable
             }
             var caller = AccountResetTests.Session(ownerId, "live");
             caller.SessionType = SessionType.Admin;
-            var httpContext = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
+            // The removal of the other accounts resolves the three login stores from the request.
+            ServiceProvider services = new ServiceCollection()
+                .AddSingleton(_steam)
+                .AddSingleton(_epic)
+                .AddSingleton(_xbox)
+                .BuildServiceProvider();
+            var httpContext = new DefaultHttpContext { RequestServices = services };
             httpContext.Items["Session"] = caller;
             var sessions = new SessionService(
                 contexts,
@@ -1352,22 +1357,6 @@ public sealed class SignInEnvironmentTests : IDisposable
 
             var answer = Assert.IsType<OkObjectResult>(await controller.RegenerateApiKeyAsync());
             return Assert.IsType<ApiKeyRegenerateResponse>(answer.Value);
-        }
-    }
-
-    /// <summary>Fails the save that deletes accounts, the way a lost database connection would.</summary>
-    private sealed class AccountDeleteFails : SaveChangesInterceptor
-    {
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData saving,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default)
-        {
-            if (saving.Context?.ChangeTracker.Entries<UserAccount>().Any(entry => entry.State == EntityState.Deleted) == true)
-            {
-                throw new DbUpdateException("The account delete could not be saved");
-            }
-            return base.SavingChangesAsync(saving, result, cancellationToken);
         }
     }
 

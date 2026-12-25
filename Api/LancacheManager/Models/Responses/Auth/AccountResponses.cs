@@ -28,6 +28,12 @@ public class AccountResponse
     /// and <see cref="CreatedAtUtc"/> stands in.
     /// </summary>
     public DateTime? UpdatedAtUtc { get; set; }
+
+    /// <summary>
+    /// Version text of the stored name and password hash, a SHA-256 that changes with either of them,
+    /// also when <see cref="UpdatedAtUtc"/> does not.
+    /// </summary>
+    public string Fingerprint { get; set; } = string.Empty;
 }
 
 /// <summary>Body of <c>POST /api/accounts</c>.</summary>
@@ -56,6 +62,12 @@ public class EditAccountRequest
     /// Null writes without a version check so other callers keep working.
     /// </summary>
     public DateTime? ExpectedUpdatedAtUtc { get; set; }
+
+    /// <summary>
+    /// The <see cref="AccountResponse.Fingerprint"/> the caller last read. Null leaves the check to
+    /// <see cref="ExpectedUpdatedAtUtc"/> alone.
+    /// </summary>
+    public string? ExpectedFingerprint { get; set; }
 }
 
 /// <summary>Body of <c>PUT /api/accounts/{id}/disabled</c>.</summary>

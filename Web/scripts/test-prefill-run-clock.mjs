@@ -14,6 +14,7 @@ import {
 } from './transpile-module.mjs';
 
 const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
+const { shownGameName } = await import(await compileToUrl('../src/utils/shownGameName.ts'));
 
 const timezoneUrl = await compileTree('../src/utils/timezone.ts');
 const { setServerTimezone } = await import(timezoneUrl);
@@ -88,6 +89,7 @@ const cardScope = {
   isPrefillRunActive,
   getPrefillProgressStateKey,
   getPrefillRunReasonKey,
+  shownGameName,
   formatBytes: String,
   formatSpeed: String,
   formatPercent: String,

@@ -5,9 +5,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// A Log in on a signed-in session asks the daemon again without moving to LoggingIn. When that login cannot be sent,
-/// the session keeps the sign-in state and the settle it had before the Log in: a pending image update waits only for a
-/// session the daemon has not yet told its sign-in state.
+/// A Log in on a signed-in session whose status could not be read asks the daemon again without moving to LoggingIn.
+/// When that login cannot be sent, the session keeps the sign-in state and the settle it had before the Log in: a
+/// pending image update waits only for a session the daemon has not yet told its sign-in state.
 /// </summary>
 public sealed class ReauthSendFailureKeepsSettleTests
 {

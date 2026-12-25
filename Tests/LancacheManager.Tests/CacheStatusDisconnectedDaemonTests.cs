@@ -23,7 +23,8 @@ public sealed class CacheStatusDisconnectedDaemonTests
             operatingSystems: null),
         [typeof(IReadOnlyList<CachedAppInput>)] = (client, expiresAtUtc) => client.CheckCacheStatusAsync(
             [new CachedAppInput { AppId = "10" }],
-            expiresAtUtc)
+            expiresAtUtc,
+            languages: null)
     };
 
     [Fact]

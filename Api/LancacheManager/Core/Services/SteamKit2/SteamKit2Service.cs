@@ -94,6 +94,9 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     // Placeholder until InitializeAsync loads the stored mode; matches the fresh-install default in
     // ManagerState so a tick that lands before initialization cannot start an unusable scan.
     private object _crawlIncrementalMode = "github"; // true (incremental) / false (full) / "github"
+    // Held over the two writes of a changed mode, the stored one and the one in use, so two saves that
+    // overlap cannot leave them apart. Taken before the state service's own lock.
+    private readonly object _crawlModeLock = new();
     private readonly PicsDataService _picsDataService;
     private uint _lastChangeNumberSeen;
     private readonly object _baselineLock = new();
@@ -761,10 +764,13 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         get => _crawlIncrementalMode;
         set
         {
-            // Save to state for persistence across restarts
-            _stateService.SetCrawlIncrementalMode(value);
+            lock (_crawlModeLock)
+            {
+                // Stored first, so a refused save leaves the mode in use as it was.
+                _stateService.SetCrawlIncrementalMode(value);
+                _crawlIncrementalMode = value;
+            }
 
-            _crawlIncrementalMode = value;
             PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.DepotCrawlModeChanged));
 
             var modeStr = CrawlModeLabel(value);

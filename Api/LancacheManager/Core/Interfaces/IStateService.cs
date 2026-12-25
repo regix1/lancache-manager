@@ -223,19 +223,18 @@ public interface IStateService
 
     /// <summary>The DNS server an admin named for client hostname lookups, or null to discover one.</summary>
     string? GetClientHostnameResolver();
-    void SetClientHostnameResolver(string? resolverIp);
 
     /// <summary>Whether guest sessions are shown client machine names. Off by default.</summary>
     bool GetClientHostnameGuestAccess();
-    void SetClientHostnameGuestAccess(bool allowed);
 
     /// <summary>Whether the lookup may ask the router addresses of each client's own subnet.</summary>
     bool GetClientHostnameRouterLookup();
-    void SetClientHostnameRouterLookup(bool enabled);
 
     /// <summary>Whether the lookup may ask Docker for resolvers and the Docker host.</summary>
     bool GetClientHostnameDockerLookup();
-    void SetClientHostnameDockerLookup(bool enabled);
+
+    /// <summary>Stores the four client hostname settings with one write, so a failed save changes none of them.</summary>
+    void SetClientHostnameSettings(ClientHostnameSettings settings);
 
     // Stats Exclusion Methods
     void SetExcludedClientIps(List<string> ips);
@@ -272,9 +271,12 @@ public interface IStateService
     void SetDefaultPrefillMaxConcurrency(string value);
     string GetDefaultPrefillMode();
     void SetDefaultPrefillMode(string mode);
+    List<string> GetDefaultPrefillLanguages();
+    void SetDefaultPrefillLanguages(List<string> languages);
 
     // Cache generation: the id of the cache record the prefill daemons compare against
     string? GetCacheGeneration();
+    DateTime? GetCacheGenerationChangedAtUtc();
     Task BumpCacheGenerationAsync(CancellationToken cancellationToken = default);
     Task<T> RunWithCacheGenerationAsync<T>(Func<string?, Task<T>> operation, CancellationToken cancellationToken = default);
 

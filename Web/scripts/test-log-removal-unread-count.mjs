@@ -17,7 +17,8 @@ const row = (datasource, countFailed, serviceCounts) => ({
   logsWritable: !countFailed,
   enabled: true,
   countFailed,
-  serviceCounts
+  serviceCounts,
+  unreadableLogs: []
 });
 
 test('a datasource whose log counts could not be read shows a failure, not an empty log', async () => {

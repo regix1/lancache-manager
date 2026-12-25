@@ -400,10 +400,18 @@ public class AuthController : ControllerBase
         {
             // A mode saved after the read above ended the password sessions it refuses before this one
             // existed, and every other session already existed for that sweep. So only this session is
-            // read against the sweep's rule again, and it ends here when the saved mode refuses it.
-            if (_accessService is not null
+            // read against the sweep's rule again, and it ends here when the saved mode refuses it. A new
+            // password is stored before the account's sessions are ended, so a password replaced since the
+            // check above either ended this session already or is seen by the stamp.
+            bool refusedByMode = _accessService is not null
                 && !_accessService.UsesPassword()
-                && !_accessService.AllowsOwnerPassword(account))
+                && !_accessService.AllowsOwnerPassword(account);
+            if (refusedByMode
+                || !await StampSignInAsync(
+                    account.Id,
+                    account.PasswordHash,
+                    request.Password,
+                    rewriteHash: password == PasswordVerificationResult.SuccessRehashNeeded))
             {
                 await _sessionService.RevokeSessionAsync(session.Id);
                 await _identityAuditService.RecordAsync(
@@ -413,10 +421,6 @@ public class AuthController : ControllerBase
                     targetAccountId: account.Id);
                 return InvalidCredentialsRefused();
             }
-            await StampSignInAsync(
-                account.Id,
-                request.Password,
-                rewriteHash: password == PasswordVerificationResult.SuccessRehashNeeded);
             await _sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
         }
         catch
@@ -1039,52 +1043,37 @@ public class AuthController : ControllerBase
             var wasBattleNetEnabled = _stateService.GetBattleNetGuestPrefillEnabledByDefault();
             var wasRiotEnabled = _stateService.GetRiotGuestPrefillEnabledByDefault();
 
-            _sessionService.SetSteamGuestPrefillEnabled(request.EnabledByDefault);
-            _sessionService.SetGuestPrefillDurationHours(request.DurationHours);
-            _stateService.SetDefaultGuestMaxThreadCount(request.MaxThreadCount);
-
-            // Battle.net is an optional, anonymous service; only update when the caller supplies values.
-            if (request.BattleNetEnabledByDefault.HasValue)
-                _stateService.SetBattleNetGuestPrefillEnabledByDefault(request.BattleNetEnabledByDefault.Value);
-            if (request.BattleNetDurationHours.HasValue)
-                _stateService.SetBattleNetGuestPrefillDurationHours(request.BattleNetDurationHours.Value);
-
-            // Riot is an optional, anonymous service; only update when the caller supplies values.
-            if (request.RiotEnabledByDefault.HasValue)
-                _stateService.SetRiotGuestPrefillEnabledByDefault(request.RiotEnabledByDefault.Value);
-            if (request.RiotDurationHours.HasValue)
-                _stateService.SetRiotGuestPrefillDurationHours(request.RiotDurationHours.Value);
-
-            var steamGrantCount = 0;
+            var turnedOn = new List<(PrefillPlatform Service, int DurationHours)>();
             if (request.EnabledByDefault && !wasSteamEnabled)
-            {
-                var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
-                    PrefillPlatform.Steam, request.DurationHours);
-                EmitDefaultPrefillGrants(grants,"steam");
-                steamGrantCount = grants.Count;
-            }
-
-            var battleNetGrantCount = 0;
+                turnedOn.Add((PrefillPlatform.Steam, request.DurationHours));
             if (request.BattleNetEnabledByDefault is true && !wasBattleNetEnabled)
-            {
-                var battleNetDurationHours = request.BattleNetDurationHours
-                    ?? _stateService.GetBattleNetGuestPrefillDurationHours();
-                var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
-                    PrefillPlatform.BattleNet, battleNetDurationHours);
-                EmitDefaultPrefillGrants(grants,"battlenet");
-                battleNetGrantCount = grants.Count;
-            }
-
-            var riotGrantCount = 0;
+                turnedOn.Add((PrefillPlatform.BattleNet,
+                    request.BattleNetDurationHours ?? _stateService.GetBattleNetGuestPrefillDurationHours()));
             if (request.RiotEnabledByDefault is true && !wasRiotEnabled)
+                turnedOn.Add((PrefillPlatform.Riot,
+                    request.RiotDurationHours ?? _stateService.GetRiotGuestPrefillDurationHours()));
+
+            Dictionary<PrefillPlatform, int> grantCounts = await StoreGuestPrefillDefaultsAsync(turnedOn, () =>
             {
-                var riotDurationHours = request.RiotDurationHours
-                    ?? _stateService.GetRiotGuestPrefillDurationHours();
-                var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
-                    PrefillPlatform.Riot, riotDurationHours);
-                EmitDefaultPrefillGrants(grants,"riot");
-                riotGrantCount = grants.Count;
-            }
+                _sessionService.SetSteamGuestPrefillEnabled(request.EnabledByDefault);
+                _sessionService.SetGuestPrefillDurationHours(request.DurationHours);
+                _stateService.SetDefaultGuestMaxThreadCount(request.MaxThreadCount);
+
+                // Battle.net is an optional, anonymous service; only update when the caller supplies values.
+                if (request.BattleNetEnabledByDefault.HasValue)
+                    _stateService.SetBattleNetGuestPrefillEnabledByDefault(request.BattleNetEnabledByDefault.Value);
+                if (request.BattleNetDurationHours.HasValue)
+                    _stateService.SetBattleNetGuestPrefillDurationHours(request.BattleNetDurationHours.Value);
+
+                // Riot is an optional, anonymous service; only update when the caller supplies values.
+                if (request.RiotEnabledByDefault.HasValue)
+                    _stateService.SetRiotGuestPrefillEnabledByDefault(request.RiotEnabledByDefault.Value);
+                if (request.RiotDurationHours.HasValue)
+                    _stateService.SetRiotGuestPrefillDurationHours(request.RiotDurationHours.Value);
+            });
+            int steamGrantCount = grantCounts.GetValueOrDefault(PrefillPlatform.Steam);
+            int battleNetGrantCount = grantCounts.GetValueOrDefault(PrefillPlatform.BattleNet);
+            int riotGrantCount = grantCounts.GetValueOrDefault(PrefillPlatform.Riot);
 
             if (steamGrantCount > 0 || battleNetGrantCount > 0 || riotGrantCount > 0)
             {
@@ -1190,18 +1179,16 @@ public class AuthController : ControllerBase
         {
             var wasEnabled = _stateService.GetEpicGuestPrefillEnabledByDefault();
 
-            _stateService.SetEpicGuestPrefillEnabledByDefault(request.EnabledByDefault);
-            _stateService.SetEpicGuestPrefillDurationHours(request.DurationHours);
-            _stateService.SetEpicDefaultGuestMaxThreadCount(request.MaxThreadCount);
-
-            var grantCount = 0;
+            var turnedOn = new List<(PrefillPlatform Service, int DurationHours)>();
             if (request.EnabledByDefault && !wasEnabled)
+                turnedOn.Add((PrefillPlatform.Epic, request.DurationHours));
+            Dictionary<PrefillPlatform, int> grantCounts = await StoreGuestPrefillDefaultsAsync(turnedOn, () =>
             {
-                var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
-                    PrefillPlatform.Epic, request.DurationHours);
-                EmitDefaultPrefillGrants(grants,"epic");
-                grantCount = grants.Count;
-            }
+                _stateService.SetEpicGuestPrefillEnabledByDefault(request.EnabledByDefault);
+                _stateService.SetEpicGuestPrefillDurationHours(request.DurationHours);
+                _stateService.SetEpicDefaultGuestMaxThreadCount(request.MaxThreadCount);
+            });
+            int grantCount = grantCounts.GetValueOrDefault(PrefillPlatform.Epic);
 
             if (grantCount > 0)
             {
@@ -1282,19 +1269,17 @@ public class AuthController : ControllerBase
         {
             var wasEnabled = _stateService.GetBattleNetGuestPrefillEnabledByDefault();
 
-            _stateService.SetBattleNetGuestPrefillEnabledByDefault(request.EnabledByDefault);
-            _stateService.SetBattleNetGuestPrefillDurationHours(request.DurationHours);
-            if (request.MaxThreadCountSent)
-                _stateService.SetBattleNetDefaultGuestMaxThreadCount(request.MaxThreadCount);
-
-            var grantCount = 0;
+            var turnedOn = new List<(PrefillPlatform Service, int DurationHours)>();
             if (request.EnabledByDefault && !wasEnabled)
+                turnedOn.Add((PrefillPlatform.BattleNet, request.DurationHours));
+            Dictionary<PrefillPlatform, int> grantCounts = await StoreGuestPrefillDefaultsAsync(turnedOn, () =>
             {
-                var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
-                    PrefillPlatform.BattleNet, request.DurationHours);
-                EmitDefaultPrefillGrants(grants,"battlenet");
-                grantCount = grants.Count;
-            }
+                _stateService.SetBattleNetGuestPrefillEnabledByDefault(request.EnabledByDefault);
+                _stateService.SetBattleNetGuestPrefillDurationHours(request.DurationHours);
+                if (request.MaxThreadCountSent)
+                    _stateService.SetBattleNetDefaultGuestMaxThreadCount(request.MaxThreadCount);
+            });
+            int grantCount = grantCounts.GetValueOrDefault(PrefillPlatform.BattleNet);
 
             if (grantCount > 0)
             {
@@ -1375,19 +1360,17 @@ public class AuthController : ControllerBase
         {
             var wasEnabled = _stateService.GetRiotGuestPrefillEnabledByDefault();
 
-            _stateService.SetRiotGuestPrefillEnabledByDefault(request.EnabledByDefault);
-            _stateService.SetRiotGuestPrefillDurationHours(request.DurationHours);
-            if (request.MaxThreadCountSent)
-                _stateService.SetRiotDefaultGuestMaxThreadCount(request.MaxThreadCount);
-
-            var grantCount = 0;
+            var turnedOn = new List<(PrefillPlatform Service, int DurationHours)>();
             if (request.EnabledByDefault && !wasEnabled)
+                turnedOn.Add((PrefillPlatform.Riot, request.DurationHours));
+            Dictionary<PrefillPlatform, int> grantCounts = await StoreGuestPrefillDefaultsAsync(turnedOn, () =>
             {
-                var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
-                    PrefillPlatform.Riot, request.DurationHours);
-                EmitDefaultPrefillGrants(grants,"riot");
-                grantCount = grants.Count;
-            }
+                _stateService.SetRiotGuestPrefillEnabledByDefault(request.EnabledByDefault);
+                _stateService.SetRiotGuestPrefillDurationHours(request.DurationHours);
+                if (request.MaxThreadCountSent)
+                    _stateService.SetRiotDefaultGuestMaxThreadCount(request.MaxThreadCount);
+            });
+            int grantCount = grantCounts.GetValueOrDefault(PrefillPlatform.Riot);
 
             if (grantCount > 0)
             {
@@ -1468,18 +1451,16 @@ public class AuthController : ControllerBase
         {
             var wasEnabled = _stateService.GetXboxGuestPrefillEnabledByDefault();
 
-            _stateService.SetXboxGuestPrefillEnabledByDefault(request.EnabledByDefault);
-            _stateService.SetXboxGuestPrefillDurationHours(request.DurationHours);
-            _stateService.SetXboxDefaultGuestMaxThreadCount(request.MaxThreadCount);
-
-            var grantCount = 0;
+            var turnedOn = new List<(PrefillPlatform Service, int DurationHours)>();
             if (request.EnabledByDefault && !wasEnabled)
+                turnedOn.Add((PrefillPlatform.Xbox, request.DurationHours));
+            Dictionary<PrefillPlatform, int> grantCounts = await StoreGuestPrefillDefaultsAsync(turnedOn, () =>
             {
-                var grants = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(
-                    PrefillPlatform.Xbox, request.DurationHours);
-                EmitDefaultPrefillGrants(grants,"xbox");
-                grantCount = grants.Count;
-            }
+                _stateService.SetXboxGuestPrefillEnabledByDefault(request.EnabledByDefault);
+                _stateService.SetXboxGuestPrefillDurationHours(request.DurationHours);
+                _stateService.SetXboxDefaultGuestMaxThreadCount(request.MaxThreadCount);
+            });
+            int grantCount = grantCounts.GetValueOrDefault(PrefillPlatform.Xbox);
 
             if (grantCount > 0)
             {
@@ -1702,26 +1683,91 @@ public class AuthController : ControllerBase
     /// One <c>SaveChangesAsync</c> covers both, so an installation whose hasher was stepped up cannot
     /// end up with a rewritten hash and no record of the sign-in, or the reverse. The rehash is the
     /// only moment the raw password is in hand, which is why it happens here rather than on a sweep.
+    ///
+    /// The read and the save run under the lock an account edit and a person's own password change hold, so
+    /// neither can replace the stored hash between them. A hash that is no longer <paramref name="checkedHash"/> was replaced since the
+    /// password was verified: nothing is written over it, and the sign-in goes on only when the password
+    /// verifies against it too, as it does after another sign-in rewrote the same password. Returns false
+    /// when it does not.
     /// </remarks>
-    private async Task StampSignInAsync(Guid accountId, string password, bool rewriteHash)
+    private async Task<bool> StampSignInAsync(Guid accountId, string checkedHash, string password, bool rewriteHash)
     {
-        await using var context = await _dbContextFactory.CreateDbContextAsync();
-        var account = await context.UserAccounts.FirstOrDefaultAsync(a => a.Id == accountId);
-        if (account == null)
+        await AccountsController._accountWriteLock.WaitAsync();
+        try
         {
-            // The account was deleted between the sign-in and this write. The session it just minted is
-            // rejected on its next request by SessionService.ValidateSessionAsync, so there is nothing
-            // to stamp and nothing left to sign in as.
-            return;
+            await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
+            UserAccount? account = await context.UserAccounts.FirstOrDefaultAsync(a => a.Id == accountId);
+            if (account == null)
+            {
+                // The account was deleted between the sign-in and this write. The session it just minted is
+                // rejected on its next request by SessionService.ValidateSessionAsync, so there is nothing
+                // to stamp and nothing left to sign in as.
+                return true;
+            }
+
+            bool replaced = !string.Equals(account.PasswordHash, checkedHash, StringComparison.Ordinal);
+            if (replaced && VerifyPassword(account, password) == PasswordVerificationResult.Failed)
+            {
+                return false;
+            }
+
+            account.LastLoginAtUtc = DateTime.UtcNow;
+            if (rewriteHash && !replaced)
+            {
+                account.PasswordHash = _passwordHasher.HashPassword(account, password);
+            }
+
+            await context.SaveChangesAsync();
+            return true;
+        }
+        finally
+        {
+            AccountsController._accountWriteLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Stores guest prefill defaults and gives the signed-in guests every service in <paramref name="turnedOn"/>.
+    /// The grants run first: one that fails refuses the request with nothing stored, so saving again still counts
+    /// as turning the service on, and a guest who has the right already is passed over. Returns the number of
+    /// guests granted per service.
+    /// </summary>
+    private async Task<Dictionary<PrefillPlatform, int>> StoreGuestPrefillDefaultsAsync(
+        List<(PrefillPlatform Service, int DurationHours)> turnedOn,
+        Action store)
+    {
+        var grantCounts = new Dictionary<PrefillPlatform, int>();
+        foreach ((PrefillPlatform service, int durationHours) in turnedOn)
+        {
+            await GrantAsync(service, durationHours);
         }
 
-        account.LastLoginAtUtc = DateTime.UtcNow;
-        if (rewriteHash)
+        store();
+
+        // A guest who signed in after the first grant and before the store got the old default.
+        foreach ((PrefillPlatform service, int durationHours) in turnedOn)
         {
-            account.PasswordHash = _passwordHasher.HashPassword(account, password);
+            try
+            {
+                await GrantAsync(service, durationHours);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex,
+                    "The {Service} guest prefill default is stored, but guests who signed in during the save could not be granted it", service);
+            }
         }
 
-        await context.SaveChangesAsync();
+        return grantCounts;
+
+        async Task GrantAsync(PrefillPlatform service, int durationHours)
+        {
+            IReadOnlyList<GuestPrefillGrantResult> grants =
+                await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(service, durationHours);
+            // The browser's names for the services are the enum names in lower case; ToService() gives the log names.
+            EmitDefaultPrefillGrants(grants, service.ToString().ToLowerInvariant());
+            grantCounts[service] = grantCounts.GetValueOrDefault(service) + grants.Count;
+        }
     }
 
     private void EmitDefaultPrefillGrants(

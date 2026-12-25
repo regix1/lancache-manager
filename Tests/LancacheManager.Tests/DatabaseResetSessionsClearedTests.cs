@@ -102,6 +102,8 @@ public sealed class DatabaseResetSessionsClearedTests
 
     internal static ServiceProvider NewApp() => new ServiceCollection()
         .AddSingleton(new ConnectionTrackingService(NullLogger<ConnectionTrackingService>.Instance))
+        // A reset only drops this service's kept records, which reads no database.
+        .AddSingleton(DepotOwnerLockTests.NewService(new DbContextOptionsBuilder<AppDbContext>().Options))
         .BuildServiceProvider();
 
     internal static (DatabaseService Service, UnifiedOperationTracker Tracker, Guid OperationId) NewReset(

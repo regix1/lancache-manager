@@ -27,11 +27,21 @@ interface UseDraggableCardsReturn {
   isEditMode: boolean;
   showDragHint: boolean;
   dragHandlers: DragHandlers;
+  swapCardOrder: (first: string, second: string) => void;
   resetCardOrder: () => void;
   hideDragHint: () => void;
   toggleEditMode: () => void;
   exitEditMode: () => void;
 }
+
+/** The order with two cards' places exchanged. */
+const swapCards = (order: string[], first: string, second: string): string[] => {
+  const next = [...order];
+  const firstIndex = next.indexOf(first);
+  const secondIndex = next.indexOf(second);
+  [next[firstIndex], next[secondIndex]] = [next[secondIndex], next[firstIndex]];
+  return next;
+};
 
 export const useDraggableCards = ({
   defaultOrder,
@@ -117,17 +127,7 @@ export const useDraggableCards = ({
       e.stopPropagation();
 
       if (draggedCard && targetCardKey && draggedCard !== targetCardKey) {
-        setCardOrder((prevOrder: string[]) => {
-          const newOrder = [...prevOrder];
-          const draggedIndex = newOrder.indexOf(draggedCard);
-          const targetIndex = newOrder.indexOf(targetCardKey);
-          // True swap - exchange positions directly
-          [newOrder[draggedIndex], newOrder[targetIndex]] = [
-            newOrder[targetIndex],
-            newOrder[draggedIndex]
-          ];
-          return newOrder;
-        });
+        setCardOrder((order) => swapCards(order, draggedCard, targetCardKey));
       }
 
       setDragOverCard(null);
@@ -173,17 +173,7 @@ export const useDraggableCards = ({
       if (draggedCard) {
         // We have a selected card - perform swap or deselect
         if (cardKey !== draggedCard) {
-          // Swap the cards
-          setCardOrder((prevOrder: string[]) => {
-            const newOrder = [...prevOrder];
-            const draggedIndex = newOrder.indexOf(draggedCard);
-            const targetIndex = newOrder.indexOf(cardKey);
-            [newOrder[draggedIndex], newOrder[targetIndex]] = [
-              newOrder[targetIndex],
-              newOrder[draggedIndex]
-            ];
-            return newOrder;
-          });
+          setCardOrder((order) => swapCards(order, draggedCard, cardKey));
 
           // Haptic feedback for successful swap
           if (navigator.vibrate) {
@@ -209,6 +199,10 @@ export const useDraggableCards = ({
   );
 
   // Utility functions
+  const swapCardOrder = useCallback((first: string, second: string) => {
+    setCardOrder((order) => swapCards(order, first, second));
+  }, []);
+
   const resetCardOrder = useCallback(() => {
     setCardOrder(defaultOrder);
   }, [defaultOrder]);
@@ -236,6 +230,7 @@ export const useDraggableCards = ({
       onDrop: handleDrop,
       onCardTap: handleCardTap
     },
+    swapCardOrder,
     resetCardOrder,
     hideDragHint,
     toggleEditMode,

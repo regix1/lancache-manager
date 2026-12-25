@@ -40,21 +40,7 @@ public sealed class ExternalSignInDuringSignInOffSwitchTests
         foreach (var order in Enum.GetValues<CallbackOrder>())
         {
             var owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
-            await using var installation = await SignInModeScene.CreateAsync(
-                new Dictionary<string, string?>(),
-                access =>
-                {
-                    access.Mode = AccountMode.Oidc;
-                    access.SetupVersion = AccessSettings.RequiredSetupVersion;
-                    access.Logins.Add(new OidcSettings
-                    {
-                        Id = "github",
-                        Kind = LoginKind.GitHub,
-                        ClientId = "github-client",
-                        ClientSecret = "secret",
-                        DisplayName = "GitHub"
-                    });
-                });
+            await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.Oidc);
             await installation.SeedAsync(owner);
             var (_, ownerSession) = await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner);
             var signIns = new ExternalSignInService(

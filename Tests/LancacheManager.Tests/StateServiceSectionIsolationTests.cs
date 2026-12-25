@@ -552,7 +552,10 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         DefaultPrefillMaxConcurrency = "distinct-conc",
         // The only stored mode besides the "full" default: the load reads any other value as "full".
         DefaultPrefillMode = "incremental",
+        // Known values in their stored form: the load drops any other value.
+        DefaultPrefillLanguages = new() { "de_DE", "fr_FR" },
         CacheGeneration = "0123456789abcdef0123456789abcdef",
+        CacheGenerationChangedAtUtc = new DateTime(2034, 6, 7, 8, 9, 10, DateTimeKind.Utc),
         PrefillInstallId = "a1b2c3d4e5f6",
         PersistentPrefillVolumes = new() { ["Steam"] = "lancache-prefill-persistent-steam-a1b2c3d4e5f6" },
         DefaultGuestMaxThreadCount = 6,

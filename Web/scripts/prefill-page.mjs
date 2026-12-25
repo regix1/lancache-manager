@@ -75,9 +75,19 @@ export const prefillAnswers = () => {
       operatingSystems: ['windows'],
       maxConcurrency: 'auto',
       maxThreadLimit: null,
-      autoMaxConcurrency: 8
+      autoMaxConcurrency: 8,
+      languages: ['en']
     },
     [`/api/steam-daemon/sessions/${SESSION_ID}/games`]: []
+  };
+};
+
+/** The page's API answers, with the Riot prefill switched on too. */
+export const riotAnswers = () => {
+  const base = prefillAnswers();
+  return {
+    ...base,
+    '/api/auth/status': { ...base['/api/auth/status'], riotPrefillEnabled: true }
   };
 };
 
@@ -394,7 +404,10 @@ export const mountPage = async (server, serviceId = 'steam') => {
       activityLog.push({ type, message });
       storage.set(ACTIVITY_LOG_KEY, JSON.stringify(activityLog));
     },
-    onAuthStateChanged: () => undefined,
+    // As `handleAuthStateChanged` in `PrefillPanel.tsx`: a sign-in state marks the page.
+    onAuthStateChanged: (state) => {
+      if (state !== 'LoggingIn') page.shown.setIsLoggedIn(state === 'Authenticated');
+    },
     clearAllPrefillStorage: () => {
       storage.delete(ACTIVITY_LOG_KEY);
       storage.delete('prefill_session_id');

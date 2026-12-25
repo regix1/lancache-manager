@@ -1,6 +1,7 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Middleware;
+using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
@@ -21,6 +22,8 @@ public class DownloadHub : Hub
     public const string MainAdminGroup = "MainAdminUsers";
     public const string OtherAdminGroup = "OtherAdminUsers";
     public const string GuestGroup = "GuestUsers";
+    // AdminGroup holds the role "user" too; this one holds only the role Admin.
+    public const string AdminRoleGroup = "AdminRoleUsers";
 
     public DownloadHub(
         ConnectionTrackingService connectionTrackingService,
@@ -57,10 +60,18 @@ public class DownloadHub : Hub
             return;
         }
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, AdminGroup);
-        var maySeeMainAdmin = await _sessionService.MaySeeMainAdminAsync(session);
-        await Groups.AddToGroupAsync(Context.ConnectionId, maySeeMainAdmin ? MainAdminGroup : OtherAdminGroup);
+        await JoinAccountHolderGroupsAsync(session, await _sessionService.MaySeeMainAdminAsync(session));
         _logger.LogDebug("SignalR client joined AdminGroup: ConnectionId={ConnectionId}", Context.ConnectionId);
+    }
+
+    private async Task JoinAccountHolderGroupsAsync(UserSession session, bool maySeeMainAdmin)
+    {
+        await Groups.AddToGroupAsync(Context.ConnectionId, AdminGroup);
+        await Groups.AddToGroupAsync(Context.ConnectionId, maySeeMainAdmin ? MainAdminGroup : OtherAdminGroup);
+        if (session.SessionType == SessionType.Admin)
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, AdminRoleGroup);
+        }
     }
 
     public override async Task OnConnectedAsync()
@@ -88,8 +99,7 @@ public class DownloadHub : Hub
             var maySeeMainAdmin = canManage && await _sessionService.MaySeeMainAdminAsync(session);
             if (canManage)
             {
-                await Groups.AddToGroupAsync(Context.ConnectionId, AdminGroup);
-                await Groups.AddToGroupAsync(Context.ConnectionId, maySeeMainAdmin ? MainAdminGroup : OtherAdminGroup);
+                await JoinAccountHolderGroupsAsync(session, maySeeMainAdmin);
             }
             else
             {

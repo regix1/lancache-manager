@@ -512,9 +512,9 @@ public sealed class DashboardBatchCacheContractTests
     }
 
     /// <summary>
-    /// The prefill setting changes totals in every range, so its event expires them all; an ingest
-    /// refresh after marking expires the live range. The test has no hub, so the send fails after
-    /// the expiry and is caught.
+    /// The prefill setting changes totals in every range and an import adds rows of any age, so their events
+    /// expire them all; an ingest refresh after marking expires the live range. The test has no hub, so the
+    /// send fails after the expiry and is caught.
     /// </summary>
     [Fact]
     public async Task ThePrefillSettingAndAnIngestRefreshExpireTheDashboard()
@@ -536,12 +536,46 @@ public sealed class DashboardBatchCacheContractTests
         await notifications.NotifyAllAsync(SignalREvents.PrefillTrafficSettingChanged);
         Assert.Equal(new[] { nameof(IDashboardBatchService.InvalidateAllCache) }, calls);
 
-        foreach (var ingestEvent in new[] { SignalREvents.DownloadsRefresh, SignalREvents.LogProcessingComplete })
-        {
-            calls.Clear();
-            await notifications.NotifyAllAsync(ingestEvent);
-            Assert.Equal(new[] { nameof(IDashboardBatchService.InvalidateLiveCache) }, calls);
-        }
+        calls.Clear();
+        await notifications.NotifyAllAsync(SignalREvents.LogProcessingComplete);
+        Assert.Equal(new[] { nameof(IDashboardBatchService.InvalidateAllCache) }, calls);
+
+        calls.Clear();
+        await notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh);
+        Assert.Equal(new[] { nameof(IDashboardBatchService.InvalidateLiveCache) }, calls);
+    }
+
+    [Fact]
+    public async Task AFinishedImportMakesTheNextRequestOfAStoredRangeBuildAgain()
+    {
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"dashboard-import-range-{Guid.NewGuid():N}")
+            .Options;
+        var contexts = new BlockingDbContexts(options);
+        contexts.ReleaseFirstCreate.TrySetResult(true);
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 500 * 1024 * 1024 });
+        DashboardBatchService service = BatchServiceWith(contexts, cache);
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<IDashboardBatchService>(service)
+            .BuildServiceProvider();
+        var notifications = new SignalRNotificationService(
+            null!, null!, null!, null!, null!, null!,
+            NullLogger<SignalRNotificationService>.Instance,
+            services);
+        long end = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long start = end - (long)TimeSpan.FromDays(7).TotalSeconds;
+        // A build in this test has failed sections, which are never stored, so the stored answer is put in by hand.
+        cache.Set($"dashboard-batch:{start}:{end}::show::UTC:0:0:False:True:::|", FullyPopulatedResponse(),
+            new MemoryCacheEntryOptions().SetSize(1));
+        Task<DashboardBatchResponse> ReadRangeAsync() => service.GetBatchAsync(
+            start, end, null, "UTC", false, includeClientNicknames: true, CancellationToken.None);
+
+        await ReadRangeAsync();
+        Assert.Equal(0, contexts.AsyncCreateCount);
+
+        await notifications.NotifyAllAsync(SignalREvents.LogProcessingComplete);
+        await ReadRangeAsync();
+        Assert.True(contexts.AsyncCreateCount > 0, "the range was answered from before the import");
     }
 
     /// <summary>

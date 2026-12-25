@@ -177,7 +177,8 @@ public class DaemonStatus
     public string? ErrorCode { get; set; }
 
     /// <summary>
-    /// Whether the Xbox daemon still runs a sign-in. Null for daemons that do not send it.
+    /// Whether the daemon still runs a sign-in. The Steam, Epic and Xbox daemons send it; null for an older container
+    /// that does not, which never counts as "no sign-in runs".
     /// </summary>
     [JsonPropertyName("isLoggingIn")]
     public bool? IsLoggingIn { get; set; }

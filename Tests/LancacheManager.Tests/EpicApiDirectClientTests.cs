@@ -141,6 +141,50 @@ public class EpicApiDirectClientTests
     }
 
     [Fact]
+    public async Task TheLibraryReadsFailWithoutTheListAndTakeAnEmptyOneAsNoGameAsync()
+    {
+        foreach ((string body, bool fails) in new[] { ("null", true), ("[]", false) })
+        {
+            using var http = new HttpClient(new StubHttpMessageHandler((_, _) =>
+                Task.FromResult(StubHttpMessageHandler.JsonResponse(body))));
+            var client = new EpicApiDirectClient(http, NullLogger<EpicApiDirectClient>.Instance);
+
+            Exception? games = await Record.ExceptionAsync(() => client.GetOwnedGamesAsync("token", static (_, _) => Task.CompletedTask));
+            Exception? paths = await Record.ExceptionAsync(() =>
+                client.GetCdnInfoAsync("token", new HashSet<string>(), static (_, _) => Task.CompletedTask));
+
+            Assert.Equal(fails, games is InvalidOperationException);
+            Assert.Equal(fails, paths is InvalidOperationException);
+        }
+    }
+
+    // Game A always answers with a path; game B answers as given. A null answer stands for a 404.
+    [Theory]
+    [InlineData("null", 1)]
+    [InlineData("{}", 1)]
+    [InlineData("""{"elements":[{}]}""", 1)]
+    [InlineData("""{"elements":[{"manifests":[{}]}]}""", 1)]
+    [InlineData("""{"elements":[{"manifests":[{"uri":"https://epicgames-download1.akamaized.net/manifest.manifest"}]}]}""", 1)]
+    [InlineData("""{"elements":[]}""", 0)]
+    [InlineData("""{"elements":[{"manifests":[]}]}""", 0)]
+    [InlineData(null, 0)]
+    public async Task AGameWhoseManifestAnswerLeavesThePathOutCountsAsNotReadAsync(string? answer, int expectedFailed)
+    {
+        using var handler = new LibraryHandler(request =>
+            request.RequestUri!.ToString().Contains("/app/A/", StringComparison.Ordinal) ? ManifestResponse(request)
+            : answer is null ? new HttpResponseMessage(HttpStatusCode.NotFound)
+            : StubHttpMessageHandler.JsonResponse(answer));
+        using var http = new HttpClient(handler);
+        var client = new EpicApiDirectClient(http, NullLogger<EpicApiDirectClient>.Instance);
+
+        (List<CdnInfo> paths, int failed) = await client.GetCdnInfoAsync(
+            "token", new HashSet<string>(), static (_, _) => Task.CompletedTask);
+
+        Assert.Equal(expectedFailed, failed);
+        Assert.Equal("A", Assert.Single(paths).AppId);
+    }
+
+    [Fact]
     public async Task RefreshToken_AForbiddenNonJsonAnswerIsNotARejectionAsync()
     {
         using var handler = new LibraryHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)

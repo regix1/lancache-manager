@@ -156,7 +156,8 @@ export const useUserAccounts = (): UserAccountsState => {
         {
           username: open.username,
           password: open.password ? open.password : null,
-          expectedUpdatedAtUtc: open.account.updatedAtUtc ?? open.account.createdAtUtc
+          expectedUpdatedAtUtc: open.account.updatedAtUtc ?? open.account.createdAtUtc,
+          expectedFingerprint: open.account.fingerprint
         }
       : { username: open.username, password: open.password };
 

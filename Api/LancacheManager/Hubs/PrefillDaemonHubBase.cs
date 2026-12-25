@@ -61,7 +61,7 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         }
 
         Context.Items["SessionId"] = session.Id;
-        Context.Items["IsAccountHolder"] = isAccountHolder;
+        Context.Items["IsAdmin"] = isAccountHolder && session.SessionType == SessionType.Admin;
 
         _logger.LogDebug("{Hub} hub connected: {ConnectionId}, SessionId: {SessionId}",
             HubDisplayName, Context.ConnectionId, session.Id);
@@ -197,7 +197,7 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
     /// </summary>
     public async Task SubscribeToSessionAsync(string sessionId)
     {
-        ValidateSessionAccess(sessionId, out var session, allowPersistentAccountHolder: true);
+        ValidateSessionAccess(sessionId, out var session, allowPersistentAdmin: true);
 
         _daemonService.AddSubscriber(sessionId, Context.ConnectionId);
 
@@ -265,7 +265,7 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
     protected void ValidateSessionAccess(
         string sessionId,
         out DaemonSession session,
-        bool allowPersistentAccountHolder = false)
+        bool allowPersistentAdmin = false)
     {
         var authSessionId = GetSessionId();
 
@@ -275,10 +275,11 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
             throw new HubException("Session not found");
         }
 
-        var isAccountHolder = Context.Items.TryGetValue("IsAccountHolder", out var value)
+        // A subscriber of a persistent session gets its sign-in challenges, so the role "user" may not subscribe.
+        var isAdmin = Context.Items.TryGetValue("IsAdmin", out var value)
             && value is true;
         var hasAccess = s.IsPersistent
-            ? allowPersistentAccountHolder && isAccountHolder
+            ? allowPersistentAdmin && isAdmin
             : authSessionId.HasValue && s.UserId == authSessionId.Value;
         if (!hasAccess)
         {

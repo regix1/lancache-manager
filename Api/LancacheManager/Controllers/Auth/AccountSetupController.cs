@@ -409,8 +409,17 @@ public class AccountSetupController : ControllerBase
             }
         }
 
-        account.PasswordHash = _passwordHasher.HashPassword(account, request.Password);
-        await context.SaveChangesAsync();
+        // A sign-in compares and rewrites the stored hash under this lock, so it cannot put the old password back.
+        await AccountsController._accountWriteLock.WaitAsync();
+        try
+        {
+            account.PasswordHash = _passwordHasher.HashPassword(account, request.Password);
+            await context.SaveChangesAsync();
+        }
+        finally
+        {
+            AccountsController._accountWriteLock.Release();
+        }
 
         // A password reached this endpoint because somebody lost it, which is also the shape of
         // somebody else having found it. Sessions it already opened would otherwise outlive the

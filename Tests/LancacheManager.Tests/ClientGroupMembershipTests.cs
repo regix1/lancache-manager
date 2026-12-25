@@ -662,8 +662,9 @@ public sealed class ClientGroupMembershipTests
     [Fact]
     public async Task ACreateThatCouldNotTakeASingleAddressLeavesNoGroupBehindAsync()
     {
-        // The group commits before the addresses are attempted. Keeping it would leave a nickname
-        // holding nothing the user picked, and the modal has no way to save its way out of that.
+        // Which addresses are free is known before the save, so the group is never stored. A stored one
+        // would be a nickname holding nothing the user picked, and the modal has no way to save its way
+        // out of that.
         await using var database = await TestDatabase.CreateAsync();
         var options = database.Options;
 
@@ -681,7 +682,9 @@ public sealed class ClientGroupMembershipTests
             await seed.SaveChangesAsync();
         }
 
-        await using var context = new AppDbContext(options);
+        var commands = new RecordingCommandInterceptor();
+        await using var context = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>(options).AddInterceptors(commands).Options);
         var (controller, notifications) = CreateController(context);
 
         var result = await controller.CreateAsync(new CreateClientGroupRequest
@@ -689,6 +692,9 @@ public sealed class ClientGroupMembershipTests
             Nickname = "Lab",
             InitialIps = new List<string> { "1.1.1.1", "1.1.1.2" }
         });
+
+        Assert.NotEmpty(commands.Commands);
+        Assert.DoesNotContain(commands.Commands, command => command.Contains("INSERT INTO", StringComparison.Ordinal));
 
         var conflict = Assert.IsType<ConflictObjectResult>(result);
         Assert.Equal(409, conflict.StatusCode);

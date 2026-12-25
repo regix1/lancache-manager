@@ -112,6 +112,58 @@ public sealed class ClientGroupSaveRefusalTests
             await stored.ClientGroups.OrderBy(g => g.Nickname).Select(g => g.Nickname).ToArrayAsync());
     }
 
+    /// <summary>
+    /// The database stops answering when the new group's addresses are written, so nothing can be taken back
+    /// afterwards. The name must not stay taken: once the database answers again, the same save goes through.
+    /// </summary>
+    [Fact]
+    public async Task ACreateTheDatabaseFailsDuringLeavesNoNameAndGoesThroughTheNextTimeAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        bool databaseDown = false;
+        var commands = new RecordingCommandInterceptor
+        {
+            OnExecuting = command =>
+            {
+                databaseDown |= command.CommandText.Contains("INSERT INTO \"ClientGroupMembers\"", StringComparison.Ordinal);
+                if (databaseDown)
+                {
+                    throw new IOException("Injected database failure");
+                }
+            }
+        };
+        DbContextOptions<AppDbContext> failing = new DbContextOptionsBuilder<AppDbContext>(database.Options)
+            .AddInterceptors(commands)
+            .Options;
+        var request = new CreateClientGroupRequest
+        {
+            Nickname = "Lab",
+            InitialIps = new List<string> { "10.0.0.1", "10.0.0.2" }
+        };
+
+        await using (var context = new AppDbContext(failing))
+        {
+            var editor = new ClientGroupConcurrentSaveTests.GroupEditor(context, "Lab", "10.0.0.1");
+            // Nobody else saves here, so the write is not held.
+            editor.MayWrite.TrySetResult();
+            Assert.NotNull(await Record.ExceptionAsync(() => editor.Controller.CreateAsync(request)));
+        }
+
+        Assert.True(databaseDown, "the addresses were never written, so this case proves nothing");
+        await using (var stored = new AppDbContext(database.Options))
+        {
+            Assert.Empty(await stored.ClientGroups.Select(g => g.Nickname).ToListAsync());
+        }
+
+        await using var working = new AppDbContext(database.Options);
+        var again = new ClientGroupConcurrentSaveTests.GroupEditor(working, "Lab", "10.0.0.1");
+        again.MayWrite.TrySetResult();
+        CreatedResult created = Assert.IsType<CreatedResult>(await again.Controller.CreateAsync(request));
+        CreateClientGroupResponse response = Assert.IsType<CreateClientGroupResponse>(created.Value);
+        Assert.Equal(new[] { "10.0.0.1", "10.0.0.2" }, response.MemberIps);
+        Assert.Empty(response.RejectedIps);
+    }
+
     /// <summary>Stores a group the way versions before v1.10.5 did: created, never stamped as changed.</summary>
     private static async Task<long> StoreGroupAsync(DbContextOptions<AppDbContext> options, string nickname)
     {

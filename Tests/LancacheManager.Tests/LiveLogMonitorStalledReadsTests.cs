@@ -1,6 +1,7 @@
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using Microsoft.Extensions.Configuration;
@@ -85,6 +86,58 @@ public sealed class LiveLogMonitorStalledReadsTests
             "a tick whose only datasource's log mount stalled during the size read ended with "
             + $"{ended?.GetType().Name ?? "no exception"} and logged {errors.Length} error(s), so the stall counts as an "
             + "answered datasource and is logged as an error on every tick instead of being reported as a mount stall");
+    }
+
+    // The listing fails, and every look at the folder after it works.
+    [LinuxFact]
+    public async Task AFirstStartWhoseListingFailsOnceImportsNoOldLineAsync()
+    {
+        const int oldLines = 4;
+        const string stem = "steam-access.log";
+        using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(includeBeta: false);
+        fixture.State.SetSetupCompleted(true);
+        fixture.State.StartLogSeed(["alpha"]);
+        fixture.RustHelper.CountHandler =
+            (logs, _) => Task.FromResult(LogRemovalBeforeTheStartPositionTests.CountLines(logs));
+        ResolvedDatasource alpha = fixture.Datasources.GetDatasource("alpha")!;
+        string logs = Path.Combine(fixture.AlphaLogPath, "http");
+        string logsAside = Path.Combine(fixture.AlphaLogPath, "http-aside");
+        Directory.CreateDirectory(logsAside);
+        await File.WriteAllLinesAsync(
+            Path.Combine(logsAside, stem), Enumerable.Repeat("old", oldLines).Append("new line"), CancellationToken.None);
+        // A link to itself answers every access with an error, root included.
+        Directory.CreateSymbolicLink(logs, logs);
+        alpha.LogSourceStems = [stem];
+        var monitor = new StalledLogMountLiveMonitorTests.MonitorRuns(fixture);
+        MethodInfo initialize = typeof(LiveLogMonitorService)
+            .GetMethod("InitializeDatasourceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        object stateLock = typeof(StateService)
+            .GetField("_lock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(fixture.State)!;
+
+        Task firstRead;
+        bool listed;
+        // After the listing the read asks the state about the datasource, so it waits here until the folder is back.
+        lock (stateLock)
+        {
+            firstRead = Task.Run(() => (Task)initialize.Invoke(monitor, [alpha, CancellationToken.None])!);
+            listed = SpinWait.SpinUntil(() => alpha.LogSourceStems.Count == 0, LogMount.AnswerLimit / 2);
+            File.Delete(logs);
+            Directory.Move(logsAside, logs);
+        }
+        // InitializeDatasourceAsync gets CancellationToken.None (a test has no token); WaitAsync bounds the test's wait
+        await firstRead.WaitAsync(AnswerWindow, CancellationToken.None);
+
+        Assert.True(listed, "the listing did not fail, so this case proves nothing");
+        Assert.True(
+            fixture.State.IsLogStartUnset("alpha"),
+            "a listing that failed was taken for a folder without logs, so its old lines are imported later");
+
+        DatasourceFoundAtALaterStartTests.EndTheRetryWait(monitor);
+        // RunAsync takes no token; WaitAsync bounds the test's wait
+        await monitor.RunAsync().WaitAsync(AnswerWindow, CancellationToken.None);
+
+        Assert.Equal(oldLines, fixture.State.GetLogSourcePositions("alpha").GetValueOrDefault(stem));
     }
 
     [Fact]

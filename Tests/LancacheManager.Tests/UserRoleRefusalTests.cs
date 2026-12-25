@@ -24,7 +24,8 @@ namespace LancacheManager.Tests;
 /// session, every guest at once, a guest default, another person's prefill or a setting the whole
 /// installation shares answers it 403, even when the request is sent by hand, and the other account
 /// and its session are left as they were.
-/// Its own preference save still goes through.
+/// Its own preference save still goes through. One read is refused as well: the open sign-in question of an
+/// always-on prefill container.
 /// </summary>
 // The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
@@ -117,7 +118,18 @@ public sealed class UserRoleRefusalTests
                 () => member.PostAsJsonAsync("/api/accounts", new CreateAccountRequest { Username = $"made-by-member-{Guid.NewGuid():N}", Password = "Member-Made-9-long" }))
         };
 
+        const string QuestionRoute = "/api/system/prefill/persistent/challenge?service=Steam&sessionId=not-running";
         var wrong = new List<string>();
+        using (HttpResponseMessage question = await member.GetAsync(QuestionRoute))
+        {
+            if (question.StatusCode != HttpStatusCode.Forbidden)
+                wrong.Add($"GET {QuestionRoute} answered a user-role account {(int)question.StatusCode}, not 403");
+        }
+        using (HttpResponseMessage question = await adminClient.GetAsync(QuestionRoute))
+        {
+            if (question.StatusCode != HttpStatusCode.NotFound)
+                wrong.Add($"GET {QuestionRoute} answered an admin {(int)question.StatusCode}, not 404");
+        }
         foreach (var (route, send) in requests)
         {
             using var answer = await send();

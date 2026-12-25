@@ -6,6 +6,7 @@ import { collectNodes, parseSource, shippedTsx } from './source-contracts.mjs';
 import {
   bindLifted,
   compileTree,
+  english,
   englishI18n,
   heldFunction,
   importsOf,
@@ -14,7 +15,7 @@ import {
   moduleUrl
 } from './transpile-module.mjs';
 
-export { english } from './transpile-module.mjs';
+export { english };
 
 /**
  * Handlers that ship inside a component, lifted out of their files and run with the names they read
@@ -99,6 +100,9 @@ export const shippedUtils = async (file, aliases = { '@/i18n': englishI18n }) =>
 const SIGN_IN = 'src/components/modals/auth/AuthenticationModal.tsx';
 
 const { requiresApiKey, usesOidc } = await import(await compileTree('../src/utils/accountMode.ts'));
+const { validateAccountCredentials } = await import(
+  await compileTree('../src/utils/accountCredentials.ts')
+);
 const { isTimeoutError } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
 );
@@ -187,6 +191,11 @@ export const saveHarness = (answer, bindings = {}, unbound = undefined) => {
       ACCOUNT_WIPE_CONFIRM_KEY: CONFIRM_KEY,
       t: (key) => key,
       needsLocalPassword: false,
+      validateAccountCredentials,
+      setLocalErrors: () => undefined,
+      setLocalCheckAttempt: () => undefined,
+      setLocalPassword: () => undefined,
+      setLocalConfirm: () => undefined,
       needsSignIn: false,
       setBusy: () => undefined,
       authService: {
@@ -227,4 +236,74 @@ export const saveHarness = (answer, bindings = {}, unbound = undefined) => {
     unbound
   );
   return { save, calls };
+};
+
+export const PASSWORD = 'Correct-horse-9';
+
+/**
+ * The access setup form with `mode` picked and the local password filled in. `switchMode` answers
+ * each mode request and may type into the form meanwhile; `storePassword` can fail the first
+ * request, and `status` replaces the sign-in state the form reads back.
+ */
+export const openForm = ({ mode = 'password', switchMode, storePassword, status }) => {
+  const server = { password: null };
+  const requests = [];
+  const shown = { ownerPasswordEnabled: false, error: null, wipeError: null, wipeCount: null };
+  const values = {
+    current: {
+      mode,
+      apiKey: 'key',
+      displayName: '',
+      localUsername: ' owner ',
+      localPassword: PASSWORD,
+      localConfirm: PASSWORD
+    }
+  };
+  const type = (change) => {
+    values.current = { ...values.current, ...change };
+  };
+  const asksForPassword = () => !shown.ownerPasswordEnabled;
+  let closed = 0;
+  const save = async (confirmedCount) => {
+    const clicked = values.current;
+    const run = saveHarness(undefined, {
+      ...clicked,
+      formValues: clicked,
+      formValuesRef: values,
+      t: english,
+      accountMode: 'oidc',
+      needsLocalPassword: asksForPassword(),
+      setLocalPassword: (localPassword) => type({ localPassword }),
+      setLocalConfirm: (localConfirm) => type({ localConfirm }),
+      setWipeCount: (count) => {
+        shown.wipeCount = count;
+      },
+      authService: {
+        setMainAdminPassword: async (_key, username, password) => {
+          requests.push(['password', username]);
+          await storePassword?.(type, server);
+          if (server.password !== null)
+            throw new ApiError({
+              error: 'Local credentials are already set; use the password change screen'
+            });
+          server.password = password;
+        },
+        configureAccess: async (request) => {
+          requests.push(['mode', request.confirmedAccountCount]);
+          return switchMode(requests.filter(([name]) => name === 'mode').length, type);
+        }
+      },
+      refreshAuth: async () => {
+        const answer =
+          status === undefined ? { ownerPasswordEnabled: server.password !== null } : status;
+        if (answer) shown.ownerPasswordEnabled = answer.ownerPasswordEnabled;
+        return answer;
+      }
+    });
+    await run.save(confirmedCount);
+    if (run.calls.errors.length > 0) shown.error = run.calls.errors.at(-1);
+    if (run.calls.wipeErrors.length > 0) shown.wipeError = run.calls.wipeErrors.at(-1);
+    closed += run.calls.closed;
+  };
+  return { save, type, requests, shown, server, asksForPassword, closed: () => closed };
 };

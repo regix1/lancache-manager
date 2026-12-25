@@ -308,17 +308,17 @@ fn run_purge(
         .stem_positions
         .as_deref()
         .and_then(log_purge::read_stem_positions);
-    let resume = args
-        .resume
-        .as_deref()
-        .map(|path| log_resume::load(Path::new(path)));
+    let resume_path = args.resume.as_deref().map(Path::new);
+    let resume = resume_path.map(log_resume::load);
     // A rotation since the importer's last pass can leave no log that shows where it stopped. The
     // purge then cannot tell the lines it read from the ones it has not, and keeping them all brings
     // back the rows a removal deletes, so it refuses; the repair imports again and redoes it.
     if let (true, Some(positions), Some(resume)) =
         (args.keep_unread_lines, &stem_positions, &resume)
     {
-        for source in discover_log_sources(log_dir_path)?.sources {
+        let source_set = discover_log_sources(log_dir_path)?;
+        let refused = log_purge::refused_logs(&source_set);
+        for source in source_set.sources {
             // Lines of the fallback log are never imported, so none of its rows can come back.
             if source.kind == SourceKind::Fallback {
                 continue;
@@ -326,10 +326,14 @@ fn run_purge(
             let Some(entry) = resume.stems.get(&source.stem) else {
                 continue;
             };
-            let paths: Vec<PathBuf> = source.files.iter().map(|file| file.path.clone()).collect();
+            let paths: Vec<PathBuf> =
+                log_purge::with_refused_logs(&source.files, &source.stem, &refused)
+                    .into_iter()
+                    .map(|file| file.path)
+                    .collect();
             if entry.position > 0
                 && positions.get(&source.stem) == Some(&entry.position)
-                && log_resume::proven_deleted_records(entry, &paths).is_none()
+                && log_resume::proven_deleted_records(entry, &paths, &refused).is_none()
             {
                 anyhow::bail!(
                     "No log of {} shows where the importer stopped; import it again before the purge",
@@ -344,7 +348,7 @@ fn run_purge(
             service,
             &urls,
             stem_positions.as_ref(),
-            resume.as_ref(),
+            resume_path,
             args.keep_unread_lines,
         )
         .context("remove_log_entries_for_service failed")?,
@@ -354,7 +358,7 @@ fn run_purge(
             &depot_ids,
             Some(&progress_cb),
             stem_positions.as_ref(),
-            resume.as_ref(),
+            resume_path,
             args.keep_unread_lines,
         )
         .context("remove_log_entries_for_game failed")?,
@@ -567,6 +571,7 @@ mod tests {
             offset: None,
             tail_crc: None,
             unread,
+            may_hold_unread: false,
         }
     }
 
@@ -675,9 +680,35 @@ mod tests {
     }
 
     #[test]
+    fn a_purge_finds_the_read_lines_in_the_log_logrotate_compressed() {
+        let temp = tempfile::tempdir().unwrap();
+        rotate_without_anchor(temp.path());
+
+        let report = purge_depot_one(temp.path(), 3, &["--keep-unread-lines"]);
+
+        // Lines a and b were read; c and d were not.
+        assert_eq!(report.lines_removed, 2);
+        let mut kept = String::new();
+        let archive = fs::File::open(temp.path().join("logs").join("access.log.1.gz")).unwrap();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(archive), &mut kept)
+            .unwrap();
+        assert_eq!(kept, log_line("steam", "/depot/1/chunk/c"));
+        assert_eq!(
+            fs::read_to_string(temp.path().join("logs").join("access.log")).unwrap(),
+            log_line("steam", "/depot/1/chunk/d")
+        );
+    }
+
+    #[test]
     fn a_rotation_that_leaves_no_anchor_refuses_a_purge_that_keeps_unread_lines() {
         let temp = tempfile::tempdir().unwrap();
         rotate_without_anchor(temp.path());
+        // The compressed log is another one, so no log holds the last read lines.
+        fs::write(
+            temp.path().join("logs").join("access.log.1.gz"),
+            "not a log of this series",
+        )
+        .unwrap();
         let before = log_files(temp.path());
         let positions = temp.path().join("positions.json");
         fs::write(&positions, r#"{"access.log":3}"#).unwrap();

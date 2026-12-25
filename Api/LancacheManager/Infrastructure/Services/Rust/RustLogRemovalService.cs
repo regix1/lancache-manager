@@ -694,6 +694,17 @@ public class RustLogRemovalService
                     // Terminal LogRemovalComplete (error) is emitted via onTerminalEmit inside CompleteOperation.
                     _logger.LogError("Log removal failed for {Service} in datasource {Datasource} with exit code {ExitCode}",
                         service, datasourceName, exitCode);
+                    if (step.Progress is { StageKey: "signalr.logRemoval.error.logUnread", UnreadableSources: { } unreadLogs })
+                    {
+                        failureReason = new RunWarning("signalr.logRemoval.error.logUnread", new Dictionary<string, object?>
+                        {
+                            ["service"] = service,
+                            ["datasource"] = datasourceName,
+                            ["fileNames"] = string.Join(", ", unreadLogs)
+                        });
+                        return false;
+                    }
+
                     // The child writes its reason into its progress file before it exits; a child killed
                     // before that leaves none.
                     failureReason = step.Progress is { Status: "error" or "failed", Message: { Length: > 0 } childReason }
@@ -830,7 +841,8 @@ public class RustLogRemovalService
 
     /// <summary>
     /// Rewrites one datasource's logs for a service while holding the log file lock. The
-    /// datasource's log positions are kept only when the child exits 0 and nginx reopens; any other
+    /// datasource's log positions are kept only when the child exits 0 and nginx reopens, or when the
+    /// job's own run changed nothing because a log could not be read; any other
     /// end leaves the source started and not kept, so the repair runs this step again. The removal
     /// job runs it inside the cache lock and the repair runs it without.
     /// </summary>
@@ -993,7 +1005,18 @@ public class RustLogRemovalService
             // a file deleted outside the app is back, empty, and would no longer read as gone.
             // A mount that does not answer ends the step before the reopen; the repair redoes the started step.
             var goneBeforeReopen = await LogMount.AskAsync(
-                () => reopenCheck.AffectedPaths.Where(path => !File.Exists(path)).ToList(),
+                () => reopenCheck.AffectedPaths.Where(path =>
+                {
+                    try
+                    {
+                        return !FilePresence.IsThere(path);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        // A log the app may not look at is still there, and nginx still has to reopen its logs.
+                        return false;
+                    }
+                }).ToList(),
                 datasource.LogPath,
                 CancellationToken.None);
             // The child records each bound file it deleted itself (a monolithic access.log whose every line
@@ -1051,6 +1074,12 @@ public class RustLogRemovalService
                 _stateService.ClearLogSourcePositions(
                     datasource.Name,
                     otherLogsGone.Select(name => LancacheManager.Core.Services.LogSourceLayout.LogicalStem(name)!));
+                await _operationStateService.MarkLogPositionsKeptAsync(operationId, datasource.Name);
+            }
+            else if (onProgress is not null && removalProgress?.StageKey == "signalr.logRemoval.error.logUnread")
+            {
+                // The child changed no log, so the repair has nothing to finish and the import goes on where it
+                // stopped. A step the repair runs again gets no such mark: its first attempt may have rewritten a log.
                 await _operationStateService.MarkLogPositionsKeptAsync(operationId, datasource.Name);
             }
 

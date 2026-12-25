@@ -1230,6 +1230,7 @@ test('post-change list reads do not hold confirmation dialogs locked without a d
       setLoadingPersistentContainers: () => undefined,
       setPersistentContainers: () => undefined,
       setPersistentError: () => undefined,
+      unansweredCancelsRef: { current: new Set() },
       failedAttempt,
       ...shippedErrors
     }

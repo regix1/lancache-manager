@@ -50,6 +50,7 @@
     "keyLocation": "在服务器上的以下位置查找密钥：",
     "keyRequired": "请输入实例 API 密钥以继续。",
     "changedWhileSaving": "点击保存时的设置已保存。保存期间你更改了某个字段，请检查后再次保存。",
+    "passwordStoredBeforeChange": "用户名 {{username}} 和点击保存时输入的密码已存储。如需使用其他密码，请先完成设置，然后在“用户”页面更改。",
     "ownerSignIn": "请以现有主管理员身份登录，以更改此实例的访问设置。",
     "ownerSignInButton": "以主管理员身份登录",
     "ownerSso": "使用所有者的单点登录",
@@ -256,6 +257,7 @@
   },
   "common": {
     "loading": "加载中...",
+    "pictureColumn": "图片",
     "refresh": "刷新",
     "cancel": "取消",
     "confirm": "确认",
@@ -679,7 +681,7 @@
     "waitingForCode": "等待输入代码"
   },
   "tooltips": {
-    "dragToReorder": "拖拽以重新排列",
+    "dragToReorder": "拖拽或使用方向键重新排列",
     "hideThisCard": "隐藏此卡片",
     "rearrangeCards": "重新排列卡片",
     "resetCardLayout": "将卡片布局重置为默认顺序",
@@ -769,6 +771,8 @@
     "searchHiddenCards": "搜索隐藏卡片...",
     "noCardsMatch": "没有卡片匹配 \"{{query}}\"",
     "resetLayout": "重置布局",
+    "moveCard": "使用方向键移动{{card}}",
+    "cardMoved": "{{card}} 已移至第 {{position}} 位（共 {{total}} 位）",
     "editModeInstructions": {
       "dragging": "点击另一张卡片交换，或点击同一张卡片取消",
       "initial": "点击任意卡片选择，然后点击另一张交换位置"
@@ -802,7 +806,7 @@
       "cacheFilesValueFiles": "文件数",
       "cacheFilesValueSize": "大小",
       "onDiskNow": "当前磁盘上",
-      "diskNotAnswering": "{{datasources}} 的磁盘没有响应",
+      "diskNotAnswering": "磁盘缺失或没有响应：{{datasources}}",
       "fullDiskLimit": "使用整个磁盘",
       "overConfiguredLimit": "已用配置上限的 {{percent}}",
       "downloadsInRange": "{{count}} 次下载",
@@ -1293,7 +1297,7 @@
       },
       "timeFormats": {
         "title": "允许的时间格式",
-        "placeholder": "选择允许的格式",
+        "placeholder": "允许的格式",
         "note": "如果当前默认格式被从此列表中移除，剩余的第一个格式将成为访客的默认格式",
         "server24h": {
           "label": "服务器（24小时制）",
@@ -1747,6 +1751,7 @@
       },
       "sessionFilters": {
         "allIps": "所有 IP",
+        "pickedIps": "IP",
         "showingCount": "显示 {{total}} 项中的 {{shown}} 项",
         "groups": {
           "ip": "IP",
@@ -3476,7 +3481,8 @@
         "deleteFailed": "删除日志文件失败",
         "loadFailed": "加载日志计数失败",
         "countFailedTitle": "无法读取日志计数",
-        "countFailedForDatasource": "此数据源的日志目录不存在、没有响应或无法计数，因此其条目数未知。请检查日志挂载，然后重试。"
+        "countFailedForDatasource": "此数据源的日志目录不存在、没有响应或无法计数，因此其条目数未知。请检查日志挂载，然后重试。",
+        "unreadLogs_other": "无法读取 {{logs}}，因此其中的条目未计入此处。请检查文件的访问权限，然后重新加载计数。"
       },
       "help": {
         "aboutTitle": "关于"
@@ -4137,7 +4143,7 @@
         },
         "scheduledPrefill": {
           "displayName": "计划预填充",
-          "description": "自动运行已保存的计划。同一平台的多个计划可以同时运行，直到其运行名额用完；没有可用名额的尝试会被跳过，不会留待稍后运行。",
+          "description": "自动运行已保存的计划。同一平台的多个计划可以同时运行，直到其运行名额用完。此时到期的计划会等待，并在有空闲名额时启动；“立即运行”则会被跳过。",
           "summary": "按计划自动运行所选预填充服务。",
           "gain": "可以在用户需要前将游戏内容预热到缓存中；配置登录后也支持账号游戏库。",
           "loss": "已禁用的服务或需要登录的服务会被跳过，直到配置完成。",
@@ -4147,9 +4153,9 @@
             "bulkUpdateFailed": "更新计划失败",
             "deleteFailed": "删除计划失败",
             "nextRunSummary": {
-              "inMinutes": "{{count}} 分钟后",
-              "inHours": "{{count}} 小时后",
-              "inDays": "{{count}} 天后",
+              "inMinutes": "{{count}} 分钟后运行",
+              "inHours": "{{count}} 小时后运行",
+              "inDays": "{{count}} 天后运行",
               "soon": "即将运行",
               "paused": "已暂停",
               "startupOnly": "启动时运行",
@@ -4455,7 +4461,7 @@
             },
             "scheduleMeta": {
               "waitsForLogin": "等待 {{service}} 登录",
-              "runs": "{{when}}运行",
+              "runs": "{{when}}",
               "ran": "{{when}}已运行",
               "neverRan": "从未运行"
             },
@@ -5342,7 +5348,8 @@
       "cachedSelectedLabel_one": "已缓存 {{count}} 个",
       "cachedSelectedLabel_other": "已缓存 {{count}} 个",
       "alreadyCached": "已全部缓存，无需下载",
-      "cachedSkipped_other": "{{size}} · 已跳过 {{count}} 个已缓存的游戏"
+      "cachedSkipped_other": "{{size}} · 已跳过 {{count}} 个已缓存的游戏",
+      "sizesUnread_other": "{{size}} · 未计入 {{count}} 个无法读取大小的游戏"
     },
     "confirm": {
       "downloadTitle": "确认下载",
@@ -5434,6 +5441,7 @@
       "estimatedSizeReady": "预计下载大小：{{size}}",
       "estimateAllCached": "所选内容均已缓存",
       "platformsChanged": "目标平台已设为 {{platforms}}",
+      "languagesChanged": "语言已设为 {{languages}}",
       "connectionsChanged": "下载连接数已设为 {{value}}",
       "endingSession": "正在结束会话...",
       "loginCanceled": "登录已取消",
@@ -5528,8 +5536,13 @@
         "confirmButton": "放弃"
       }
     },
+    "languages": {
+      "label": "语言",
+      "help": "预填充会为每个提供这些语言的 Riot 游戏下载相应的语音和文本。添加语言后，下次运行会重新下载这些游戏。",
+      "all": "所有语言"
+    },
     "placeholders": {
-      "selectPlatforms": "选择平台",
+      "selectPlatforms": "平台",
       "searchGames": "搜索游戏...",
       "bulkInput": "730, 570, 440 或 [730, 570, 440] 或粘贴 selectedAppsToPrefill.json 内容"
     }
@@ -7817,28 +7830,33 @@
       "logRotation": {
         "starting": "正在启动日志轮换...",
         "running": "正在轮换日志文件...",
-        "complete": "日志轮换完成"
+        "complete": "日志轮换完成",
+        "canceled": "日志轮换已取消"
       },
       "gameImageFetch": {
         "starting": "正在启动游戏图片获取...",
         "running": "正在获取游戏图片（{{processed}}/{{total}}）...",
-        "complete": "游戏图片已更新"
+        "complete": "游戏图片已更新",
+        "canceled": "游戏图片获取已取消"
       },
       "cacheSnapshot": {
         "starting": "正在启动缓存快照...",
         "running": "正在捕获缓存快照...",
         "complete": "缓存快照完成",
-        "diskNotAnswering": "未记录任何内容，因为有一个缓存磁盘没有响应。"
+        "diskNotAnswering": "未记录任何内容，因为有一个缓存磁盘缺失或没有响应。",
+        "canceled": "缓存快照已取消"
       },
       "operationHistoryCleanup": {
         "starting": "正在启动操作历史清理...",
         "running": "正在删除旧的操作历史（{{processed}}/{{total}}）...",
-        "complete": "操作历史已清理"
+        "complete": "操作历史已清理",
+        "canceled": "操作历史清理已取消"
       },
       "dashboardCacheWarmer": {
         "starting": "正在预热仪表盘缓存...",
         "running": "正在预热仪表盘缓存...",
-        "complete": "仪表盘缓存已预热"
+        "complete": "仪表盘缓存已预热",
+        "canceled": "仪表盘缓存预热已取消"
       }
     },
     "gameDetect": {
@@ -7980,7 +7998,8 @@
       "error": {
         "fatal": "日志移除失败。详情请查看服务器日志。",
         "exitCode": "从 {{datasource}} 移除 {{service}} 条目失败（退出代码 {{exitCode}}）",
-        "noEnding": "日志移除未完成即停止"
+        "noEnding": "日志移除未完成即停止",
+        "logUnread": "未从 {{datasource}} 移除任何 {{service}} 条目，因为无法读取 {{fileNames}}。请检查访问权限，然后重试。"
       }
     },
     "logService": {
@@ -8174,6 +8193,7 @@
       "usernameInvalid": "用户名只能包含字母、数字和下划线。",
       "setPasswordFailed": "无法设置 PostgreSQL 密码。服务器日志中有详细信息。",
       "roleCannotCreate": "角色“{{role}}”无法在“{{database}}”中创建对象。架构会安装 citext 扩展，这需要该角色拥有数据库的 CREATE 权限。请使用 GRANT CREATE ON DATABASE 授予权限，或请数据库管理员先在该数据库中运行 CREATE EXTENSION citext。",
+      "credentialsUnreadable": "无法读取已保存的数据库凭据。请检查配置文件夹的访问权限，然后重试。",
       "connectFailed": "无法连接到 {{host}}:{{port}}/{{database}}。请检查主机、端口、数据库名称和凭据。服务器日志中有详细信息。"
     },
     "accounts": {
@@ -8370,6 +8390,7 @@
       "invalidCacheGeneration": "预填充服务不接受此缓存记录 ID。",
       "modeNeedsNewerDaemon": "增量模式需要更新版本的 Steam 预填充镜像。请更新镜像，或将模式切换为完整。",
       "modeUnknown": "下载模式必须是完整或增量。",
+      "languagesUnknown": "请至少选择列表中的一种语言，或选择所有语言。",
       "banSavedCleanupIncomplete": "封禁已保存，但预填充清理未完成。请重试此操作。",
       "validityDatesNotSaved": "有效期已保存，但重新登录日期未更新。请再次保存以完成。",
       "lancacheIpUnresolved": "Prefill__LancacheIp 中设置的 LANCache 地址无法解析为 IP 地址。请检查该设置，然后重试。",

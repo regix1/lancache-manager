@@ -179,6 +179,9 @@ public class SetPrefillDefaultsRequest
 
     /// <summary>The Steam download mode, <c>full</c> or <c>incremental</c>; null leaves it unchanged.</summary>
     public string? Mode { get; set; }
+
+    /// <summary>The languages every Riot prefill downloads, values of <see cref="RiotLanguages.All"/>; null leaves them unchanged.</summary>
+    public List<string>? Languages { get; set; }
 }
 
 /// <summary>The Steam download modes a prefill takes, checked where a request names one.</summary>
@@ -194,6 +197,41 @@ internal static class PrefillDownloadMode
                 StageKey = "errors.prefill.modeUnknown"
             };
         }
+    }
+}
+
+/// <summary>The languages a Riot prefill takes, checked where a request names them and where the stored list is loaded.</summary>
+internal static class RiotLanguages
+{
+    // RIOT_LANGUAGES in Web/src/components/features/prefill/types.ts holds the same values for the Prefill page.
+    internal static readonly IReadOnlyList<string> All =
+    [
+        "en", "ar_AE", "cs_CZ", "de_DE", "el_GR", "es_AR", "es_ES", "es_MX", "fr_FR", "hu_HU", "id_ID", "it_IT", "ja_JP",
+        "ko_KR", "pl_PL", "pt_BR", "ro_RO", "ru_RU", "th_TH", "tr_TR", "vi_VN", "zh_CN", "zh_MY", "zh_SG", "zh_TW", "all"
+    ];
+
+    /// <summary>Refuses an empty list and a value outside <see cref="All"/>; null names no languages.</summary>
+    internal static void RefuseUnknown(List<string>? languages)
+    {
+        if (languages is not null && (languages.Count == 0 || languages.Any(language => !All.Contains(language))))
+        {
+            throw new LancacheManager.Middleware.ValidationException("Pick at least one known language, or all languages.")
+            {
+                StageKey = "errors.prefill.languagesUnknown"
+            };
+        }
+    }
+
+    /// <summary>
+    /// The list as it is stored: each known value once, at its first place, <c>all</c> alone when it is among them, and
+    /// English when no known value is left.
+    /// </summary>
+    internal static List<string> Normalize(List<string>? languages)
+    {
+        List<string> known = (languages ?? []).Where(language => All.Contains(language)).Distinct(StringComparer.Ordinal).ToList();
+        if (known.Contains("all"))
+            return ["all"];
+        return known.Count == 0 ? ["en"] : known;
     }
 }
 

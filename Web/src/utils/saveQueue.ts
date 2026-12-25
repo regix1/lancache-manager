@@ -29,5 +29,12 @@ export const saveInTurn = (key: string, send: () => Promise<SaveAnswer>): Promis
       )
     : send();
   newest.set(key, save);
+  const leave = (): void => {
+    if (newest.get(key) === save) newest.delete(key);
+  };
+  void save.then(leave, leave);
   return save;
 };
+
+/** The newest save of `key` that has not ended, or undefined when none is out. */
+export const unfinishedSave = (key: string): Promise<SaveAnswer> | undefined => newest.get(key);

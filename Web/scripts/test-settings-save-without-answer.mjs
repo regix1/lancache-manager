@@ -136,7 +136,7 @@ const CASES = {
       {},
       env.utils
     );
-    await savePrefillDefaults(undefined, '8');
+    await savePrefillDefaults({ maxConcurrency: '8' });
   },
   [`${SELECTOR}#handleTimeSettingChange`]: async (env) => {
     const handleTimeSettingChange = bindLifted(

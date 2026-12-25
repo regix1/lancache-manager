@@ -1,27 +1,14 @@
 //! A service log removal counts the readable lines of a damaged rotated log it deletes, the number the
 //! line count gave for the same files before the removal.
 
+mod log_manager_run;
+
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
-use std::process::Command;
 
 use flate2::write::GzEncoder;
 use flate2::Compression;
-
-fn run_log_manager(arguments: &[&str], progress: &Path) -> serde_json::Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_log_service_manager"))
-        .args(arguments)
-        .arg(progress)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{arguments:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_str(&fs::read_to_string(progress).unwrap()).unwrap()
-}
 
 #[test]
 fn removal_counts_the_readable_lines_of_a_damaged_rotation() {
@@ -37,19 +24,27 @@ fn removal_counts_the_readable_lines_of_a_damaged_rotation() {
     }
     let whole = encoder.finish().unwrap();
     fs::write(&rotated, &whole[..whole.len() / 2]).unwrap();
-    let logs_path = logs.to_str().unwrap();
+    let run = |arguments: &[&OsStr], progress: &str| {
+        let (output, written) =
+            log_manager_run::run_log_manager(arguments, &temp.path().join(progress), &[]);
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        written
+    };
 
-    let counted = run_log_manager(&["count-lines", logs_path], &temp.path().join("count.json"))
-        ["lines_processed"]
+    let counted = run(&["count-lines".as_ref(), logs.as_os_str()], "count.json")["lines_processed"]
         .as_u64()
         .unwrap();
     assert!(
         counted > 2,
         "the damaged rotation has no readable line, so the test proves nothing"
     );
-    let removed = run_log_manager(
-        &["remove", logs_path, "steam"],
-        &temp.path().join("remove.json"),
+    let removed = run(
+        &["remove".as_ref(), logs.as_os_str(), "steam".as_ref()],
+        "remove.json",
     );
 
     assert!(!current.exists() && !rotated.exists());

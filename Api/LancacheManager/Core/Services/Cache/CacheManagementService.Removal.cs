@@ -567,9 +567,11 @@ public partial class CacheManagementService
         // import first records the logs as they are now. A log pass waits for no repair, so this also
         // runs inside a startup repair.
         // An import that did not read every log leaves target lines past its position, which the purge
-        // keeps, so the step fails before it purges and the repair redoes it. The pass takes no
+        // keeps, so the step fails before it purges and the repair redoes it. A log the app may not open
+        // does not stop it: the purge leaves that log as it is and the card names it. The pass takes no
         // token, so a cancel stops the wait and leaves the pass to finish on its own.
-        if (!await _logProcessor.ReadToEndAsync(datasource, cancellationToken).WaitAsync(cancellationToken))
+        LogReadOutcome logsRead = await _logProcessor.ReadToEndAsync(datasource, cancellationToken).WaitAsync(cancellationToken);
+        if (logsRead == LogReadOutcome.SomethingElseLeft)
         {
             // A saved series that is missing now keeps lines the purge cannot reach, including
             // one a reset left at 0 while another series remains. A folder with no log hides
@@ -659,6 +661,7 @@ public partial class CacheManagementService
         // pass, and the repair finishes a step that started.
         cancellationToken.ThrowIfCancellationRequested();
         ulong linesRemoved = 0;
+        string? linesKeptIn = null;
         // The purge binary publishes no identity result when it has nothing to match, so it is not started.
         if (targets.Urls.Count > 0 || targets.DepotIds.Count > 0)
         {
@@ -671,19 +674,7 @@ public partial class CacheManagementService
                     _logger)
                 .RunAsync(operationId, datasource, targets, keepUnreadLines: true, onProgress, cancellationToken);
             linesRemoved = checked((ulong)report.LinesRemoved);
-
-            // Lines a permission error kept stay in the log, and reading it again from the start can bring
-            // their rows back, so the card names each such datasource.
-            if (report.PermissionErrors > 0)
-            {
-                // A value restored after a restart is a JSON element, so read its text.
-                var kept = _operationTracker.GetOperation(operationId)?.Warnings
-                    .FirstOrDefault(warning => warning.StageKey == "common.notifications.warnings.logLinesKept")
-                    ?.Context["datasources"]?.ToString();
-                await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
-                    "common.notifications.warnings.logLinesKept",
-                    new Dictionary<string, object?> { ["datasources"] = kept is null ? datasource.Name : $"{kept}, {datasource.Name}" }));
-            }
+            linesKeptIn = report.LinesKeptIn(datasource.Name);
         }
         // No token: the purge already removed these rows' log lines, so a cancel that reaches here no longer
         // stops the history delete.
@@ -706,6 +697,20 @@ public partial class CacheManagementService
                 metrics.LogEntriesRemoved = checked(metrics.LogEntriesRemoved + linesRemoved);
             },
             CancellationToken.None);
+
+        // Lines a permission error kept stay in the log, and reading it again from the start can bring
+        // their rows back, so the card names each such datasource with its refused logs. Named only after the
+        // save above: a step that fails before it runs again, and would name its datasource twice.
+        if (linesKeptIn is { } named)
+        {
+            // A value restored after a restart is a JSON element, so read its text.
+            string? kept = _operationTracker.GetOperation(operationId)?.Warnings
+                .FirstOrDefault(warning => warning.StageKey == "common.notifications.warnings.logLinesKept")
+                ?.Context["datasources"]?.ToString();
+            await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
+                "common.notifications.warnings.logLinesKept",
+                new Dictionary<string, object?> { ["datasources"] = kept is null ? named : $"{kept}, {named}" }));
+        }
         return linesRemoved;
     }
 

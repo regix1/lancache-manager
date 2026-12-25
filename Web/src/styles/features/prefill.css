@@ -263,6 +263,19 @@
     }
   }
 
+  /* A row needs 305px: the longest label (101px), the gap (12px) and the 192px control. The row is
+     90px narrower than the page, so below 390px the control goes under its label. */
+  @media (max-width: 389.98px) {
+    .cmd-center .stat-pair:not(.stat-pair--wrap) {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 0.5rem;
+    }
+
+    .cmd-center .stat-pair:not(.stat-pair--wrap) .stat-pair__value {
+      justify-self: start;
+    }
+  }
+
   /* Header session timer + End Session. A shared 7rem box stacked "51m 36s"
      and clipped the button label. Keep both on one line at the same floor. */
   .prefill-session-timer,

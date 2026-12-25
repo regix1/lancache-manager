@@ -44,6 +44,7 @@ import { GAME_SERVICES, type GameServiceId } from '@/types/gameService';
 import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { formatBytes } from '@utils/formatters';
+import { shownGameName } from '@utils/shownGameName';
 import { FormattedTimestamp } from '@components/common/FormattedDateTime';
 import { usePaginatedList } from '@hooks/usePaginatedList';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -273,9 +274,7 @@ const SessionCard: React.FC<{
   const operatingSystem = isDaemonSession ? session.operatingSystem : undefined;
   const browser = isDaemonSession ? session.browser : undefined;
   const currentRun = isDaemonSession ? currentPrefillRun(session.runs) : undefined;
-  const currentAppName = currentRun?.completedAtUtc
-    ? undefined
-    : currentRun?.snapshot.currentItem?.name;
+  const currentItem = currentRun?.completedAtUtc ? undefined : currentRun?.snapshot.currentItem;
   const totalBytesTransferred = currentRun?.snapshot.bytesTransferred;
   const isAuthenticated_ = isDaemonSession
     ? session.authState === 'Authenticated'
@@ -351,9 +350,9 @@ const SessionCard: React.FC<{
           <div className="mgmt-row__meta session-row__meta">
             {isPrefilling && (
               <span>
-                {currentAppName === undefined || currentAppName === null
+                {currentItem === undefined || currentItem === null
                   ? t('management.prefillSessions.labels.loading')
-                  : currentAppName}
+                  : shownGameName(currentItem.name, currentItem.appId, t)}
                 {(totalBytesTransferred ?? 0) > 0
                   ? ` · ${formatBytes(totalBytesTransferred!)}`
                   : ''}
@@ -481,9 +480,7 @@ const SessionCard: React.FC<{
                     <div className="mgmt-row__body">
                       <div className="session-row__titleline">
                         <span className="mgmt-row__title block truncate">
-                          {entry.appName === undefined
-                            ? t('prefill.log.unnamedApp', { appId: entry.appId })
-                            : entry.appName}
+                          {shownGameName(entry.appName, entry.appId, t)}
                         </span>
                         <HistoryStatusBadge
                           status={entry.status}

@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -12,7 +14,8 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// Verifies that <see cref="CacheClearingService.IsRsyncAvailableAsync"/> caches a positive result once
-/// <c>which rsync</c> exits 0 and retries after a non-zero exit code or spawn exception.
+/// <c>which rsync</c> exits 0 and retries after a non-zero exit code or spawn exception, and that the
+/// delete mode in use is always the stored one, with one mode for a whole clear.
 /// </summary>
 public sealed class CacheClearingRsyncAvailabilityTests : IDisposable
 {
@@ -117,8 +120,72 @@ public sealed class CacheClearingRsyncAvailabilityTests : IDisposable
         Assert.Equal(mode, restarted.GetDeleteMode());
     }
 
+    /// <summary>One copy of the mode exists, so saves that overlap cannot leave a clear using another mode than the stored one.</summary>
+    [Fact]
+    public void DeleteModeInUse_IsTheStoredOne()
+    {
+        StateService state = CreateStateService(_root);
+        (CacheClearingService service, _) = CreateService((_, _) =>
+            Task.FromResult(new ProcessExecutionResult { ExitCode = 0 }), state);
+
+        service.SetDeleteMode(CacheDeleteMode.Full);
+        state.SetCacheDeleteMode(CacheDeleteMode.Rsync);
+
+        Assert.Equal(CacheDeleteMode.Rsync, service.GetDeleteMode());
+    }
+
+    [Fact]
+    public void DeleteModeWhoseSaveFails_LeavesTheModeInUseAsItWas()
+    {
+        OperationRepairTests.FailingStateService state = OperationRepairTests.CreateFailingStateService(_root);
+        (CacheClearingService service, _) = CreateService((_, _) =>
+            Task.FromResult(new ProcessExecutionResult { ExitCode = 0 }), state);
+        service.SetDeleteMode(CacheDeleteMode.Full);
+
+        state.FailStateWrites = true;
+        Assert.Throws<ServiceUnavailableException>(() => service.SetDeleteMode(CacheDeleteMode.Rsync));
+
+        Assert.Equal(CacheDeleteMode.Full, service.GetDeleteMode());
+        Assert.Equal(CacheDeleteMode.Full, state.GetCacheDeleteMode());
+    }
+
+    [Fact]
+    public async Task DeleteModeChangedDuringAClear_LeavesEveryDatasourceAndTheSpeedOnTheFirstModeAsync()
+    {
+        await using CacheScanDetectionPhaseTests.RepairRun run = await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(
+            ("alpha", ["access.log"], true),
+            ("beta", ["access.log"], true));
+        CacheClearingService clearing = run.Clearing;
+        List<string> modes = [];
+        IPathResolver paths = CacheScanGateHarness.CreateProxy<IPathResolver>((method, _) =>
+            method.ReturnType == typeof(string) ? run.Root : null);
+        CacheScanGateHarness.SetField(clearing, "_rustProcessHelper", new CountingRustProcessHelper(paths, async (launch, cancellationToken) =>
+        {
+            Match arguments = Regex.Match(launch.Arguments, "^\"[^\"]*\" \"(?<progress>[^\"]*)\" (?<mode>\\w+) ");
+            modes.Add(arguments.Groups["mode"].Value);
+            await File.WriteAllTextAsync(
+                arguments.Groups["progress"].Value,
+                """{"isProcessing":false,"status":"completed","directoriesProcessed":1,"totalDirectories":1,"bytesDeleted":1,"filesDeleted":1}""",
+                cancellationToken);
+            clearing.SetDeleteMode(CacheDeleteMode.Rsync);
+            return new ProcessExecutionResult { ExitCode = 0 };
+        }));
+        clearing.SetDeleteMode(CacheDeleteMode.Full);
+
+        Guid clearId = Assert.IsType<Guid>(await clearing.StartCacheClearAsync());
+
+        Assert.Equal(
+            OperationStatus.Completed,
+            (await CacheScanDetectionPhaseTests.WaitForTerminalAsync(run.Tracker, clearId)).Status);
+        Assert.Equal(["full", "full"], modes);
+        Assert.Equal(2, run.State.GetCacheClearRate(CacheDeleteMode.Full)?.FilesDeleted);
+        Assert.Null(run.State.GetCacheClearRate(CacheDeleteMode.Rsync));
+        Assert.Equal(CacheDeleteMode.Rsync, clearing.GetDeleteMode());
+    }
+
     internal (CacheClearingService Service, CountingRustProcessHelper Helper) CreateService(
-        Func<ProcessStartInfo, CancellationToken, Task<ProcessExecutionResult>> handler)
+        Func<ProcessStartInfo, CancellationToken, Task<ProcessExecutionResult>> handler,
+        StateService? state = null)
     {
         string cachePath = Path.Combine(_root, "cache");
         string logPath = Path.Combine(_root, "logs");
@@ -138,7 +205,7 @@ public sealed class CacheClearingRsyncAvailabilityTests : IDisposable
         IPathResolver pathResolver = CacheScanGateHarness.CreateProxy<IPathResolver>((method, _) =>
             method.ReturnType == typeof(string) ? _root : null);
 
-        StateService stateService = CreateStateService(_root);
+        StateService stateService = state ?? CreateStateService(_root);
         var datasourceService = new DatasourceService(
             configuration,
             pathResolver,
@@ -187,5 +254,13 @@ public sealed class CacheClearingRsyncAvailabilityTests : IDisposable
             Starts++;
             return _handler(launch, cancellationToken);
         }
+
+        public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
+            ProcessStartInfo start,
+            Guid? operationId,
+            Func<RustProgressEvent, Task>? onProgressEvent,
+            string processLabel = "rust",
+            CancellationToken cancellationToken = default)
+            => ExecuteProcessAsync(start, cancellationToken);
     }
 }

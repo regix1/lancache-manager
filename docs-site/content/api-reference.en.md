@@ -102,7 +102,7 @@ When the stored value changed since the version you sent, the server returns `40
 
 | Resource | Route | Version field to send | `409` body |
 |---|---|---|---|
-| Account | `PUT /api/accounts/{id}` | `expectedUpdatedAtUtc` (from `updatedAtUtc`, or `createdAtUtc` when null) | `error: "changed-elsewhere"`, `current` |
+| Account | `PUT /api/accounts/{id}` | `expectedUpdatedAtUtc` (from `updatedAtUtc`, or `createdAtUtc` when null) and `expectedFingerprint` (from `fingerprint`) | `error: "changed-elsewhere"`, `current` |
 | Event | `PUT /api/events/{id}` | `expectedUpdatedAtUtc` (from `updatedAtUtc`, or `createdAtUtc` when null) | `error: "changed-elsewhere"`, `current` |
 | Client group | `PUT /api/client-groups/{id}`, `PUT /api/client-groups/{id}/members` | `expectedUpdatedAtUtc` (from `updatedAtUtc`, or `createdAtUtc` when null) | `error: "client-group-changed"`, `currentGroup` |
 | Service custom schedule | `PUT /api/system/schedules/{serviceKey}/customSchedule` | `expected` (`intervalHours`, `customSchedule`) | `error: "changed-elsewhere"`, `current` |
@@ -123,6 +123,7 @@ The downloadable list shows only the answers of successful requests. These route
 | Route | Status | When |
 |---|---|---|
 | Every route under `/api` | `503` | A database upgrade runs at startup (`code: "databaseUpgradeRunning"`) or failed (`code: "databaseUpgradeFailed"`, with the reason in `stageKey`). |
+| `GET /api/system/setup` | `503` | The saved database credentials cannot be read (`stageKey: "errors.setup.credentialsUnreadable"`). |
 | `PUT /api/system/schedules/{serviceKey}` | `400` | `intervalHours` is not `-1` (startup only), `0` (disabled), or a positive number up to `8760`. |
 | `PUT /api/depots/rebuild/config/interval`, `PUT /api/epic/game-mappings/schedule/interval` | `400` | The interval is negative or above `8760`. |
 | The same two routes | `404` | The mapping schedule is not running, so the interval was not saved. |

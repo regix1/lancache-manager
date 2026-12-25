@@ -16,6 +16,7 @@ import {
   parseSource
 } from './transpile-module.mjs';
 import { failedAttempt, shownText, slot } from './failure-attempt.mjs';
+import { english, openForm } from './lifted-handlers.mjs';
 
 const { isTimeoutError, isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', {
@@ -376,6 +377,59 @@ test('access setup: a field changed while Save runs keeps the page on the form w
   assert.equal(calls.closed, 0, 'the page must not close over an unsaved edit');
   assert.equal(calls.tests, 0);
   assert.deepEqual(calls.errors.at(-1), 'accessSetup.changedWhileSaving');
+});
+
+const passwordStored = english('accessSetup.passwordStoredBeforeChange', { username: 'owner' });
+
+for (const change of [
+  { localUsername: 'someone' },
+  { localPassword: 'Another-horse-8' },
+  { localConfirm: 'Another-horse-8' }
+]) {
+  const [field] = Object.keys(change);
+  test(`access setup: ${field} changed while the password is stored names the stored username`, async () => {
+    const form = openForm({
+      storePassword: (type) => type(change),
+      switchMode: () => ({ requiresLoginTest: false, requiresOidcTest: false })
+    });
+    await form.save();
+    assert.deepEqual(form.requests, [['password', 'owner']]);
+    assert.equal(form.shown.error, passwordStored);
+    assert.equal(form.closed(), 0, 'the page must not close over an unsaved edit');
+  });
+
+  test(`access setup: ${field} typed while the mode is saved names the stored username`, async () => {
+    const form = openForm({
+      switchMode: (_attempt, type) => {
+        type(change);
+        return { requiresLoginTest: false, requiresOidcTest: false };
+      }
+    });
+    await form.save();
+    assert.deepEqual(form.requests, [
+      ['password', 'owner'],
+      ['mode', undefined]
+    ]);
+    assert.equal(form.shown.error, passwordStored);
+    assert.equal(form.closed(), 0, 'the page must not close over an unsaved edit');
+  });
+}
+
+test('access setup: another field changed during either request says to check it and save again', async () => {
+  for (const request of ['password', 'mode']) {
+    const form = openForm({
+      storePassword: (type) => {
+        if (request === 'password') type({ displayName: 'New' });
+      },
+      switchMode: (_attempt, type) => {
+        if (request === 'mode') type({ displayName: 'New' });
+        return { requiresLoginTest: false, requiresOidcTest: false };
+      }
+    });
+    await form.save();
+    assert.equal(form.shown.error, english('accessSetup.changedWhileSaving'), request);
+    assert.equal(form.closed(), 0, 'the page must not close over an unsaved edit');
+  }
 });
 
 const guestConfiguration = 'src/components/features/user/GuestConfiguration.tsx';

@@ -22,9 +22,14 @@ public class PrefillSessionService
     // Held by a marking pass for its whole run and by the measured-address read and commit, so a
     // commit never lands between a pass's read of the runs and its marking.
     private readonly SemaphoreSlim _markingGate = new(1, 1);
+    // Held from a ban's look for an active one to its save, so two bans of one person at the same moment store one row.
+    private readonly SemaphoreSlim _banGate = new(1, 1);
     // Bounds the catch-up over completed runs in one marking pass, so a pass after an update or a
     // reset never holds the live ingest for long; open and measured runs are marked outside it.
     private static readonly TimeSpan _markingPassBudget = TimeSpan.FromSeconds(2);
+    // The rows one statement marks. Each statement commits by itself, so a run the budget stops keeps the marks it
+    // has; the size keeps a statement well inside a run's share of the budget on a slow disk.
+    private const int MarkingStepRows = 500;
     // Raised by a log reprocess, a LogEntries clear and the old-run rewrite, which also clear every
     // stored marking cursor. The pass clears them again when it moved, for a cursor a pass stored
     // while the reset ran, and never stores a cursor from a pass a reset overlapped.
@@ -139,30 +144,39 @@ public class PrefillSessionService
             throw new ArgumentException("Username is required", nameof(username));
 
         var normalizedUsername = username.Trim().ToLowerInvariant();
-        await using var context = await _contextFactory.CreateDbContextAsync();
-
-        // Check if already banned
-        BannedPrefillUser? existingBan = await ActiveBans(context)
-            .Where(b => b.Username == normalizedUsername)
-            .FirstOrDefaultAsync();
-
-        if (existingBan != null)
+        BannedPrefillUser ban;
+        await _banGate.WaitAsync();
+        try
         {
-            _logger.LogInformation("User {Username} is already banned", username);
-            return existingBan;
+            await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
+
+            // Check if already banned
+            BannedPrefillUser? existingBan = await ActiveBans(context)
+                .Where(b => b.Username == normalizedUsername)
+                .FirstOrDefaultAsync();
+
+            if (existingBan != null)
+            {
+                _logger.LogInformation("User {Username} is already banned", username);
+                return existingBan;
+            }
+
+            ban = new BannedPrefillUser
+            {
+                Username = normalizedUsername,
+                BanReason = reason,
+                BannedBySessionId = bannedBySessionId,
+                BannedBy = bannedBy ?? "admin",
+                BannedAtUtc = DateTime.UtcNow
+            };
+
+            context.BannedPrefillUsers.Add(ban);
+            await context.SaveChangesAsync();
         }
-
-        var ban = new BannedPrefillUser
+        finally
         {
-            Username = normalizedUsername,
-            BanReason = reason,
-            BannedBySessionId = bannedBySessionId,
-            BannedBy = bannedBy ?? "admin",
-            BannedAtUtc = DateTime.UtcNow
-        };
-
-        context.BannedPrefillUsers.Add(ban);
-        await context.SaveChangesAsync();
+            _banGate.Release();
+        }
 
         _logger.LogWarning("Banned prefill user {Username} by session {BannedBySessionId}. Reason: {Reason}",
             username, bannedBySessionId ?? "admin", reason ?? "No reason provided");
@@ -183,31 +197,40 @@ public class PrefillSessionService
         if (bannedUserId == Guid.Empty)
             throw new ArgumentException("BannedUserId is required", nameof(bannedUserId));
 
-        await using var context = await _contextFactory.CreateDbContextAsync();
-
-        // Check if already banned
-        BannedPrefillUser? existingBan = await ActiveBans(context)
-            .Where(b => b.BannedUserId == bannedUserId)
-            .FirstOrDefaultAsync();
-
-        if (existingBan != null)
+        BannedPrefillUser ban;
+        await _banGate.WaitAsync();
+        try
         {
-            _logger.LogInformation("User id {BannedUserId} is already banned", bannedUserId);
-            return existingBan;
+            await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
+
+            // Check if already banned
+            BannedPrefillUser? existingBan = await ActiveBans(context)
+                .Where(b => b.BannedUserId == bannedUserId)
+                .FirstOrDefaultAsync();
+
+            if (existingBan != null)
+            {
+                _logger.LogInformation("User id {BannedUserId} is already banned", bannedUserId);
+                return existingBan;
+            }
+
+            ban = new BannedPrefillUser
+            {
+                Username = null,
+                BannedUserId = bannedUserId,
+                BanReason = reason,
+                BannedBySessionId = bannedBySessionId,
+                BannedBy = bannedBy ?? "admin",
+                BannedAtUtc = DateTime.UtcNow
+            };
+
+            context.BannedPrefillUsers.Add(ban);
+            await context.SaveChangesAsync();
         }
-
-        var ban = new BannedPrefillUser
+        finally
         {
-            Username = null,
-            BannedUserId = bannedUserId,
-            BanReason = reason,
-            BannedBySessionId = bannedBySessionId,
-            BannedBy = bannedBy ?? "admin",
-            BannedAtUtc = DateTime.UtcNow
-        };
-
-        context.BannedPrefillUsers.Add(ban);
-        await context.SaveChangesAsync();
+            _banGate.Release();
+        }
 
         _logger.LogWarning("Banned prefill user id {BannedUserId} by session {BannedBySessionId}. Reason: {Reason}",
             bannedUserId, bannedBySessionId ?? "admin", reason ?? "No reason provided");
@@ -775,11 +798,13 @@ public class PrefillSessionService
     /// <paramref name="storedCursorUtc"/> (every run when it is null), and the ones in
     /// <paramref name="measuredAddresses"/>, which are marked on that address over their whole window.
     /// Open and measured runs go first on the caller's token; completed runs follow oldest first
-    /// until <see cref="_markingPassBudget"/> runs out.
+    /// until <see cref="_markingPassBudget"/> runs out. Each of them may use half of the time left and the
+    /// last one all of it, so a run too large for one pass leaves the runs behind it their turn. It keeps
+    /// the rows it marked, and the next pass goes on with the others.
     /// </para>
     /// Returns the cursor the caller stores: null when <paramref name="ingestStartedUtc"/> is null (an
-    /// ingest pass that did not read to the end of its logs); the end time of the first run left
-    /// unmarked when the budget stopped the pass, or <paramref name="ingestStartedUtc"/> if that is
+    /// ingest pass that did not read to the end of its logs); the end time of the first run not marked to
+    /// its end when the budget stopped one, or <paramref name="ingestStartedUtc"/> if that is
     /// earlier; else <paramref name="ingestStartedUtc"/>.
     /// </summary>
     internal async Task<DateTime?> MarkPrefillRowsAsync(string datasourceName, DateTime? ingestStartedUtc,
@@ -816,19 +841,27 @@ public class PrefillSessionService
             }
 
             DateTime? firstUnmarkedUtc = null;
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            budget.CancelAfter(_markingPassBudget);
+            long passEnds = Environment.TickCount64 + (long)_markingPassBudget.TotalMilliseconds;
+            int runsAhead = marks.Count(mark => !mark.Unbudgeted);
             foreach (var mark in marks.Where(mark => !mark.Unbudgeted).OrderBy(mark => mark.CompletedAtUtc))
             {
+                long timeLeft = passEnds - Environment.TickCount64;
+                if (timeLeft <= 0)
+                {
+                    firstUnmarkedUtc ??= mark.CompletedAtUtc;
+                    break;
+                }
+                runsAhead--;
+                using CancellationTokenSource share = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                share.CancelAfter(TimeSpan.FromMilliseconds(runsAhead == 0 ? timeLeft : timeLeft / 2));
                 try
                 {
-                    await MarkAsync(context, datasourceName, mark.Addresses, mark.Services, mark.Start, mark.End, budget.Token);
+                    await MarkAsync(context, datasourceName, mark.Addresses, mark.Services, mark.Start, mark.End, share.Token);
                 }
-                catch (OperationCanceledException) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (share.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
-                    // The run the budget stopped counts as not marked; the next pass starts at it.
-                    firstUnmarkedUtc = mark.CompletedAtUtc;
-                    break;
+                    // The first run stopped before its last row is the one the next pass starts at.
+                    firstUnmarkedUtc ??= mark.CompletedAtUtc;
                 }
             }
 
@@ -842,16 +875,26 @@ public class PrefillSessionService
         }
     }
 
-    private static Task<int> MarkAsync(AppDbContext context, string datasourceName, List<string> addresses,
+    private static async Task MarkAsync(AppDbContext context, string datasourceName, List<string> addresses,
         IReadOnlyList<string> services, DateTime start, DateTime end, CancellationToken cancellationToken)
-        => context.Downloads
+    {
+        // The rows are searched once; each step then finds its own by key.
+        List<long> unmarked = await context.Downloads
             .Where(d => !d.IsPrefill
                 && d.Datasource == datasourceName
                 && services.Contains(d.Service)
                 && addresses.Contains(d.ClientIp)
                 && d.StartTimeUtc <= end
                 && d.EndTimeUtc >= start)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.IsPrefill, true), cancellationToken);
+            .Select(d => d.Id)
+            .ToListAsync(cancellationToken);
+        foreach (long[] step in unmarked.Chunk(MarkingStepRows))
+        {
+            await context.Downloads
+                .Where(d => step.Contains(d.Id))
+                .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.IsPrefill, true), cancellationToken);
+        }
+    }
 
     /// <summary>
     /// The addresses the cache logged for the tagged start request of new prefill runs, read from

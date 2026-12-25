@@ -22,8 +22,6 @@ namespace LancacheManager.Tests;
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SignInRefusedByModeSaveAuditTests
 {
-    private const string MemberPassword = "member-password";
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -31,7 +29,7 @@ public sealed class SignInRefusedByModeSaveAuditTests
     {
         var owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
         var member = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
-        member.PasswordHash = new PasswordHasher<UserAccount>().HashPassword(member, MemberPassword);
+        member.PasswordHash = new PasswordHasher<UserAccount>().HashPassword(member, SignInRaceTests.MemberPassword);
 
         await using var scene = await SignInModeScene.CreateAsync(new Dictionary<string, string?>(), access =>
         {
@@ -62,34 +60,10 @@ public sealed class SignInRefusedByModeSaveAuditTests
             await SaveOidcModeAsync();
         }
 
-        var app = scene.App;
-        var controller = new AuthController(
-            app.GetRequiredService<SessionService>(),
-            NullLogger<AuthController>.Instance,
-            app.GetRequiredService<IDbContextFactory<AppDbContext>>(),
-            app.GetRequiredService<StateService>(),
-            app.GetRequiredService<ISignalRNotificationService>(),
-            app.GetRequiredService<ApiKeyService>(),
-            app.GetRequiredService<IPasswordHasher<UserAccount>>(),
-            app.GetRequiredService<AccountLockout>(),
-            app.GetRequiredService<IdentityAuditService>(),
-            app.GetRequiredService<AccessService>())
-        {
-            AccessModeRead = saveBeforeTheModeRead ? null : SaveOidcModeAsync
-        };
-        controller.ControllerContext = new ControllerContext
-        {
-            HttpContext = new DefaultHttpContext { RequestServices = app }
-        };
+        ActionResult<LoginResponse> answer = await SignInRaceTests.SignInAsync(
+            scene, member, saveBeforeTheModeRead ? () => Task.CompletedTask : SaveOidcModeAsync);
 
-        var answer = await controller.LoginAsync(new LoginRequest
-        {
-            Username = member.Username,
-            Password = MemberPassword
-        });
-
-        var refusal = Assert.IsType<CredentialRefusalResponse>(Assert.IsAssignableFrom<ObjectResult>(answer.Result).Value);
-        Assert.Equal(CredentialRefusalResponse.InvalidCredentials, refusal.StageKey);
+        SignInRaceTests.AssertInvalidCredentials(answer);
 
         await using var read = await scene.Database.Factory.CreateDbContextAsync();
         var failedSignIns = await read.IdentityAuditEntries
@@ -106,7 +80,7 @@ public sealed class SignInRefusedByModeSaveAuditTests
     public async Task ASignInRefusedBecauseTheKeyRotatedUnderItIsAuditedAsAFailedSignInAsync()
     {
         var member = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
-        member.PasswordHash = new PasswordHasher<UserAccount>().HashPassword(member, MemberPassword);
+        member.PasswordHash = new PasswordHasher<UserAccount>().HashPassword(member, SignInRaceTests.MemberPassword);
 
         await using var scene = await SignInModeScene.CreateAsync(new Dictionary<string, string?>(), access =>
         {
@@ -145,12 +119,11 @@ public sealed class SignInRefusedByModeSaveAuditTests
         var answer = await controller.LoginAsync(new LoginRequest
         {
             Username = member.Username,
-            Password = MemberPassword,
+            Password = SignInRaceTests.MemberPassword,
             ApiKey = keyTheMemberHolds
         });
 
-        var refusal = Assert.IsType<CredentialRefusalResponse>(Assert.IsAssignableFrom<ObjectResult>(answer.Result).Value);
-        Assert.Equal(CredentialRefusalResponse.InvalidCredentials, refusal.StageKey);
+        SignInRaceTests.AssertInvalidCredentials(answer);
 
         await using var read = await scene.Database.Factory.CreateDbContextAsync();
         var failedSignIns = await read.IdentityAuditEntries

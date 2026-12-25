@@ -1,11 +1,8 @@
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -23,15 +20,7 @@ public sealed class CacheSizeReadersWithASilentDiskTests
         await using ServiceProvider services = new ServiceCollection()
             .AddScoped<AppDbContext>(_ => harness.Contexts.CreateDbContext())
             .BuildServiceProvider();
-        using var snapshots = new CacheSnapshotService(
-            services,
-            services.GetRequiredService<IServiceScopeFactory>(),
-            harness.Service,
-            (StateService)harness.StateService,
-            NullLogger<CacheSnapshotService>.Instance,
-            new ConfigurationBuilder().Build(),
-            harness.Notifications,
-            harness.Tracker);
+        using CacheSnapshotService snapshots = CacheSizeWithASilentDiskTests.NewSnapshots(harness, services);
         snapshots.SelectRunNotice(new RunNotice(NotificationMode.Manual, RunTrigger.Manual));
 
         TaskCompletionSource<bool> mount = await StalledCacheMountReasonTests.StallAsync(

@@ -285,6 +285,53 @@ export const dashboardBatch = (groups = []) => ({
   cacheSnapshot: null
 });
 
+/** Signed-in admin answers of a filled Dashboard: a scanned cache, 7 days of Steam traffic and no download now. */
+export const dashboardAnswers = () => ({
+  ...adminAnswers,
+  '/api/dashboard/batch': {
+    ...dashboardBatch(),
+    cache: {
+      totalCacheSize: 2000 * GB,
+      configuredCacheSize: 2000 * GB,
+      driveCapacity: 4000 * GB,
+      usedCacheSize: 850 * GB,
+      freeCacheSize: 1150 * GB,
+      usagePercent: 42.5,
+      totalFiles: 1234567,
+      serviceSizes: { steam: 700 * GB },
+      hasCacheScan: true,
+      cacheScanTimestampUtc: '2026-12-20T10:00:00Z',
+      cacheScanTotalBytes: 850 * GB,
+      cacheScanStale: false
+    },
+    dashboard: {
+      totalBandwidthSaved: 500 * GB,
+      totalAddedToCache: 200 * GB,
+      totalServed: 700 * GB,
+      cacheHitRatio: 0.714,
+      activeDownloads: 0,
+      uniqueClients: 3,
+      topService: 'steam',
+      prefillSeparated: false,
+      period: {
+        duration: '7d',
+        since: null,
+        bandwidthSaved: 500 * GB,
+        addedToCache: 200 * GB,
+        totalServed: 700 * GB,
+        hitRatio: 0.714,
+        downloads: 42
+      },
+      serviceBreakdown: [{ service: 'steam', bytes: 700 * GB, percentage: 100 }],
+      lastUpdated: '2026-12-24T12:00:00Z'
+    }
+  },
+  '/api/speeds/current': idleSpeeds,
+  '/api/speeds/history': { totalBytes: 0 },
+  '/api/events': [],
+  '/api/game-images/available': { images: [] }
+});
+
 /** Signed-in admin answers pinned to `theme`, with an empty dashboard and optional route overrides. */
 export const themeAnswers = (theme, overrides = {}) => ({
   ...adminAnswers,

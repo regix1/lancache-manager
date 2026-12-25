@@ -43,7 +43,7 @@ Reads one account, through the same query the list is built from. An account the
 not see answers as one that does not exist.
 
 Parameters: `id` (path): string
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
 
 ### GET /api/api-keys/status
 
@@ -512,8 +512,8 @@ Access: requires a signed-in session
 Renames an account and, when the request carries one, sets a new password on it.
 
 Parameters: `id` (path): string
-Body (`EditAccountRequest`): `username?: string`, `password?: string?`, `expectedUpdatedAtUtc?: string?`
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`
+Body (`EditAccountRequest`): `username?: string`, `password?: string?`, `expectedUpdatedAtUtc?: string?`, `expectedFingerprint?: string?`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
 
 ### PUT /api/accounts/{id}/disabled
 
@@ -523,7 +523,7 @@ Turns an account off, or back on.
 
 Parameters: `id` (path): string
 Body (`SetAccountDisabledRequest`): `disabled: boolean`
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
 
 ### PUT /api/steam-auth/mode
 
@@ -1958,7 +1958,7 @@ Response 200 (inline object): (no fields)
 
 Access: requires a signed-in session
 
-Reads the current credential challenge or login state, without waiting.
+Reads the current credential challenge or login state, without waiting. A user-role account is refused.
 
 Parameters: `service`? (query): PrefillPlatform, `sessionId`? (query): string, `loginAttempt`? (query): integer
 Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
@@ -3020,7 +3020,7 @@ Access: requires a signed-in session
 Gets the default prefill panel settings.
 
 Parameters: `service`? (query): string
-Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`, `mode?: string`
+Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`, `mode?: string`, `languages?: string[]`
 
 ### GET /api/system/refresh-rate
 
@@ -3259,8 +3259,8 @@ Access: requires a signed-in session
 
 Updates the default prefill panel settings.
 
-Body (`SetPrefillDefaultsRequest`): `operatingSystems?: array?`, `maxConcurrency?: string?`, `mode?: string?`
-Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`, `mode?: string`
+Body (`SetPrefillDefaultsRequest`): `operatingSystems?: array?`, `maxConcurrency?: string?`, `mode?: string?`, `languages?: array?`
+Response 200 (`PrefillDefaultsResponse`): `operatingSystems?: string[]`, `maxConcurrency?: string`, `maxThreadLimit?: integer?`, `autoMaxConcurrency?: integer`, `mode?: string`, `languages?: string[]`
 
 ### PATCH /api/system/refresh-rate
 

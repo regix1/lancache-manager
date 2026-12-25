@@ -33,7 +33,7 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
     public async Task AnExternalSignInWhoseAccountSaveLandsAfterTheSwitch_LeavesNoAccountAsync(bool owner)
     {
         var ownerAccountId = Guid.NewGuid();
-        await using var installation = await InstallationAsync(login =>
+        await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.ApiKeyOidc, login =>
         {
             if (!owner)
                 return;
@@ -80,7 +80,7 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
     [Fact]
     public async Task AFirstAdministratorSavedAfterTheSwitch_IsTakenBackAsync()
     {
-        await using var installation = await InstallationAsync(_ => { });
+        await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.ApiKeyOidc);
         var hashing = new SwitchWhileHashing(() => SwitchToUnauthenticatedAsync(installation, caller: null));
         AccountSetupController controller = installation.Controller<AccountSetupController>(null, hashing);
 
@@ -101,7 +101,7 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
     [Fact]
     public async Task AnAccountCreatedAfterTheSwitch_IsTakenBackAsync()
     {
-        await using var installation = await InstallationAsync(_ => { });
+        await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.ApiKeyOidc);
         var ownerAccount = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
         await installation.SeedAsync(ownerAccount);
         var (_, ownerSession) = await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), ownerAccount);
@@ -120,25 +120,6 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
         Assert.Equal(AccountRefusalResponse.SignInOff, Assert.IsType<AccountRefusalResponse>(conflict.Value).StageKey);
         await AssertNoAccountAsync(installation, "an administrator's Create account");
     }
-
-    private static Task<SignInModeScene> InstallationAsync(Action<OidcSettings> login)
-        => SignInModeScene.CreateAsync(
-            new Dictionary<string, string?>(),
-            access =>
-            {
-                var github = new OidcSettings
-                {
-                    Id = "github",
-                    Kind = LoginKind.GitHub,
-                    ClientId = "github-client",
-                    ClientSecret = "secret",
-                    DisplayName = "GitHub"
-                };
-                login(github);
-                access.Mode = AccountMode.ApiKeyOidc;
-                access.SetupVersion = AccessSettings.RequiredSetupVersion;
-                access.Logins.Add(github);
-            });
 
     /// <summary>The confirmed switch to unauthenticated mode, confirming the count the table holds now.</summary>
     private static async Task<IActionResult?> SwitchToUnauthenticatedAsync(SignInModeScene installation, UserSession? caller)

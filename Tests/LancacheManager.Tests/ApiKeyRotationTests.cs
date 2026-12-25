@@ -170,6 +170,84 @@ public sealed class ApiKeyRotationTests : IDisposable
     }
 
     /// <summary>
+    /// A removed account stores a Steam, an Epic and an Xbox login after the rotation cleared them and
+    /// before the delete is saved, and holds a sign-in open at each. None of it outlives the account. When
+    /// the Steam store refuses the clear after the delete, the rotation still answers as finished, the
+    /// removal is recorded and the other two stores are cleared.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGameLoginStoredWhileARotationRemovesTheAccountGoesWithIt(bool steamClearFails)
+    {
+        await using SignInModeScene scene = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
+        await scene.SeedAsync(owner, member);
+        UserSession caller = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+        var late = new AccountManagementTests.LateGameLogins(scene.Logins, member.Id);
+        TestDbContextFactory watched = AccountManagementTests.DeletingContexts(scene.Database, async () =>
+        {
+            await late.StoreAsync();
+            scene.Logins.Storage.FailDelete = steamClearFails;
+        });
+
+        ApiKeyRegenerateResponse response = await RotateAsync(scene.Rotation(caller, contexts: watched));
+        scene.Logins.Storage.FailDelete = false;
+
+        Assert.Null(response.StageKey);
+        late.AssertGone(steamKept: steamClearFails);
+        await using AppDbContext read = await scene.Database.Factory.CreateDbContextAsync();
+        Assert.Equal(owner.Id, (await read.UserAccounts.SingleAsync()).Id);
+        IdentityAuditEntry removal = await read.IdentityAuditEntries.SingleAsync(entry => entry.Event == IdentityAuditEvent.AccountDeleted);
+        Assert.Equal(member.Id, removal.TargetAccountId);
+    }
+
+    /// <summary>
+    /// The sign-in links of the removed account cannot be removed, because the state file refuses the write.
+    /// The rotation still answers with the new key, and the logins stored meanwhile are cleared all the same.
+    /// </summary>
+    [Fact]
+    public async Task AGameLoginStoredWhileARotationRemovesTheAccountGoesWhenTheSignInLinksStayAsync()
+    {
+        await using SignInModeScene scene = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
+        await scene.SeedAsync(owner, member);
+        scene.State.UpdateAccess(access => access.Logins =
+        [
+            new OidcSettings
+            {
+                Id = "customOidc",
+                DisplayName = string.Empty,
+                IdentityVersion = 1,
+                AccountIds = new Dictionary<string, Guid>(StringComparer.Ordinal)
+                {
+                    [AccessService.IdentityKey("https://sso.example.test", "member")] = member.Id
+                }
+            }
+        ]);
+        string stateFile = Directory.GetFiles(scene.Root, "state.json", SearchOption.AllDirectories).Single();
+        UserSession caller = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+        var late = new AccountManagementTests.LateGameLogins(scene.Logins, member.Id);
+        TestDbContextFactory watched = AccountManagementTests.DeletingContexts(scene.Database, async () =>
+        {
+            await late.StoreAsync();
+            // Every write goes to this name first, and a folder there refuses it.
+            Directory.CreateDirectory(stateFile + ".tmp");
+        });
+
+        ApiKeyRegenerateResponse response = await RotateAsync(scene.Rotation(caller, contexts: watched));
+
+        Assert.Null(response.StageKey);
+        Assert.True(scene.ApiKey.ValidateApiKey(response.ApiKey));
+        Assert.Contains(member.Id, scene.State.GetState().Access.Logins.Single().AccountIds.Values);
+        late.AssertGone();
+        await using AppDbContext read = await scene.Database.Factory.CreateDbContextAsync();
+        Assert.Equal(owner.Id, (await read.UserAccounts.SingleAsync()).Id);
+    }
+
+    /// <summary>
     /// The other branch. With authentication off the caller has presented the key and nothing else and
     /// is nobody in particular, so the accounts on the installation are not theirs to remove. The key
     /// still rotates.
@@ -568,9 +646,15 @@ public sealed class ApiKeyRotationTests : IDisposable
     /// <summary>
     /// The session the request handler resolved, published the way the handler publishes it.
     /// </summary>
-    private static DefaultHttpContext RequestFor(UserSession session)
+    private DefaultHttpContext RequestFor(UserSession session)
     {
-        var context = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
+        // The removal of the other accounts resolves the three login stores from the request.
+        ServiceProvider services = new ServiceCollection()
+            .AddSingleton(_steamAuthStorage)
+            .AddSingleton(_epicAuthStorage)
+            .AddSingleton(_xboxAuthStorage)
+            .BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = services };
         context.Items["Session"] = session;
         return context;
     }

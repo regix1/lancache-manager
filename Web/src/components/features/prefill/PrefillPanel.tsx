@@ -49,7 +49,8 @@ import {
 import { API_BASE } from '@utils/constants';
 import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
 import { parseUtcDate } from '@utils/timezone';
-import { LONG_CHANGE_TIMEOUT_MS, saveInTurn } from '@utils/saveQueue';
+import { LONG_CHANGE_TIMEOUT_MS, saveInTurn, unfinishedSave } from '@utils/saveQueue';
+import { shownGameName } from '@utils/shownGameName';
 import type { SaveAnswer } from '@services/preferences.service';
 
 import { ScrollText, Timer, LogIn } from 'lucide-react';
@@ -74,11 +75,14 @@ import {
   type CommandType,
   type EstimatedSize,
   type EstimatedSizeApp,
+  type PrefillDefaults,
+  ALL_LANGUAGES,
   formatBytes,
-  formatTimeRemaining
+  formatTimeRemaining,
+  shownLanguageName
 } from './types';
 import { MAX_THREAD_VALUE } from './hooks/prefillConstants';
-import { cachedEstimateText, ESTIMATE_REASON_KEYS, isSizeUnread } from './estimateText';
+import { ESTIMATE_REASON_KEYS, isSizeUnread, partialEstimateText } from './estimateText';
 import type { DaemonAuthState } from '@/types/operations';
 
 export function PrefillPanel({ onSessionEnd }: PrefillPanelProps) {
@@ -122,6 +126,9 @@ const reportedFailureStates = new WeakSet<ReturnType<typeof getPersistentLoginSt
 // Sign-in prompts whose line the activity log already has, so returning to the page while one waits
 // does not repeat it. The name and password asks of one sign-in share its operation id.
 const loggedPrompts = new Set<string>();
+
+/** The save queue's name for the Riot languages, which a Riot Start asks for too. */
+const LANGUAGES_SAVE = 'prefillLanguages';
 
 // The hub's Clear temp cache answer: a refused or failed clear carries the key of its reason.
 type ClearCacheResult = { success: true } | { success: false; stageKey: string };
@@ -227,6 +234,12 @@ function ServicePrefillPanel({
   const [maxThreadLimit, setMaxThreadLimit] = useState<number | null>(null);
   const [autoMaxConcurrency, setAutoMaxConcurrency] = useState<number | null>(null);
   const [mode, setMode] = useState<string>('full');
+  const [languages, setLanguages] = useState<string[]>(['en']);
+  // The languages the server holds, joined, as the last defaults read gave them. The marks and the
+  // size answer for these, not for a pick that is still being saved. Empty on every other service.
+  const [languagesKey, setLanguagesKey] = useState('');
+  // True from a pick of the languages until its save has ended and the stored list was read.
+  const [languagesSettling, setLanguagesSettling] = useState(false);
   const [defaultsError, setDefaultsError] = useState<string | null>(null);
   // Mount, Retry and three SignalR events all start this read, so only the newest may write.
   const defaultsRequestRef = useRef(0);
@@ -237,13 +250,17 @@ function ServicePrefillPanel({
     value: string;
     unanswered: boolean;
   } | null>(null);
-  // The same hold for the platform list and for the download mode.
+  // The same hold for the platform list, for the download mode and for the languages.
   const localOsPickRef = useRef<{
     value: string[];
     unanswered: boolean;
   } | null>(null);
   const localModePickRef = useRef<{
     value: string;
+    unanswered: boolean;
+  } | null>(null);
+  const localLanguagesPickRef = useRef<{
+    value: string[];
     unanswered: boolean;
   } | null>(null);
 
@@ -257,8 +274,11 @@ function ServicePrefillPanel({
       if (localOsPickRef.current?.unanswered) localOsPickRef.current = null;
       if (localPickRef.current?.unanswered) localPickRef.current = null;
       if (localModePickRef.current?.unanswered) localModePickRef.current = null;
+      if (localLanguagesPickRef.current?.unanswered) localLanguagesPickRef.current = null;
       if (defaults.operatingSystems && Array.isArray(defaults.operatingSystems)) {
-        setSelectedOS(localOsPickRef.current?.value ?? defaults.operatingSystems);
+        const platforms = localOsPickRef.current?.value ?? defaults.operatingSystems;
+        // The size is read again when this array changes, so a read of the same platforms keeps it.
+        setSelectedOS((shown) => (shown.join(',') === platforms.join(',') ? shown : platforms));
       }
       const limit: number | null = defaults.maxThreadLimit ?? null;
       setMaxThreadLimit(limit);
@@ -278,6 +298,11 @@ function ServicePrefillPanel({
       }
       setMaxConcurrency(concurrency);
       setMode(localModePickRef.current?.value ?? defaults.mode);
+      if (serviceId === 'riot') {
+        setLanguages(localLanguagesPickRef.current?.value ?? defaults.languages);
+        setLanguagesKey(defaults.languages.join(','));
+        setLanguagesSettling(localLanguagesPickRef.current !== null);
+      }
       setDefaultsError(null);
     } catch (err) {
       if (request !== defaultsRequestRef.current) return;
@@ -315,15 +340,10 @@ function ServicePrefillPanel({
   // error, and the pick's hold reads the stored value back onto the control at once. A save that
   // ran out of time is not a refusal: the server takes no request token, so it may still store it.
   const savePrefillDefaults = useCallback(
-    async (os?: string[], concurrency?: string, downloadMode?: string): Promise<SaveAnswer> => {
+    async (changes: Partial<PrefillDefaults>): Promise<SaveAnswer> => {
       if (!isAdmin || sessionType === 'user') return 'saved';
       try {
-        const body: Record<string, unknown> = {};
-        if (os !== undefined) body.operatingSystems = os;
-        if (concurrency !== undefined) body.maxConcurrency = concurrency;
-        if (downloadMode !== undefined) body.mode = downloadMode;
-
-        await ApiService.updatePrefillDefaults(body);
+        await ApiService.updatePrefillDefaults(changes);
         return 'saved';
       } catch (err) {
         if (isTimeoutError(err)) {
@@ -348,12 +368,19 @@ function ServicePrefillPanel({
     ) => {
       const pick = { value, unanswered: false };
       ref.current = pick;
-      void saveInTurn(key, () => save(value)).then((answer: SaveAnswer) => {
+      let sent = false;
+      void saveInTurn(key, () => {
+        sent = true;
+        return save(value);
+      }).then((answer: SaveAnswer) => {
         if (answer === 'saved') {
           // The PrefillDefaultsChanged read after a stored save carries the new value. A guest's
           // or user's pick is never stored, so it keeps its place. A newer pick still holds its
           // place until its own save answers.
           if (isAdmin && sessionType !== 'user' && ref.current === pick) ref.current = null;
+          // The size waits for the stored languages, so a broadcast lost with the connection must
+          // not hold it back.
+          if (key === LANGUAGES_SAVE) void loadPrefillDefaults();
           return;
         }
         // A save with no answer may still be stored, so the pick keeps its place until the read
@@ -363,13 +390,16 @@ function ServicePrefillPanel({
           void loadPrefillDefaults();
           return;
         }
+        // The queue drops a save unsent when the session changes, so no error was shown for it. A
+        // Riot Start that waited for the languages ends without a run and needs that reason.
+        if (key === LANGUAGES_SAVE && !sent) notifyError(t('prefill.errors.saveSettingsFailed'));
         // A refused save sends no PrefillDefaultsChanged, and the next run uses the stored value,
         // so read it back now. A newer pick still holds its place.
         if (ref.current === pick) ref.current = null;
         void loadPrefillDefaults();
       });
     },
-    [isAdmin, sessionType, loadPrefillDefaults]
+    [isAdmin, sessionType, loadPrefillDefaults, notifyError, t]
   );
 
   // Wrapper setters that also persist to API
@@ -377,7 +407,7 @@ function ServicePrefillPanel({
     (newOS: string[]) => {
       setSelectedOS(newOS);
       holdPick('prefillOperatingSystems', localOsPickRef, newOS, (value) =>
-        savePrefillDefaults(value, undefined)
+        savePrefillDefaults({ operatingSystems: value })
       );
       addLog(
         'info',
@@ -393,7 +423,7 @@ function ServicePrefillPanel({
     (newConcurrency: string) => {
       setMaxConcurrency(newConcurrency);
       holdPick('prefillMaxConcurrency', localPickRef, newConcurrency, (value) =>
-        savePrefillDefaults(undefined, value)
+        savePrefillDefaults({ maxConcurrency: value })
       );
       addLog('info', t('prefill.log.connectionsChanged', { value: newConcurrency }));
     },
@@ -404,10 +434,33 @@ function ServicePrefillPanel({
     (newMode: string) => {
       setMode(newMode);
       holdPick('prefillMode', localModePickRef, newMode, (value) =>
-        savePrefillDefaults(undefined, undefined, value)
+        savePrefillDefaults({ mode: value })
       );
     },
     [holdPick, savePrefillDefaults]
+  );
+
+  const handleLanguagesChange = useCallback(
+    (picked: string[]) => {
+      // "All languages" stands alone: picking it drops the others, and picking one drops it.
+      const newLanguages = !picked.includes(ALL_LANGUAGES)
+        ? picked
+        : languages.includes(ALL_LANGUAGES)
+          ? picked.filter((language) => language !== ALL_LANGUAGES)
+          : [ALL_LANGUAGES];
+      setLanguages(newLanguages);
+      setLanguagesSettling(true);
+      holdPick(LANGUAGES_SAVE, localLanguagesPickRef, newLanguages, (value) =>
+        savePrefillDefaults({ languages: value })
+      );
+      addLog(
+        'info',
+        t('prefill.log.languagesChanged', {
+          languages: newLanguages.map(shownLanguageName).join(', ')
+        })
+      );
+    },
+    [languages, holdPick, savePrefillDefaults, addLog, t]
   );
 
   // Confirmation dialog state
@@ -429,6 +482,7 @@ function ServicePrefillPanel({
   const estimateInputsRef = useRef<{
     selectedAppIds: string[];
     selectedOS: string[];
+    languagesKey: string;
     estimateRefreshes: number;
   } | null>(null);
   const runActiveRef = useRef(false);
@@ -668,8 +722,9 @@ function ServicePrefillPanel({
 
   gamesKeyRef.current = `${serviceId}:${signalR.session?.id ?? ''}`;
 
-  // The cached marks answer for the chosen platforms, so a library read for others is not reused.
-  const platformsKey = selectedOS.join(',');
+  // The cached marks answer for the chosen platforms and, on Riot, for the stored languages, so a
+  // library read for others is not reused.
+  const platformsKey = `${selectedOS.join(',')}|${languagesKey}`;
 
   const loadGames = useCallback(
     async (force = false) => {
@@ -967,8 +1022,8 @@ function ServicePrefillPanel({
     if (gamesCacheRef.current?.platforms === null) void refreshGames();
   }, [showGameSelection, refreshGames]);
 
-  // The Games row counts the same marks with the picker closed, so a change of platforms reads the
-  // library again. `ownedGames` also catches a read that was on its way during the change.
+  // The Games row counts the same marks with the picker closed, so a change of platforms or of the
+  // stored languages reads the library again. `ownedGames` also catches a read that was on its way during the change.
   useEffect(() => {
     const platforms = gamesCacheRef.current?.platforms ?? null;
     if (platforms !== null && platforms !== platformsKey) void refreshGames();
@@ -1033,8 +1088,16 @@ function ServicePrefillPanel({
       // Re-read rather than waiting for the broadcast so the badges are right even with the socket
       // down. The forced reload also rewrites gamesCacheRef; blanking only the React state leaves
       // the ref holding the pre-clear snapshot, and the next unforced loadGames restores each badge.
-      // If a Rescan was running when clear aborted it, continue that pass so it still settles.
-      await (reloadGamesRef.current ? reloadGamesOnce() : refreshGames());
+      // If a Rescan was running when clear aborted it, continue that pass so it still settles. A
+      // session that is over has no library to read, so a queued read is dropped too, and the aborted
+      // pass leaves the loading state on.
+      if (!isSessionActiveRef.current) {
+        reloadGamesAgainRef.current = false;
+        setIsLoadingGames(false);
+      }
+      await (reloadGamesRef.current && isSessionActiveRef.current
+        ? reloadGamesOnce()
+        : refreshGames());
     } catch (err) {
       if (isTimeoutError(err)) {
         notifyError(t('common.errors.changeNoAnswer'));
@@ -1082,6 +1145,19 @@ function ServicePrefillPanel({
       setIsExecuting(true);
 
       try {
+        if (isPrefillCommand && serviceId === 'riot') {
+          // A run downloads the languages the server holds, so a Start waits for the newest save of
+          // them and does not go out when that one failed. The save has shown its own error.
+          let answer: SaveAnswer = 'saved';
+          for (
+            let save = unfinishedSave(LANGUAGES_SAVE);
+            save !== undefined;
+            save = unfinishedSave(LANGUAGES_SAVE)
+          ) {
+            answer = await save;
+          }
+          if (answer !== 'saved') return;
+        }
         switch (commandType) {
           case 'prefill': {
             if (selectedAppIds.length === 0) {
@@ -1387,7 +1463,10 @@ function ServicePrefillPanel({
               ? t('prefill.log.estimateAllCached')
               : isSizeUnread(bytes, apps)
                 ? t('prefill.confirm.sizeFailed')
-                : t('prefill.log.estimatedSizeReady', { size: formatBytes(bytes) })
+                : t('prefill.log.estimatedSizeReady', {
+                    size:
+                      partialEstimateText({ bytes, loading: false, apps }, t) ?? formatBytes(bytes)
+                  })
           );
         }
         commit({ bytes, loading: false, apps, message: status.message });
@@ -1542,7 +1621,7 @@ function ServicePrefillPanel({
   // readiness re-runs of the effect below still share one log line per estimate.
   useEffect(() => {
     estimateLoggedRef.current = null;
-  }, [selectedAppIds, selectedOS]);
+  }, [selectedAppIds, selectedOS, languagesKey]);
 
   // A finished run leaves its games cached, so the size from before it no longer holds.
   useEffect(() => {
@@ -1567,12 +1646,13 @@ function ServicePrefillPanel({
     // size stays until the new one lands.
     estimateRequestIdRef.current += 1;
     const last = estimateInputsRef.current;
-    estimateInputsRef.current = { selectedAppIds, selectedOS, estimateRefreshes };
+    estimateInputsRef.current = { selectedAppIds, selectedOS, languagesKey, estimateRefreshes };
     const onlyRefreshed =
       last !== null &&
       last.estimateRefreshes !== estimateRefreshes &&
       last.selectedAppIds === selectedAppIds &&
-      last.selectedOS === selectedOS;
+      last.selectedOS === selectedOS &&
+      last.languagesKey === languagesKey;
     if (!onlyRefreshed) setEstimatedSize({ bytes: 0, loading: true });
 
     let canceled = false;
@@ -1614,6 +1694,7 @@ function ServicePrefillPanel({
   }, [
     selectedAppIds,
     selectedOS,
+    languagesKey,
     isReadyForCommands,
     isSessionActive,
     fetchEstimatedSize,
@@ -1671,7 +1752,17 @@ function ServicePrefillPanel({
   const confirmMessage = pendingConfirmCommand
     ? getConfirmationMessage(pendingConfirmCommand)
     : null;
-  const sizeUnread = isSizeUnread(estimatedSize.bytes, estimatedSize.apps);
+  // The size held in state answers for the languages it was asked for. While a pick settles, and in
+  // the draw that brings other stored languages, it reads as being calculated.
+  const isSizeForOtherLanguages =
+    languagesSettling ||
+    (isSessionActive &&
+      estimateInputsRef.current !== null &&
+      estimateInputsRef.current.languagesKey !== languagesKey);
+  const shownSize: EstimatedSize = isSizeForOtherLanguages
+    ? { bytes: 0, loading: true }
+    : estimatedSize;
+  const sizeUnread = isSizeUnread(shownSize.bytes, shownSize.apps);
 
   // A finished run whose card was dismissed draws nothing (PrefillProgressCard), so it is left
   // out here; a list holding only such runs would otherwise keep an empty wrapper and its gap.
@@ -1761,21 +1852,21 @@ function ServicePrefillPanel({
             : t('prefill.confirm.yesContinue')
         }
         confirmColor="run"
-        confirmDisabled={pendingConfirmCommand === 'prefill' && estimatedSize.loading}
+        confirmDisabled={pendingConfirmCommand === 'prefill' && shownSize.loading}
       >
         {confirmMessage && <p className="text-sm text-themed-muted">{confirmMessage.message}</p>}
 
         {pendingConfirmCommand === 'prefill' && (
           <div className="p-3 rounded-lg bg-[var(--theme-bg-secondary)]">
-            {estimatedSize.loading ? (
+            {shownSize.loading ? (
               <div className="flex items-center gap-2">
                 <LoadingSpinner inline size="sm" className="text-[var(--theme-primary)]" />
                 <span className="text-sm text-themed-muted">
                   {t('prefill.confirm.calculatingSize')}
                 </span>
               </div>
-            ) : estimatedSize.error ? (
-              <span className="text-sm text-themed-muted">{estimatedSize.error}</span>
+            ) : shownSize.error ? (
+              <span className="text-sm text-themed-muted">{shownSize.error}</span>
             ) : (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -1791,13 +1882,13 @@ function ServicePrefillPanel({
                   >
                     {sizeUnread
                       ? t('prefill.confirm.sizeFailed')
-                      : (cachedEstimateText(estimatedSize, t) ?? formatBytes(estimatedSize.bytes))}
+                      : (partialEstimateText(shownSize, t) ?? formatBytes(shownSize.bytes))}
                   </span>
                 </div>
-                {estimatedSize.apps && estimatedSize.apps.length > 0 && (
+                {shownSize.apps && shownSize.apps.length > 0 && (
                   <div className="pt-2">
                     <div className="text-xs text-themed-muted mb-1">
-                      {t('prefill.confirm.breakdown', { count: estimatedSize.apps.length })}:
+                      {t('prefill.confirm.breakdown', { count: shownSize.apps.length })}:
                     </div>
                     <CustomScrollbar
                       maxHeight="8rem"
@@ -1805,7 +1896,7 @@ function ServicePrefillPanel({
                       radius="none"
                       contentClassName="space-y-1"
                     >
-                      {estimatedSize.apps.map((app) => {
+                      {shownSize.apps.map((app) => {
                         // A row from an older daemon image carries no code; its unsupported-OS
                         // flag still names that reason.
                         const reasonKey = app.unavailableReasonCode
@@ -1813,6 +1904,7 @@ function ServicePrefillPanel({
                           : app.isUnsupportedOs
                             ? ESTIMATE_REASON_KEYS['unsupported-os']
                             : undefined;
+                        const gameName = shownGameName(app.name, app.appId, t);
                         return (
                           <div
                             key={app.appId}
@@ -1820,7 +1912,7 @@ function ServicePrefillPanel({
                               app.isUnsupportedOs ? 'opacity-50' : ''
                             }`}
                           >
-                            <Tooltip content={app.name} position="top" className="flex min-w-0">
+                            <Tooltip content={gameName} position="top" className="flex min-w-0">
                               <span
                                 className={`truncate mr-2 max-w-[200px] ${
                                   app.isUnsupportedOs
@@ -1828,7 +1920,7 @@ function ServicePrefillPanel({
                                     : 'text-themed-secondary'
                                 }`}
                               >
-                                {app.name}
+                                {gameName}
                               </span>
                             </Tooltip>
                             <span
@@ -1932,7 +2024,7 @@ function ServicePrefillPanel({
         {/* Timer and End Session. An expired session shows neither (the expired panel says it),
             and the empty cluster would still take the header's gap on phones. */}
         {!isSessionExpired && (
-          <div className="flex items-center gap-3 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
             {/* Session Timer - non-interactive, but shares Button's md padding and the 44px
                 control minimum used by this action cluster. */}
             <div
@@ -2082,14 +2174,18 @@ function ServicePrefillPanel({
                   maxThreadLimit={maxThreadLimit}
                   autoMaxConcurrency={autoMaxConcurrency}
                   mode={serviceId === 'steam' && isAdmin && sessionType !== 'user' ? mode : null}
+                  languages={
+                    serviceId === 'riot' && isAdmin && sessionType !== 'user' ? languages : null
+                  }
                   supportedCommands={serviceConfig.prefillCommands}
                   supportedOperatingSystems={serviceConfig.supportedOperatingSystems}
                   cachedAppIds={currentCachedAppIds(cachedAppIds, outdatedAppIds, unknownAppIds)}
-                  estimatedSize={estimatedSize}
+                  estimatedSize={shownSize}
                   onCommandClick={handleCommandClick}
                   onSelectedOSChange={handleOSChange}
                   onMaxConcurrencyChange={handleConcurrencyChange}
                   onModeChange={handleModeChange}
+                  onLanguagesChange={handleLanguagesChange}
                 />
               )}
             </div>

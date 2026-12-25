@@ -1,9 +1,11 @@
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.EpicMapping;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
@@ -13,6 +15,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -175,10 +178,101 @@ public sealed class EpicCatalogRefreshWarningTests
         Assert.Equal(1, warning.Context["count"]);
     }
 
+    // An answer without the list of free games is a failed read; an empty list is an answer.
+    [Theory]
+    [InlineData("null", 1)]
+    [InlineData("{}", 1)]
+    [InlineData("""{"data":{"Catalog":{"searchStore":{}}}}""", 1)]
+    [InlineData(NoFreeGames, 0)]
+    public async Task AnEpicRefreshWarnsWhenTheFreeGamesListIsMissingAsync(string freeGames, int expectedFailedSteps)
+    {
+        OperationRun run = await RunScheduledRefreshAsync(new StubHttpMessageHandler((request, _) =>
+            Task.FromResult(StubHttpMessageHandler.JsonResponse(
+                request.RequestUri!.ToString().Contains(FreeGamesUrlPart, StringComparison.Ordinal) ? freeGames : "[]"))));
+
+        Assert.Equal("completed", run.Status);
+        string[] expected = expectedFailedSteps == 0 ? [] : [$"common.notifications.warnings.epicStepsFailed {expectedFailedSteps}"];
+        Assert.Equal(expected, run.Warnings.Select(warning => $"{warning.StageKey} {warning.Context["count"]}"));
+    }
+
+    // The library was read before with one game. An answer without the list fails the next refresh and keeps the number
+    // of games and the login; an empty list ends the refresh as completed.
+    [Theory]
+    [InlineData("null", "failed")]
+    [InlineData("[]", "completed")]
+    public async Task AnEpicRefreshWithoutTheListOfGamesFailsAndKeepsTheCountAndTheLoginAsync(string assets, string expectedStatus)
+    {
+        using var rig = new EpicSignInMappingTests.Rig();
+        await rig.SignInAsync();
+        await rig.MappingEndsAsync();
+        EpicAuthData before = rig.Fixture.Epic.GetAuthData();
+        Assert.Equal(1, before.GamesDiscovered);
+        rig.Handler.Assets = assets;
+
+        Assert.True(rig.Service.TryStartRefresh());
+        await ((Task)typeof(EpicMappingService)
+            .GetField("_currentRefreshTask", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(rig.Service)!).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(expectedStatus, rig.Tracker.GetRuns().Runs.OrderBy(run => run.StartedAt).Last().Status);
+        EpicAuthData after = rig.Fixture.Epic.GetAuthData();
+        Assert.Equal(1, after.GamesDiscovered);
+        Assert.Equal(before.RefreshToken, after.RefreshToken);
+    }
+
+    // The container is asked in the background after a sign-in, without a card, so the number stands in the log.
+    [Theory]
+    [InlineData("""{"apps":[],"failedApps":2}""", true)]
+    [InlineData("""{"apps":[{"appId":"A","name":"Game A","cdnHost":"epicgames-download1.akamaized.net","chunkBaseUrl":"/Builds/Org/o-x/hash/default"}],"failedApps":2}""", true)]
+    [InlineData("""{"apps":[],"failedApps":0}""", false)]
+    [InlineData("""{"apps":[]}""", false)]
+    public async Task TheGamesAnEpicContainerCouldNotReadAreLoggedWithTheirNumberAsync(string answer, bool warns)
+    {
+        using var daemon = new DaemonClientConnectionLifecycleTests.ScriptedDaemon(command =>
+            new DaemonClientConnectionLifecycleTests.Reply(true, Result: JsonSerializer.Deserialize<JsonElement>(
+                command == "get-cdn-info" ? answer : """[{"appId":"A","name":"Game A"}]""")));
+        using var rig = new EpicSignInMappingTests.Rig();
+        var log = new CapturingLogger<EpicPrefillDaemonService>();
+        var database = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"epic_container_catalog_{Guid.NewGuid():N}").Options);
+        using var service = new EpicPrefillDaemonService(
+            log,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            new ConfigurationBuilder().Build(),
+            DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
+            DispatchProxy.Create<IStateService, NullReturningProxy>(),
+            new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance),
+            new PrefillCacheService(database, NullLogger<PrefillCacheService>.Instance),
+            rig.Service,
+            new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()),
+            new TestLancacheServerLocator(),
+            new UnavailableContainerGatewayFactory());
+        var sessions = (System.Collections.Concurrent.ConcurrentDictionary<string, DaemonSession>)typeof(PrefillDaemonServiceBase)
+            .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
+        sessions["epic-catalog"] = new DaemonSession
+        {
+            Id = "epic-catalog",
+            UserId = Guid.NewGuid(),
+            Status = DaemonSessionStatus.Active,
+            AuthState = DaemonAuthState.Authenticated,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(1),
+            Client = daemon.Client
+        };
+
+        await ((Task)typeof(EpicPrefillDaemonService)
+            .GetMethod("CollectSessionGameMappingsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(service, [])!).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Contains("get-cdn-info", daemon.Commands);
+        string[] expected = warns ? ["Epic session epic-catalog could not read 2 game(s) of its catalog"] : [];
+        Assert.Equal(expected, log.Entries.Where(entry => entry.Level == LogLevel.Warning).Select(entry => entry.Message));
+    }
+
     private const string FreeGamesUrlPart = "freeGamesPromotions";
 
     // A promotions answer with no games in it, which the free-games step reads as nothing to add.
-    private const string NoFreeGames = """{"data":{"Catalog":{"searchStore":{"elements":[]}}}}""";
+    internal const string NoFreeGames = """{"data":{"Catalog":{"searchStore":{"elements":[]}}}}""";
 
     /// <summary>
     /// Answers the owned-assets request with no assets, then fails the next request the way a dropped

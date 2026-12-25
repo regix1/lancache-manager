@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Middleware;
+using LancacheManager.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -20,6 +21,10 @@ public sealed class XboxAuthClientTests
     [Theory]
     [InlineData(HttpStatusCode.BadRequest, "invalid_grant", true)]
     [InlineData(HttpStatusCode.Unauthorized, "invalid_grant", true)]
+    [InlineData(HttpStatusCode.BadRequest, "invalid_token", true)]
+    [InlineData(HttpStatusCode.Unauthorized, "invalid_token", true)]
+    [InlineData(HttpStatusCode.BadRequest, "interaction_required", true)]
+    [InlineData(HttpStatusCode.Unauthorized, "interaction_required", true)]
     [InlineData(HttpStatusCode.BadRequest, "invalid_scope", false)]
     [InlineData(HttpStatusCode.ServiceUnavailable, "invalid_grant", false)]
     public async Task RefreshRejectionRequiresDefiniteTokenEvidence(HttpStatusCode status, string error, bool invalid)
@@ -33,6 +38,89 @@ public sealed class XboxAuthClientTests
         var exception = await Record.ExceptionAsync(() => client.RefreshAccessTokenAsync("saved"));
         Assert.NotNull(exception);
         Assert.Equal(invalid, exception is ValidationException);
+    }
+
+    // The key ends the refresh as failed. A ValidationException would end the saved login.
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    public async Task ALibraryAnswerWithoutTheListOfGamesFailsTheReadAsync(string titles)
+    {
+        ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => HarvestAsync(titles, "{}", _ => "{}"));
+
+        Assert.Equal("signalr.xboxMapping.failed", failure.StageKey);
+    }
+
+    [Fact]
+    public async Task ALibraryAnswerWithAnEmptyListIsNoGameAsync()
+    {
+        (List<CdnInfo> titles, int failed) = await HarvestAsync("""{"titles":[]}""", "{}", _ => "{}");
+
+        Assert.Empty(titles);
+        Assert.Equal(0, failed);
+    }
+
+    // The game's only package, or the catalog's answer about the game, says as little as given.
+    [Theory]
+    [InlineData("null", "{}", 1)]
+    [InlineData("{}", "{}", 1)]
+    [InlineData("""{"Products":[]}""", "{}", 0)]
+    [InlineData("""{"Products":[{"ProductId":"G1","DisplaySkuAvailabilities":[{"Sku":{"Properties":{"Packages":[]}}}]}]}""", "{}", 0)]
+    [InlineData(OnePackage, """{"PackageFound":false}""", 0)]
+    [InlineData(OnePackage, """{"PackageFound":true,"PackageFiles":[{"FileName":"a.phf"},{"FileName":"a.xsp"}]}""", 0)]
+    [InlineData(OnePackage, """{"PackageFound":true,"PackageFiles":[]}""", 1)]
+    [InlineData(OnePackage, """{"PackageFound":true}""", 1)]
+    public async Task AGameWithoutAPathCountsOnlyWhenXboxLeftSomethingOutAsync(string catalog, string package, int expectedFailed)
+    {
+        (List<CdnInfo> titles, int failed) = await HarvestAsync(OneTitle, catalog, _ => package);
+
+        Assert.Empty(titles);
+        Assert.Equal(expectedFailed, failed);
+    }
+
+    // The first package of the game is whole; the second one answers as given.
+    [Theory]
+    [InlineData("""{"PackageFound":true}""", 1)]
+    [InlineData("""{"PackageFound":true,"PackageFiles":[{"RelativeUrl":"/files/2","CdnRootPaths":["https://assets1.xboxlive.com"]}]}""", 1)]
+    [InlineData("""{"PackageFound":true,"PackageFiles":[{"FileName":"b.bin","CdnRootPaths":["https://assets1.xboxlive.com"]}]}""", 1)]
+    [InlineData("""{"PackageFound":true,"PackageFiles":[{"FileName":"b.bin","RelativeUrl":"/files/2","CdnRootPaths":[]}]}""", 1)]
+    [InlineData("""{"PackageFound":true,"PackageFiles":[{"FileName":"b.bin","RelativeUrl":"/files/2","CdnRootPaths":["no address"]}]}""", 1)]
+    [InlineData("""{"PackageFound":true,"PackageFiles":[]}""", 0)]
+    [InlineData("""{"PackageFound":true,"PackageFiles":[{"FileName":"b.phf"}]}""", 0)]
+    [InlineData("""{"PackageFound":false}""", 0)]
+    public async Task AGameWithOneIncompletePackageCountsAndKeepsThePathsThatCameAsync(string secondPackage, int expectedFailed)
+    {
+        (List<CdnInfo> titles, int failed) = await HarvestAsync(
+            OneTitle,
+            """{"Products":[{"ProductId":"G1","DisplaySkuAvailabilities":[{"Sku":{"Properties":{"Packages":[{"ContentId":"content-1"},{"ContentId":"content-2"}]}}}]}]}""",
+            url => url.EndsWith("/content-2", StringComparison.Ordinal)
+                ? secondPackage
+                : """{"PackageFound":true,"PackageFiles":[{"FileName":"a.bin","RelativeUrl":"/files/1","CdnRootPaths":["https://assets1.xboxlive.com"]}]}""");
+
+        Assert.Equal(["/files/1"], Assert.Single(titles).FilePathFragments);
+        Assert.Equal(expectedFailed, failed);
+    }
+
+    private const string OneTitle = """{"titles":[{"titleId":"1","pfn":"G1.Pfn","name":"Game G1","productId":"G1"}]}""";
+
+    private const string OnePackage =
+        """{"Products":[{"ProductId":"G1","DisplaySkuAvailabilities":[{"Sku":{"Properties":{"Packages":[{"ContentId":"content-1"}]}}}]}]}""";
+
+    // Reads the library with canned answers: the titles, the catalog's products and, by its address, each package.
+    private static async Task<(List<CdnInfo> Titles, int Failed)> HarvestAsync(string titles, string catalog, Func<string, string> package)
+    {
+        using var http = new HttpClient(new StubHttpMessageHandler((request, _) =>
+        {
+            string url = request.RequestUri!.ToString();
+            return Task.FromResult(StubHttpMessageHandler.JsonResponse(
+                url.StartsWith(XboxAuthConstants.TitleHubBaseUrl, StringComparison.Ordinal) ? titles
+                : url.StartsWith(XboxAuthConstants.DisplayCatalogBaseUrl, StringComparison.Ordinal) ? catalog
+                : package(url)));
+        }));
+        using XblRequestSigner signer = XblRequestSigner.CreateNew();
+        return await new XboxAuthClient(http, NullLogger<XboxAuthClient>.Instance).HarvestTitlesAsync(
+            new XboxAccountTokens("xuid", null, "title-header", "update-header"), signer, static (_, _) => Task.CompletedTask);
     }
 
     [Fact]
@@ -463,8 +551,9 @@ public sealed class XboxAuthClientTests
             new() { FileName = "bad.bin", FileSize = 10, RelativeUrl = "/filestreamingservice/files/eeeeeeee-1111-2222-3333-444444444444", CdnRootPaths = null },
         };
 
-        var fragments = XboxAuthClient.CollectFilePathFragments(files, out var cdnHost);
+        List<string> fragments = XboxAuthClient.CollectFilePathFragments(files, out string? cdnHost, out bool fileIncomplete);
 
+        Assert.True(fileIncomplete);
         Assert.Equal("assets1.xboxlive.com", cdnHost);
         Assert.Equal(2, fragments.Count);
         Assert.Contains($"/filestreamingservice/files/{guidA}", fragments);
@@ -475,8 +564,9 @@ public sealed class XboxAuthClientTests
     [Fact]
     public void CollectFilePathFragments_EmptyInput_YieldsNoFragmentsAndNullHost()
     {
-        var fragments = XboxAuthClient.CollectFilePathFragments(new List<XboxPackageFile>(), out var cdnHost);
+        List<string> fragments = XboxAuthClient.CollectFilePathFragments(new List<XboxPackageFile>(), out string? cdnHost, out bool fileIncomplete);
 
+        Assert.False(fileIncomplete);
         Assert.Empty(fragments);
         Assert.Null(cdnHost);
     }

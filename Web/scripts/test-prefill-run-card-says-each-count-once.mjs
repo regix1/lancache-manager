@@ -12,6 +12,7 @@ import {
 } from './transpile-module.mjs';
 
 const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
+const { shownGameName } = await import(await compileToUrl('../src/utils/shownGameName.ts'));
 
 // A prefill run card says each count once. While a run downloads, "1 of 3 items processed" is not
 // followed by a "1 completed" line that only says the same number again, and a finished card's
@@ -81,6 +82,7 @@ const render = (language, run) => {
       isPrefillRunActive,
       getPrefillProgressStateKey,
       getPrefillRunReasonKey,
+      shownGameName,
       formatBytes: (bytes) => `${bytes} B`,
       formatSpeed: () => 'N/A',
       formatPercent: (value) => `${value}%`,
@@ -275,6 +277,7 @@ const renderActivityRow = (language, run) => {
       // A start time with no digits, so the only numbers on the row are its counts and its size.
       FormattedTimestamp: () => React.createElement('span', null, 'yesterday'),
       getPrefillRunReasonKey,
+      shownGameName,
       formatDurationFromSeconds: String,
       formatBytes: (bytes) => `${bytes} B`,
       ApiService: {},

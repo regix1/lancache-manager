@@ -8,6 +8,7 @@ import React, {
   forwardRef,
   useImperativeHandle
 } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { storage } from '@utils/storage';
@@ -15,6 +16,8 @@ import { storage } from '@utils/storage';
 // --- Constants ---
 
 const RESIZE_MIN_WIDTH_DEFAULT = 60;
+// Step in pixels when resizing a focused column edge with an arrow key.
+const RESIZE_KEY_STEP = 8;
 const GRID_PADDING = 32; // pl-4 + pr-4 = 16px each side
 const COLUMN_FIT_FLOOR = 40;
 
@@ -23,6 +26,8 @@ const COLUMN_FIT_FLOOR = 40;
 export interface DataTableColumn<T> {
   key: string;
   header: string;
+  /** The name of the column's resize edge for a screen reader, for a column without a header text. */
+  edgeName?: string;
   /** CSS grid value for static mode (e.g. '1fr', 'minmax(100px, 2fr)') */
   width?: string;
   /** Default pixel width when resizable (default: 150) */
@@ -32,7 +37,6 @@ export interface DataTableColumn<T> {
   /** When resizable, this column absorbs the remaining width instead of the last column */
   flexible?: boolean;
   align?: 'left' | 'center' | 'right';
-  headerClassName?: string;
   cellClassName?: string;
   render: (item: T) => React.ReactNode;
 }
@@ -65,10 +69,27 @@ interface DataTableHandle {
 // --- Resize Handle (matches RetroView design) ---
 
 const ResizeHandle: React.FC<{
+  label: string;
+  width: number;
+  minWidth: number;
   onMouseDown: (e: React.MouseEvent) => void;
   onDoubleClick: (e: React.MouseEvent) => void;
-}> = ({ onMouseDown, onDoubleClick }) => (
-  <div className="data-table-resize-handle" onMouseDown={onMouseDown} onDoubleClick={onDoubleClick}>
+  onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void;
+  onFocus: (e: React.FocusEvent<HTMLDivElement>) => void;
+}> = ({ label, width, minWidth, onMouseDown, onDoubleClick, onKeyDown, onFocus }) => (
+  <div
+    className="data-table-resize-handle"
+    role="separator"
+    aria-orientation="vertical"
+    aria-label={label}
+    aria-valuenow={Math.round(width)}
+    aria-valuemin={minWidth}
+    tabIndex={0}
+    onMouseDown={onMouseDown}
+    onDoubleClick={onDoubleClick}
+    onKeyDown={onKeyDown}
+    onFocus={onFocus}
+  >
     {/* Subtle divider - always visible */}
     <div className="data-table-resize-line" />
     {/* Brighter line on hover */}
@@ -259,6 +280,26 @@ function DataTableInner<T>(
     headerRef.current.style.transform = scrollLeft !== 0 ? `translateX(${-scrollLeft}px)` : '';
   }, []);
 
+  // With maxHeight, the header sits outside bodyScrollRef; keep the clipping container at 0 and
+  // scroll the body wrapper instead so the header and rows stay aligned.
+  const showEdge = useCallback(
+    (edge: HTMLElement) => {
+      const container = containerRef.current;
+      const scrollBox = bodyScrollRef.current;
+      if (!container || !scrollBox) return;
+      container.scrollLeft = 0;
+      const containerRect = container.getBoundingClientRect();
+      const edgeRect = edge.getBoundingClientRect();
+      if (edgeRect.right > containerRect.right) {
+        scrollBox.scrollLeft += edgeRect.right - containerRect.right;
+      } else if (edgeRect.left < containerRect.left) {
+        scrollBox.scrollLeft -= containerRect.left - edgeRect.left;
+      }
+      syncHeaderScroll(scrollBox.scrollLeft);
+    },
+    [syncHeaderScroll]
+  );
+
   useLayoutEffect(() => {
     if (!maxHeight) return;
     syncHeaderScroll(bodyScrollRef.current?.scrollLeft ?? 0);
@@ -323,6 +364,33 @@ function DataTableInner<T>(
     [resizable, columns]
   );
 
+  const handleResizeKeyDown = useCallback(
+    (col: DataTableColumn<T>, e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!resizable) return;
+      const edge = e.currentTarget;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        flushSync(() => handleDoubleClick(col.key));
+        showEdge(edge);
+        return;
+      }
+      const step =
+        e.key === 'ArrowLeft' ? -RESIZE_KEY_STEP : e.key === 'ArrowRight' ? RESIZE_KEY_STEP : 0;
+      if (step === 0) return;
+      e.preventDefault();
+      const cell = edge.parentElement;
+      if (!cell) return;
+      const drawn = Math.round(cell.getBoundingClientRect().width);
+      const minWidth = col.minWidth ?? RESIZE_MIN_WIDTH_DEFAULT;
+      const nextWidth = Math.max(minWidth, drawn + step);
+      flushSync(() => {
+        setColumnWidths((prev: Record<string, number>) => ({ ...prev, [col.key]: nextWidth }));
+      });
+      showEdge(edge);
+    },
+    [resizable, handleDoubleClick, showEdge]
+  );
+
   // --- Reset widths: fit all columns to container (no horizontal scrolling) ---
   const handleResetWidths = useCallback(() => {
     if (!resizable) return;
@@ -382,8 +450,7 @@ function DataTableInner<T>(
         const cellClasses = [
           'data-table-header-cell',
           resizable && !isLastColumn ? 'data-table-header-cell-resizable' : '',
-          alignClass,
-          col.headerClassName || ''
+          alignClass
         ]
           .filter(Boolean)
           .join(' ');
@@ -393,8 +460,13 @@ function DataTableInner<T>(
             <span className="data-table-header-label">{col.header}</span>
             {resizable && !isLastColumn && (
               <ResizeHandle
+                label={col.edgeName ?? col.header}
+                width={columnWidths[col.key] || col.defaultWidth || 150}
+                minWidth={col.minWidth ?? RESIZE_MIN_WIDTH_DEFAULT}
                 onMouseDown={(e: React.MouseEvent) => handleMouseDown(col.key, e)}
                 onDoubleClick={() => handleDoubleClick(col.key)}
+                onKeyDown={(e: React.KeyboardEvent<HTMLDivElement>) => handleResizeKeyDown(col, e)}
+                onFocus={(e: React.FocusEvent<HTMLDivElement>) => showEdge(e.currentTarget)}
               />
             )}
           </div>
@@ -471,7 +543,23 @@ function DataTableInner<T>(
   // When maxHeight is specified, only the body scrolls - header stays fixed above
   if (maxHeight) {
     return (
-      <div ref={containerRef} className={containerClasses} role="table">
+      <div
+        ref={containerRef}
+        className={containerClasses}
+        role="table"
+        onScroll={(e: React.UIEvent<HTMLDivElement>) => {
+          const container = e.currentTarget;
+          if (container.scrollLeft === 0) return;
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLElement &&
+            active.classList.contains('data-table-resize-handle') &&
+            container.contains(active)
+          ) {
+            showEdge(active);
+          }
+        }}
+      >
         {renderHeader()}
         <CustomScrollbar maxHeight={maxHeight} paddingMode="none" className={scrollClassName}>
           <div

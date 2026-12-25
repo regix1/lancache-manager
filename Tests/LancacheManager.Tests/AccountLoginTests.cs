@@ -926,7 +926,7 @@ public sealed class AccountLoginTests : IDisposable
 
     // --- Building the pieces ------------------------------------------------------------------
 
-    private static PasswordHasher<UserAccount> NewHasher(int iterationCount) =>
+    internal static PasswordHasher<UserAccount> NewHasher(int iterationCount) =>
         new PasswordHasher<UserAccount>(Options.Create(new PasswordHasherOptions
         {
             CompatibilityMode = PasswordHasherCompatibilityMode.IdentityV3,
@@ -1051,7 +1051,7 @@ public sealed class AccountLoginTests : IDisposable
         return account;
     }
 
-    private static async Task<string> StoredHashAsync(TestDatabase database, Guid accountId)
+    internal static async Task<string> StoredHashAsync(TestDatabase database, Guid accountId)
     {
         await using var context = database.Factory.CreateDbContext();
         return (await context.UserAccounts.AsNoTracking().SingleAsync(a => a.Id == accountId)).PasswordHash;

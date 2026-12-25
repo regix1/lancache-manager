@@ -33,6 +33,7 @@ import {
   markPersistentLoginAuthenticated,
   notePageLoginAttempt,
   persistentLoginMessages,
+  pushedStepCounts,
   readPersistentLoginClock,
   resetPersistentLoginState,
   sessionPushCounts,
@@ -94,7 +95,7 @@ export function handleLoginChallenge(
   event: CredentialChallengePayload,
   t: TFunction
 ): void {
-  if (notePageLoginAttempt(key, event.challenge.loginAttempt)) {
+  if (notePageLoginAttempt(key, event.challenge.loginAttempt, false, true)) {
     return;
   }
   if (splitLoginKey(key).sessionId !== null) {
@@ -103,6 +104,7 @@ export function handleLoginChallenge(
   if (dropIfForeignPersistentOperation(key, event.challenge)) {
     return;
   }
+  pushedStepCounts.set(key, (pushedStepCounts.get(key) ?? 0) + 1);
   applyPersistentLoginChallenge(
     key,
     event.challenge,
@@ -275,9 +277,11 @@ export function usePersistentLoginChallengeSignalR({
       const state = getPersistentLoginState(serviceId);
       const loginAttempt = state.loginAttempt ?? state.pendingChallenge?.loginAttempt ?? null;
       if (!sessionId || loginAttempt === null) continue;
+      const pushedSteps = pushedStepCounts.get(serviceId);
       void ApiService.getPersistentChallenge(serviceId, sessionId, loginAttempt).then(
         (response) => {
           if (getPersistentLoginSessionId(serviceId) !== sessionId) return;
+          if (pushedStepCounts.get(serviceId) !== pushedSteps) return;
           if (isPersistentLoginAuthenticatedResponse(response))
             markPersistentLoginAuthenticated(serviceId, sessionId);
           else if (isPersistentLoginCredentialChallenge(response)) {

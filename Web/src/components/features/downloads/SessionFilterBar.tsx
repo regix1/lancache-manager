@@ -193,7 +193,11 @@ const SessionFilterBar: React.FC<SessionFilterBarProps> = ({
               options={ipOptions}
               values={filters.clientIps}
               onChange={(values: string[]) => updateFilter('clientIps', values)}
-              placeholder={t('downloads.tab.sessionFilters.allIps')}
+              placeholder={
+                filters.clientIps.length === 0
+                  ? t('downloads.tab.sessionFilters.allIps')
+                  : t('downloads.tab.sessionFilters.pickedIps')
+              }
               minSelections={0}
               className="session-filter-ip-select"
               compactMode

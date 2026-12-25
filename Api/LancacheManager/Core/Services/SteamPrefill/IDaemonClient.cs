@@ -237,13 +237,14 @@ public interface IDaemonClient : IDisposable
     Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get selected apps status with download sizes. The cached apps and depots are the lists a run gets, so the
-    /// estimate leaves out what the run would skip.
+    /// Get selected apps status with download sizes. The cached apps and depots and the languages are the lists a run
+    /// gets, so the estimate leaves out what the run would skip. Only the Riot daemon takes languages.
     /// </summary>
     Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(
         List<string>? operatingSystems,
         List<CachedAppInput> cachedApps,
         List<CachedDepotInput> cachedDepots,
+        IReadOnlyList<string>? languages,
         CancellationToken cancellationToken = default);
 
     /// <summary>

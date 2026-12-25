@@ -84,6 +84,8 @@ export interface UserAccount {
   lastLoginAtUtc?: string | null;
   /** Left out until the account is edited or its password is changed. Kept as exact server text, never parsed to Date. */
   updatedAtUtc?: string | null;
+  /** Changes with the name and the password, also when the time above does not. Sent back unread when the account is saved. */
+  fingerprint: string;
 }
 
 /** The account waiting for deletion confirmation. */

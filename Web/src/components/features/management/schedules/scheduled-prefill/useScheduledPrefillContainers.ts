@@ -94,6 +94,9 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   >({});
   const [cancelingRunIds, setCancelingRunIds] = useState<string[]>([]);
   const cancelingRunsRef = useRef(new Set<string>());
+  // Runs whose Cancel got no answer in time. Their text is over once a list of the server shows the cancel or
+  // the run's end.
+  const unansweredCancelsRef = useRef(new Set<string>());
   const [endingRunIds, setEndingRunIds] = useState<string[]>([]);
   const endingRunsRef = useRef(new Set<string>());
   const [runErrors, setRunErrors] = useState<Record<string, FailureAttempt | null>>({});
@@ -183,6 +186,20 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
               persistentContainersRef.current = next;
               return next;
             });
+            const settled = nextContainers
+              .flatMap((container) => container.runs ?? [])
+              .filter(
+                (run) =>
+                  unansweredCancelsRef.current.has(run.runId) &&
+                  (run.cancelRequested || !isPrefillRunActive(run))
+              );
+            if (settled.length > 0) {
+              for (const run of settled) unansweredCancelsRef.current.delete(run.runId);
+              setRunErrors((errors) => ({
+                ...errors,
+                ...Object.fromEntries(settled.map((run) => [run.runId, null]))
+              }));
+            }
             setPersistentError(null);
             listed = nextContainers;
           } catch (error: unknown) {
@@ -741,15 +758,18 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   }, [containersByServiceKey, errorActions, stoppedSessions, clearErrors]);
   // The services whose last Log out began signed in. Its error is over once the account is signed out,
   // because a Log out that ran out of time can still land. A Log out that ends a running sign-in began
-  // signed out, so its error stays.
+  // signed out, so its error stays. A status that could not be read says nothing about the account.
   const signedInLogoutsRef = useRef(new Set<ScheduledPrefillServiceKey>());
   useEffect(() => {
-    const ended = SCHEDULED_PREFILL_SERVICE_RUN_ORDER.filter(
-      (serviceKey) =>
+    const ended = SCHEDULED_PREFILL_SERVICE_RUN_ORDER.filter((serviceKey) => {
+      const container = containersByServiceKey.get(serviceKey);
+      return (
         errorActions[serviceKey] === 'logout' &&
         signedInLogoutsRef.current.has(serviceKey) &&
-        containersByServiceKey.get(serviceKey)?.isAuthenticated === false
-    );
+        container?.isAuthenticated === false &&
+        !container.authUnknown
+      );
+    });
     if (ended.length > 0) clearErrors(ended);
   }, [containersByServiceKey, errorActions, clearErrors]);
   useEffect(() => {
@@ -1036,6 +1056,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
 
     try {
       await ApiService.cancelPersistentPrefill(serviceId, container.sessionId, runId);
+      unansweredCancelsRef.current.delete(runId);
       setRunErrors((errors) => ({ ...errors, [runId]: null }));
       setPersistentContainers(
         (current) =>
@@ -1056,6 +1077,11 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         ...errors,
         [runId]: failedAttempt(getChangeErrorMessage(error))(errors[runId] ?? null)
       }));
+      if (isTimeoutError(error)) {
+        unansweredCancelsRef.current.add(runId);
+        // The server may have accepted the cancel before the limit ended.
+        void loadPersistentContainers();
+      } else unansweredCancelsRef.current.delete(runId);
     } finally {
       cancelingRunsRef.current.delete(runId);
       setCancelingRunIds([...cancelingRunsRef.current]);
@@ -1085,9 +1111,11 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
 
     try {
       await ApiService.endReconnectingPersistentRun(serviceId, container.sessionId, runId);
+      unansweredCancelsRef.current.delete(runId);
       setRunErrors((errors) => ({ ...errors, [runId]: null }));
       await loadPersistentContainers();
     } catch (error: unknown) {
+      unansweredCancelsRef.current.delete(runId);
       setRunErrors((errors) => ({
         ...errors,
         [runId]: failedAttempt(getChangeErrorMessage(error))(errors[runId] ?? null)

@@ -50,6 +50,7 @@
     "keyLocation": "Find the key on the server at",
     "keyRequired": "Enter the installation API key to continue.",
     "changedWhileSaving": "The settings from when you clicked Save were saved. You changed a field while it was saving, so check it and save again.",
+    "passwordStoredBeforeChange": "The username {{username}} and the password from when you clicked Save are stored. To use a different password, finish the setup, then change it on the Users page.",
     "ownerSignIn": "Sign in as the existing primary administrator to change this installation's access.",
     "ownerSignInButton": "Sign in as primary administrator",
     "ownerSso": "Use the owner's single sign-on",
@@ -256,6 +257,7 @@
   },
   "common": {
     "loading": "Loading...",
+    "pictureColumn": "Picture",
     "refresh": "Refresh",
     "cancel": "Cancel",
     "confirm": "Confirm",
@@ -679,7 +681,7 @@
     "waitingForCode": "Waiting for your code"
   },
   "tooltips": {
-    "dragToReorder": "Drag to reorder",
+    "dragToReorder": "Drag or use the arrow keys to reorder",
     "hideThisCard": "Hide this card",
     "rearrangeCards": "Rearrange cards",
     "resetCardLayout": "Reset card layout to default order",
@@ -769,6 +771,8 @@
     "searchHiddenCards": "Search hidden cards...",
     "noCardsMatch": "No cards match \"{{query}}\"",
     "resetLayout": "Reset Layout",
+    "moveCard": "Move {{card}} with the arrow keys",
+    "cardMoved": "{{card}} moved to position {{position}} of {{total}}",
     "editModeInstructions": {
       "dragging": "Tap another card to swap, or tap the same card to cancel",
       "initial": "Tap any card to select it, then tap another to swap positions"
@@ -802,7 +806,7 @@
       "cacheFilesValueFiles": "Files",
       "cacheFilesValueSize": "Size",
       "onDiskNow": "on disk now",
-      "diskNotAnswering": "No answer from the disk of {{datasources}}",
+      "diskNotAnswering": "Disk missing or not answering: {{datasources}}",
       "fullDiskLimit": "Using full disk",
       "overConfiguredLimit": "{{percent}} of configured limit",
       "downloadsInRange": "{{count}} downloads",
@@ -1293,7 +1297,7 @@
       },
       "timeFormats": {
         "title": "Allowed Time Formats",
-        "placeholder": "Select allowed formats",
+        "placeholder": "Allowed formats",
         "note": "If the current default is removed from this list, the first remaining format becomes the default for guests",
         "server24h": {
           "label": "Server (24h)",
@@ -1747,6 +1751,7 @@
       },
       "sessionFilters": {
         "allIps": "All IPs",
+        "pickedIps": "IPs",
         "showingCount": "Showing {{shown}} of {{total}}",
         "groups": {
           "ip": "IP",
@@ -3480,7 +3485,9 @@
         "deleteFailed": "Failed to delete log file",
         "loadFailed": "Failed to load log counts",
         "countFailedTitle": "Log counts could not be read",
-        "countFailedForDatasource": "The log directory for this datasource is missing, did not answer, or could not be counted, so its entries are unknown. Check the log mount, then try again."
+        "countFailedForDatasource": "The log directory for this datasource is missing, did not answer, or could not be counted, so its entries are unknown. Check the log mount, then try again.",
+        "unreadLogs_one": "{{logs}} could not be read, so its entries are not counted here. Check the file's access rights, then load the counts again.",
+        "unreadLogs_other": "{{logs}} could not be read, so their entries are not counted here. Check the files' access rights, then load the counts again."
       },
       "help": {
         "aboutTitle": "About"
@@ -4141,7 +4148,7 @@
         },
         "scheduledPrefill": {
           "displayName": "Scheduled Prefill",
-          "description": "Runs saved schedules automatically. Schedules of one platform can run side by side until its run slots are full; an attempt that finds no free slot is skipped, not kept to run later.",
+          "description": "Runs saved schedules automatically. Schedules of one platform can run side by side until its run slots are full. A schedule that is due then waits and starts when a slot is free; Run Now is skipped.",
           "summary": "Runs selected prefill services on their own schedule.",
           "gain": "Game content can be warmed into the cache before users need it, including account libraries when login is configured.",
           "loss": "Disabled services or services needing login will be skipped until their configuration is completed.",
@@ -4151,12 +4158,12 @@
             "bulkUpdateFailed": "Failed to update the schedules",
             "deleteFailed": "Failed to delete the schedule",
             "nextRunSummary": {
-              "inMinutes": "in {{count}}m",
-              "inHours": "in {{count}}h",
-              "inDays": "in {{count}}d",
-              "soon": "soon",
+              "inMinutes": "runs in {{count}}m",
+              "inHours": "runs in {{count}}h",
+              "inDays": "runs in {{count}}d",
+              "soon": "runs soon",
               "paused": "paused",
-              "startupOnly": "on startup",
+              "startupOnly": "runs on startup",
               "customSchedule": "custom schedule"
             },
             "configure": "Configure",
@@ -4459,7 +4466,7 @@
             },
             "scheduleMeta": {
               "waitsForLogin": "Waits for {{service}} login",
-              "runs": "runs {{when}}",
+              "runs": "{{when}}",
               "ran": "ran {{when}}",
               "neverRan": "never ran"
             },
@@ -5347,7 +5354,9 @@
       "cachedSelectedLabel_other": "{{count}} cached",
       "alreadyCached": "Already cached, nothing to download",
       "cachedSkipped_one": "{{size}} · {{count}} cached game skipped",
-      "cachedSkipped_other": "{{size}} · {{count}} cached games skipped"
+      "cachedSkipped_other": "{{size}} · {{count}} cached games skipped",
+      "sizesUnread_one": "{{size}} · {{count}} game left out, its size could not be read",
+      "sizesUnread_other": "{{size}} · {{count}} games left out, their sizes could not be read"
     },
     "confirm": {
       "downloadTitle": "Confirm Download",
@@ -5439,6 +5448,7 @@
       "estimatedSizeReady": "Estimated download size: {{size}}",
       "estimateAllCached": "Everything selected is already cached",
       "platformsChanged": "Target platforms set to {{platforms}}",
+      "languagesChanged": "Languages set to {{languages}}",
       "connectionsChanged": "Download connections set to {{value}}",
       "endingSession": "Ending session...",
       "loginCanceled": "Login canceled",
@@ -5533,8 +5543,13 @@
         "confirmButton": "Discard"
       }
     },
+    "languages": {
+      "label": "Languages",
+      "help": "Prefill downloads the voices and texts of these languages for every Riot game that has them. Adding a language downloads the games again on the next run.",
+      "all": "All languages"
+    },
     "placeholders": {
-      "selectPlatforms": "Select platforms",
+      "selectPlatforms": "Platforms",
       "searchGames": "Search games...",
       "bulkInput": "730, 570, 440 or [730, 570, 440] or paste selectedAppsToPrefill.json contents"
     }
@@ -7856,28 +7871,33 @@
       "logRotation": {
         "starting": "Starting log rotation...",
         "running": "Rotating log files...",
-        "complete": "Log rotation complete"
+        "complete": "Log rotation complete",
+        "canceled": "Log rotation canceled"
       },
       "gameImageFetch": {
         "starting": "Starting game image fetch...",
         "running": "Fetching game images ({{processed}} of {{total}})...",
-        "complete": "Game images updated"
+        "complete": "Game images updated",
+        "canceled": "Game image fetch canceled"
       },
       "cacheSnapshot": {
         "starting": "Starting cache snapshot...",
         "running": "Capturing cache snapshot...",
         "complete": "Cache snapshot complete",
-        "diskNotAnswering": "Nothing was recorded, because a cache disk did not answer."
+        "diskNotAnswering": "Nothing was recorded, because a cache disk is missing or did not answer.",
+        "canceled": "Cache snapshot canceled"
       },
       "operationHistoryCleanup": {
         "starting": "Starting operation history cleanup...",
         "running": "Removing old operation history ({{processed}} of {{total}})...",
-        "complete": "Operation history cleaned up"
+        "complete": "Operation history cleaned up",
+        "canceled": "Operation history cleanup canceled"
       },
       "dashboardCacheWarmer": {
         "starting": "Warming dashboard cache...",
         "running": "Warming dashboard cache...",
-        "complete": "Dashboard cache warmed"
+        "complete": "Dashboard cache warmed",
+        "canceled": "Dashboard cache warming canceled"
       }
     },
     "gameDetect": {
@@ -8020,7 +8040,8 @@
       "error": {
         "fatal": "Log removal failed. The server log has the details.",
         "exitCode": "Removing {{service}} entries from {{datasource}} failed (exit code {{exitCode}})",
-        "noEnding": "Log removal stopped without finishing"
+        "noEnding": "Log removal stopped without finishing",
+        "logUnread": "No {{service}} entries were removed from {{datasource}}, because {{fileNames}} could not be read. Check the access rights, then try again."
       }
     },
     "logService": {
@@ -8215,6 +8236,7 @@
       "usernameInvalid": "Username may only contain letters, numbers, and underscores.",
       "setPasswordFailed": "Could not set the PostgreSQL password. The server log has the details.",
       "roleCannotCreate": "The role '{{role}}' cannot create objects in '{{database}}'. The schema installs the citext extension, which needs a role holding CREATE on the database. Grant it with GRANT CREATE ON DATABASE, or ask a database administrator to run CREATE EXTENSION citext in that database first.",
+      "credentialsUnreadable": "The saved database credentials could not be read. Check the access rights of the config folder, then try again.",
       "connectFailed": "Could not connect to {{host}}:{{port}}/{{database}}. Check the host, port, database name and credentials. The server log has the details."
     },
     "accounts": {
@@ -8411,6 +8433,7 @@
       "invalidCacheGeneration": "The prefill service did not accept the cache record id.",
       "modeNeedsNewerDaemon": "Incremental mode needs a newer Steam prefill image. Update the image or switch the mode to Full.",
       "modeUnknown": "The download mode must be Full or Incremental.",
+      "languagesUnknown": "Pick at least one language from the list, or all languages.",
       "banSavedCleanupIncomplete": "The ban was saved, but prefill cleanup is incomplete. Retry this action.",
       "validityDatesNotSaved": "The validity was saved, but the re-login dates were not updated. Save again to finish.",
       "lancacheIpUnresolved": "The LANCache address set in Prefill__LancacheIp could not be resolved to an IP address. Check that setting, then try again.",

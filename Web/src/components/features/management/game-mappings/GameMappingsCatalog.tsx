@@ -232,6 +232,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
       {
         key: 'image',
         header: '',
+        edgeName: t('common.pictureColumn'),
         defaultWidth: 52,
         minWidth: 48,
         align: 'center' as const,

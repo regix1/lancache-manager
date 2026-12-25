@@ -8,7 +8,7 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// While the app may not read one log file, an evicted-data removal still deletes the evicted entries and ends as
-/// completed, with the warning that names the datasource whose log lines stay.
+/// completed, with the warning that names the datasource and the log whose lines stay.
 /// </summary>
 public sealed class EvictedRemovalWithARefusedLogTests
 {
@@ -52,7 +52,7 @@ public sealed class EvictedRemovalWithARefusedLogTests
                 OperationRun row = Assert.Single(run.Tracker.GetRuns().Runs, item => item.OperationId == removalId);
                 bool warned = row.Warnings.Any(warning =>
                     warning.StageKey == "common.notifications.warnings.logLinesKept"
-                    && Equals(warning.Context["datasources"], "alpha"));
+                    && Equals(warning.Context["datasources"], $"alpha ({refusedLog})"));
                 if (ended.Status != OperationStatus.Completed || kept != 0 || !warned)
                 {
                     wrong.Add($"{name}, {refusedLog} refused: ended as {ended.Status} with {kept} evicted downloads kept,"

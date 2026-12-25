@@ -145,6 +145,7 @@ test('the prefill Utilities menu, which holds only Clear Cache DB, is drawn for 
         maxConcurrency: 'auto',
         supportedCommands: ['prefill'],
         supportedOperatingSystems: [],
+        languages: null,
         cachedAppIds: [],
         estimatedSize: { bytes: 0, loading: false },
         onCommandClick: () => undefined,

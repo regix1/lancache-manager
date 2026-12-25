@@ -1,5 +1,4 @@
 using System.Collections;
-using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using LancacheManager.Controllers;
@@ -73,12 +72,7 @@ public sealed class StoredPlaceholderTitleTests
         await UpgradeAsync(
             async options =>
             {
-                var service = new LancacheMetricsService(
-                    CacheScanGateHarness.MetricsServices(),
-                    NullLogger<LancacheMetricsService>.Instance,
-                    new ConfigurationBuilder().Build(),
-                    Stopwatch.GetTimestamp,
-                    () => new DownloadSpeedSnapshot { StreamId = "stored-placeholder-title-tests" });
+                LancacheMetricsService service = CacheScanGateHarness.NewMetrics();
                 using var context = new AppDbContext(options);
                 var services = new ServiceCollection()
                     .AddSingleton(context)

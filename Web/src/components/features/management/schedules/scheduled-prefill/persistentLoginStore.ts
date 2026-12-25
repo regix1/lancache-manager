@@ -131,11 +131,15 @@ export function persistentLoginMessages(
   };
 }
 
-/** What the code box says once the code sent at `stage` was refused; null for a stage that takes no typed code. */
-function refusedCodeMessage(
-  stage: AuthStage | null,
-  messages: PersistentLoginMessages
-): string | null {
+/** The steps a person answers with a typed code. */
+type CodeStage = Extract<AuthStage, 'two-factor' | 'email-code' | 'authorization-code'>;
+
+function isCodeStage(stage: unknown): stage is CodeStage {
+  return stage === 'two-factor' || stage === 'email-code' || stage === 'authorization-code';
+}
+
+/** What the code box says once the code sent at `stage` was refused. */
+function refusedCodeMessage(stage: CodeStage, messages: PersistentLoginMessages): string {
   switch (stage) {
     case 'two-factor':
       return messages.codeRejected;
@@ -143,8 +147,6 @@ function refusedCodeMessage(
       return messages.emailCodeRejected;
     case 'authorization-code':
       return messages.authorizationCodeRejected;
-    default:
-      return null;
   }
 }
 
@@ -159,6 +161,11 @@ interface PersistentLoginClock {
   loginAttempt: number | null;
   codeBoxOpen: boolean;
   codeSentDuringPhoneWait: boolean;
+  /**
+   * The step whose code was sent for the question `challengeId` and is not answered yet. Another question of
+   * that step means the code was refused, also after a reload.
+   */
+  sentCodeStage?: CodeStage;
 }
 
 const EMPTY_CHALLENGE_FLAGS: PersistentChallengeFlags = {
@@ -299,21 +306,30 @@ const cancelingLogins = new Map<LoginKey, number>();
  * than that push, so its answer must not overwrite what the push wrote.
  */
 export const sessionPushCounts = new Map<LoginKey, number>();
+/**
+ * Sign-in steps pushed per login key. A container's read that was sent before a step came is older than that step.
+ * `sessionPushCounts` counts a container's session updates, which carry no step, so it cannot tell this.
+ */
+export const pushedStepCounts = new Map<LoginKey, number>();
 // Per-page-session attempt tracking kept outside the entry so resets and retries preserve it.
 const highestSeenAttempts = new Map<LoginKey, number>();
 const startAttemptFloors = new Map<LoginKey, number>();
-const canceledAttemptBlocks = new Map<LoginKey, number>();
+// Null while the number of the canceled attempt is not known yet.
+const canceledAttemptBlocks = new Map<LoginKey, number | null>();
 
 /**
  * Notes the attempt number of a page session's event. True when the event belongs to an attempt that
  * this tab's held start has replaced or that its Cancel or its clock has ended, so the caller leaves the
  * event alone. A success is always taken, because the server speaks of the session and not of one attempt.
  * It lifts the block and the floor too: a later "signed out" of that session carries the same number.
+ * `step` marks a sign-in step. Only its number names an attempt canceled before its number was known: the
+ * answer to a subscribe can still carry the number from before that attempt.
  */
 export function notePageLoginAttempt(
   key: LoginKey,
   attempt: number | null | undefined,
-  signedIn = false
+  signedIn = false,
+  step = false
 ): boolean {
   if (splitLoginKey(key).sessionId === null) return false;
   if (typeof attempt !== 'number' || !Number.isInteger(attempt)) return false;
@@ -323,12 +339,13 @@ export function notePageLoginAttempt(
   }
   // A floor counts only while the start it belongs to has no answer.
   const floor = startPromises.has(key) ? startAttemptFloors.get(key) : undefined;
-  const blocked = canceledAttemptBlocks.get(key);
+  if (step && canceledAttemptBlocks.get(key) === null) canceledAttemptBlocks.set(key, attempt);
+  const blocked = canceledAttemptBlocks.get(key) ?? null;
   const highest = highestSeenAttempts.get(key);
   if (highest === undefined || attempt > highest) {
     highestSeenAttempts.set(key, attempt);
   }
-  return (floor !== undefined && attempt <= floor) || (blocked !== undefined && attempt <= blocked);
+  return (floor !== undefined && attempt <= floor) || (blocked !== null && attempt <= blocked);
 }
 
 export function beginPersistentLoginStart(key: LoginKey): void {
@@ -459,8 +476,14 @@ export function updatePersistentLoginState(
   notify(service);
 }
 
+function setSentCodeStage(service: LoginKey, sentCodeStage: CodeStage | undefined): void {
+  const clock = clocks.get(service);
+  if (clock) clocks.set(service, { ...clock, sentCodeStage });
+}
+
 function retirePersistentLoginStep(service: LoginKey, step: AuthStep): void {
   if (step.challengeIds.size === 0) return;
+  setSentCodeStage(service, undefined);
   const retired = retiredChallengeIds.get(service) ?? new Set<string>();
   for (const challengeId of step.challengeIds) retired.add(challengeId);
   retiredChallengeIds.set(service, retired);
@@ -479,6 +502,7 @@ export function beginPersistentLoginStep(service: LoginKey, stage: AuthStage): A
     challengeIds
   };
   stepCounters.set(service, step.actionId);
+  if (isCodeStage(stage)) setSentCodeStage(service, stage);
   // The last failure stays on screen until this step is answered (applyPersistentLoginChallenge,
   // the sign-in's end, or the step's own failure).
   updatePersistentLoginState(service, (state) => ({
@@ -594,7 +618,8 @@ export function readPersistentLoginClock(service: LoginKey): PersistentLoginCloc
       (typeof clock.loginAttempt === 'number' && Number.isInteger(clock.loginAttempt))
     ) ||
     typeof clock.codeBoxOpen !== 'boolean' ||
-    typeof clock.codeSentDuringPhoneWait !== 'boolean'
+    typeof clock.codeSentDuringPhoneWait !== 'boolean' ||
+    !(clock.sentCodeStage === undefined || isCodeStage(clock.sentCodeStage))
   )
     return null;
   return {
@@ -607,7 +632,8 @@ export function readPersistentLoginClock(service: LoginKey): PersistentLoginCloc
     loginId: clock.loginId,
     loginAttempt: clock.loginAttempt,
     codeBoxOpen: clock.codeBoxOpen,
-    codeSentDuringPhoneWait: clock.codeSentDuringPhoneWait
+    codeSentDuringPhoneWait: clock.codeSentDuringPhoneWait,
+    sentCodeStage: clock.sentCodeStage
   };
 }
 
@@ -625,7 +651,8 @@ function clearPersistentLoginClock(service: LoginKey): void {
     clock.loginId === stored.loginId &&
     clock.loginAttempt === stored.loginAttempt &&
     clock.codeBoxOpen === stored.codeBoxOpen &&
-    clock.codeSentDuringPhoneWait === stored.codeSentDuringPhoneWait
+    clock.codeSentDuringPhoneWait === stored.codeSentDuringPhoneWait &&
+    clock.sentCodeStage === stored.sentCodeStage
   ) {
     sessionStore.removeItem(`persistent-login-deadline:${service}`);
   }
@@ -737,7 +764,8 @@ export function armPersistentLoginTimeout(
     loginId: current.loginId,
     loginAttempt: current.loginAttempt,
     codeBoxOpen: current.codeBoxOpen,
-    codeSentDuringPhoneWait: current.codeSentDuringPhoneWait
+    codeSentDuringPhoneWait: current.codeSentDuringPhoneWait,
+    sentCodeStage: clock?.sentCodeStage
   };
   clocks.set(service, admitted);
   clockMessages.set(service, messages);
@@ -903,8 +931,10 @@ export async function endPersistentLogin(
   const loginAttempt = current.loginAttempt ?? current.pendingChallenge?.loginAttempt ?? null;
   if (keySessionId !== null) {
     const highest = highestSeenAttempts.get(service);
-    const blocked = loginAttempt ?? (highest !== undefined ? highest + 1 : undefined);
-    if (blocked !== undefined) canceledAttemptBlocks.set(service, blocked);
+    canceledAttemptBlocks.set(
+      service,
+      loginAttempt ?? (highest !== undefined ? highest + 1 : null)
+    );
   }
   resetPersistentLoginAttempt(service);
   if (!sessionId) {
@@ -1206,15 +1236,18 @@ export function applyPersistentLoginChallenge(
   // With no phone wait shown (a reload or a reopened window), the code ask is all the server still holds of the
   // wait, so it is shown as the wait below and keeps its clock.
   // Asked again after a code went in: that code was refused. The step tells it for a code sent since the page
-  // loaded, and `codeSentDuringPhoneWait` for one sent beside the phone approval before a reload.
+  // loaded, `sentCodeStage` for one sent before a reload, and `codeSentDuringPhoneWait` for one sent beside the
+  // phone approval before a reload.
   const refusedCode =
-    (submitted !== null &&
+    isCodeStage(stage) &&
+    ((submitted !== null &&
       submitted.stage === stage &&
       !submitted.challengeIds.has(challenge.challengeId)) ||
-    (challenge.duringPhoneApproval &&
-      current.codeSentDuringPhoneWait &&
-      challenge.challengeId !== current.pendingChallenge?.challengeId &&
-      challenge.challengeId !== stored.challengeId)
+      (stored.sentCodeStage === stage && challenge.challengeId !== stored.challengeId) ||
+      (challenge.duringPhoneApproval &&
+        current.codeSentDuringPhoneWait &&
+        challenge.challengeId !== current.pendingChallenge?.challengeId &&
+        challenge.challengeId !== stored.challengeId))
       ? refusedCodeMessage(stage, messages)
       : null;
 
@@ -1261,7 +1294,9 @@ export function applyPersistentLoginChallenge(
     loginId: current.loginId,
     loginAttempt,
     codeBoxOpen: current.codeBoxOpen,
-    codeSentDuringPhoneWait
+    codeSentDuringPhoneWait,
+    // The same question again leaves a sent code unanswered; any other question answers it.
+    sentCodeStage: challenge.challengeId === stored.challengeId ? stored.sentCodeStage : undefined
   });
   updatePersistentLoginState(service, (state) => {
     return {
@@ -1520,15 +1555,17 @@ export async function reconcilePersistentLoginFromServer(
   formatEnding?: (ending: PrefillLoginEnding) => string
 ): Promise<PersistentLoginReconcileResult> {
   if (suspended) return 'none';
-  const pushCount =
-    splitLoginKey(service).sessionId !== null ? (sessionPushCounts.get(service) ?? 0) : null;
+  const isPage = splitLoginKey(service).sessionId !== null;
+  const pushCounts = isPage ? sessionPushCounts : pushedStepCounts;
+  const pushCount = pushCounts.get(service);
   const epoch = getPersistentLoginEpoch(service);
   const saved = clocks.get(service) ?? readPersistentLoginClock(service);
   const attempt = getPersistentLoginState(service).loginAttempt ?? saved?.loginAttempt ?? null;
   try {
     const response = await ApiService.getPersistentChallenge(service, sessionId, attempt);
     if (suspended || getPersistentLoginEpoch(service) !== epoch) return 'none';
-    if (pushCount !== null && (sessionPushCounts.get(service) ?? 0) !== pushCount) return 'none';
+    // The answer is older than what was pushed since. A container's window still opens, for the pushed step.
+    if (pushCounts.get(service) !== pushCount) return isPage ? 'none' : 'challenge';
     const responseSession = extractPersistentSessionId(response);
     if (responseSession !== null && responseSession !== sessionId) return 'none';
     if (typeof response === 'object' && response !== null && 'loginEnding' in response) {
@@ -1545,7 +1582,7 @@ export async function reconcilePersistentLoginFromServer(
       return 'authenticated';
     }
     if (isPersistentLoginCredentialChallenge(response)) {
-      if (notePageLoginAttempt(service, response.loginAttempt)) return 'none';
+      if (notePageLoginAttempt(service, response.loginAttempt, false, true)) return 'none';
       if (clocks.has(service) && dropIfForeignPersistentOperation(service, response)) return 'none';
       const admitted = applyPersistentLoginChallenge(
         service,

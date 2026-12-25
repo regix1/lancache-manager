@@ -357,12 +357,14 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
             if (priorHasEntries) {
               return {
                 ...row,
-                serviceCounts: prior.serviceCounts
+                serviceCounts: prior.serviceCounts,
+                unreadableLogs: prior.unreadableLogs
               };
             }
             if (!prior.countQueued || prior.hasEmptyAnswer) {
               return {
                 ...row,
+                unreadableLogs: prior.unreadableLogs,
                 hasEmptyAnswer: true
               };
             }
@@ -623,6 +625,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   // A datasource whose counts could not be read has no entries to show, but it is not empty.
   const hasCountFailure = datasourceCounts.some((ds) => ds.countFailed);
   const hasCountQueued = datasourceCounts.some((ds) => ds.countQueued);
+  const hasUnreadLog = datasourceCounts.some((ds) => ds.unreadableLogs.length > 0);
 
   const selectedDatasourceNames = [...selection.selected].map((key) =>
     key.slice(0, key.indexOf('::'))
@@ -736,7 +739,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                 message={t('management.logRemoval.loading.scanning')}
                 submessage={t('management.logRemoval.loading.mayTakeMinutes')}
               />
-            ) : hasAnyLogEntries || hasCountFailure || hasCountQueued ? (
+            ) : hasAnyLogEntries || hasCountFailure || hasCountQueued || hasUnreadLog ? (
               <div className="space-y-3">
                 {selectableKeys.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -815,6 +818,17 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                         {layoutPill}
                       </>
                     ) : undefined;
+                  const unreadLogsAlert =
+                    ds.unreadableLogs.length > 0 ? (
+                      <Alert color="warning">
+                        <p className="text-sm">
+                          {t('management.logRemoval.errors.unreadLogs', {
+                            logs: ds.unreadableLogs.join(', '),
+                            count: ds.unreadableLogs.length
+                          })}
+                        </p>
+                      </Alert>
+                    ) : null;
 
                   return (
                     <DatasourceListItem
@@ -827,7 +841,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                       statusBadge={
                         ds.countQueued
                           ? undefined
-                          : ds.countFailed
+                          : ds.countFailed || (unreadLogsAlert && !hasEntries)
                             ? t('management.logRemoval.labels.countUnavailable')
                             : `${formatCount(totalEntries)} ${t('management.logRemoval.labels.entries')}`
                       }
@@ -836,7 +850,8 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                       {ds.countQueued &&
                       !hasEntries &&
                       !ds.hasEmptyAnswer ? null : ds.countFailed ? (
-                        <div className="pt-3">
+                        <div className="space-y-3 pt-3">
+                          {unreadLogsAlert}
                           <ErrorBlock
                             title={t('management.logRemoval.errors.countFailedTitle')}
                             message={t('management.logRemoval.errors.countFailedForDatasource')}
@@ -846,6 +861,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                         </div>
                       ) : hasEntries ? (
                         <div className="space-y-3 pt-3">
+                          {unreadLogsAlert}
                           {isBareMetalLayout && (
                             <Alert color="info">
                               <p className="text-sm">{t('management.logRemoval.bareMetal.note')}</p>
@@ -974,6 +990,8 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                             </DisabledActionGate>
                           </div>
                         </div>
+                      ) : unreadLogsAlert ? (
+                        <div className="pt-3">{unreadLogsAlert}</div>
                       ) : (
                         <div className="py-6 text-center text-sm text-themed-muted">
                           {t('management.logRemoval.noEntriesForDatasource')}

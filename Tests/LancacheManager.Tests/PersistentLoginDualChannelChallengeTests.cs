@@ -157,6 +157,101 @@ public class PersistentLoginDualChannelChallengeTests
         Assert.Null(session.LastConsumedLoginChallengeId);
     }
 
+    // The browser can answer a question it got from the event before the Log in that asked for it stores the same question.
+    // An answered question is not kept then, and the next one, when it is there already, stays.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AQuestionAnsweredBeforeTheLogInStoresItIsNotKeptAsync(bool fromTheSecondWait, bool nextQuestionArrived)
+    {
+        var client = new AnsweredEarlyDaemonClient(fromTheSecondWait);
+        (TestableSteamDaemonService daemon, DaemonSession session) = TestableSteamDaemonService.CreateSessionWithClient(client);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        client.Asked = async question =>
+        {
+            await daemon.InvokeOnCredentialChallengeAsync(session, question);
+            await daemon.ProvideCredentialAsync(session.Id, question, "player");
+            if (nextQuestionArrived)
+            {
+                await daemon.InvokeOnCredentialChallengeAsync(session, new CredentialChallenge
+                {
+                    ChallengeId = PasswordChallengeId,
+                    CredentialType = "password"
+                });
+            }
+        };
+
+        CredentialChallenge? returned = await daemon.StartLoginAsync(session.Id);
+        (CredentialChallenge? afterReload, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null);
+
+        Assert.Equal("chal-username", returned?.ChallengeId);
+        Assert.Equal("chal-username", session.LastConsumedLoginChallengeId);
+        Assert.Equal(nextQuestionArrived ? PasswordChallengeId : null, afterReload?.ChallengeId);
+    }
+
+    // Two browser tabs can hold two questions of one sign-in. An answer to the older one goes to the container, which
+    // refuses it, and leaves the newer one: a reload shows it, and its own answer is taken.
+    [Theory]
+    [InlineData("password")]
+    [InlineData("device-confirmation")]
+    public async Task AnAnswerToTheOlderQuestionLeavesTheNewerOneAsync(string newerType)
+    {
+        var client = new SingleChallengeDaemonClient();
+        (TestableSteamDaemonService daemon, DaemonSession session) = TestableSteamDaemonService.CreateSessionWithClient(client);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        var older = new CredentialChallenge { ChallengeId = "chal-older", CredentialType = "username" };
+        var newer = new CredentialChallenge { ChallengeId = "chal-newer", CredentialType = newerType };
+        await daemon.InvokeOnCredentialChallengeAsync(session, older);
+        await daemon.InvokeOnCredentialChallengeAsync(session, newer);
+
+        await daemon.ProvideCredentialAsync(session.Id, older, "player");
+        (CredentialChallenge? afterReload, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null);
+
+        Assert.Same(newer, afterReload);
+        Assert.Null(session.LastConsumedLoginChallengeId);
+
+        await daemon.ProvideCredentialAsync(session.Id, newer, "answer");
+
+        Assert.Null(session.PendingLoginChallenge);
+        Assert.Equal("chal-newer", session.LastConsumedLoginChallengeId);
+        Assert.Equal(["chal-older", "chal-newer"], client.Answered);
+    }
+
+    // The same while Steam waits for a phone approval the browser has confirmed already: a reload still shows that wait,
+    // with the key a confirm that never reached the container is sent again with.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAnswerToAnOlderQuestionLeavesTheOpenPhoneApprovalAsync(bool confirmReachedTheContainer)
+    {
+        var client = new SingleChallengeDaemonClient();
+        (TestableSteamDaemonService daemon, DaemonSession session) = TestableSteamDaemonService.CreateSessionWithClient(client);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        var older = new CredentialChallenge { ChallengeId = PasswordChallengeId, CredentialType = "password" };
+        var approval = new CredentialChallenge
+        {
+            ChallengeId = DeviceConfirmationChallengeId,
+            CredentialType = "device-confirmation",
+            ServerPublicKey = "approval-key",
+            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
+        };
+        await daemon.InvokeOnCredentialChallengeAsync(session, approval);
+        client.SendFailure = confirmReachedTheContainer ? null : new IOException("The daemon socket is down.");
+        Exception? sent = await Record.ExceptionAsync(() => daemon.ProvideCredentialAsync(session.Id, approval, "confirm"));
+        Assert.Equal(confirmReachedTheContainer, sent is null);
+        client.SendFailure = null;
+
+        await daemon.ProvideCredentialAsync(session.Id, older, "secret");
+        (CredentialChallenge? afterReload, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null);
+
+        Assert.Equal(DeviceConfirmationChallengeId, afterReload?.ChallengeId);
+        Assert.Equal("device-confirmation", afterReload!.CredentialType);
+        Assert.Equal(confirmReachedTheContainer ? string.Empty : "approval-key", afterReload.ServerPublicKey);
+        Assert.True(session.LastConsumedPhoneApproval);
+    }
+
     /// <summary>
     /// A session's sign-in challenge and auth state reach only that session's own subscribed connection
     /// and the account holders' copy; a second session's subscriber, and every other browser, gets none.
@@ -169,6 +264,7 @@ public class PersistentLoginDualChannelChallengeTests
             notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
         sessionA.SubscribedConnections.Add("conn-A");
+        sessionA.OwnedByMainAdmin = false;
         var sessionB = new DaemonSession
         {
             Id = Guid.NewGuid().ToString("N")[..16],
@@ -193,13 +289,16 @@ public class PersistentLoginDualChannelChallengeTests
         Assert.NotEmpty(recorder.Invocations);
         Assert.All(recorder.Invocations, call => Assert.True(
             call.Method == nameof(ISignalRNotificationService.SendToPrefillClientRawAsync) && call.Args[0] as string == "conn-A"
-                || call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync),
+                || call.Method == nameof(ISignalRNotificationService.NotifyGroupAsync) && call.Args[0] as string == DownloadHub.AdminRoleGroup
+                || call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+                    && call.Args[0] as string != SignalREvents.CredentialChallenge,
             $"{call.Method}({call.Args.FirstOrDefault()})"));
         Assert.DoesNotContain(recorder.Invocations, call => call.Args.Contains("conn-B"));
         Assert.Contains(recorder.RawClientSends, send => send.ConnectionId == "conn-A" && send.EventName == SignalREvents.CredentialChallenge);
         Assert.Contains(recorder.RawClientSends, send => send.ConnectionId == "conn-A" && send.EventName == SignalREvents.AuthStateChanged);
         Assert.Single(recorder.AdminCalls, call => call.EventName == SignalREvents.CredentialChallenge);
-        Assert.Contains(recorder.AdminCalls, call => call.EventName == SignalREvents.AuthStateChanged);
+        Assert.Contains(recorder.Invocations, call =>
+            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync) && call.Args[0] as string == SignalREvents.AuthStateChanged);
     }
 
     /// <summary>
@@ -215,17 +314,55 @@ public class PersistentLoginDualChannelChallengeTests
                 CredentialType = "username"
             });
 
+        /// <summary>The ids of the answers that reached the daemon, in order.</summary>
+        public List<string> Answered { get; } = [];
+
+        /// <summary>When set, an answer fails with this before it reaches the daemon.</summary>
+        public Exception? SendFailure { get; set; }
+
         public override Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
+        {
+            if (SendFailure is not null)
+            {
+                return Task.FromException(SendFailure);
+            }
+            Answered.Add(challenge.ChallengeId);
+            return Task.CompletedTask;
+        }
     }
 
-    private sealed record HubCall(string EventName, string SessionId, string ChallengeId);
+    /// <summary>
+    /// Hands its first question to the event and returns it to the Log in only after <see cref="Asked"/> is done with it,
+    /// from the login command itself or from the wait after it.
+    /// </summary>
+    private sealed class AnsweredEarlyDaemonClient(bool fromTheSecondWait) : LoginDaemonClientBase
+    {
+        public Func<CredentialChallenge, Task> Asked { get; set; } = _ => Task.CompletedTask;
+
+        public override async Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+            => fromTheSecondWait ? null : await AskAsync();
+
+        public override async Task<CredentialChallenge?> WaitForChallengeAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+            => await AskAsync();
+
+        public override Task ProvideCredentialAsync(CredentialChallenge challenge, string credential, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        private async Task<CredentialChallenge> AskAsync()
+        {
+            var question = new CredentialChallenge { ChallengeId = "chal-username", CredentialType = "username" };
+            await Asked(question);
+            return question;
+        }
+    }
+
+    private sealed record HubCall(string Group, string EventName, string SessionId, string ChallengeId);
 
     private sealed record RawClientSend(string ConnectionId, string EventName);
 
     /// <summary>
     /// Records every call (the shared <see cref="RecordingNotificationProxy.Invocations"/>), plus
-    /// NotifyAdminAsync (the account holders' copy) and SendToPrefillClientRawAsync (the per-connection
+    /// NotifyGroupAsync (the admins' copy) and SendToPrefillClientRawAsync (the per-connection
     /// broadcast) so a test can assert whether a challenge was broadcast and to whom (mirrors the
     /// recorder in PersistentLoginChallengePushTests.cs).
     /// </summary>
@@ -236,13 +373,13 @@ public class PersistentLoginDualChannelChallengeTests
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod?.Name == nameof(ISignalRNotificationService.NotifyAdminAsync) && args is { Length: >= 2 })
+            if (targetMethod?.Name == nameof(ISignalRNotificationService.NotifyGroupAsync) && args is { Length: >= 3 })
             {
-                var eventName = args[0] as string ?? string.Empty;
-                var data = args[1];
-                var sessionId = data?.GetType().GetProperty("sessionId")?.GetValue(data) as string ?? string.Empty;
-                var challenge = data?.GetType().GetProperty("challenge")?.GetValue(data) as CredentialChallenge;
-                AdminCalls.Add(new HubCall(eventName, sessionId, challenge?.ChallengeId ?? string.Empty));
+                var eventName = args[1] as string ?? string.Empty;
+                object? body = args[2];
+                var sessionId = body?.GetType().GetProperty("sessionId")?.GetValue(body) as string ?? string.Empty;
+                var challenge = body?.GetType().GetProperty("challenge")?.GetValue(body) as CredentialChallenge;
+                AdminCalls.Add(new HubCall(args[0] as string ?? string.Empty, eventName, sessionId, challenge?.ChallengeId ?? string.Empty));
             }
             else if (targetMethod?.Name == nameof(ISignalRNotificationService.SendToPrefillClientRawAsync) && args is { Length: >= 2 })
             {

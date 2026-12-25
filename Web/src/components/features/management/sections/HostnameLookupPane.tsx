@@ -54,6 +54,7 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
   const {
     enabled: hostnamesEnabled,
     loading: hostnamesLoading,
+    loaded: hostnamesLoaded,
     error: hostnamesError,
     refreshHostnames,
     setEnabled: setHostnamesEnabled,
@@ -197,8 +198,8 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
         lines={[t('management.sections.clients.hostnames.subtitle')]}
       />
       <div className="pane-body">
-        {hostnamesError ? (
-          // The form starts at default values until a read succeeds, so the box takes its place
+        {hostnamesError !== null && (
+          // Before the first good read the form holds default values, so the box stands alone
           // rather than sitting above switches that may not match the server.
           <ErrorBlock
             title={t('management.sections.clients.hostnames.loadFailed')}
@@ -207,7 +208,8 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
             onRetry={() => refreshHostnames()}
             retrying={hostnamesLoading}
           />
-        ) : (
+        )}
+        {(hostnamesError === null || hostnamesLoaded) && (
           <>
             <p className="flex items-center gap-2 text-sm text-themed-secondary">
               <span>

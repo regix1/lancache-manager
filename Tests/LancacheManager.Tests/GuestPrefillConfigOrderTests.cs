@@ -2,6 +2,7 @@ using System.Reflection;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -9,6 +10,8 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -76,12 +79,12 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
         // Released whatever happens, so no held send is left waiting.
         try
         {
-            var first = controller.SetGuestPrefillConfigAsync(
-                new GuestPrefillConfigRequest { EnabledByDefault = true, DurationHours = 1 });
+            Task<ActionResult<SetGuestPrefillConfigResponse>> first =
+                SaveDefaultAsync(controller, PrefillPlatform.Steam, enabled: true, hours: 1);
             await WaitUntilHeldAsync(held.FirstEntered.Task, first);
 
-            var second = controller.SetGuestPrefillConfigAsync(
-                new GuestPrefillConfigRequest { EnabledByDefault = false, DurationHours = 3 });
+            Task<ActionResult<SetGuestPrefillConfigResponse>> second =
+                SaveDefaultAsync(controller, PrefillPlatform.Steam, enabled: false, hours: 3);
             await Task.WhenAll(first, second).WaitAsync(Bound);
         }
         finally
@@ -125,12 +128,12 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
         // Released whatever happens, so no held send is left waiting.
         try
         {
-            var first = controller.SetEpicPrefillConfigAsync(
-                new EpicGuestPrefillConfigRequest { EnabledByDefault = true, DurationHours = 1 });
+            Task<ActionResult<SetGuestPrefillConfigResponse>> first =
+                SaveDefaultAsync(controller, PrefillPlatform.Epic, enabled: true, hours: 1);
             await WaitUntilHeldAsync(held.FirstEntered.Task, first);
 
-            var second = controller.SetEpicPrefillConfigAsync(
-                new EpicGuestPrefillConfigRequest { EnabledByDefault = false, DurationHours = 3 });
+            Task<ActionResult<SetGuestPrefillConfigResponse>> second =
+                SaveDefaultAsync(controller, PrefillPlatform.Epic, enabled: false, hours: 3);
             await Task.WhenAll(first, second).WaitAsync(Bound);
         }
         finally
@@ -148,11 +151,195 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
             DefaultGuestPreferencesTests.ReadPayload<int>(lastPush.Payload, "durationHours"));
     }
 
-    private AuthController NewController(TestDatabase database, ISignalRNotificationService notifier)
+    /// <summary>
+    /// The database refuses the grant while a service is turned on. The default must stay off, because a save that
+    /// finds it on already grants nobody: saving again would then leave the running guests without the right.
+    /// </summary>
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.BattleNet)]
+    [InlineData(PrefillPlatform.Riot)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task AFailedGrantStoresNothing_AndSavingAgainGivesTheRunningGuestTheRightAsync(PrefillPlatform service)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await SeedEligibleGuestAsync(database);
+        var saves = new GuestGrantSaves();
+        AuthController controller = NewController(database, saves);
+        await SaveDefaultAsync(controller, service, enabled: false, hours: 2);
+
+        saves.Refused = service;
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => SaveDefaultAsync(controller, service, enabled: true, hours: 3));
+        Assert.Equal((false, 2), StoredDefault(service));
+
+        saves.Refused = null;
+        ActionResult<SetGuestPrefillConfigResponse> again = await SaveDefaultAsync(controller, service, enabled: true, hours: 3);
+        Assert.IsType<OkObjectResult>(again.Result);
+        Assert.Equal((true, 3), StoredDefault(service));
+        Assert.Equal((1, 1), await GuestsWithTheRightAsync(database, service));
+    }
+
+    /// <summary>
+    /// A guest signs in after the running guests got their right and before the default is stored, so the sign-in
+    /// still reads the old default.
+    /// </summary>
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.BattleNet)]
+    [InlineData(PrefillPlatform.Riot)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task AGuestWhoSignsInDuringTheSaveHasTheRightTooAsync(PrefillPlatform service)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await SeedEligibleGuestAsync(database);
+        var saves = new GuestGrantSaves();
+        AuthController controller = NewController(database, saves);
+        await SaveDefaultAsync(controller, service, enabled: false, hours: 2);
+
+        saves.AfterFirstGrant = async () =>
+        {
+            Assert.False(StoredDefault(service).Enabled, "the default was stored before the running guests got their right");
+            await SeedEligibleGuestAsync(database);
+        };
+        await SaveDefaultAsync(controller, service, enabled: true, hours: 3);
+
+        Assert.Equal((2, 2), await GuestsWithTheRightAsync(database, service));
+    }
+
+    /// <summary>One request turns on Steam and Battle.net, and the Battle.net grant fails.</summary>
+    [Fact]
+    public async Task AFailedSecondServiceStoresNeitherAndStillAnnouncesTheFirstAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await SeedEligibleGuestAsync(database);
+        var saves = new GuestGrantSaves();
+        var notifier = new ScheduledRunReporterTests.CapturingNotificationService();
+        AuthController controller = NewController(database, saves, notifier);
+        await SaveDefaultAsync(controller, PrefillPlatform.Steam, enabled: false, hours: 2);
+        await SaveDefaultAsync(controller, PrefillPlatform.BattleNet, enabled: false, hours: 2);
+
+        saves.Refused = PrefillPlatform.BattleNet;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.SetGuestPrefillConfigAsync(
+            new GuestPrefillConfigRequest
+            {
+                EnabledByDefault = true,
+                DurationHours = 3,
+                BattleNetEnabledByDefault = true,
+                BattleNetDurationHours = 3
+            }));
+
+        Assert.Equal((false, 2), StoredDefault(PrefillPlatform.Steam));
+        Assert.Equal((false, 2), StoredDefault(PrefillPlatform.BattleNet));
+        ScheduledRunReporterTests.CapturedEvent granted = Assert.Single(
+            notifier.Events, push => push.EventName == SignalREvents.GuestPrefillPermissionChanged);
+        Assert.Equal("steam", DefaultGuestPreferencesTests.ReadPayload<string>(granted.Payload, "service"));
+    }
+
+    /// <summary>The grant after the store fails: the default is stored already, so the save still answers well.</summary>
+    [Fact]
+    public async Task AFailedGrantAfterTheStoreDoesNotRefuseTheSaveAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await SeedEligibleGuestAsync(database);
+        var saves = new GuestGrantSaves();
+        AuthController controller = NewController(database, saves);
+        await SaveDefaultAsync(controller, PrefillPlatform.Epic, enabled: false, hours: 2);
+
+        saves.AfterFirstGrant = async () =>
+        {
+            await SeedEligibleGuestAsync(database);
+            saves.Refused = PrefillPlatform.Epic;
+        };
+        ActionResult<SetGuestPrefillConfigResponse> saved =
+            await SaveDefaultAsync(controller, PrefillPlatform.Epic, enabled: true, hours: 3);
+
+        Assert.IsType<OkObjectResult>(saved.Result);
+        Assert.Equal((true, 3), StoredDefault(PrefillPlatform.Epic));
+        Assert.Equal((1, 2), await GuestsWithTheRightAsync(database, PrefillPlatform.Epic));
+    }
+
+    private static Task<ActionResult<SetGuestPrefillConfigResponse>> SaveDefaultAsync(
+        AuthController controller, PrefillPlatform service, bool enabled, int hours) => service switch
+        {
+            PrefillPlatform.Steam => controller.SetGuestPrefillConfigAsync(
+                new GuestPrefillConfigRequest { EnabledByDefault = enabled, DurationHours = hours }),
+            PrefillPlatform.Epic => controller.SetEpicPrefillConfigAsync(
+                new EpicGuestPrefillConfigRequest { EnabledByDefault = enabled, DurationHours = hours }),
+            PrefillPlatform.BattleNet => controller.SetBattleNetPrefillConfigAsync(
+                new BattleNetGuestPrefillConfigRequest { EnabledByDefault = enabled, DurationHours = hours }),
+            PrefillPlatform.Riot => controller.SetRiotPrefillConfigAsync(
+                new RiotGuestPrefillConfigRequest { EnabledByDefault = enabled, DurationHours = hours }),
+            PrefillPlatform.Xbox => controller.SetXboxPrefillConfigAsync(
+                new XboxGuestPrefillConfigRequest { EnabledByDefault = enabled, DurationHours = hours }),
+            _ => throw new ArgumentOutOfRangeException(nameof(service))
+        };
+
+    private (bool Enabled, int Hours) StoredDefault(PrefillPlatform service) => service switch
+    {
+        PrefillPlatform.Steam => (_stateService.GetGuestPrefillEnabledByDefault(), _stateService.GetGuestPrefillDurationHours()),
+        PrefillPlatform.Epic => (_stateService.GetEpicGuestPrefillEnabledByDefault(), _stateService.GetEpicGuestPrefillDurationHours()),
+        PrefillPlatform.BattleNet => (_stateService.GetBattleNetGuestPrefillEnabledByDefault(), _stateService.GetBattleNetGuestPrefillDurationHours()),
+        PrefillPlatform.Riot => (_stateService.GetRiotGuestPrefillEnabledByDefault(), _stateService.GetRiotGuestPrefillDurationHours()),
+        PrefillPlatform.Xbox => (_stateService.GetXboxGuestPrefillEnabledByDefault(), _stateService.GetXboxGuestPrefillDurationHours()),
+        _ => throw new ArgumentOutOfRangeException(nameof(service))
+    };
+
+    private static async Task<(int WithTheRight, int All)> GuestsWithTheRightAsync(TestDatabase database, PrefillPlatform service)
+    {
+        await using AppDbContext context = database.Factory.CreateDbContext();
+        List<UserSession> guests = await context.UserSessions.ToListAsync();
+        return (guests.Count(guest => SessionService.GetPrefillExpiresAt(guest, service) > DateTime.UtcNow), guests.Count);
+    }
+
+    /// <summary>Refuses a save that gives a guest the right for one service, or runs a step after the first such save.</summary>
+    private sealed class GuestGrantSaves : SaveChangesInterceptor
+    {
+        public PrefillPlatform? Refused { get; set; }
+
+        public Func<Task>? AfterFirstGrant { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData saving, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Refused is { } service
+                && saving.Context!.ChangeTracker.Entries<UserSession>().Any(entry =>
+                    entry.State == EntityState.Modified
+                    && SessionService.GetPrefillExpiresAt(entry.Entity, service) is not null))
+            {
+                throw new InvalidOperationException("the grant was refused");
+            }
+            return ValueTask.FromResult(result);
+        }
+
+        public override async ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData saved, int result, CancellationToken cancellationToken = default)
+        {
+            Func<Task>? step = AfterFirstGrant;
+            AfterFirstGrant = null;
+            if (step is not null)
+            {
+                await step();
+            }
+            return result;
+        }
+    }
+
+    private AuthController NewController(
+        TestDatabase database, GuestGrantSaves saves, ISignalRNotificationService? notifier = null)
+        => NewController(
+            database,
+            notifier ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(database.Options).AddInterceptors(saves).Options));
+
+    private AuthController NewController(
+        TestDatabase database, ISignalRNotificationService notifier, TestDbContextFactory? sessionContexts = null)
     {
         var controller = new AuthController(
             new SessionService(
-                database.Factory,
+                sessionContexts ?? database.Factory,
                 _apiKeyService,
                 NullLogger<SessionService>.Instance,
                 _stateService,

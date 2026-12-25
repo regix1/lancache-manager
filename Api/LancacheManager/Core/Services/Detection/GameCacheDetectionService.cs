@@ -380,6 +380,7 @@ public partial class GameCacheDetectionService : IDisposable
     /// </summary>
     private async Task<bool> PreCheckMappingsAsync(
         Func<string, int, Task> reportProgress,
+        Action namingStarts,
         CancellationToken cancellationToken)
     {
         try
@@ -392,6 +393,7 @@ public partial class GameCacheDetectionService : IDisposable
                     totalUnknowns, nowMapped);
                 await reportProgress("signalr.gameDetect.mappingsFound", nowMapped);
 
+                namingStarts();
                 await ResolveUnknownGamesForScanAsync(cancellationToken);
 
                 await reportProgress("signalr.gameDetect.rescanningWithMappings", nowMapped);
@@ -431,6 +433,8 @@ public partial class GameCacheDetectionService : IDisposable
         var aggregatedGames = new List<GameCacheInfo>();
         var aggregatedServices = new List<ServiceCacheInfo>();
         var saveStarted = false;
+        // Set before the pre-check names stored depots, because a cancel during the naming throws.
+        bool storedDepotsNamed = false;
 
         // Highest percent emitted so far this run. Every emission (Rust scan tick and the phase
         // milestones below) is raised to this floor so the bar never regresses, a backstop on top of
@@ -499,6 +503,7 @@ public partial class GameCacheDetectionService : IDisposable
             {
                 await PreCheckMappingsAsync(
                     (stageKey, count) => SendProgressAsync("checking_mappings", stageKey, context: new() { ["count"] = count }),
+                    () => storedDepotsNamed = true,
                     cancellationToken);
             }
 
@@ -952,6 +957,9 @@ public partial class GameCacheDetectionService : IDisposable
 
             // Save all games (Steam + Epic) to database - Epic games now use actual cache file sizes
             // from the Rust processor, so they can be persisted alongside Steam games.
+            // Nothing since the walk ended has read the token, so a cancel pressed meanwhile stops the run here,
+            // before it writes.
+            cancellationToken.ThrowIfCancellationRequested();
             saveStarted = true;
             await SaveGamesToDatabaseAsync(finalGames, incremental, cancellationToken);
             _logger.LogInformation("[GameDetection] Results saved to database - {Count} games persisted", finalGames.Count);
@@ -1079,8 +1087,26 @@ public partial class GameCacheDetectionService : IDisposable
                     }
                 }
 
+                // Nothing is half done before the save: a download the walk marked as back on disk is right as it stands,
+                // and the pre-check's depot names only merge stored rows. Only the disk summary still counts the old
+                // rows, so it is added up again here.
+                bool owesNoRepair = !saveStarted;
+                if (owesNoRepair && storedDepotsNamed)
+                {
+                    try
+                    {
+                        await _detectionDataService.RefreshDiskSummaryAsync(CancellationToken.None);
+                    }
+                    catch (Exception refreshEx)
+                    {
+                        _logger.LogWarning(refreshEx, "[GameDetection] Failed to refresh the disk summary of a canceled scan");
+                        owesNoRepair = false;
+                    }
+                }
+
                 await FinalizeDetectionAsync(operationId, success: false,
-                    status: OperationStatus.Canceled, stageKey: "signalr.gameDetect.canceled", canceled: true);
+                    status: OperationStatus.Canceled, stageKey: "signalr.gameDetect.canceled", canceled: true,
+                    owesNoRepair: owesNoRepair);
             }
             else
             {
@@ -1143,6 +1169,7 @@ public partial class GameCacheDetectionService : IDisposable
     /// </summary>
     private async Task FinalizeDetectionAsync(
         Guid operationId, bool success, OperationStatus status, string stageKey, bool canceled,
+        bool owesNoRepair = false,
         Dictionary<string, object?>? context = null, int? gamesDetected = null, int? servicesDetected = null)
     {
         var expectedStatus = canceled
@@ -1213,7 +1240,8 @@ public partial class GameCacheDetectionService : IDisposable
                     {
                         repair.FailureReason = failureReason;
                     }
-                });
+                },
+            owesNoRepair);
 
         _operationTracker.CompleteOperation(operationId, success: finalSuccess, error: finalError,
             canceled: finalCanceled, onCompleting: completed =>

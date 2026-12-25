@@ -34,6 +34,7 @@ export const ClientHostnameProvider: React.FC<ClientHostnameProviderProps> = ({ 
     settings: DEFAULT_SETTINGS
   });
   const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A hostname fetch waits on DNS, so it can take seconds and two of them can overlap and finish
   // out of order. Only the newest attempt may write, otherwise an older answer reinstates names the
@@ -70,6 +71,7 @@ export const ClientHostnameProvider: React.FC<ClientHostnameProviderProps> = ({ 
       const result = await ApiService.getClientHostnames();
       if (attempt !== attemptRef.current) return;
       setHostnameLookup(result);
+      setLoaded(true);
       setError(null);
     } catch (err: unknown) {
       if (attempt !== attemptRef.current) return;
@@ -88,6 +90,7 @@ export const ClientHostnameProvider: React.FC<ClientHostnameProviderProps> = ({ 
   // Mock mode is listed so that turning it on or off runs the read again, which then checks it.
   useEffect(() => {
     if (authLoading) return;
+    setLoaded(false);
     if (authMode === 'authenticated' || authMode === 'guest') {
       refreshHostnames();
     } else {
@@ -192,6 +195,7 @@ export const ClientHostnameProvider: React.FC<ClientHostnameProviderProps> = ({ 
         reason: hostnameLookup.reason,
         settings: hostnameLookup.settings ?? DEFAULT_SETTINGS,
         loading,
+        loaded,
         error,
         getHostnameForIp,
         refreshHostnames,

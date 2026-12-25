@@ -15,6 +15,8 @@ public sealed record DaemonRunOptions
     public string? Mode { get; init; }
     public string? CacheGeneration { get; init; }
     public long? PieceBytes { get; init; }
+    /// <summary>The languages a Riot run downloads. Null for every other service and for a run stored without them.</summary>
+    public IReadOnlyList<string>? Languages { get; init; }
 }
 
 public sealed record CachedAppInput

@@ -48,7 +48,7 @@ public sealed class EpicRefusedRequestTests
                     string requested = request.RequestUri!.AbsolutePath;
                     if (requested.EndsWith("/freeGamesPromotions", StringComparison.Ordinal))
                     {
-                        return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse("{}"));
+                        return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse(EpicCatalogRefreshWarningTests.NoFreeGames));
                     }
                     bool list = requested.EndsWith(AssetList, StringComparison.Ordinal);
                     if (list) assetLists++;
@@ -103,7 +103,7 @@ public sealed class EpicRefusedRequestTests
             string requested = request.RequestUri!.AbsolutePath;
             if (requested.EndsWith("/freeGamesPromotions", StringComparison.Ordinal))
             {
-                return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse("{}"));
+                return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse(EpicCatalogRefreshWarningTests.NoFreeGames));
             }
             if (!requested.StartsWith("/catalog/api/shared/namespace/nb/", StringComparison.Ordinal))
             {

@@ -2281,6 +2281,73 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Equal(OperationStatus.Canceled, (await WaitForTerminalAsync(tracker, scanId)).Status);
     }
 
+    // A closed checkpoint takes no more counts, so a scan stopped before it changed a row has nothing to repair. A
+    // force stop does not wait for the job to say so, and a scan that changed rows is checked again.
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(2, false, true)]
+    [InlineData(0, true, true)]
+    public async Task ACanceledEvictionScanOwesARepairOnlyWhenRowsChangedOrItWasForceStoppedAsync(
+        int evicted, bool forceStop, bool repairs)
+    {
+        using var ctx = new PhaseContext();
+        // The scan's own database, so the checkpoint is closed by the statement the app runs.
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        // A repair that starts stays running until the test ends, so the record still shows it.
+        ((PhaseReconciliation)ctx.Scan).HeldRepair = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        PhaseContext.SetField(ctx.Scan, "_operationTracker", tracker);
+        var cancellation = new OperationCancellationService(
+            tracker,
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            ctx._operationStateService,
+            NullLogger<OperationCancellationService>.Instance);
+        int launches = 0;
+        PhaseContext.SetField(ctx.Scan, "_rustProcessHelper", new ScanResultRustProcessHelper(async (operationId, cancellationToken) =>
+        {
+            launches++;
+            await using (var written = new AppDbContext(database.Options))
+            {
+                EvictionScanCheckpoint open = await written.EvictionScanCheckpoints
+                    .SingleAsync(entry => entry.OperationId == operationId, cancellationToken);
+                open.Processed = 5;
+                open.Evicted = evicted;
+                await written.SaveChangesAsync(cancellationToken);
+            }
+            if (forceStop)
+            {
+                await cancellation.ForceKillAsync(operationId);
+            }
+            else
+            {
+                tracker.CancelOperation(operationId);
+            }
+            throw new OperationCanceledException();
+        }));
+
+        var notice = new RunNotice(NotificationMode.All, RunTrigger.Manual);
+        Guid scanId = ctx.RegisterScan(notice);
+        await using var context = new AppDbContext(database.Options);
+        var scan = (Task)typeof(CacheReconciliationService)
+            .GetMethod("ReconcileCacheFilesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(ctx.Scan, [context, scanId, notice, tracker.GetOperation(scanId)!.CancellationTokenSource!.Token])!;
+        OperationInfo detection = await ctx.Tracker.WaitForOperationAsync(OperationType.GameDetection);
+        await ctx.CompleteDetectionAsync(detection.Id);
+        await scan.WaitAsync(TimeSpan.FromSeconds(10));
+
+        OperationRepair record = ctx.State.LoadOperationRepairs().Single(repair => repair.Id == scanId);
+        Assert.Equal(OperationStatus.Canceled, record.Outcome);
+        Assert.Equal(repairs ? OperationRepairPhase.Repairing : OperationRepairPhase.Completed, record.Phase);
+        await using var stored = new AppDbContext(database.Options);
+        EvictionScanCheckpoint checkpoint = Assert.Single(await stored.EvictionScanCheckpoints.ToListAsync());
+        Assert.Equal(5, checkpoint.Processed);
+        // The native scan refuses to write to a closed checkpoint; one with counts stays open for its repair to finish.
+        Assert.Equal(evicted == 0, checkpoint.FinalizedAtUtc.HasValue);
+        Assert.Equal(1, launches);
+    }
+
     // The scan's own refusal is what marks its row as turned away for a download; the schedule holds the run
     // on that mark, so without it a download that ends before the schedule looks loses the run.
     [Fact]
@@ -2879,6 +2946,154 @@ public sealed class CacheScanDetectionPhaseTests
         await using var verify = new AppDbContext(run.Database.Options);
         Assert.True(await verify.Downloads.AnyAsync(download => download.IsEvicted));
     }
+
+    [Theory]
+    [InlineData(EvictionScope.Steam, true)]
+    [InlineData(EvictionScope.Steam, false)]
+    [InlineData(EvictionScope.Epic, true)]
+    [InlineData(EvictionScope.Epic, false)]
+    [InlineData(EvictionScope.Named, true)]
+    [InlineData(EvictionScope.Named, false)]
+    [InlineData(EvictionScope.Service, true)]
+    [InlineData(EvictionScope.Service, false)]
+    public async Task ATargetedEvictionRemovalThatNeverReachedALogLeavesItsRowEvictedAsync(EvictionScope scope, bool canceled)
+    {
+        using var importStop = new CancellationTokenSource();
+        await using RepairRun run = await RepairRun.CreateAsync(("alpha", ["access.log"], false));
+        await SeedEvictedTargetAsync(run.Database, scope, cachedDownloadLeft: false);
+        Guid removalId;
+        if (canceled)
+        {
+            Guid importId = run.Tracker.RegisterOperation(OperationType.LogProcessing, "Log import", importStop);
+            await using LogFileLock import = await run.Repairs.LockLogFilesAsync(
+                importId, OperationType.LogProcessing, LogFileLockKind.Ingest, CancellationToken.None);
+            removalId = await StartTargetRemovalAsync(run.Scan, scope);
+            await WaitUntilAsync(() => run.Tracker.GetOperation(removalId)?.BlockedByName == "Log import");
+            run.Tracker.CancelOperation(removalId);
+            await WaitForTerminalAsync(run.Tracker, removalId);
+        }
+        else
+        {
+            // logrotate renames access.log while the step looks for its writer, which refuses the step.
+            string logs = run.Datasources.GetDatasource("alpha")!.LogPath;
+            run.Nginx.DuringWriterSearch = () =>
+            {
+                run.Nginx.DuringWriterSearch = null;
+                File.Move(Path.Combine(logs, "access.log"), Path.Combine(logs, "access.log.1"));
+            };
+            removalId = await StartTargetRemovalAsync(run.Scan, scope);
+        }
+
+        OperationInfo ended = await WaitForTerminalAsync(run.Tracker, removalId);
+
+        Assert.Equal(canceled ? OperationStatus.Canceled : OperationStatus.Failed, ended.Status);
+        await run.WaitForCompletedRepairAsync(removalId);
+        Assert.Empty(run.Rust.Runs);
+        await using var verify = new AppDbContext(run.Database.Options);
+        Assert.True((await verify.Downloads.SingleAsync()).IsEvicted);
+        Assert.Equal([true], await DetectionRowsAsync(verify));
+    }
+
+    [Theory]
+    [InlineData(EvictionScope.Steam, true)]
+    [InlineData(EvictionScope.Steam, false)]
+    [InlineData(EvictionScope.Epic, true)]
+    [InlineData(EvictionScope.Epic, false)]
+    [InlineData(EvictionScope.Named, true)]
+    [InlineData(EvictionScope.Named, false)]
+    [InlineData(EvictionScope.Service, true)]
+    [InlineData(EvictionScope.Service, false)]
+    public async Task ATargetedEvictionRemovalStoppedAfterItsPurgeEndsItsDetectionRowInTheRepairAsync(
+        EvictionScope scope,
+        bool cachedDownloadLeft)
+    {
+        await using RepairRun run = await RepairRun.CreateAsync(("alpha", ["access.log"], false));
+        await SeedEvictedTargetAsync(run.Database, scope, cachedDownloadLeft);
+        // The stop arrives once the child has rewritten the log, and the repair redoes the step.
+        run.Rust.OnRun = (index, operationId) =>
+        {
+            if (index == 1)
+            {
+                run.Tracker.CancelOperation(operationId);
+            }
+            return Task.CompletedTask;
+        };
+
+        Guid removalId = await StartTargetRemovalAsync(run.Scan, scope);
+
+        Assert.Equal(OperationStatus.Canceled, (await WaitForTerminalAsync(run.Tracker, removalId)).Status);
+        await run.WaitForCompletedRepairAsync(removalId);
+        Assert.Equal(2, run.Rust.Runs.Count);
+        await using var verify = new AppDbContext(run.Database.Options);
+        Assert.Equal(cachedDownloadLeft ? 1 : 0, await verify.Downloads.CountAsync());
+        // With no download left the row is gone; with a cached one left it stays and is no longer evicted.
+        Assert.Equal(cachedDownloadLeft ? [false] : [], await DetectionRowsAsync(verify));
+    }
+
+    /// <summary>Whether each stored detection row, of a game or a service, is marked evicted.</summary>
+    private static async Task<List<bool>> DetectionRowsAsync(AppDbContext context)
+    {
+        List<bool> games = await context.CachedGameDetections.Select(row => row.IsEvicted).ToListAsync();
+        List<bool> services = await context.CachedServiceDetections.Select(row => row.IsEvicted).ToListAsync();
+        return [.. games, .. services];
+    }
+
+    /// <summary>One game or service of the given kind: an evicted download, its evicted detection row and maybe a cached download.</summary>
+    private static async Task SeedEvictedTargetAsync(TestDatabase database, EvictionScope scope, bool cachedDownloadLeft)
+    {
+        Download NewDownload(bool evicted)
+        {
+            Download download = ClearedDownload(
+                evicted ? "evicted" : "cached",
+                "alpha",
+                DateTime.UtcNow.AddHours(-2),
+                steamAppId: scope == EvictionScope.Steam ? 123 : null,
+                service: scope switch
+                {
+                    EvictionScope.Steam => "steam",
+                    EvictionScope.Epic => "epicgames",
+                    EvictionScope.Named => "blizzard",
+                    _ => "wsus"
+                },
+                gameName: scope is EvictionScope.Epic or EvictionScope.Named ? "Target Game" : null,
+                isEvicted: evicted);
+            download.EpicAppId = scope == EvictionScope.Epic ? "fn" : null;
+            download.BattleNetAppId = scope == EvictionScope.Named ? "pro" : null;
+            return download;
+        }
+
+        await SeedDownloadAsync(database, NewDownload(evicted: true), "/remove");
+        await using var seed = new AppDbContext(database.Options);
+        if (cachedDownloadLeft)
+        {
+            seed.Downloads.Add(NewDownload(evicted: false));
+        }
+        if (scope == EvictionScope.Service)
+        {
+            CachedServiceDetection service = CachedService("wsus");
+            service.IsEvicted = true;
+            seed.CachedServiceDetections.Add(service);
+        }
+        else
+        {
+            CachedGameDetection game = CachedGame(scope == EvictionScope.Steam ? 123 : 0, totalSizeBytes: 1024);
+            game.IsEvicted = true;
+            game.Service = NewDownload(evicted: true).Service;
+            game.EpicAppId = scope == EvictionScope.Epic ? "fn" : null;
+            game.BattleNetAppId = scope == EvictionScope.Named ? "pro" : null;
+            seed.CachedGameDetections.Add(game);
+        }
+        await seed.SaveChangesAsync();
+    }
+
+    private static Task<Guid> StartTargetRemovalAsync(CacheReconciliationService scan, EvictionScope scope) => scope switch
+    {
+        EvictionScope.Steam => scan.StartScopedEvictionRemovalAsync(scope, "123", null, null, CancellationToken.None),
+        EvictionScope.Epic => scan.StartScopedEvictionRemovalAsync(scope, "fn", null, null, CancellationToken.None),
+        EvictionScope.Named => scan.StartScopedEvictionRemovalAsync(scope, "blizzard", null, null, CancellationToken.None,
+            namedGameName: "Target Game", namedGameKey: "pro"),
+        _ => scan.StartScopedEvictionRemovalAsync(scope, "wsus", null, null, CancellationToken.None)
+    };
 
     [Theory]
     [InlineData(false, true, -1, true)]
@@ -4674,26 +4889,7 @@ public sealed class CacheScanDetectionPhaseTests
             Input = await File.ReadAllBytesAsync(quoted[1], cancellationToken);
             OutputPath = quoted[2];
             Runs.Add((quoted[0], System.Text.Encoding.UTF8.GetString(Input)));
-            var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
-            var check = JsonSerializer.Deserialize<NginxPublicationCheckFile>(
-                await File.ReadAllTextAsync(start.Environment["LANCACHE_LOG_CHECK"]!, cancellationToken),
-                web)!;
-            await File.WriteAllTextAsync(
-                start.Environment["LANCACHE_LOG_RESULT"]!,
-                JsonSerializer.Serialize(
-                    new NginxPublicationResult(
-                        true,
-                        check.Files
-                            .Select(file => new NginxPublicationRecord(
-                                file.TargetPath,
-                                file.OriginalIdentity,
-                                null,
-                                file.OriginalIdentity,
-                                Changed: false,
-                                Deleted: false))
-                            .ToArray()),
-                    web),
-                cancellationToken);
+            await LogRemovalProgressTests.WriteUnchangedLogResultAsync(start, cancellationToken);
             await File.WriteAllTextAsync(
                 OutputPath,
                 $$"""

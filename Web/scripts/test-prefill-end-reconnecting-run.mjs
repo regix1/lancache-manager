@@ -14,6 +14,7 @@ import {
 } from './transpile-module.mjs';
 
 const { VARIANT_BY_STATUS } = await import(await compileToUrl('../src/utils/statusVariant.ts'));
+const { shownGameName } = await import(await compileToUrl('../src/utils/shownGameName.ts'));
 
 // A prefill run stuck reconnecting offers End in the place of its Cancel, on the Prefill page card and
 // in the schedule activity window. End looks like the Cancel it replaces, stays usable after a recorded
@@ -114,6 +115,7 @@ const PrefillProgressCard = bindLifted(
     isPrefillRunActive,
     getPrefillProgressStateKey,
     getPrefillRunReasonKey,
+    shownGameName,
     formatBytes: String,
     formatSpeed: String,
     formatPercent: String,
@@ -312,6 +314,7 @@ const runningRow = bindLifted(
     getPrefillRunProgress,
     getPrefillProgressStateKey,
     prefillRunKey,
+    shownGameName,
     formatBytes: String,
     formatSpeed: String,
     formatEtaShort: String,

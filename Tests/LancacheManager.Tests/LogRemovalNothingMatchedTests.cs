@@ -118,23 +118,7 @@ public sealed class LogRemovalNothingMatchedTests
             if (ending.LinesRemoved > 0)
             {
                 // The service reopens nginx after a removal that changed lines, and the reopen reads this result.
-                var check = JsonSerializer.Deserialize<NginxPublicationCheckFile>(
-                    await File.ReadAllTextAsync(start.Environment["LANCACHE_LOG_CHECK"]!, cancellationToken),
-                    new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-                await File.WriteAllTextAsync(
-                    start.Environment["LANCACHE_LOG_RESULT"]!,
-                    JsonSerializer.Serialize(
-                        new NginxPublicationResult(
-                            true,
-                            check.Files.Select(file => new NginxPublicationRecord(
-                                file.TargetPath,
-                                file.OriginalIdentity,
-                                null,
-                                file.OriginalIdentity,
-                                Changed: false,
-                                Deleted: false)).ToList()),
-                        new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-                    cancellationToken);
+                await LogRemovalProgressTests.WriteUnchangedLogResultAsync(start, cancellationToken);
             }
 
             await File.WriteAllTextAsync(progressPath, JsonSerializer.Serialize(ending), cancellationToken);

@@ -196,17 +196,23 @@ else
         fi
     fi
 
-    if [ -f "$PGDATA_PRIMARY/PG_VERSION" ]; then
+    # [ -f ] answers no for a file that could not be read, too, and the app would then get the other folder's
+    # database or a new empty one. So the read says why it failed, and any reason but a missing file ends the
+    # start. Never call this inside $( ): the exit would end only that subshell.
+    holds_database() {
+        local folder="$1"
+        local read_error
+        read_error=$(LC_ALL=C cat "$folder/PG_VERSION" 2>&1 >/dev/null) && return 0
+        [[ "$read_error" == *"No such file or directory" ]] && return 1
+        echo "[postgres] ERROR: could not check $folder for an existing database: $read_error"
+        echo "[postgres] No database was created or changed. Check the disk, the mount and the permissions of this folder, then start the container again."
+        exit 1
+    }
+
+    if holds_database "$PGDATA_PRIMARY"; then
         # Already initialized at primary location
         PGDATA="$PGDATA_PRIMARY"
-    # [ -f ] answers no for a file that could not be read, too, and a new database made in $PGDATA_PRIMARY for
-    # that reason would be the one every later start opens.
-    elif PGDATA_ERROR=$(LC_ALL=C cat "$PGDATA_FALLBACK/PG_VERSION" 2>&1 >/dev/null) || [[ "$PGDATA_ERROR" != *"No such file or directory" ]]; then
-        if [ -n "$PGDATA_ERROR" ]; then
-            echo "[postgres] ERROR: could not check $PGDATA_FALLBACK for an existing database: $PGDATA_ERROR"
-            echo "[postgres] No database was created or changed. Check the disk, the mount and the permissions of this folder, then start the container again."
-            exit 1
-        fi
+    elif holds_database "$PGDATA_FALLBACK"; then
         # Existing install with data at fallback location - don't break it
         PGDATA="$PGDATA_FALLBACK"
         echo "[postgres] Using existing data at $PGDATA"

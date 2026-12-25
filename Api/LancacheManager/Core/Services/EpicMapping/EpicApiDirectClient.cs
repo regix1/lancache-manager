@@ -278,7 +278,9 @@ public class EpicApiDirectClient
             throw new InvalidOperationException($"Failed to fetch Epic assets: {assetsResponse.StatusCode}");
         }
 
-        var assets = JsonSerializer.Deserialize<List<EpicAsset>>(assetsJson) ?? new List<EpicAsset>();
+        // An account without games gets an empty list. An answer without the list did not answer the question.
+        List<EpicAsset> assets = JsonSerializer.Deserialize<List<EpicAsset>>(assetsJson)
+            ?? throw new InvalidOperationException("Epic answered the owned assets request without a list");
         _logger.LogInformation("Found {Count} Epic assets", assets.Count);
 
         // Step 2: Enrich with catalog metadata (title + images)
@@ -374,7 +376,8 @@ public class EpicApiDirectClient
             throw new InvalidOperationException($"Failed to fetch Epic assets for CDN info: {assetsResponse.StatusCode}");
         }
 
-        var assets = JsonSerializer.Deserialize<List<EpicAsset>>(assetsJson) ?? new List<EpicAsset>();
+        List<EpicAsset> assets = JsonSerializer.Deserialize<List<EpicAsset>>(assetsJson)
+            ?? throw new InvalidOperationException("Epic answered the owned assets request without a list");
         _logger.LogInformation("Found {Count} Epic assets, resolving manifest CDN paths...", assets.Count);
 
         var cdnInfos = new List<CdnInfo>();
@@ -486,15 +489,22 @@ public class EpicApiDirectClient
         // Most games have a single Windows element with a single manifest URI.
         // Multiple elements could represent different platform variants, but we only
         // request Windows assets, so the first element/manifest is the correct one.
-        var manifestUri = manifestResponse?.Elements?.FirstOrDefault()?.Manifests?.FirstOrDefault()?.Uri;
-        if (string.IsNullOrEmpty(manifestUri)) return null;
+        // An empty list means, as a 404 does, that Epic has no manifest for this game; a missing part is a failed read.
+        List<EpicManifestElement> elements = manifestResponse?.Elements
+            ?? throw new InvalidOperationException("Epic manifest answer has no elements");
+        if (elements.Count == 0) return null;
+        List<EpicManifestEntry> manifests = elements[0].Manifests
+            ?? throw new InvalidOperationException("Epic manifest answer has no manifests");
+        if (manifests.Count == 0) return null;
+        string? manifestUri = manifests[0].Uri;
+        if (string.IsNullOrEmpty(manifestUri)) throw new InvalidOperationException("Epic manifest answer has no address");
 
         // Extract ChunkBaseUrl by stripping the manifest filename from the URI
         // URI: https://epicgames-download1.akamaized.net/Builds/Org/o-xxx/hash/default/manifest.manifest
         // ChunkBaseUrl: /Builds/Org/o-xxx/hash/default
         var uri = new Uri(manifestUri);
         var lastSlash = uri.AbsolutePath.LastIndexOf('/');
-        if (lastSlash <= 0) return null; // No meaningful path (e.g., just "/"), skip this entry
+        if (lastSlash <= 0) throw new InvalidOperationException("Epic manifest address has no path");
         var pathWithoutFile = uri.AbsolutePath[..lastSlash];
         return pathWithoutFile;
     }
@@ -610,8 +620,8 @@ public class EpicApiDirectClient
     /// Fetches currently free games from Epic's public free games promotions API.
     /// This endpoint does NOT require authentication. Returns OwnedGame DTOs
     /// so results can be merged into the mapping DB alongside owned games.
-    /// Returns an empty list when there are no active promotions. A failed read throws, so the
-    /// caller counts it as a failed step instead of reporting a clean run.
+    /// Returns an empty list when there are no active promotions. A failed read, an answer without the
+    /// list included, throws, so the caller counts it as a failed step instead of reporting a clean run.
     /// </summary>
     public async Task<List<OwnedGame>> GetFreeGamesAsync(CancellationToken cancellationToken = default)
     {
@@ -630,9 +640,10 @@ public class EpicApiDirectClient
         }
 
         var freeGamesResponse = JsonSerializer.Deserialize<EpicFreeGamesResponse>(json);
-        var elements = freeGamesResponse?.Data?.Catalog?.SearchStore?.Elements;
+        List<EpicFreeGamesElement> elements = freeGamesResponse?.Data?.Catalog?.SearchStore?.Elements
+            ?? throw new InvalidOperationException("Epic answered the free games request without a list");
 
-        if (elements == null || elements.Count == 0)
+        if (elements.Count == 0)
         {
             _logger.LogInformation("No free games found in Epic promotions response");
             return new List<OwnedGame>();

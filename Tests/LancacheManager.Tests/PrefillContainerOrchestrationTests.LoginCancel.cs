@@ -123,6 +123,63 @@ public sealed partial class PrefillContainerOrchestrationTests
         }
     }
 
+    // A Cancel that reaches the app after the container refused the sign-in has nothing left to cancel, so it is done, also
+    // when the container leaves it unanswered. The sign-in keeps the ending the refusal gave it.
+    [Fact]
+    public async Task ACancelAfterTheContainerRefusedTheSignInIsDoneAsync()
+    {
+        var client = new ScriptedLoginDaemonClient();
+        using SignInScenario s = await StartSignedInSteamAsync(client);
+        await client.RaiseStatusAsync(LogOffStatus(s.Instance));
+        UseOperationTracker(s.Daemon);
+        client.NeverAuthenticates = true;
+        client.HoldStartLogin = true;
+        client.CancelAcknowledged = false;
+        Task<CredentialChallenge?> login = s.Daemon.StartPersistentLoginAsync(
+            s.Session.Id, TimeSpan.FromSeconds(30), () => { }, Guid.NewGuid());
+        await WaitForStartsAsync(client, s.StartsBeforeDrop + 1);
+        long attempt = s.Session.LoginAttempt;
+        await client.RaiseStatusAsync(new DaemonStatus
+        {
+            Status = "awaiting-login",
+            ErrorCode = "login-failed",
+            Message = "Login failed: Credentials rejected."
+        });
+        client.ReleaseStartLogin.SetResult();
+        Assert.Null(await login.WaitAsync(TestTimeout));
+
+        await s.Daemon.CancelLoginAsync(s.Session.Id, loginAttempt: attempt).WaitAsync(TestTimeout);
+
+        Assert.Equal(DaemonAuthState.NotAuthenticated, s.Session.AuthState);
+        Assert.Equal(DaemonSessionStatus.Active, s.Session.Status);
+        Assert.False(s.Session.LoginCanceling);
+        Assert.True(s.Session.LoginSettled);
+        Assert.Equal(OperationStatus.Failed, s.Session.LastLoginEnding!.Status);
+        Assert.Equal("prefill.auth.signInRefused", s.Session.LastLoginEnding.StageKey);
+    }
+
+    // A Log in the container never answered has ended in the app, but its sign-in may still run at the container. A Cancel
+    // the container leaves unanswered then fails, and the next Log in cancels that sign-in first.
+    [Fact]
+    public async Task AnUnansweredCancelOfASignInThatMayStillRunFailsAsync()
+    {
+        var client = new ScriptedLoginDaemonClient();
+        using SignInScenario s = await StartSignedInSteamAsync(client);
+        await client.RaiseStatusAsync(LogOffStatus(s.Instance));
+        UseOperationTracker(s.Daemon);
+        client.NeverAuthenticates = true;
+        Assert.Null(await s.Daemon.StartPersistentLoginAsync(
+            s.Session.Id, TimeSpan.FromSeconds(30), () => { }, Guid.NewGuid()).WaitAsync(TestTimeout));
+        client.CancelAcknowledged = false;
+
+        ConflictException refusal = await Assert.ThrowsAsync<ConflictException>(
+            () => s.Daemon.CancelLoginAsync(s.Session.Id, loginAttempt: s.Session.LoginAttempt).WaitAsync(TestTimeout));
+
+        Assert.Equal("prefill.persistent.loginNotCanceled", refusal.StageKey);
+        Assert.True(s.Session.LoginLeftRunning);
+        Assert.False(s.Session.LoginCanceling);
+    }
+
     // On Xbox a person's Log in during the container start's saved-login sign-in waits for that sign-in instead of
     // canceling it: the Xbox daemon erases its saved login when a cancel meets a login it is still running.
     [Fact]
@@ -292,6 +349,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         var personsLogin = daemon.StartLoginAsync(session.Id);
         await WaitUntilAsync(() => takeOver is null || takeOver.IsCancellationRequested);
         release.SetResult();
+        // The daemon reads signed in from its own push on.
+        client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(XboxLoggedIn());
         await client.RaiseStatusAsync(XboxLoggedIn());
         await personsLogin.WaitAsync(TestTimeout);
 

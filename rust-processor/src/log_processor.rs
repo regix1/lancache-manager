@@ -57,10 +57,10 @@ struct Args {
 
 use log_discovery::LogFile;
 use log_layout::{
-    discover_log_sources, open_listed_files, open_log_sources, IgnoredReason, LogSource,
-    ParseOutcome, SourceKind,
+    open_listed_files, open_log_sources, IgnoredReason, ListedFile, LogSource, ParseOutcome,
+    SourceKind, SourceSet,
 };
-use log_reader::LogFileReader;
+use log_reader::{is_permission_error, LogFileReader};
 use models::*;
 use parser::LogParser;
 use parser_http_detailed::HttpDetailedParser;
@@ -316,6 +316,11 @@ struct Progress {
     /// How many of `files_with_errors` still hold records this run did not read. A rotated member
     /// read up to a damaged or unfinished part is not counted: the position moves past it.
     files_left_unread: usize,
+    /// How many of the logs in `files_left_unread` the app has no permission to look at or open.
+    refused_files_left_unread: usize,
+    /// True when the run saved no entry and could not open a current log it has no permission for. Its
+    /// positions are kept, and a host that imports on its own tries again without a new line in any log.
+    saved_nothing_beside_refused_log: bool,
     /// The database error that stopped the run, or null. A partial run that carries one read no file
     /// after it, so the host fails the run with this error instead of naming a log file.
     database_error: Option<String>,
@@ -347,6 +352,8 @@ fn seed_progress(run_id: &str, status: &str, terminal_status: &str, message: &st
         riot_hosts_mapped: 0,
         files_with_errors: Vec::new(),
         files_left_unread: 0,
+        refused_files_left_unread: 0,
+        saved_nothing_beside_refused_log: false,
         database_error: None,
     }
 }
@@ -401,6 +408,11 @@ struct Processor {
     rotated_members_read_partway: usize,
     /// Per stem, the members an earlier pass could not open and this pass resumed past unread.
     unread_members_resumed_past: HashMap<String, usize>,
+    /// Per stem, how many of `unread_members_resumed_past` the app still has no permission for.
+    refused_members_resumed_past: HashMap<String, usize>,
+    /// How many of `files_with_errors` are logs the app has no permission for.
+    refused_files: usize,
+    saved_nothing_beside_refused_log: bool,
     database_error: Option<String>,
     parser: LogParser,
     detailed_parser: HttpDetailedParser,
@@ -507,6 +519,10 @@ struct FileResume {
     observed_len: Option<u64>,
     mark: Option<log_resume::FileMark>,
     held_skip: u64,
+    /// The app has no permission to look at or open the log.
+    permission_denied: bool,
+    /// The last bytes of the text read from a compressed log, for its hash.
+    tail: Vec<u8>,
     #[cfg(test)]
     fail_read: bool,
 }
@@ -524,6 +540,65 @@ impl FileResume {
         }
         reader.read_until_newline(buffer)
     }
+}
+
+/// Puts the logs whose status cannot be read back at their rotation places, with that error in
+/// place of an open file, and returns them. A stem that has only such logs becomes a source too,
+/// so the run names them; the fallback log is never imported, so it needs none.
+fn add_refused_logs(
+    source_set: &mut SourceSet,
+    listed_files: &mut Vec<Vec<ListedFile>>,
+) -> Vec<(PathBuf, log_purge::FileIdentity)> {
+    let refused = log_purge::refused_logs(source_set);
+    for (path, _) in &refused {
+        let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(log_layout::logical_stem)
+        else {
+            continue;
+        };
+        let kind = log_layout::kind_for_stem(&stem);
+        if kind != SourceKind::Fallback
+            && source_set.sources.iter().all(|source| source.stem != stem)
+        {
+            source_set.sources.push(LogSource {
+                stem,
+                kind,
+                files: Vec::new(),
+            });
+            listed_files.push(Vec::new());
+        }
+    }
+    for (source, listed) in source_set.sources.iter_mut().zip(listed_files) {
+        let series = log_purge::with_refused_logs(&source.files, &source.stem, &refused);
+        let mut opened: HashMap<PathBuf, ListedFile> = std::mem::take(&mut source.files)
+            .into_iter()
+            .map(|file| file.path)
+            .zip(std::mem::take(listed))
+            .collect();
+        for log in series {
+            let file = match refused.iter().find(|(path, _)| *path == log.path) {
+                Some((path, identity)) => {
+                    let error = &source_set.unreadable[path];
+                    Some(ListedFile {
+                        identity: Some(identity.clone()),
+                        opened: Err(std::io::Error::new(
+                            error.kind(),
+                            format!("Failed to read the status of the log: {error}"),
+                        )
+                        .into()),
+                    })
+                }
+                None => opened.remove(&log.path),
+            };
+            if let Some(file) = file {
+                source.files.push(log);
+                listed.push(file);
+            }
+        }
+    }
+    refused
 }
 
 fn is_database_error(error: &anyhow::Error) -> bool {
@@ -578,6 +653,9 @@ impl Processor {
             rotated_member_errors: 0,
             rotated_members_read_partway: 0,
             unread_members_resumed_past: HashMap::new(),
+            refused_members_resumed_past: HashMap::new(),
+            refused_files: 0,
+            saved_nothing_beside_refused_log: false,
             database_error: None,
             parser: LogParser::new(local_tz),
             detailed_parser: HttpDetailedParser::new(local_tz),
@@ -671,6 +749,9 @@ impl Processor {
             files_with_errors: self.files_with_errors.clone(),
             files_left_unread: self.files_with_errors.len() - self.rotated_members_read_partway
                 + self.unread_members_resumed_past.values().sum::<usize>(),
+            refused_files_left_unread: self.refused_files
+                + self.refused_members_resumed_past.values().sum::<usize>(),
+            saved_nothing_beside_refused_log: self.saved_nothing_beside_refused_log,
             database_error: self.database_error.clone(),
         }
     }
@@ -719,9 +800,25 @@ impl Processor {
         eprintln!("Starting log processing...");
         eprintln!("Log directory: {}", self.log_dir.display());
 
+        // Public positions stay line counts. The sidecar proves a byte offset within one plain
+        // member; any identity, length, prefix, or CRC doubt falls back to the corrected line skip.
+        // Without the sidecar a pass cannot tell which logs logrotate deleted and would skip lines
+        // it never read, so one that is there and cannot be read stops the run before any log.
+        let mut resume_file = match self.resume_path.as_deref().map(log_resume::read) {
+            None => log_resume::ResumeFile::default(),
+            Some(Ok(resume_file)) => resume_file,
+            Some(Err(error)) => {
+                let message = format!("Failed to read the resume file: {error}");
+                if let Err(write_error) = self.write_terminal("failed", "failed", &message) {
+                    eprintln!("Warning: failed to write failure checkpoint: {write_error:#}");
+                }
+                return Err(anyhow::anyhow!(message));
+            }
+        };
+
         // Discover every source: the access.log stem AND every *-access.log stem
         // (with the logs/ -> logs/http descent for the bare-metal parent-dir shape).
-        let (source_set, mut listed_files) = match open_log_sources(&self.log_dir) {
+        let (mut source_set, mut listed_files) = match open_log_sources(&self.log_dir) {
             Ok(opened) => opened,
             Err(error) => {
                 let message = format!("Failed to discover log sources: {error:#}");
@@ -731,6 +828,7 @@ impl Processor {
                 return Err(anyhow::anyhow!(message));
             }
         };
+        let mut refused = add_refused_logs(&mut source_set, &mut listed_files);
         self.layout = source_set.layout().to_string();
 
         let sources: Vec<LogSource> = source_set.sources.clone();
@@ -800,73 +898,104 @@ impl Processor {
         // Index IX_LogEntries_DuplicateCheck covers ClientIp, Service, Timestamp, Url,
         // BytesServed, Datasource, and md5(COALESCE(HttpRange, '')).
 
-        // Public positions stay line counts. The sidecar proves a byte offset within one plain
-        // member; any identity, length, prefix, or CRC doubt falls back to the corrected line skip.
-        let mut resume_file = self
-            .resume_path
-            .as_deref()
-            .map(log_resume::load)
-            .unwrap_or_default();
-
+        let mut a_log_opened = false;
+        let mut refused_current_logs = 0;
         'sources: for (source_index, source) in sources.iter().enumerate() {
             let start_offset = self.positions.get(&source.stem).copied().unwrap_or(0);
             let mut stem_files = source.files.clone();
             let mut stem_sizes = file_sizes[source_index].clone();
             let mut stem_listed = std::mem::take(&mut listed_files[source_index]);
             let mut paths: Vec<PathBuf> = stem_files.iter().map(|file| file.path.clone()).collect();
-            let stem_entry = resume_file
-                .stems
-                .get(&source.stem)
-                .filter(|entry| entry.position == start_offset)
-                .cloned();
-            let saved_point = stem_entry
+            let saved_entry = resume_file.stems.get(&source.stem).cloned();
+            let stem_entry = saved_entry
                 .as_ref()
-                .and_then(|entry| log_resume::resume_point(entry, start_offset, &paths));
-            // A rotated log that would not open added nothing to the position. A removal can move
-            // the position away from the saved record, but the record still names that log.
-            let never_opened: Vec<log_purge::FileIdentity> = resume_file
-                .stems
-                .get(&source.stem)
-                .map(|entry| {
-                    entry
+                .filter(|entry| entry.position == start_offset);
+            #[cfg(test)]
+            for (path, listed) in paths.iter().zip(&mut stem_listed) {
+                if self.open_failure.as_ref() == Some(path) {
+                    listed.opened = Err(anyhow::anyhow!("injected open failure"));
+                }
+            }
+            let saved_point = stem_entry
+                .and_then(|entry| log_resume::resume_point(entry, start_offset, &paths, &refused))
+                // A log that never opened and opens now is read by the line skip; a pass that
+                // goes on after it would leave it out for good.
+                .filter(|point| {
+                    point
                         .older_files
                         .iter()
-                        .filter(|mark| mark.unread)
-                        .map(|mark| mark.identity.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
+                        .zip(&stem_listed)
+                        .all(|(mark, listed)| !mark.unread || listed.opened.is_err())
+                });
             let mut use_saved_point = saved_point.is_some();
             let mut stop_sources = false;
+            // Some network mounts give a file a new number each time, so no listing agrees there.
+            let mut relists_left = 2;
 
             'stem_attempt: loop {
+                a_log_opened |= source.kind != SourceKind::Fallback
+                    && stem_listed.iter().any(|listed| listed.opened.is_ok());
                 let point = use_saved_point.then_some(saved_point.as_ref()).flatten();
+                // The mark that stands for each listed log.
+                let named: Vec<Option<usize>> = match (&saved_entry, point) {
+                    (Some(entry), None) => {
+                        log_resume::marks_for_position(entry, Some(start_offset), &paths, &refused)
+                    }
+                    (Some(entry), Some(point)) => (0..paths.len())
+                        .map(|index| (index == point.file_index).then_some(entry.older_files.len()))
+                        .collect(),
+                    (None, _) => vec![None; paths.len()],
+                };
                 let mut lines_to_skip = if point.is_some() {
                     0
                 } else {
-                    start_offset.saturating_sub(
-                        stem_entry
-                            .as_ref()
-                            .map(|entry| log_resume::deleted_prefix_records(entry, &paths))
-                            .unwrap_or(0),
-                    )
+                    start_offset.saturating_sub(stem_entry.map_or(0, |entry| {
+                        log_resume::deleted_records(entry, &named).unwrap_or(entry.position)
+                    }))
                 };
                 let mut records_consumed = point.map(|value| value.records_before).unwrap_or(0);
                 let first_file_index = point.map(|value| value.file_index).unwrap_or(0);
                 let mut marks = point
                     .map(|value| value.older_files.clone())
                     .unwrap_or_default();
-                self.unread_members_resumed_past.insert(
+                // Where each log of `marks` was read to, with the hash of the bytes before it. A
+                // mark leaves it out for a compressed log, and the last read log needs it.
+                let mut read_ends: Vec<Option<(u64, u32)>> = marks
+                    .iter()
+                    .map(|mark| mark.offset.zip(mark.tail_crc))
+                    .collect();
+                let resumed_past: Vec<&ListedFile> = marks
+                    .iter()
+                    .zip(&stem_listed)
+                    .filter(|(mark, _)| {
+                        (mark.unread || mark.may_hold_unread)
+                            && source.kind != SourceKind::Fallback
+                    })
+                    .map(|(_, listed)| listed)
+                    .collect();
+                self.unread_members_resumed_past
+                    .insert(source.stem.clone(), resumed_past.len());
+                self.refused_members_resumed_past.insert(
                     source.stem.clone(),
-                    marks
+                    resumed_past
                         .iter()
-                        .filter(|mark| mark.unread && source.kind != SourceKind::Fallback)
+                        .filter(|listed| listed.opened.as_ref().is_err_and(is_permission_error))
                         .count(),
                 );
                 let mut resumed_counts_pending = point.is_some();
-                let mut frozen_source_position: Option<u64> = None;
-                let mut last_reached: Option<(usize, FileResume, u64)> = None;
-                let mut restart_with_line_skip = false;
+                // The position before the log that stopped the count, and the marks before it.
+                let mut frozen_source_position: Option<(u64, usize)> = None;
+                let mut read_a_log = false;
+                // The marks were matched to the paths, and the logs are read through the listed
+                // files. After a rotation in between, the two are different logs.
+                let mut restart_with_line_skip = point.is_none()
+                    && lines_to_skip > 0
+                    && relists_left > 0
+                    && stem_entry.is_some()
+                    && paths.iter().zip(&stem_listed).any(|(path, listed)| {
+                        !refused.iter().any(|(log, _)| log == path)
+                            && log_purge::file_identity(path).ok() != listed.identity
+                    });
 
                 #[cfg(test)]
                 if point.is_some() {
@@ -878,6 +1007,10 @@ impl Processor {
                 for (file_index, listed) in
                     stem_listed.into_iter().enumerate().skip(first_file_index)
                 {
+                    if restart_with_line_skip {
+                        relists_left -= 1;
+                        break;
+                    }
                     let log_file = &stem_files[file_index];
                     eprintln!(
                         "\nProcessing {} file {}/{}: {}",
@@ -890,8 +1023,7 @@ impl Processor {
                     // The files after the resume target are read through their listed handles, so a
                     // listing older than the resume point would read a renamed log twice.
                     if point.is_some_and(|value| value.file_index == file_index)
-                        && listed.identity.as_ref()
-                            != stem_entry.as_ref().map(|entry| &entry.file_identity)
+                        && listed.identity.as_ref() != stem_entry.map(|entry| &entry.file_identity)
                     {
                         restart_with_line_skip = true;
                         break;
@@ -899,14 +1031,16 @@ impl Processor {
 
                     let file_size = stem_sizes[file_index];
                     let position_before_file = records_consumed;
+                    let skip_before_file = lines_to_skip;
+                    let is_refused = refused.iter().any(|(path, _)| *path == log_file.path);
+                    let named_log = saved_entry.as_ref().zip(named[file_index]);
+                    let saved_mark = named_log.map(|(entry, mark)| entry.mark(mark));
+                    let never_opened = saved_mark.as_ref().is_some_and(|mark| mark.unread);
                     let resumed_file_records = if point
                         .map(|value| value.file_index == file_index)
                         .unwrap_or(false)
                     {
-                        stem_entry
-                            .as_ref()
-                            .map(|entry| entry.file_records)
-                            .unwrap_or(0)
+                        stem_entry.map(|entry| entry.file_records).unwrap_or(0)
                     } else {
                         0
                     };
@@ -915,7 +1049,7 @@ impl Processor {
                             FileResume {
                                 offset: point.offset,
                                 expected: stem_entry
-                                    .as_ref()
+                                    .filter(|_| !is_refused)
                                     .map(|entry| (entry.file_identity.clone(), entry.tail_crc)),
                                 ..FileResume::default()
                             }
@@ -923,35 +1057,29 @@ impl Processor {
                             FileResume::default()
                         };
                     // The line skip counts only lines in the position, so it passes over a log
-                    // that never opened and that log is read from its start.
-                    let skip_held_for_unopened = if point.is_none()
-                        && lines_to_skip > 0
-                        && listed
-                            .identity
-                            .as_ref()
-                            .is_some_and(|identity| never_opened.contains(identity))
-                    {
-                        std::mem::take(&mut lines_to_skip)
-                    } else {
-                        0
+                    // that gave none, and that log is read from its start. A log the record does
+                    // not name leaves the logs after it the lines the record counts in them:
+                    // the file system can have given a new log the number of a deleted one.
+                    file_resume.held_skip = match (&saved_mark, &saved_entry) {
+                        (Some(mark), _) if mark.records == 0 => lines_to_skip,
+                        (None, Some(entry)) => {
+                            log_resume::records_after(entry, &named, file_index).min(lines_to_skip)
+                        }
+                        _ => 0,
                     };
-                    if point.is_none()
-                        && lines_to_skip > 0
-                        && !matches!(
-                            log_file.path.extension().and_then(|value| value.to_str()),
-                            Some("gz" | "zst")
-                        )
-                    {
-                        file_resume.mark = stem_entry.as_ref().and_then(|entry| {
-                            let identity = listed.identity.as_ref()?;
-                            let len = listed.opened.as_ref().ok()?.metadata().ok()?.len();
-                            entry
-                                .older_files
-                                .iter()
-                                .find(|mark| mark.identity == *identity && len > mark.len)
-                                .cloned()
-                        });
+                    lines_to_skip -= file_resume.held_skip;
+                    if lines_to_skip > 0 {
+                        // logrotate gives a log it compresses or copies a new identity.
+                        file_resume.mark = saved_mark
+                            .clone()
+                            .zip(listed.identity.clone())
+                            .map(|(mark, identity)| log_resume::FileMark { identity, ..mark });
                     }
+                    let mut read_file = listed
+                        .opened
+                        .as_ref()
+                        .ok()
+                        .and_then(|file| file.try_clone().ok());
                     #[cfg(test)]
                     {
                         file_resume.fail_read = self.read_failure.as_ref() == Some(&log_file.path);
@@ -967,9 +1095,7 @@ impl Processor {
                             &mut file_resume,
                         )
                         .await;
-                    lines_to_skip = lines_to_skip
-                        .saturating_add(file_resume.held_skip)
-                        .saturating_add(skip_held_for_unopened);
+                    lines_to_skip = lines_to_skip.saturating_add(file_resume.held_skip);
                     file_resume.held_skip = 0;
 
                     if matches!(&file_result, Ok(FileProcessingOutcome::ResumeTargetChanged)) {
@@ -988,12 +1114,40 @@ impl Processor {
                         resumed_counts_pending = false;
                     }
 
-                    if file_result.is_err() && frozen_source_position.is_none() {
-                        frozen_source_position = Some(position_before_file);
+                    let not_opened = matches!(
+                        &file_result,
+                        Ok(FileProcessingOutcome::RotatedMemberUnreadable(problem))
+                            if problem.kind == RotatedMemberProblemKind::Open
+                    );
+                    // A log that cannot be read now, and that the record names, keeps its mark: the
+                    // position goes on counting the records read from it.
+                    let mut kept_mark = saved_mark.filter(|mark| not_opened && !mark.unread);
+                    // Only its status failed and its mark was read to the end, so nothing is missing.
+                    let nothing_missing = kept_mark.is_some()
+                        && is_refused
+                        && named_log.is_some_and(|(entry, mark)| mark < entry.older_files.len());
+                    if let Some(mark) = kept_mark.as_mut() {
+                        if point.is_none() {
+                            lines_to_skip = lines_to_skip.saturating_sub(mark.records);
+                            records_consumed += mark.records;
+                            self.lines_parsed.fetch_add(mark.records, Ordering::Relaxed);
+                        }
+                        mark.may_hold_unread |= !is_refused;
                     }
 
+                    if file_result.is_err() && frozen_source_position.is_none() {
+                        // With lines left to skip, the position counts lines past this log.
+                        let position = if skip_before_file > 0 {
+                            start_offset
+                        } else {
+                            position_before_file
+                        };
+                        frozen_source_position = Some((position, marks.len()));
+                    }
+                    read_a_log |= frozen_source_position.is_none() && !not_opened;
+
                     let published = frozen_source_position
-                        .map(|position| position.max(start_offset))
+                        .map(|(position, _)| position)
                         .unwrap_or(records_consumed);
                     self.source_positions.insert(source.stem.clone(), published);
 
@@ -1012,39 +1166,34 @@ impl Processor {
                         .opened
                         .clone()
                         .or_else(|| listed.identity.clone());
-                    if let Some(identity) = mark_identity {
-                        let len = file_resume.observed_len.unwrap_or(file_size);
-                        let proof = file_resume.opened.as_ref().and_then(|opened| {
-                            file_resume.observed_len?;
-                            if matches!(
-                                log_file.path.extension().and_then(|value| value.to_str()),
-                                Some("gz" | "zst")
-                            ) || log_purge::file_identity(&log_file.path).ok().as_ref()
-                                != Some(opened)
-                                || std::fs::metadata(&log_file.path).ok()?.len()
-                                    < file_resume.offset
-                            {
+                    if let Some(mark) = kept_mark.as_ref() {
+                        read_ends.push(mark.offset.zip(mark.tail_crc));
+                        marks.push(mark.clone());
+                    } else if let Some(identity) = mark_identity {
+                        // The hash comes from the bytes this pass read, because logrotate can rename,
+                        // compress or delete the log meanwhile.
+                        let tail_crc = file_resume.opened.as_ref().and_then(|opened| {
+                            if log_file.is_compressed {
+                                return Some(crc32fast::hash(&file_resume.tail));
+                            }
+                            let file = read_file.as_mut()?;
+                            if log_purge::file_identity_of(file).ok().as_ref() != Some(opened) {
                                 return None;
                             }
-                            Some((
-                                file_resume.offset,
-                                log_resume::tail_crc(&log_file.path, file_resume.offset).ok()?,
-                            ))
+                            log_resume::tail_crc_of(file, file_resume.offset).ok()
                         });
+                        let proof = tail_crc.filter(|_| file_resume.observed_len.is_some());
                         marks.push(log_resume::FileMark {
                             identity,
-                            len,
+                            len: file_resume.observed_len.unwrap_or(file_size),
                             records: file_records,
-                            offset: proof.map(|value| value.0),
-                            tail_crc: proof.map(|value| value.1),
-                            unread: matches!(
-                                &file_result,
-                                Ok(FileProcessingOutcome::RotatedMemberUnreadable(problem))
-                                    if problem.kind == RotatedMemberProblemKind::Open
-                            ),
+                            offset: proof.map(|_| file_resume.offset),
+                            tail_crc: proof,
+                            unread: not_opened,
+                            may_hold_unread: false,
                         });
+                        read_ends.push(tail_crc.map(|crc| (file_resume.offset, crc)));
                     }
-                    last_reached = Some((file_index, file_resume.clone(), file_records));
 
                     self.bytes_completed.fetch_add(file_size, Ordering::Relaxed);
                     self.current_file_bytes.store(0, Ordering::Relaxed);
@@ -1053,10 +1202,37 @@ impl Processor {
                     match file_result {
                         Ok(FileProcessingOutcome::Completed) => {}
                         Ok(FileProcessingOutcome::SourceBlockedByIncompleteRecord) => break,
+                        Ok(FileProcessingOutcome::RotatedMemberUnreadable(_))
+                            if nothing_missing =>
+                        {
+                            if source.kind != SourceKind::Fallback
+                                && kept_mark.is_some_and(|mark| mark.may_hold_unread)
+                            {
+                                *self
+                                    .unread_members_resumed_past
+                                    .entry(source.stem.clone())
+                                    .or_default() += 1;
+                                if file_resume.permission_denied {
+                                    *self
+                                        .refused_members_resumed_past
+                                        .entry(source.stem.clone())
+                                        .or_default() += 1;
+                                }
+                            }
+                            eprintln!(
+                                "Warning: rotated member {} was already read and is left as it is: its status cannot be read",
+                                log_file.path.display()
+                            );
+                        }
                         Ok(FileProcessingOutcome::RotatedMemberUnreadable(problem)) => {
                             let read = records_consumed.saturating_sub(position_before_file);
-                            if lines_to_skip > 0 {
-                                let marked = stem_entry.as_ref().and_then(|entry| {
+                            // A log that keeps its mark has taken its records off the skip, and one
+                            // that never opened has none to take.
+                            if lines_to_skip > 0 && kept_mark.is_none() && !never_opened {
+                                let marked = stem_entry.and_then(|entry| {
+                                    if let Some((_, mark)) = named_log {
+                                        return Some(entry.records(mark));
+                                    }
                                     let identity = file_resume
                                         .opened
                                         .clone()
@@ -1094,6 +1270,9 @@ impl Processor {
                                 if problem.kind != RotatedMemberProblemKind::Open {
                                     self.rotated_members_read_partway += 1;
                                 }
+                                if file_resume.permission_denied {
+                                    self.refused_files += 1;
+                                }
                                 self.files_with_errors.push(format!(
                                     "{}: {}",
                                     log_file.path.display(),
@@ -1120,6 +1299,10 @@ impl Processor {
                             let database_error = is_database_error(&error);
                             // The fallback log is never imported, so failing to read it loses nothing.
                             if source.kind != SourceKind::Fallback {
+                                if file_resume.permission_denied {
+                                    self.refused_files += 1;
+                                    refused_current_logs += 1;
+                                }
                                 self.files_with_errors.push(format!(
                                     "{}: {}",
                                     log_file.path.display(),
@@ -1146,8 +1329,9 @@ impl Processor {
                 }
 
                 if restart_with_line_skip {
-                    let (refreshed, refreshed_files) = open_log_sources(&self.log_dir)
+                    let (mut refreshed, mut refreshed_files) = open_log_sources(&self.log_dir)
                         .context("Failed to rediscover a rotated resume target")?;
+                    refused = add_refused_logs(&mut refreshed, &mut refreshed_files);
                     if let Some((refreshed_source, refreshed_listed)) = refreshed
                         .sources
                         .into_iter()
@@ -1183,59 +1367,33 @@ impl Processor {
                     after_read();
                 }
 
+                // A stem that gave this pass no log keeps its position and its entry.
+                if !read_a_log {
+                    self.source_positions
+                        .insert(source.stem.clone(), start_offset);
+                    break 'stem_attempt;
+                }
+
                 let published = self
                     .source_positions
                     .get(&source.stem)
                     .copied()
                     .unwrap_or(start_offset);
-                let fresh = if frozen_source_position.is_none() {
-                    last_reached
-                        .as_ref()
-                        .and_then(|(file_index, file_resume, file_records)| {
-                            let identity = file_resume.opened.as_ref()?;
-                            let read_path = &stem_files[*file_index].path;
-                            // logrotate can rename the file this pass read (access.log to
-                            // access.log.1) before the stem ends. The entry follows that file by
-                            // identity, so the next pass still subtracts a rotation the same
-                            // logrotate run deleted.
-                            let target = if log_purge::file_identity(read_path).ok().as_ref()
-                                == Some(identity)
-                            {
-                                read_path.clone()
-                            } else {
-                                discover_log_sources(&self.log_dir)
-                                    .ok()?
-                                    .sources
-                                    .into_iter()
-                                    .find(|candidate| candidate.stem == source.stem)?
-                                    .files
-                                    .into_iter()
-                                    .map(|file| file.path)
-                                    .find(|path| {
-                                        log_purge::file_identity(path).ok().as_ref()
-                                            == Some(identity)
-                                    })?
-                            };
-                            if matches!(
-                                target.extension().and_then(|value| value.to_str()),
-                                Some("gz" | "zst")
-                            ) {
-                                return None;
-                            }
-                            let tail_crc =
-                                log_resume::tail_crc(&target, file_resume.offset).ok()?;
-                            Some(log_resume::StemResume {
-                                position: published,
-                                older_files: marks[..marks.len().saturating_sub(1)].to_vec(),
-                                file_identity: identity.clone(),
-                                offset: file_resume.offset,
-                                file_records: *file_records,
-                                tail_crc,
-                            })
+                let counted = frozen_source_position.map_or(marks.len(), |(_, marks)| marks);
+                let fresh = (0..counted)
+                    .rev()
+                    .filter(|index| !marks[*index].unread)
+                    .find_map(|index| {
+                        let (offset, tail_crc) = read_ends[index]?;
+                        Some(log_resume::StemResume {
+                            position: published,
+                            older_files: marks[..index].to_vec(),
+                            file_identity: marks[index].identity.clone(),
+                            offset,
+                            file_records: marks[index].records,
+                            tail_crc,
                         })
-                } else {
-                    None
-                };
+                    });
                 if let Some(entry) = log_resume::entry_after_run(
                     resume_file.stems.get(&source.stem),
                     fresh,
@@ -1271,11 +1429,13 @@ impl Processor {
         self.total_lines.store(final_line_count, Ordering::Relaxed);
 
         // Rotated-member problems still publish a partial position and sidecar even when every
-        // complete record was ignored. Other zero-entry file failures remain failed runs.
-        if self.files_with_errors.len() > self.rotated_member_errors
-            && entries_saved == 0
-            && self.total_bytes > 0
-        {
+        // complete record was ignored, and so do current logs the app has no permission for beside
+        // a log it could open. Other zero-entry file failures remain failed runs.
+        let current_log_errors = self.files_with_errors.len() - self.rotated_member_errors;
+        let saved_nothing = current_log_errors > 0 && entries_saved == 0 && self.total_bytes > 0;
+        self.saved_nothing_beside_refused_log =
+            saved_nothing && a_log_opened && current_log_errors == refused_current_logs;
+        if saved_nothing && !self.saved_nothing_beside_refused_log {
             let msg = format!(
                 "Log processing failed - 0 entries processed from {} parsed lines. Errors: {}",
                 final_line_count,
@@ -1445,7 +1605,7 @@ impl Processor {
                     if prefix_matched {
                         if let Some(mark) = mark {
                             let local_skip = (*lines_to_skip).min(mark.records);
-                            resume.held_skip = lines_to_skip.saturating_sub(local_skip);
+                            resume.held_skip += lines_to_skip.saturating_sub(local_skip);
                             *lines_to_skip = local_skip;
                             resume.mark = Some(mark);
                         }
@@ -1454,6 +1614,7 @@ impl Processor {
                     reader
                 })
         };
+        resume.permission_denied = opened.as_ref().is_err_and(is_permission_error);
         let mut reader = match opened {
             Ok(reader) => reader,
             Err(error) if log_file.rotation_number.is_some() => {
@@ -1526,6 +1687,9 @@ impl Processor {
                 *lines_to_skip -= 1;
                 *records_consumed += 1;
                 resume.offset += bytes_read as u64;
+                if !plain {
+                    log_resume::push_tail(&mut resume.tail, &record_buf);
+                }
                 self.lines_parsed.fetch_add(1, Ordering::Relaxed);
                 records_since_progress += 1;
                 if records_since_progress >= BULK_BATCH_SIZE {
@@ -1617,6 +1781,9 @@ impl Processor {
 
             *records_consumed += 1;
             resume.offset += bytes_read as u64;
+            if !plain {
+                log_resume::push_tail(&mut resume.tail, &record_buf);
+            }
             self.lines_parsed.fetch_add(1, Ordering::Relaxed);
             records_since_progress += 1;
             if records_since_progress >= BULK_BATCH_SIZE {
@@ -3911,8 +4078,32 @@ mod classification_tests {
         assert_eq!(progress["files_left_unread"], 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_log_whose_status_is_refused_keeps_the_kind_of_its_error() {
+        for (kind, refused) in [
+            (std::io::ErrorKind::PermissionDenied, true),
+            (std::io::ErrorKind::TimedOut, false),
+        ] {
+            let tmp = tempfile::tempdir().expect("create fixture directory");
+            let log = tmp.path().join("access.log");
+            std::fs::write(&log, b"a\n").expect("write live log");
+            let mut source_set = SourceSet {
+                dir: tmp.path().to_path_buf(),
+                sources: Vec::new(),
+                unreadable: BTreeMap::from([(log, std::io::Error::from(kind))]),
+            };
+            let mut listed = Vec::new();
+
+            add_refused_logs(&mut source_set, &mut listed);
+
+            let error = listed[0][0].opened.as_ref().unwrap_err();
+            assert_eq!(is_permission_error(error), refused, "{error:#}");
+        }
+    }
+
     #[tokio::test]
-    async fn a_rotated_member_that_would_not_open_stays_unread_on_the_next_pass() {
+    async fn a_rotated_member_that_would_not_open_is_read_once_it_opens() {
         let tmp = tempfile::tempdir().expect("create fixture directory");
         let resume_path = tmp.path().join("resume.json");
         let rotated = tmp.path().join("access.log.1");
@@ -3951,12 +4142,14 @@ mod classification_tests {
         second
             .process()
             .await
-            .expect("resume past the unopened member");
+            .expect("read the member that opens again");
 
-        // The second pass resumes in the live file and never opens the member again, so its
-        // records are still not imported.
+        // The second pass reads the member from its start and skips the one record of the live
+        // file the first pass read.
         let progress = read_progress(&tmp.path().join("second.json"));
-        assert_eq!(progress["files_left_unread"], 1);
+        assert_eq!(progress["files_left_unread"], 0);
+        assert_eq!(progress["source_positions"]["access.log"], 4);
+        assert_eq!(progress["unparsed_lines"], 3);
     }
 
     #[tokio::test]
@@ -4224,7 +4417,8 @@ mod classification_tests {
         assert_eq!(progress["terminal_status"], "partial");
         assert_eq!(progress["source_positions"]["access.log"], 7);
         assert_eq!(progress["lines_parsed"], 7);
-        assert_eq!(progress["unparsed_lines"], 2);
+        // The live file no longer holds the bytes that were read, so all four of its lines are new.
+        assert_eq!(progress["unparsed_lines"], 4);
     }
 
     #[tokio::test]
@@ -4240,6 +4434,7 @@ mod classification_tests {
             offset: Some(4),
             tail_crc: Some(log_resume::tail_crc(&rotated, 4).expect("hash saved prefix")),
             unread: false,
+            may_hold_unread: false,
         };
         std::fs::write(&rotated, b"a\nb\nc\n").expect("grow prefix fixture");
         let changed_path = rotated.clone();
@@ -5169,9 +5364,9 @@ mod session_continuity_tests {
             .stems
             .get("access.log")
             .expect("reload changed-identity resume entry");
-        assert!(log_resume::resume_point(remount_entry, 3, &remount_paths).is_none());
+        assert!(log_resume::resume_point(remount_entry, 3, &remount_paths, &[]).is_none());
         assert_eq!(
-            log_resume::deleted_prefix_records(remount_entry, &remount_paths),
+            log_resume::deleted_prefix_records(remount_entry, &remount_paths, &[]),
             3
         );
 
@@ -5415,16 +5610,18 @@ mod session_continuity_tests {
             .stems
             .get("access.log")
             .expect("reload identity-collision resume entry");
-        assert!(log_resume::resume_point(collision_entry, 4, &collision_paths).is_none());
+        assert!(log_resume::resume_point(collision_entry, 4, &collision_paths, &[]).is_none());
+        // The compressed log holds the bytes of the second mark, whatever its number is, so only
+        // the oldest log's record is gone.
         assert_eq!(
-            log_resume::deleted_prefix_records(collision_entry, &collision_paths),
-            3
+            log_resume::deleted_prefix_records(collision_entry, &collision_paths, &[]),
+            1
         );
 
         let (collision_second, collision_parsed) =
             run_counted(pool, collision.path(), 4, "a5-second", "resume-a5").await;
         assert_eq!(collision_second["source_positions"]["access.log"], 5);
-        assert_eq!(collision_parsed, 4);
+        assert_eq!(collision_parsed, 2);
         assert_eq!(
             stored_rows(pool, "resume-a5").await,
             vec![
@@ -7647,14 +7844,13 @@ mod session_continuity_tests {
         let position = read["source_positions"]["access.log"]
             .as_u64()
             .expect("read position after the import");
-        let resume = log_resume::load(&directory.join(format!("{datasource}-resume.json")));
         let purged = log_purge::remove_log_entries_for_game(
             directory,
             &HashSet::new(),
             &HashSet::from([501]),
             None,
             Some(&HashMap::from([("access.log".to_string(), position)])),
-            Some(&resume),
+            Some(&directory.join(format!("{datasource}-resume.json"))),
             true,
         )
         .expect("purge game 501");
@@ -7720,6 +7916,7 @@ mod session_continuity_tests {
                 .get("access.log")
                 .expect("read delete resume entry"),
             &[gzip, current.clone()],
+            &[],
         );
         std::fs::remove_file(&current).expect("delete access.log");
         let kept = (4 - stale).min(4);
@@ -7753,12 +7950,11 @@ mod session_continuity_tests {
 
         // The removal takes every Epic line out of the logs, deletes the Epic rows and lowers the
         // position by the removed lines it counts as read.
-        let resume = log_resume::load(&directory.path().join("service-resume.json"));
         let removed = log_purge::remove_all_log_entries_for_service(
             directory.path(),
             "epicgames",
             Some(&HashMap::from([("access.log".to_string(), 4)])),
-            Some(&resume),
+            Some(&directory.path().join("service-resume.json")),
         )
         .expect("remove Epic lines");
         assert_eq!(removed.lines_removed, 3);

@@ -9,6 +9,7 @@ using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using static LancacheManager.Tests.ScheduledPrefillServiceTests;
 
 namespace LancacheManager.Tests;
 
@@ -32,8 +33,7 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
         await using Harness test = await Harness.CreateAsync(kind);
         Guid first = test.BeginRepair();
 
-        await test.TickAsync();
-        await test.EndDetachedRunsAsync();
+        await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
         Assert.Equal(0, test.Prefill.Client.StartCount);
         Assert.Equal(test.Basis, test.LastRun(PrefillPlatform.Steam));
         Assert.True(test.Row(PrefillPlatform.Steam).Queued);
@@ -44,16 +44,19 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
         // A second removal starts before the first repair gives up.
         Guid second = test.BeginRepair();
         test.Tracker.EndRepair(first, "errors.operations.repairFailed");
-        await test.TickAsync();
+        await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
         Assert.Equal(0, test.Prefill.Client.StartCount);
         Assert.True(test.Row(PrefillPlatform.Steam).Queued);
 
         test.Tracker.EndRepair(second, "errors.operations.repairFailed");
-        await test.TickAsync();
+        // The started run stays open, so this tick ends only when the scheduler stops.
+        Task running = InvokeExecuteWorkAsync(test.Scheduler);
         await test.WaitForStartAsync();
         Assert.False(test.Row(PrefillPlatform.Steam).Queued);
-        await test.TickAsync();
+        await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
         Assert.Equal(1, test.Prefill.Client.StartCount);
+        await test.Scheduler.StopAsync(CancellationToken.None);
+        await running.WaitAsync(Bound);
     }
 
     [Fact]
@@ -61,7 +64,7 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
     {
         await using Harness test = await Harness.CreateAsync("daily");
         Guid removal = test.BeginRepair();
-        await test.TickAsync();
+        await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
 
         Guid? runNow = test.Scheduler.TriggerServiceRun(PrefillPlatform.Steam, test.ScheduleId(PrefillPlatform.Steam));
         await test.EndDetachedRunsAsync();
@@ -72,8 +75,10 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
         Assert.Equal(test.Basis, test.LastRun(PrefillPlatform.Steam));
 
         test.Tracker.EndRepair(removal, error: null);
-        await test.TickAsync();
+        Task running = InvokeExecuteWorkAsync(test.Scheduler);
         await test.WaitForStartAsync();
+        await test.Scheduler.StopAsync(CancellationToken.None);
+        await running.WaitAsync(Bound);
     }
 
     [Fact]
@@ -81,10 +86,10 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
     {
         await using Harness test = await Harness.CreateAsync("daily");
         Guid removal = test.BeginRepair();
-        await test.TickAsync();
+        await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
 
         test.RestartScheduler();
-        await test.TickAsync();
+        await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
         Assert.True(test.Row(PrefillPlatform.Steam).Queued);
 
         // A paused schedule is not due, so its row stops saying Queued at once and not only after the next tick.
@@ -96,12 +101,11 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
         test.ChangeSteam("daily", enabled: false);
         Assert.False(test.Row(PrefillPlatform.Steam).Queued);
         test.Tracker.EndRepair(removal, error: null);
-        await test.TickAsync();
-        await test.EndDetachedRunsAsync();
+        await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
         Assert.Equal(0, test.Prefill.Client.StartCount);
     }
 
-    private sealed class Harness : IAsyncDisposable
+    internal sealed class Harness : IAsyncDisposable
     {
         private readonly ScheduledPrefillServiceTests.TempStateServiceContext _state = new();
         private readonly ServiceProvider _services;
@@ -132,7 +136,7 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
             }
             _state.StateService.SetScheduledPrefillConfig(config);
             foreach (PrefillPlatform platform in new[] { PrefillPlatform.Steam, PrefillPlatform.Riot })
-                _state.StateService.SetScheduledPrefillServiceLastRun(ScheduleId(platform).ToString("N"), Basis);
+                SetLastRun(platform, Basis);
             Scheduler = NewScheduler();
         }
 
@@ -159,6 +163,16 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
         public DateTime? LastRun(PrefillPlatform platform) =>
             _state.StateService.GetScheduledPrefillServiceLastRun(ScheduleId(platform).ToString("N"));
 
+        public void SetLastRun(PrefillPlatform platform, DateTime lastRun) =>
+            _state.StateService.SetScheduledPrefillServiceLastRun(ScheduleId(platform).ToString("N"), lastRun);
+
+        /// <summary>The Steam schedule's runs in the run list, each of which has a card.</summary>
+        public OperationRun[] SteamRuns()
+        {
+            Guid scheduleId = ScheduleId(PrefillPlatform.Steam);
+            return Tracker.GetRuns().Runs.Where(run => run.ScheduleId == scheduleId).ToArray();
+        }
+
         public void ChangeSteam(string kind, bool enabled) => Scheduler.UpdateConfig(config =>
         {
             config.Steam.Schedules[0] = Schedule(PrefillPlatform.Steam, config.Steam.Schedules.Single().Id, kind, enabled);
@@ -176,11 +190,6 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
             return id;
         }
 
-        public Task TickAsync() => ((Task)typeof(ScheduledPrefillService)
-            .GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(Scheduler, [CancellationToken.None])!).WaitAsync(Bound);
-
-        // A tick's runs go on after it; the Riot run ends at once, because no Riot daemon is registered here.
         public Task EndDetachedRunsAsync() => Task.WhenAll(((ConcurrentDictionary<Guid, Task>)typeof(ScheduledPrefillService)
             .GetField("_detachedRuns", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Scheduler)!).Values).WaitAsync(Bound);
 

@@ -182,7 +182,15 @@ public class EpicPrefillDaemonService : PrefillDaemonServiceBase
                 // Also collect CDN patterns for URL-to-game mapping
                 try
                 {
-                    List<CdnInfo> cdnInfos = (await session.Client.GetCdnInfoAsync()).Apps;
+                    CdnInfoResult catalog = await session.Client.GetCdnInfoAsync();
+                    if (catalog.FailedApps > 0)
+                    {
+                        _logger.LogWarning(
+                            "Epic session {SessionId} could not read {FailedApps} game(s) of its catalog",
+                            session.Id, catalog.FailedApps);
+                    }
+
+                    List<CdnInfo> cdnInfos = catalog.Apps;
                     if (cdnInfos.Count > 0)
                     {
                         await _mappingService.MergeCdnPatternsAsync(cdnInfos);

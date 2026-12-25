@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
@@ -11,6 +10,7 @@ using LancacheManager.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using static LancacheManager.Tests.ScheduledPrefillRecoveryTests;
+using static LancacheManager.Tests.ScheduledPrefillServiceTests;
 
 namespace LancacheManager.Tests;
 
@@ -61,7 +61,7 @@ public sealed class ScheduledPrefillRunningScheduleTickTests
 
         try
         {
-            await RunDueTickAsync(service).WaitAsync(TestTimeout);
+            await InvokeExecuteWorkAsync(service).WaitAsync(TestTimeout);
 
             (string Event, JsonElement Value)[] events = notifications.Events.ToArray();
             int riotStartedCount = events.Count(entry =>
@@ -99,15 +99,4 @@ public sealed class ScheduledPrefillRunningScheduleTickTests
             && id.TryGetGuid(out Guid parsed)
             ? parsed
             : null;
-
-    private static async Task RunDueTickAsync(ScheduledPrefillService service)
-    {
-        MethodInfo executeWork = typeof(ScheduledPrefillService).GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var detachedRuns = (ConcurrentDictionary<Guid, Task>)typeof(ScheduledPrefillService)
-            .GetField("_detachedRuns", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
-        HashSet<Guid> before = detachedRuns.Keys.ToHashSet();
-
-        await (Task)executeWork.Invoke(service, [CancellationToken.None])!;
-        await Task.WhenAll(detachedRuns.Where(entry => !before.Contains(entry.Key)).Select(entry => entry.Value));
-    }
 }

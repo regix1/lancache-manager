@@ -54,7 +54,8 @@ public sealed partial class DatabaseResetOfferedTablesTests
             NullLogger<UnifiedOperationTracker>.Instance);
         var service = new DatabaseService(context, notifications, NullLogger<DatabaseService>.Instance,
             null!, new TestDbContextFactory(database.Options), null!, null!, null!,
-            new ServiceCollection().BuildServiceProvider(), null!, null!, null!, tracker);
+            new ServiceCollection().AddSingleton(DepotOwnerLockTests.NewService(database.Options)).BuildServiceProvider(),
+            null!, null!, null!, tracker);
         var id = tracker.RegisterOperation(OperationType.DatabaseReset, "reset", new CancellationTokenSource());
         var method = typeof(DatabaseService).GetMethod("DoResetAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         await ((Task)method.Invoke(service, [id, new List<string> { table }, false, CancellationToken.None])!);
@@ -88,7 +89,8 @@ public sealed partial class DatabaseResetOfferedTablesTests
         ((PathResolverProxy)(object)paths).Root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         var service = new DatabaseService(context, notifications, NullLogger<DatabaseService>.Instance,
             paths, new TestDbContextFactory(database.Options), null!, null!, null!,
-            new ServiceCollection().BuildServiceProvider(), null!, null!, null!, tracker);
+            new ServiceCollection().AddSingleton(DepotOwnerLockTests.NewService(database.Options)).BuildServiceProvider(),
+            null!, null!, null!, tracker);
         var id = tracker.RegisterOperation(OperationType.DatabaseReset, "reset", new CancellationTokenSource());
         var method = typeof(DatabaseService).GetMethod("DoResetAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         await using var holder = new NpgsqlConnection(database.ConnectionString + ";Application Name=depot-key-holder");

@@ -1,7 +1,7 @@
 //! Only the line count refuses to go on while the status of one log cannot be read, because the host saves
-//! that count as a position. Everything else goes on with the logs that answer: the service count, the
-//! removal of another service's log and the purge of log entries. The catch-all log and a log that is gone
-//! stop no line count either.
+//! that count as a position. The service count goes on with the logs that answer and names the one left out.
+//! The removal of another service's log and the purge of log entries go on too. The catch-all log and a log
+//! that is gone stop no line count either.
 #![cfg(target_os = "linux")]
 
 mod deny_open;
@@ -49,6 +49,11 @@ fn other_services_are_counted_and_removed_while_the_status_of_one_log_cannot_be_
         &counts,
     );
     assert_eq!(counted["service_counts"]["steam"], 3, "{counted}");
+    assert_eq!(
+        counted["unreadable_sources"],
+        json!(["blizzard-access.log"]),
+        "{counted}"
+    );
 
     let removal = temp.path().join("remove.json");
     let removed = run(

@@ -49,76 +49,85 @@ export const DatasourceListItem: React.FC<DatasourceListItemProps> = ({
         {...rowToggleHandlers(onToggle)}
       >
         {/* Top Row: Name, Status Badge, Chevron */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            {/* Folder Icon */}
-            <div
-              className={`w-7 h-7 themed-button-radius flex items-center justify-center transition duration-300 ${
-                isExpanded
-                  ? 'bg-[var(--theme-icon-blue-subtle)] scale-105'
-                  : 'bg-themed-tertiary scale-100'
-              }`}
-            >
-              <FolderOpen
-                className={`w-3.5 h-3.5 transition-colors duration-300 ${
-                  isExpanded ? 'icon-primary' : 'text-themed-muted'
+        <div className="flex items-center gap-3">
+          {/* Badges that do not fit beside the whole name go to a line of their own. */}
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 min-w-0 flex-1">
+            <div className={`flex items-center gap-2.5 min-w-0 ${enabled ? 'flex-auto' : ''}`}>
+              {/* Folder Icon */}
+              <div
+                className={`w-7 h-7 shrink-0 themed-button-radius flex items-center justify-center transition duration-300 ${
+                  isExpanded
+                    ? 'bg-[var(--theme-icon-blue-subtle)] scale-105'
+                    : 'bg-themed-tertiary scale-100'
                 }`}
-              />
+              >
+                <FolderOpen
+                  className={`w-3.5 h-3.5 transition-colors duration-300 ${
+                    isExpanded ? 'icon-primary' : 'text-themed-muted'
+                  }`}
+                />
+              </div>
+
+              {/* Name */}
+              <Tooltip content={name} position="top" className="min-w-0">
+                <span
+                  className={`block font-semibold transition-colors duration-200 truncate min-w-0 ${
+                    isExpanded ? 'text-themed-primary' : 'text-themed-secondary'
+                  }`}
+                >
+                  {name}
+                </span>
+              </Tooltip>
             </div>
 
-            {/* Name */}
-            <Tooltip content={name} position="top" className="min-w-0">
-              <span
-                className={`block font-semibold transition-colors duration-200 truncate min-w-0 ${
-                  isExpanded ? 'text-themed-primary' : 'text-themed-secondary'
-                }`}
-              >
-                {name}
-              </span>
-            </Tooltip>
-
-            {/* Disabled Badge */}
-            {!enabled && <Badge variant="neutral">{t('ui.datasource.disabled')}</Badge>}
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Status Badge */}
-            {statusBadge && (
-              <span
-                className={`text-xs inline-flex items-center px-2.5 py-1 rounded-full transition duration-300 tabular-nums ${
-                  isExpanded
-                    ? 'bg-[var(--theme-accent-subtle)] text-themed-accent'
-                    : 'bg-themed-tertiary text-themed-muted'
-                }`}
-              >
-                {statusBadge}
-              </span>
+            {/* Disabled Badge: beside the name, with the free room after it */}
+            {!enabled && (
+              <div className="flex flex-auto">
+                <Badge variant="neutral">{t('ui.datasource.disabled')}</Badge>
+              </div>
             )}
 
-            {statusIcons}
+            {(statusBadge || statusIcons) && (
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Status Badge */}
+                {statusBadge && (
+                  <span
+                    className={`text-xs inline-flex items-center px-2.5 py-1 rounded-full transition duration-300 tabular-nums ${
+                      isExpanded
+                        ? 'bg-[var(--theme-accent-subtle)] text-themed-accent'
+                        : 'bg-themed-tertiary text-themed-muted'
+                    }`}
+                  >
+                    {statusBadge}
+                  </span>
+                )}
 
-            <Button
-              type="button"
-              variant="accordion"
-              size="sm"
-              open={isExpanded}
-              className="btn-icon-square btn-icon-square--sm pointer-target-44"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggle();
-              }}
-              aria-label={
-                isExpanded ? t('ui.accordion.collapseSection') : t('ui.accordion.expandSection')
-              }
-              aria-expanded={isExpanded}
-            >
-              <ChevronDown
-                className={`w-4 h-4 transition duration-200 ease-out${
-                  isExpanded ? ' rotate-180 text-themed-accent' : ' rotate-0 text-themed-muted'
-                }`}
-              />
-            </Button>
+                {statusIcons}
+              </div>
+            )}
           </div>
+
+          <Button
+            type="button"
+            variant="accordion"
+            size="sm"
+            open={isExpanded}
+            className="btn-icon-square btn-icon-square--sm pointer-target-44"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle();
+            }}
+            aria-label={
+              isExpanded ? t('ui.accordion.collapseSection') : t('ui.accordion.expandSection')
+            }
+            aria-expanded={isExpanded}
+          >
+            <ChevronDown
+              className={`w-4 h-4 transition duration-200 ease-out${
+                isExpanded ? ' rotate-180 text-themed-accent' : ' rotate-0 text-themed-muted'
+              }`}
+            />
+          </Button>
         </div>
 
         {/* Path display */}

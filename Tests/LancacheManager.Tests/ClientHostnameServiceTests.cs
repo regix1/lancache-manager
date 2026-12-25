@@ -8,6 +8,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.StatusCheck;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -653,6 +654,122 @@ public sealed class ClientHostnameServiceTests
 
         Assert.Empty(afterTheBatchSettled.Hostnames);
         Assert.Equal(ClientHostnamesReason.NoRecords, afterTheBatchSettled.Reason);
+    }
+
+    [Fact]
+    public async Task ALateLookupThatFindsNoDnsServerIsAnnouncedOnceAsync()
+    {
+        // The lookups run eight at a time, so the ninth address is asked about only after the first
+        // eight end, when the only DNS server is gone.
+        List<string> announced = [];
+        TaskCompletionSource released = new();
+        IReadOnlyList<string> nameservers = ["10.0.0.53"];
+        ClientHostnameService service = CreateQueryService(
+            enabled: true,
+            () => nameservers,
+            async (_, _, _) =>
+            {
+                await released.Task;
+                return null;
+            },
+            notifications: CreateRecordingNotifications(announced));
+        Assert.True(service.SetSettings(new ClientHostnameSettings { RouterLookup = false, DockerLookup = false }));
+
+        ClientHostnameLookupOutcome whileTheQueriesRan = await service.ResolveAsync(PrivateAddresses(9), CancellationToken.None);
+        Assert.Equal(ClientHostnamesReason.StillLooking, whileTheQueriesRan.Reason);
+
+        nameservers = [];
+        Assert.True(service.SetSettings(new ClientHostnameSettings { RouterLookup = false, DockerLookup = false }));
+        released.SetResult();
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (announced)
+            {
+                if (announced.Count > 0)
+                {
+                    break;
+                }
+            }
+
+            await Task.Delay(20);
+        }
+
+        // Long enough that a second announcement would have landed too.
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+
+        lock (announced)
+        {
+            Assert.Equal(new[] { SignalREvents.ClientHostnamesChanged }, announced);
+        }
+
+        ClientHostnameLookupOutcome askedAgain = await service.ResolveAsync(PrivateAddresses(9), CancellationToken.None);
+        Assert.Equal(ClientHostnamesReason.NoResolver, askedAgain.Reason);
+    }
+
+    /// <summary>The four values are saved together: a write that fails at any point changes none of them.</summary>
+    [Fact]
+    public void AClientNameSettingsSaveThatFailsLeavesAllFourValuesAsTheyWere()
+    {
+        using var fixture = new IntegrationFixture();
+        ClientHostnameService service = CreateStoredService(fixture.State);
+        ClientHostnameSettings before = new() { Resolver = "10.0.0.53", GuestAccess = false, RouterLookup = true, DockerLookup = true };
+        ClientHostnameSettings wanted = new() { Resolver = "172.16.1.222", GuestAccess = true, RouterLookup = false, DockerLookup = false };
+
+        int refused = 1;
+        for (bool saved = false; !saved; refused++)
+        {
+            Assert.True(service.SetSettings(before));
+            int write = 0;
+            fixture.State.BeforeWrite = () =>
+            {
+                if (++write == refused)
+                {
+                    throw new IOException("Injected write failure.");
+                }
+            };
+
+            Exception? thrown = Record.Exception(() => service.SetSettings(wanted));
+
+            fixture.State.BeforeWrite = null;
+            saved = thrown is null;
+            if (!saved)
+            {
+                Assert.IsType<ServiceUnavailableException>(thrown);
+                Assert.Equivalent(before, service.GetSettings(), strict: true);
+            }
+        }
+
+        Assert.True(refused > 2, "no write was refused, so this case proves nothing");
+        Assert.Equivalent(wanted, service.GetSettings(), strict: true);
+    }
+
+    [Fact]
+    public void AClientNameSettingsSaveStoresAllFourValuesWithOneWrite()
+    {
+        using var fixture = new IntegrationFixture();
+        ClientHostnameService service = CreateStoredService(fixture.State);
+        _ = service.GetSettings();
+        int writes = 0;
+        fixture.State.BeforeWrite = () => writes++;
+
+        Assert.True(service.SetSettings(new ClientHostnameSettings
+        {
+            Resolver = " 172.16.1.222 ",
+            GuestAccess = true,
+            RouterLookup = false,
+            DockerLookup = false
+        }));
+
+        Assert.Equal(1, writes);
+        Assert.Equivalent(
+            new ClientHostnameSettings { Resolver = "172.16.1.222", GuestAccess = true, RouterLookup = false, DockerLookup = false },
+            service.GetSettings(),
+            strict: true);
+
+        Assert.True(service.SetSettings(new ClientHostnameSettings { Resolver = " " }));
+        Assert.Null(fixture.State.GetClientHostnameResolver());
     }
 
     [Fact]
@@ -1447,6 +1564,16 @@ public sealed class ClientHostnameServiceTests
             NoGateways);
     }
 
+    /// <summary>The service over a state file, for tests about how its settings are saved.</summary>
+    private static ClientHostnameService CreateStoredService(IStateService state)
+        => new(
+            NullLogger<ClientHostnameService>.Instance,
+            state,
+            CreateDefaultProxy<ISignalRNotificationService>(),
+            reverseLookup: null,
+            ConfiguredNameservers("10.0.0.53"),
+            NoGateways);
+
     /// <summary>
     /// Stands in for the host's routing table. The real one differs from machine to machine, so a
     /// test that did not supply this would assert against whatever gateway the build agent happens
@@ -1500,22 +1627,16 @@ public sealed class ClientHostnameServiceTests
         ILancacheServerLocator? locator = null)
     {
         var toggle = new LookupToggle { Enabled = enabled };
-        string? namedResolver = null;
-        var guestAccess = false;
-        var routerLookup = true;
-        var dockerLookup = true;
-        var stateService = CreateProxy<IStateService>((method, args) => method.Name switch
+        ClientHostnameSettings stored = new();
+        IStateService stateService = CreateProxy<IStateService>((method, args) => method.Name switch
         {
             nameof(IStateService.GetClientHostnameLookup) => toggle.Enabled,
             nameof(IStateService.SetClientHostnameLookup) => toggle.Set((bool)args![0]!),
-            nameof(IStateService.GetClientHostnameResolver) => namedResolver,
-            nameof(IStateService.SetClientHostnameResolver) => namedResolver = (string?)args![0],
-            nameof(IStateService.GetClientHostnameGuestAccess) => guestAccess,
-            nameof(IStateService.SetClientHostnameGuestAccess) => guestAccess = (bool)args![0]!,
-            nameof(IStateService.GetClientHostnameRouterLookup) => routerLookup,
-            nameof(IStateService.SetClientHostnameRouterLookup) => routerLookup = (bool)args![0]!,
-            nameof(IStateService.GetClientHostnameDockerLookup) => dockerLookup,
-            nameof(IStateService.SetClientHostnameDockerLookup) => dockerLookup = (bool)args![0]!,
+            nameof(IStateService.GetClientHostnameResolver) => stored.Resolver,
+            nameof(IStateService.GetClientHostnameGuestAccess) => stored.GuestAccess,
+            nameof(IStateService.GetClientHostnameRouterLookup) => stored.RouterLookup,
+            nameof(IStateService.GetClientHostnameDockerLookup) => stored.DockerLookup,
+            nameof(IStateService.SetClientHostnameSettings) => stored = (ClientHostnameSettings)args![0]!,
             _ => DefaultReturn(method.ReturnType)
         });
 
@@ -1545,32 +1666,27 @@ public sealed class ClientHostnameServiceTests
         bool enabled,
         Func<IReadOnlyList<string>> nameservers,
         Func<string, IPAddress, CancellationToken, Task<string?>> queryOnResolver,
-        ILancacheServerLocator? locator = null)
+        ILancacheServerLocator? locator = null,
+        ISignalRNotificationService? notifications = null)
     {
         var toggle = new LookupToggle { Enabled = enabled };
-        string? namedResolver = null;
-        var guestAccess = false;
-        var routerLookup = true;
-        var dockerLookup = true;
-        var stateService = CreateProxy<IStateService>((method, args) => method.Name switch
+        ClientHostnameSettings stored = new();
+        IStateService stateService = CreateProxy<IStateService>((method, args) => method.Name switch
         {
             nameof(IStateService.GetClientHostnameLookup) => toggle.Enabled,
             nameof(IStateService.SetClientHostnameLookup) => toggle.Set((bool)args![0]!),
-            nameof(IStateService.GetClientHostnameResolver) => namedResolver,
-            nameof(IStateService.SetClientHostnameResolver) => namedResolver = (string?)args![0],
-            nameof(IStateService.GetClientHostnameGuestAccess) => guestAccess,
-            nameof(IStateService.SetClientHostnameGuestAccess) => guestAccess = (bool)args![0]!,
-            nameof(IStateService.GetClientHostnameRouterLookup) => routerLookup,
-            nameof(IStateService.SetClientHostnameRouterLookup) => routerLookup = (bool)args![0]!,
-            nameof(IStateService.GetClientHostnameDockerLookup) => dockerLookup,
-            nameof(IStateService.SetClientHostnameDockerLookup) => dockerLookup = (bool)args![0]!,
+            nameof(IStateService.GetClientHostnameResolver) => stored.Resolver,
+            nameof(IStateService.GetClientHostnameGuestAccess) => stored.GuestAccess,
+            nameof(IStateService.GetClientHostnameRouterLookup) => stored.RouterLookup,
+            nameof(IStateService.GetClientHostnameDockerLookup) => stored.DockerLookup,
+            nameof(IStateService.SetClientHostnameSettings) => stored = (ClientHostnameSettings)args![0]!,
             _ => DefaultReturn(method.ReturnType)
         });
 
         return new ClientHostnameService(
             NullLogger<ClientHostnameService>.Instance,
             stateService,
-            CreateDefaultProxy<ISignalRNotificationService>(),
+            notifications ?? CreateDefaultProxy<ISignalRNotificationService>(),
             reverseLookup: null,
             nameservers,
             NoGateways,

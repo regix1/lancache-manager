@@ -512,20 +512,12 @@ export const readTooltipOnFocus = async (page, trigger) => {
       start.removeAttribute('tabindex');
     }
   });
-  await page.keyboard.press('Tab');
-  // Tab forward until trigger receives keyboard focus (so :focus-visible matches).
-  for (let step = 0; step < 25; step += 1) {
-    const focused = await isFocused(trigger);
-    if (focused) break;
-    await page.keyboard.press('Tab');
-  }
+  await tabTo(page, trigger, 26);
   const focused = await trigger.evaluate((el) => ({
-    isActive: globalThis.document.activeElement === el,
     focusVisible: el.matches(':focus-visible'),
     outlineStyle: globalThis.getComputedStyle(el).outlineStyle,
     outlineWidth: parseFloat(globalThis.getComputedStyle(el).outlineWidth)
   }));
-  assert.ok(focused.isActive, 'Tab did not reach header status dot trigger');
   assert.ok(focused.focusVisible, 'focused dot trigger did not match :focus-visible');
   assert.notEqual(focused.outlineStyle, 'none', 'focused dot trigger has no focus ring');
   assert.ok(focused.outlineWidth >= 2, `expected focus ring >= 2px, got ${focused.outlineWidth}`);
@@ -568,6 +560,21 @@ export const closeMenu = async (page) => {
 /** Resolves true when `locator` is the document's active element. */
 export const isFocused = (locator) =>
   locator.evaluate((el) => el === globalThis.document.activeElement);
+
+/** Presses Tab until `target` has the focus, so `:focus-visible` matches; fails after `maxTabs` presses. */
+export const tabTo = async (page, target, maxTabs = 80) => {
+  for (let step = 0; step < maxTabs; step += 1) {
+    await page.keyboard.press('Tab');
+    if (await isFocused(target)) return;
+  }
+  assert.fail(`Tab did not reach ${target} within ${maxTabs} presses`);
+};
+
+/** The keys of the Dashboard's cards, in the order the page draws them. */
+export const cardOrder = (page) =>
+  page.evaluate(() =>
+    [...globalThis.document.querySelectorAll('[data-card-key]')].map((card) => card.dataset.cardKey)
+  );
 
 /** Describes the page's active element for focus failure messages. */
 export const activeLabel = (page) =>
@@ -1006,19 +1013,41 @@ export const sectionToggle = (page, titleKey) =>
     .locator('button[aria-expanded]')
     .first();
 
+/** Expands the Epic daemon section of Management > Integrations and the Epic Game Library in it. */
+export const expandEpicSections = async (page) => {
+  const daemonToggle = sectionToggle(
+    page,
+    'management.sections.integrations.epicDaemonStatus.title'
+  );
+  await daemonToggle.scrollIntoViewIfNeeded();
+  await daemonToggle.click();
+  await page.evaluate(settle);
+  const libraryToggle = sectionToggle(
+    page,
+    'management.sections.integrations.epicGameMappings.title'
+  );
+  await libraryToggle.waitFor({ state: 'visible', timeout: 5000 });
+  await libraryToggle.scrollIntoViewIfNeeded();
+  await libraryToggle.click();
+  await page.locator('.data-table-row').first().waitFor({ state: 'visible', timeout: 5000 });
+  await page.evaluate(settle);
+};
+
 /**
  * Opens Management > Integrations at `width` in `browser` (wrap it in `touchBrowser` for a phone)
- * and expands the Epic Game Library.
+ * in `theme` and expands the Epic Game Library.
  */
-export const openEpicLibrary = async (browser, width) => {
+export const openEpicLibrary = async (browser, width, theme = 'dark-default') => {
   const mappings = epicMappings(25);
   const daemonTitle = 'management.sections.integrations.epicDaemonStatus.title';
+  const base = answers();
   const opened = await openTab(browser, {
     width,
     language: 'en',
-    stored: { 'management-active-section': 'integrations' },
+    stored: { 'management-active-section': 'integrations', selectedTheme: theme },
     route: server({
-      ...answers(),
+      ...base,
+      '/api/user-preferences': { ...base['/api/user-preferences'], selectedTheme: theme },
       '/api/epic/game-mappings/auth-status': {
         isAuthenticated: true,
         canManage: true,
@@ -1034,20 +1063,7 @@ export const openEpicLibrary = async (browser, width) => {
     shown: `[role="button"]:has-text("${t(daemonTitle)}")`,
     fixedClock: true
   });
-  const { page } = opened;
-  const daemonToggle = sectionToggle(page, daemonTitle);
-  await daemonToggle.scrollIntoViewIfNeeded();
-  await daemonToggle.click();
-  await page.evaluate(settle);
-  const libraryToggle = sectionToggle(
-    page,
-    'management.sections.integrations.epicGameMappings.title'
-  );
-  await libraryToggle.waitFor({ state: 'visible', timeout: 5000 });
-  await libraryToggle.scrollIntoViewIfNeeded();
-  await libraryToggle.click();
-  await page.locator('.data-table-row').first().waitFor({ state: 'visible', timeout: 5000 });
-  await page.evaluate(settle);
+  await expandEpicSections(opened.page);
   return opened;
 };
 
@@ -1222,6 +1238,13 @@ export const assertDragsScrollPage = async (page, rowSelector, label) => {
     );
   }
 };
+
+/** True when two boxes share an area more than half a pixel wide and high. */
+export const rectsOverlap = (a, b) =>
+  a.left < b.right - 0.5 &&
+  a.right > b.left + 0.5 &&
+  a.top < b.bottom - 0.5 &&
+  a.bottom > b.top + 0.5;
 
 /**
  * Runs in the page: an element's drawn text, in capitals where CSS draws them; `.sr-only` live

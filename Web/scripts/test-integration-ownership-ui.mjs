@@ -2117,7 +2117,8 @@ test('Web API save survives cancelWebApiCard and unmount, reports timeout as cha
     assert.equal(f.keyRefreshes, 1);
   }
 
-  // 5. identity change during save retires it: no card update, no refresh, no onSaveSuccess.
+  // 5. identity change during save ends its card as failed without an answer: the late answer
+  // updates no card, refreshes nothing and calls no onSaveSuccess.
   {
     const f = setup();
     let saveSuccessCalls = 0;
@@ -2137,11 +2138,41 @@ test('Web API save survives cancelWebApiCard and unmount, reports timeout as cha
     const updatesBefore = (f.notificationUpdates ?? []).length;
     f.auth = { ...f.auth, accountId: 'other', sessionId: 'other' };
     view.render();
+    const updates = () => (f.notificationUpdates ?? []).slice(updatesBefore);
+    assert.deepEqual(
+      updates().map(({ patch }) => [patch.status, patch.message, patch.error]),
+      [['failed', 'common.errors.changeNoAnswer', undefined]]
+    );
     pending.resolve();
     await saving;
-    assert.equal((f.notificationUpdates ?? []).length, updatesBefore);
+    view.render();
+    assert.equal(updates().length, 1, 'the late answer changed the card');
     assert.equal(f.keyRefreshes ?? 0, 0);
     assert.equal(saveSuccessCalls, 0);
+    view.unmount();
+  }
+
+  // 5b. identity change during a Test ends its card as canceled, and the late answer changes nothing.
+  for (const answer of ['resolve', 'reject']) {
+    const f = setup();
+    const pending = deferred();
+    f.api.testSteamApiKey = () => pending.promise;
+    const view = await mount(() => useSteamApiKey({ statusNotifications: true }));
+    view.read().setApiKey('secret');
+    view.render();
+    const testing = view.read().handleTest('empty');
+    const updatesBefore = (f.notificationUpdates ?? []).length;
+    f.auth = { ...f.auth, accountId: 'other', sessionId: 'other' };
+    view.render();
+    const updates = () => (f.notificationUpdates ?? []).slice(updatesBefore);
+    assert.deepEqual(
+      updates().map(({ patch }) => [patch.status, patch.message, patch.details.canceled]),
+      [['completed', 'signalr.steamWebApi.canceled', true]]
+    );
+    pending[answer](answer === 'resolve' ? { valid: true } : new Error('late failure'));
+    await testing;
+    assert.equal(view.render().testResult, null);
+    assert.equal(updates().length, 1, 'the late answer changed the card');
     view.unmount();
   }
 

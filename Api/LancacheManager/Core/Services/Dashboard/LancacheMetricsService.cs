@@ -48,6 +48,8 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     private long _cacheUsedBytes;
     private long _cacheFreeBytes;
     private long _cacheUsageRatioBits;
+    // False until the first complete reading, so a scrape before it holds no size instead of 0.
+    private volatile bool _cacheSizesKnown;
 
     // Global counters
     private long _totalDownloads;
@@ -312,25 +314,25 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         // ============================================
         _meter.CreateObservableGauge(
             "lancache_cache_capacity_bytes",
-            () => Interlocked.Read(ref _cacheCapacityBytes),
+            () => CacheSizeObserver(() => Interlocked.Read(ref _cacheCapacityBytes)),
             description: "Total cache storage capacity in bytes"
         );
 
         _meter.CreateObservableGauge(
             "lancache_cache_used_bytes",
-            () => Interlocked.Read(ref _cacheUsedBytes),
+            () => CacheSizeObserver(() => Interlocked.Read(ref _cacheUsedBytes)),
             description: "Current cache used space in bytes"
         );
 
         _meter.CreateObservableGauge(
             "lancache_cache_free_bytes",
-            () => Interlocked.Read(ref _cacheFreeBytes),
+            () => CacheSizeObserver(() => Interlocked.Read(ref _cacheFreeBytes)),
             description: "Current cache free space in bytes"
         );
 
         _meter.CreateObservableGauge(
             "lancache_cache_usage_ratio",
-            () => BitConverter.Int64BitsToDouble(Interlocked.Read(ref _cacheUsageRatioBits)),
+            () => CacheSizeObserver(() => BitConverter.Int64BitsToDouble(Interlocked.Read(ref _cacheUsageRatioBits))),
             description: "Cache usage as ratio (0-1)"
         );
 
@@ -658,6 +660,14 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         );
 
         _logger.LogInformation("LancacheMetricsService initialization complete");
+    }
+
+    private IEnumerable<Measurement<T>> CacheSizeObserver<T>(Func<T> read) where T : struct
+    {
+        if (_cacheSizesKnown)
+        {
+            yield return new Measurement<T>(read());
+        }
     }
 
     // Service metrics measurement providers
@@ -995,6 +1005,7 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
                     ? (double)cacheInfo.UsedCacheSize / cacheInfo.TotalCacheSize
                     : 0;
                 Interlocked.Exchange(ref _cacheUsageRatioBits, BitConverter.DoubleToInt64Bits(usageRatio));
+                _cacheSizesKnown = true;
             }
         }
         catch (Exception ex)

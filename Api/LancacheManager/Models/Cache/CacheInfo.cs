@@ -21,8 +21,9 @@ public class CacheInfo
     public long FreeCacheSize { get; set; }
 
     /// <summary>
-    /// The enabled datasources whose cache disk did not answer this read. When any is listed, the sizes above leave
-    /// its disk out, so they are shown with its name and never stored or exported as the cache's sizes.
+    /// The enabled datasources whose cache disk did not answer this read, or whose cache folder or its mount point is
+    /// missing. When any is listed, the sizes above leave its disk out, so they are shown with its name and never
+    /// stored or exported as the cache's sizes.
     /// </summary>
     public List<string> DatasourcesNotAnswering { get; set; } = new();
 

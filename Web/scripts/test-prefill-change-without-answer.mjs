@@ -14,7 +14,7 @@ import {
 } from './prefill-page.mjs';
 import { mountPanel } from './prefill-panel.mjs';
 import { containerSource, mountContainers, steamContainer } from './scheduled-containers.mjs';
-import { compileTree, moduleUrl, ordersOf } from './transpile-module.mjs';
+import { compileToUrl, compileTree, moduleUrl, ordersOf } from './transpile-module.mjs';
 
 /**
  * A change of the Prefill page or of an always-on container whose request gets no answer in time may
@@ -31,6 +31,10 @@ const errorTexts = await import(
   await compileTree('../src/utils/error.ts', {
     '@/i18n': moduleUrl('export default { t: (key) => key };')
   })
+);
+
+const runHelpers = await import(
+  await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
 );
 
 /** The exports of `module` that `file` imports, by name. */
@@ -229,10 +233,11 @@ test('the no-answer text leaves a run card once the run has ended', async (t) =>
   assert.deepEqual(failures, [], `a run that has ended still shows:\n${failures.join('\n')}`);
 });
 
-/** The container list hook on the shipped sign-in store of `flow` and the shipped error texts. */
+/** The container list hook on the shipped sign-in store of `flow`, the shipped error texts and run helpers. */
 const containersOn = (flow, container) =>
   mountContainers([container], {
     ...importedFrom(containerSource.fileName, errorTexts),
+    ...importedFrom(containerSource.fileName, runHelpers),
     ...importedFrom(containerSource.fileName, flow.store)
   });
 
@@ -260,6 +265,102 @@ test('the no-answer text of a Logout leaves the card once the account shows as s
       if (state.errors.steam) failures.push(`${order.join(', ')}: ${state.errors.steam}`);
     });
   assert.deepEqual(failures, [], `a signed-out account still shows:\n${failures.join('\n')}`);
+});
+
+/**
+ * The schedules' activity window with one run going: `list` sets what the server lists of that run,
+ * `read` reads that list, `click` presses Cancel or End and ends its request with `error`, and `error`
+ * is the text the window draws on the run.
+ */
+const windowWithRun = async (t, fields = {}) => {
+  let run = { ...runningRun(), sessionId: 'session', ...fields };
+  const container = () => ({ ...steamContainer('session'), isAuthenticated: true, runs: [run] });
+  const card = containersOn(await openTabOn(t), container());
+  t.after(card.unmount);
+  let reads = 0;
+  card.api.getPersistentPrefillContainers = async () => {
+    reads += 1;
+    return [container()];
+  };
+  let state = await card.settle();
+  return {
+    list: (next) => {
+      run = { ...run, ...next, snapshot: { ...run.snapshot, ...next.snapshot } };
+    },
+    read: async () => {
+      await state.loadPersistentContainers();
+      state = await card.settle();
+    },
+    click: async (button, error, meanwhile = () => undefined) => {
+      const answer = deferred();
+      const [request, handler] = {
+        Cancel: ['cancelPersistentPrefill', 'handleCancelPersistentDownload'],
+        End: ['endReconnectingPersistentRun', 'handleEndReconnectingRun']
+      }[button];
+      card.api[request] = () => answer.promise;
+      const clicked = state[handler]('steam', RUN_ID);
+      state = await card.settle();
+      meanwhile();
+      if (error) answer.reject(error);
+      else answer.resolve();
+      await clicked;
+      state = await card.settle();
+    },
+    reads: () => reads,
+    run: () => state.persistentContainers[0].runs[0],
+    error: () => state.runErrors[RUN_ID]?.text ?? null
+  };
+};
+
+test('the no-answer text of a cancel leaves the activity window once the server shows the cancel or the end', async (t) => {
+  for (const shown of [
+    { cancelRequested: true },
+    { snapshot: { sequence: 2, state: 'completed' } }
+  ]) {
+    const activity = await windowWithRun(t);
+    await activity.click('Cancel', noAnswer());
+    assert.equal(activity.error(), NO_ANSWER);
+    await activity.read();
+    assert.equal(activity.error(), NO_ANSWER, 'a list without the cancel took the text away');
+    activity.list(shown);
+    await activity.read();
+    assert.equal(activity.error(), null, JSON.stringify(shown));
+  }
+});
+
+test('the no-answer text of a cancel the server had accepted leaves the activity window by itself', async (t) => {
+  const activity = await windowWithRun(t);
+  const reads = activity.reads();
+  await activity.click('Cancel', noAnswer(), () => activity.list({ cancelRequested: true }));
+  assert.equal(activity.reads(), reads + 1, 'the containers were not read once after the limit');
+  assert.equal(activity.run().cancelRequested, true);
+  assert.equal(activity.error(), null);
+});
+
+test('the text of a refused cancel stays in the activity window beside a cancel from elsewhere', async (t) => {
+  for (const clicks of [[new Error('refused')], [noAnswer(), new Error('refused')]]) {
+    const activity = await windowWithRun(t);
+    for (const error of clicks) await activity.click('Cancel', error);
+    const text = activity.error();
+    assert.notEqual(text, null);
+    assert.notEqual(text, NO_ANSWER);
+    activity.list({ cancelRequested: true });
+    await activity.read();
+    assert.equal(activity.error(), text);
+  }
+});
+
+test('the no-answer text of an End stays in the activity window beside Canceling until an End is answered', async (t) => {
+  for (const buttons of [['End'], ['Cancel', 'End']]) {
+    const activity = await windowWithRun(t, { recovering: true });
+    for (const button of buttons) await activity.click(button, noAnswer());
+    activity.list({ cancelRequested: true });
+    await activity.read();
+    assert.equal(activity.run().cancelRequested, true);
+    assert.equal(activity.error(), NO_ANSWER, `${buttons.join(', ')}: the text of the End left`);
+    await activity.click('End', null);
+    assert.equal(activity.error(), null);
+  }
 });
 
 test('a sign-in cancel without an answer says that no answer came, on the Prefill page and on a container card', async (t) => {

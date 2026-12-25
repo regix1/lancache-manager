@@ -102,7 +102,7 @@ curl -b jar.txt http://cache.lan:8080/api/dashboard/batch
 
 | 资源 | 路由 | 传入的版本字段 | `409` 响应体 |
 |---|---|---|---|
-| 账户 | `PUT /api/accounts/{id}` | `expectedUpdatedAtUtc`（取自 `updatedAtUtc`；为空时取 `createdAtUtc`） | `error: "changed-elsewhere"`、`current` |
+| 账户 | `PUT /api/accounts/{id}` | `expectedUpdatedAtUtc`（取自 `updatedAtUtc`；为空时取 `createdAtUtc`）和 `expectedFingerprint`（取自 `fingerprint`） | `error: "changed-elsewhere"`、`current` |
 | 事件 | `PUT /api/events/{id}` | `expectedUpdatedAtUtc`（取自 `updatedAtUtc`；为空时取 `createdAtUtc`） | `error: "changed-elsewhere"`、`current` |
 | 客户端分组 | `PUT /api/client-groups/{id}`、`PUT /api/client-groups/{id}/members` | `expectedUpdatedAtUtc`（取自 `updatedAtUtc`；为空时取 `createdAtUtc`） | `error: "client-group-changed"`、`currentGroup` |
 | 服务自定义计划 | `PUT /api/system/schedules/{serviceKey}/customSchedule` | `expected`（`intervalHours`、`customSchedule`） | `error: "changed-elsewhere"`、`current` |
@@ -123,6 +123,7 @@ curl -b jar.txt http://cache.lan:8080/api/dashboard/batch
 | 路由 | 状态码 | 出现条件 |
 |---|---|---|
 | `/api` 下的所有路由 | `503` | 启动时正在运行数据库升级（`code: "databaseUpgradeRunning"`），或升级失败（`code: "databaseUpgradeFailed"`，原因见 `stageKey`）。 |
+| `GET /api/system/setup` | `503` | 无法读取已保存的数据库凭据（`stageKey: "errors.setup.credentialsUnreadable"`）。 |
 | `PUT /api/system/schedules/{serviceKey}` | `400` | `intervalHours` 不是 `-1`（仅启动时运行）、`0`（禁用）或不超过 `8760` 的正数。 |
 | `PUT /api/depots/rebuild/config/interval`、`PUT /api/epic/game-mappings/schedule/interval` | `400` | 间隔为负数或大于 `8760`。 |
 | 同上两个路由 | `404` | 映射计划未在运行，因此间隔没有保存。 |

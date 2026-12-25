@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using LancacheManager.Configuration;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
@@ -241,51 +242,8 @@ public sealed class HungMountReceiptAndLogStepTests : IDisposable
         await using CacheScanDetectionPhaseTests.RepairRun run =
             await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(("alpha", ["access.log"], false));
         string cacheRoot = run.Datasources.GetDatasources().Single(source => source.Name == "alpha").CachePath;
-        Guid repairId = Guid.NewGuid();
-        string receiptPath = Path.Combine(cacheRoot, $".lancache-repair-{repairId:N}.json");
-        OperationRepairTests.WriteRootReceipt(receiptPath, repairId, cacheRoot);
-        DateTime repairStartedAt = DateTime.UtcNow;
-        await using (var seed = new AppDbContext(run.Database.Options))
-        {
-            seed.Downloads.Add(CacheScanDetectionPhaseTests.ClearedDownload(
-                "/cleared-alpha",
-                "alpha",
-                repairStartedAt.AddHours(-1),
-                isEvicted: false));
-            seed.PrefillCachedDepots.Add(new PrefillCachedDepot
-            {
-                AppId = 730,
-                DepotId = 731,
-                ManifestId = 12345,
-                AppName = "Counter-Strike 2",
-                CachedAtUtc = repairStartedAt.AddHours(-1),
-                TotalBytes = 1024
-            });
-            await seed.SaveChangesAsync();
-        }
-        var repair = new OperationRepair
-        {
-            Id = repairId,
-            Type = OperationType.CacheClearing,
-            Name = "Cache Clearing",
-            StartedAt = repairStartedAt,
-            Outcome = OperationStatus.Completed,
-            CacheClearing = new CacheClearingRepair { EntityKey = "all" },
-            Sources =
-            [
-                new OperationRepairSource
-                {
-                    Datasource = "alpha",
-                    CacheRoot = cacheRoot,
-                    KeyScheme = "steam",
-                    ReceiptPath = receiptPath,
-                    NativeLaunchAuthorized = true,
-                    ReconcileCache = true,
-                    RefreshDetection = true,
-                    InvalidateCorruption = true
-                }
-            ]
-        };
+        OperationRepair repair = await CompletedClearOfAlphaAsync(run, clearKeptNothing: false);
+        OperationRepairTests.WriteRootReceipt(repair.Sources.Single().ReceiptPath!, repair.Id, cacheRoot);
         TaskCompletionSource<bool> stall = await StalledCacheMountReasonTests.StallAsync(cacheRoot);
         try
         {
@@ -306,5 +264,124 @@ public sealed class HungMountReceiptAndLogStepTests : IDisposable
         }
 
         await run.Scan.EvictClearedSourcesAsync(repair, skipsCacheScan: false, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// No receipt can be found while the cache folder refuses the app or is missing, and its files can still be
+    /// there. Once the folder is back, a clear that kept nothing marks its downloads. After one that kept files the
+    /// empty folder can be an unmounted disk, so nothing is marked.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AClearMarksNoDownloadBeforeItsCacheFolderIsBackAsync(bool folderRefused, bool clearKeptNothing)
+    {
+        // The refused folder is a link to a Linux kernel path.
+        if (!OperatingSystem.IsLinux()) return;
+
+        await using CacheScanDetectionPhaseTests.RepairRun run =
+            await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(("alpha", ["access.log"], false));
+        string cacheRoot = run.Datasources.GetDatasources().Single(source => source.Name == "alpha").CachePath;
+        OperationRepair repair = await CompletedClearOfAlphaAsync(run, clearKeptNothing);
+        Directory.Delete(cacheRoot, recursive: true);
+        if (folderRefused)
+        {
+            RefusedFileLink.Create(cacheRoot);
+        }
+
+        Exception? first = await Record.ExceptionAsync(() =>
+            run.Scan.EvictClearedSourcesAsync(repair, skipsCacheScan: false, CancellationToken.None));
+        bool markedWithoutTheFolder = await AlphaDownloadIsEvictedAsync(run);
+        File.Delete(cacheRoot);
+        Directory.CreateDirectory(cacheRoot);
+        await run.Scan.EvictClearedSourcesAsync(repair, skipsCacheScan: false, CancellationToken.None);
+
+        Assert.False(markedWithoutTheFolder, "the download was marked evicted while the cache folder could not be read");
+        Assert.IsType(folderRefused ? typeof(UnauthorizedAccessException) : typeof(DirectoryNotFoundException), first);
+        Assert.Equal(clearKeptNothing, await AlphaDownloadIsEvictedAsync(run));
+    }
+
+    [Fact]
+    public async Task AClearsRepairStaysOpenWhileItsCacheFolderIsMissingAsync()
+    {
+        await using CacheScanDetectionPhaseTests.RepairRun run =
+            await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(("alpha", ["access.log"], false));
+        string cacheRoot = run.Datasources.GetDatasources().Single(source => source.Name == "alpha").CachePath;
+        OperationRepair cleared = await CompletedClearOfAlphaAsync(run, clearKeptNothing: false);
+        // As the clear prepares it, with the key scheme the log's layout gives; the start authorizes the source.
+        cleared.Outcome = null;
+        cleared.Sources.Single().KeyScheme = DatasourceSchemeOverrideValues.Monolithic;
+        cleared.Sources.Single().NativeLaunchAuthorized = false;
+        await run.Repairs.PrepareRepairAsync(cleared, CancellationToken.None);
+        await run.Repairs.StartWorkAsync(cleared.Id, "alpha", CancellationToken.None);
+        Directory.Delete(cacheRoot, recursive: true);
+
+        await run.Repairs.FinishRepairAsync(cleared.Id, true, false, null).WaitAsync(TimeSpan.FromSeconds(20));
+
+        // The first attempt either closes the repair or plans the next one.
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() =>
+            run.Repairs.GetPendingRepairs() is [] or [{ RetryAtUtc: not null }]);
+        Assert.Equal(cleared.Id, Assert.Single(run.Repairs.GetPendingRepairs()).Id);
+        Assert.False(await AlphaDownloadIsEvictedAsync(run));
+    }
+
+    private static async Task<bool> AlphaDownloadIsEvictedAsync(CacheScanDetectionPhaseTests.RepairRun run)
+    {
+        await using var context = new AppDbContext(run.Database.Options);
+        return (await context.Downloads.SingleAsync()).IsEvicted;
+    }
+
+    /// <summary>The repair of a completed clear of alpha, which left no receipt, with a download and a prefill record from before it.</summary>
+    private static async Task<OperationRepair> CompletedClearOfAlphaAsync(
+        CacheScanDetectionPhaseTests.RepairRun run,
+        bool clearKeptNothing)
+    {
+        string cacheRoot = run.Datasources.GetDatasources().Single(source => source.Name == "alpha").CachePath;
+        Guid repairId = Guid.NewGuid();
+        DateTime repairStartedAt = DateTime.UtcNow;
+        await using (var seed = new AppDbContext(run.Database.Options))
+        {
+            seed.Downloads.Add(CacheScanDetectionPhaseTests.ClearedDownload(
+                "/cleared-alpha",
+                "alpha",
+                repairStartedAt.AddHours(-1),
+                isEvicted: false));
+            seed.PrefillCachedDepots.Add(new PrefillCachedDepot
+            {
+                AppId = 730,
+                DepotId = 731,
+                ManifestId = 12345,
+                AppName = "Counter-Strike 2",
+                CachedAtUtc = repairStartedAt.AddHours(-1),
+                TotalBytes = 1024
+            });
+            await seed.SaveChangesAsync();
+        }
+        return new OperationRepair
+        {
+            Id = repairId,
+            Type = OperationType.CacheClearing,
+            Name = "Cache Clearing",
+            StartedAt = repairStartedAt,
+            Outcome = OperationStatus.Completed,
+            CacheClearing = new CacheClearingRepair { EntityKey = "all" },
+            Sources =
+            [
+                new OperationRepairSource
+                {
+                    Datasource = "alpha",
+                    CacheRoot = cacheRoot,
+                    KeyScheme = "steam",
+                    ReceiptPath = Path.Combine(cacheRoot, $".lancache-repair-{repairId:N}.json"),
+                    NativeLaunchAuthorized = true,
+                    NativeCompletionAccepted = clearKeptNothing,
+                    ReconcileCache = true,
+                    RefreshDetection = true,
+                    InvalidateCorruption = true
+                }
+            ]
+        };
     }
 }

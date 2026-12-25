@@ -160,7 +160,15 @@ test(
           const route = answerGet('/api/system/config', (reqRoute) =>
             reqRoute.fulfill({
               status: 503,
-              json: { code: 'databaseUpgradeFailed', stageKey }
+              json: {
+                code: 'databaseUpgradeFailed',
+                stageKey,
+                // The sentence for a tab older than the stage keys. This page has a text for each key.
+                context: {
+                  defaultValue:
+                    'The database upgrade did not finish. Reload this page to see the reason.'
+                }
+              }
             })
           );
           const { context, page } = await openTab(browser, {

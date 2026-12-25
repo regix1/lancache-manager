@@ -213,7 +213,7 @@ public sealed class RemovalInTheRetryMinuteTests : IDisposable
             limit.CancelAfter(TimeSpan.FromSeconds(30));
             try
             {
-                return await processor.ReadToEndAsync(datasource, limit.Token);
+                return await processor.ReadToEndAsync(datasource, limit.Token) == LogReadOutcome.EveryLogRead;
             }
             finally
             {

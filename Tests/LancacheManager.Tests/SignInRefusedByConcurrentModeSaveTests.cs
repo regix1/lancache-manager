@@ -1,15 +1,9 @@
 using LancacheManager.Controllers;
-using LancacheManager.Core.Interfaces;
-using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
-using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -22,14 +16,12 @@ namespace LancacheManager.Tests;
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SignInRefusedByConcurrentModeSaveTests
 {
-    private const string MemberPassword = "member-password";
-
     [Fact]
     public async Task APasswordSignInRevokedByAConcurrentModeSave_Answers401WithoutReplacingCookieEndingPriorSessionOrAuditingSuccessAsync()
     {
         var owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
         var member = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
-        member.PasswordHash = new PasswordHasher<UserAccount>().HashPassword(member, MemberPassword);
+        member.PasswordHash = new PasswordHasher<UserAccount>().HashPassword(member, SignInRaceTests.MemberPassword);
 
         await using var scene = await SignInModeScene.CreateAsync(new Dictionary<string, string?>(), access =>
         {
@@ -51,39 +43,18 @@ public sealed class SignInRefusedByConcurrentModeSaveTests
         Assert.NotNull(ownerToken);
         Assert.NotNull(savingToken);
 
-        var app = scene.App;
-        var httpContext = new DefaultHttpContext { RequestServices = app };
+        var httpContext = new DefaultHttpContext();
         httpContext.Request.Headers.Cookie = $"LancacheManager.Session={ownerToken}";
 
-        var controller = new AuthController(
-            app.GetRequiredService<SessionService>(),
-            NullLogger<AuthController>.Instance,
-            app.GetRequiredService<IDbContextFactory<AppDbContext>>(),
-            app.GetRequiredService<StateService>(),
-            app.GetRequiredService<ISignalRNotificationService>(),
-            app.GetRequiredService<ApiKeyService>(),
-            app.GetRequiredService<IPasswordHasher<UserAccount>>(),
-            app.GetRequiredService<AccountLockout>(),
-            app.GetRequiredService<IdentityAuditService>(),
-            app.GetRequiredService<AccessService>())
+        ActionResult<LoginResponse> answer = await SignInRaceTests.SignInAsync(scene, member, async () =>
         {
-            AccessModeRead = async () =>
-            {
-                // Switching to Oidc leaves the owner's session live, so the browser's `ownerSession` is ended only
-                // if `AuthController.LoginAsync` mistakenly continues to `EndReplacedSessionAsync` after revoking
-                // the newly created member password session.
-                var saved = await scene.Controller<AccessController>(savingSession)
-                    .SetUpAsync(new AccessSetupRequest { Mode = AccountMode.Oidc, ApiKey = scene.ApiKey.GetApiKey() });
-                Assert.IsType<OkObjectResult>(saved.Result);
-            }
-        };
-        controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
-
-        var answer = await controller.LoginAsync(new LoginRequest
-        {
-            Username = member.Username,
-            Password = MemberPassword
-        });
+            // Switching to Oidc leaves the owner's session live, so the browser's `ownerSession` is ended only
+            // if `AuthController.LoginAsync` mistakenly continues to `EndReplacedSessionAsync` after revoking
+            // the newly created member password session.
+            ActionResult<AccessSetupResponse> saved = await scene.Controller<AccessController>(savingSession)
+                .SetUpAsync(new AccessSetupRequest { Mode = AccountMode.Oidc, ApiKey = scene.ApiKey.GetApiKey() });
+            Assert.IsType<OkObjectResult>(saved.Result);
+        }, httpContext);
 
         await using var read = await scene.Database.Factory.CreateDbContextAsync();
         var memberSession = await read.UserSessions.SingleAsync(s => s.AccountId == member.Id);

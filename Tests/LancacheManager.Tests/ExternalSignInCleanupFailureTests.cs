@@ -1,11 +1,13 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -17,7 +19,10 @@ namespace LancacheManager.Tests;
 /// A sign-in step that fails takes the new session back out before it rethrows. When taking it back out fails too,
 /// the step's own failure must still be seen: thrown to the caller, or written to the log. Both such steps run, the
 /// guest-session end and the setup promotion, with the database refusing every call.
+/// A first sign-in whose session cannot be saved leaves no account behind, and the next try signs the person in.
 /// </summary>
+// The installation behind the sign-ins touches the process-wide shared session (SessionService._authDisabledAdminSession).
+[Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ExternalSignInCleanupFailureTests
 {
     [Fact]
@@ -74,6 +79,120 @@ public sealed class ExternalSignInCleanupFailureTests
 
         Assert.True(wrong.Count == 0,
             "a failed sign-in step was hidden by the failure of taking its session back out: " + string.Join("; ", wrong));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFirstSignInWhoseSessionIsNotSavedLeavesNoAccount_AndTheNextTrySignsInAsync(bool owner)
+    {
+        // The owner is known by identity alone, and one member is allowed.
+        await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.Oidc, login =>
+        {
+            login.OwnerIssuer = GitHubEvents.Issuer;
+            login.OwnerSubject = "owner-subject";
+            login.AllowedSubjects = ["member-subject"];
+        });
+        var fault = new SessionSaveFault();
+        ExternalSignInService signIns = SignIns(installation, fault);
+        var sent = (RecordingNotificationProxy)installation.App.GetRequiredService<ISignalRNotificationService>();
+
+        Exception? thrown = await Record.ExceptionAsync(() => SignInAsync(installation, signIns, owner));
+
+        Assert.Same(fault.Thrown, thrown);
+        Assert.Empty(await installation.Access.AccountIdsAsync());
+        Assert.Single(sent.Sent(SignalREvents.AccountsChanged));
+
+        ExternalSignInResult? signedIn = await SignInAsync(installation, signIns, owner);
+
+        Assert.NotNull(signedIn);
+        Assert.True(signedIn.AccountCreated);
+        Assert.Equal(fault.AccountId, signedIn.AccountId);
+        Assert.Equal(signedIn.AccountId, Assert.Single(await installation.Access.AccountIdsAsync()));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAccountThatExistedOrIsInUseStaysWhenASignInFailsAsync(bool existedBefore)
+    {
+        // The owner is known by identity alone, and one member is allowed.
+        await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.Oidc, login =>
+        {
+            login.OwnerIssuer = GitHubEvents.Issuer;
+            login.OwnerSubject = "owner-subject";
+            login.AllowedSubjects = ["member-subject"];
+        });
+        var fault = new SessionSaveFault();
+        ExternalSignInService signIns = SignIns(installation, fault);
+        if (existedBefore)
+        {
+            Assert.NotNull(await SignInAsync(installation, SignIns(installation), owner: false));
+            await using AppDbContext context = installation.Database.Factory.CreateDbContext();
+            await context.UserSessions.ExecuteUpdateAsync(set => set.SetProperty(session => session.IsRevoked, true));
+        }
+        else
+        {
+            // Another tab signs in on the new account just before this sign-in fails.
+            fault.BeforeFault = async () => Assert.NotNull(await SignInAsync(installation, SignIns(installation), owner: false));
+        }
+
+        Exception? thrown = await Record.ExceptionAsync(() => SignInAsync(installation, signIns, owner: false));
+
+        Assert.Same(fault.Thrown, thrown);
+        Assert.Equal(fault.AccountId, Assert.Single(await installation.Access.AccountIdsAsync()));
+    }
+
+    private static ExternalSignInService SignIns(SignInModeScene installation, params SessionSaveFault[] faults)
+    {
+        var contexts = new TestDbContextFactory(
+            new DbContextOptionsBuilder<AppDbContext>(installation.Database.Options).AddInterceptors(faults).Options);
+        ISignalRNotificationService notifications = installation.App.GetRequiredService<ISignalRNotificationService>();
+        return SocialLoginTests.NewSignIns(
+            installation.Access,
+            contexts,
+            new SessionService(contexts, installation.ApiKey, NullLogger<SessionService>.Instance, installation.State,
+                notifications, installation.App.GetRequiredService<IConfiguration>()),
+            notifications);
+    }
+
+    /// <summary>The provider's callback: it asks whether the identity is allowed and then saves the sign-in.</summary>
+    private static Task<ExternalSignInResult?> SignInAsync(SignInModeScene installation, ExternalSignInService signIns, bool owner)
+    {
+        string subject = owner ? "owner-subject" : "member-subject";
+        OidcSettings login = Assert.IsType<OidcSettings>(installation.Access.GetLoginSettings("github", setup: false));
+        Assert.True(installation.Access.IdentityAllowed("github", login.Revision, setup: false, ownerOnly: owner, GitHubEvents.Issuer, subject),
+            "the login no longer lets this person in");
+        return signIns.TryCreateSessionAsync(login, owner, GitHubEvents.Issuer, subject,
+            new DefaultHttpContext { RequestServices = installation.App });
+    }
+
+    /// <summary>Refuses the first save of a new account session; every other write goes through.</summary>
+    private sealed class SessionSaveFault : SaveChangesInterceptor
+    {
+        public InvalidOperationException Thrown { get; } = new("the session could not be saved");
+
+        public Guid? AccountId { get; private set; }
+
+        public Func<Task>? BeforeFault { get; set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData saving, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            UserSession? added = saving.Context!.ChangeTracker.Entries<UserSession>()
+                .FirstOrDefault(entry => entry.State == EntityState.Added)?.Entity;
+            if (added is null || AccountId is not null)
+            {
+                return result;
+            }
+
+            AccountId = added.AccountId;
+            if (BeforeFault is not null)
+            {
+                await BeforeFault();
+            }
+            throw Thrown;
+        }
     }
 
     /// <summary>Whether <paramref name="error"/> is <paramref name="original"/> or holds it as a cause.</summary>

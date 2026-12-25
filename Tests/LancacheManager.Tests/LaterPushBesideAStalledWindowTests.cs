@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using LancacheManager.Controllers;
@@ -273,13 +272,7 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
     private async Task<string?> MetricsGameLimitAsync(bool overlapped)
     {
         IConfiguration configuration = new ConfigurationBuilder().Build();
-        await using ServiceProvider services = CacheScanGateHarness.MetricsServices();
-        using var metrics = new LancacheMetricsService(
-            services,
-            NullLogger<LancacheMetricsService>.Instance,
-            configuration,
-            Stopwatch.GetTimestamp,
-            () => new DownloadSpeedSnapshot { StreamId = "stalled-window-metrics" });
+        using LancacheMetricsService metrics = CacheScanGateHarness.NewMetrics();
         ISignalRNotificationService notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
         StateService state = CreateStateService(Path.Combine(_root, $"metrics-{overlapped}"));
         var controller = new MetricsController(

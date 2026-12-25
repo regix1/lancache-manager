@@ -50,6 +50,7 @@ import {
   GENERIC_SKIPPED_I18N_KEY,
   type LIVE_ONLY_CANCEL_DETAIL_KEYS,
   OPERATION_WIRE_TYPE_TO_NOTIFICATION_TYPE,
+  REMOVAL_TYPES,
   SCHEDULED_NOTIFICATION_TYPE_TO_SERVICE_KEY
 } from './constants';
 import { isTerminalNotificationStatus } from './notificationStatus';
@@ -1293,21 +1294,36 @@ function drawRun(entry: RunEntry): UnifiedNotification {
           `prefill.persistent.services.${SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY[run.serviceId ?? '']}`
         )
       : undefined;
-  const repairing = !live && run.repairing === true;
-  const repairFailed = !live && !repairing && typeof run.repairError === 'string';
-  const status = repairing
-    ? 'repairing'
+  const repairRuns = !live && run.repairing === true;
+  // A canceled scan or import says it is canceling until its repair ends; a removal names its repair.
+  const cancelRepairs =
+    repairRuns && run.status === 'canceled' && !REMOVAL_TYPES.includes(cardType(run));
+  const repairFailed = !live && !repairRuns && typeof run.repairError === 'string';
+  const status = repairRuns
+    ? cancelRepairs
+      ? 'canceling'
+      : 'repairing'
     : repairFailed
       ? 'failed'
       : live && (entry.cancel.cancelRequested || entry.cancel.canceling)
         ? 'canceling'
         : run.status;
+  // The row that ends a canceled run can arrive before the message that words its ending. Until then
+  // the last progress text is all there is, and it can read as finished, so it counts for nothing.
+  const canceledUnworded = run.status === 'canceled' && detail.details?.canceled !== true;
+  const detailText = canceledUnworded ? undefined : detail.message;
+  // Its detail line goes from the moment the run is being canceled. An eviction scan's line is the
+  // warning its detection phase left, which tells no progress, so it stays.
+  const detailMessage =
+    (status === 'canceling' || canceledUnworded) && cardType(run) !== 'eviction_scan'
+      ? undefined
+      : detail.detailMessage;
   const kept = run.retained === true && !live;
   // What an ended run left undone, worded by the locale key the server chose for each. A completed
   // run with one is an amber card; a canceled one stays gray and a failed one red, both showing
   // the same lines.
   const warningLine =
-    !live && !repairing && !repairFailed && run.warnings && run.warnings.length > 0
+    !live && !repairRuns && !repairFailed && run.warnings && run.warnings.length > 0
       ? run.warnings
           .map((warning) =>
             i18n.t(warning.stageKey, labelService(formatWarningCounts(warning.context)))
@@ -1323,7 +1339,7 @@ function drawRun(entry: RunEntry): UnifiedNotification {
     cardType(run) === 'unmapped_file_removal' && run.target
       ? (labelService({ service: run.target }).service as string)
       : undefined;
-  const line = warningLine ?? detail.detailMessage ?? countTarget ?? unmappedService;
+  const line = warningLine ?? detailMessage ?? countTarget ?? unmappedService;
   const targetKind = isRemoveJumpKind(run.targetKind) ? run.targetKind : undefined;
   const targetKey = targetKind && run.targetKey ? run.targetKey : undefined;
   const failures = run.consecutiveFailures ?? 0;
@@ -1337,20 +1353,22 @@ function drawRun(entry: RunEntry): UnifiedNotification {
     kept && run.latestRunSucceeded ? i18n.t('common.notifications.latestRunSucceeded') : undefined,
     line
   ].filter((part): part is string => part !== undefined);
-  const controlOnly = (live || repairing) && entry.visibility === 'background' ? true : undefined;
+  const controlOnly = (live || repairRuns) && entry.visibility === 'background' ? true : undefined;
   const failureValues = datasourceFailureValues(run.failedDatasource);
   const message =
-    repairing && isTerminalNotificationStatus(run.status)
+    repairRuns && isTerminalNotificationStatus(run.status)
       ? run.fullRepair === true
         ? i18n.t('common.notifications.repairing.fullRepair')
-        : i18n.t(
-            {
-              completed: 'common.notifications.repairing.completed',
-              failed: 'common.notifications.repairing.failed',
-              canceled: 'common.notifications.repairing.canceled',
-              skipped: 'common.notifications.repairing.skipped'
-            }[run.status]
-          )
+        : cancelRepairs
+          ? i18n.t('common.notifications.canceling')
+          : i18n.t(
+              {
+                completed: 'common.notifications.repairing.completed',
+                failed: 'common.notifications.repairing.failed',
+                canceled: 'common.notifications.repairing.canceled',
+                skipped: 'common.notifications.repairing.skipped'
+              }[run.status]
+            )
       : repairFailed
         ? i18n.t('common.notifications.repairFailed', {
             reason: run.repairFailureReason
@@ -1375,7 +1393,7 @@ function drawRun(entry: RunEntry): UnifiedNotification {
                   entry.parkedMessage === undefined
                   ? i18n.t('common.notifications.canceling')
                   : entry.parkedMessage
-                : (detail.message ??
+                : (detailText ??
                   (run.status === 'skipped'
                     ? // A skip's row message is the reason the server kept, which the live card prints as is.
                       translateStageKeyMessage(run.message, undefined, GENERIC_SKIPPED_I18N_KEY)
@@ -1404,7 +1422,7 @@ function drawRun(entry: RunEntry): UnifiedNotification {
     type: run.fullRepair === true ? 'cache_repair' : cardType(run),
     status,
     controlOnly,
-    stripOnly: repairing && entry.hiddenHere ? true : undefined,
+    stripOnly: repairRuns && entry.hiddenHere ? true : undefined,
     message,
     detailMessage: lines.length > 0 ? lines.join(' ') : undefined,
     progress:
@@ -1414,7 +1432,12 @@ function drawRun(entry: RunEntry): UnifiedNotification {
           ? run.percentComplete
           : undefined,
     progressMode: detail.progressMode,
-    progressAriaValueText: detail.progressAriaValueText,
+    // A screen reader hears this in place of the message, so a card being canceled or canceled
+    // carries none.
+    progressAriaValueText:
+      status === 'canceling' || run.status === 'canceled'
+        ? undefined
+        : detail.progressAriaValueText,
     startedAt: entry.startedAt,
     ...(targetKind && targetKey ? { targetKind, targetKey } : {}),
     ...(run.resultExpiresAt ? { resultExpiresAt: run.resultExpiresAt } : {}),
@@ -1447,6 +1470,7 @@ function drawRun(entry: RunEntry): UnifiedNotification {
       ...(live ? entry.cancel : {}),
       canceled: status === 'canceled' || undefined,
       connectionRecovering: entry.connectionRecovering,
+      ...(repairRuns ? { repairing: true } : {}),
       ...(repairFailed ? { repairFailed: true } : {}),
       ...(kept ? { closeOperationIds: [run.operationId] } : {}),
       ...(amber ? { notificationType: 'warning' as const } : {})

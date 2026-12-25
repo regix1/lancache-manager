@@ -103,9 +103,9 @@ If a database command timed out, the container log notes that one database comma
 
 ### The container stops with "could not check ... for an existing database"
 
-This applies to embedded mode when `/data/postgresql` holds no database. The start script then looks for one in `/var/lib/postgresql/data`. If that folder cannot be read, the container stops and creates or changes no database, so an existing database is not replaced by an empty one.
+This applies to embedded mode. The start script looks for a database in `/data/postgresql` first, and in `/var/lib/postgresql/data` when the first folder holds none. If one of these folders cannot be read, the container stops and creates or changes no database, so an existing database is not replaced by an empty one.
 
-1. Read the reason with `docker logs lancache-manager`. The line starts with `[postgres] ERROR: could not check /var/lib/postgresql/data for an existing database`.
+1. Read the reason with `docker logs lancache-manager`. The line starts with `[postgres] ERROR: could not check` and names the folder.
 2. Check the disk, the mount, and the permissions of that folder.
 3. Start the container again.
 

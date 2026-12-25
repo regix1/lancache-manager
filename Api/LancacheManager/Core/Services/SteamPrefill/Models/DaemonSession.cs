@@ -137,7 +137,7 @@ public class DaemonSession
     /// challenge, and the socket/TCP client destroys its own held copy the moment a second
     /// <c>StartLoginAsync</c> is invoked, so a resume must never reach the daemon at all. Cleared on
     /// cancel-login, on any transition to <see cref="DaemonAuthState.Authenticated"/> (see
-    /// <see cref="PrefillDaemonServiceBase.NotifyAuthStateChangeAsync(DaemonSession)"/>), on a fail-fast login
+    /// <see cref="PrefillDaemonServiceBase.NotifyAuthStateChangeAsync(DaemonSession, bool)"/>), on a fail-fast login
     /// failure, and on session termination, so a stale challenge is never served once the daemon has moved on.
     /// Transient - not persisted, not part of <see cref="DaemonSessionDto"/>.
     /// </summary>
@@ -289,6 +289,13 @@ public class DaemonSession
     /// that sees it move while it waits returns, because something else signed the session in.
     /// </summary>
     internal int SignInCount { get; set; }
+
+    /// <summary>
+    /// <see cref="SignInCount"/> when the tracked sign-in was registered, under <see cref="PrefillLock"/>; read only while
+    /// <see cref="LoginOperationId"/> is set. While the two are equal that sign-in has not signed in, so a pushed
+    /// <c>auth-required</c> speaks of the account before it.
+    /// </summary>
+    internal int SignInCountAtLoginStart { get; set; }
 
     /// <summary>
     /// How many times this session changed out of signed in, under <see cref="PrefillLock"/>. A status read

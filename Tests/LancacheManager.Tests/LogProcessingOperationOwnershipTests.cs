@@ -751,9 +751,14 @@ public sealed class LogProcessingOperationOwnershipTests
     }
 
     [Theory]
-    [InlineData(0, true)]
-    [InlineData(1, false)]
-    public async Task ReadToEndTrustsWhatThePassSaysItLeftUnreadAsync(int filesLeftUnread, bool readToEnd)
+    [InlineData(0, 0, LogReadOutcome.EveryLogRead)]
+    [InlineData(1, 0, LogReadOutcome.SomethingElseLeft)]
+    [InlineData(1, 1, LogReadOutcome.OnlyRefusedLogsLeft)]
+    [InlineData(2, 1, LogReadOutcome.SomethingElseLeft)]
+    public async Task ReadToEndTrustsWhatThePassSaysItLeftUnreadAsync(
+        int filesLeftUnread,
+        int refusedFilesLeftUnread,
+        LogReadOutcome expected)
     {
         await using var fixture = new ProcessorFixture(transport: true);
         var datasource = new ResolvedDatasource
@@ -767,25 +772,29 @@ public sealed class LogProcessingOperationOwnershipTests
         var partial = TerminalProgress(0, 4, "partial", sourcePosition: 4);
         partial.FilesWithErrors = [Path.Combine(datasource.LogPath, "access.log.1") + ": unexpected end of file"];
         partial.FilesLeftUnread = filesLeftUnread;
+        partial.RefusedFilesLeftUnread = refusedFilesLeftUnread;
         await fixture.Pipe.SendAsync(partial, exitCode: 0);
 
-        Assert.Equal(readToEnd, await read.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(expected, await read.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
     // A pass with no position found no log: an empty or unmounted folder, with or without a
     // position saved before, as after a reset. A saved series this pass did not find was moved
     // away, including position zero, as when an access.log in the root stops the descent into http/.
     [Theory]
-    [InlineData(false, "steam-access.log", 5L, false)]
-    [InlineData(false, "", 0L, false)]
-    [InlineData(true, "steam-access.log", 5L, false)]
-    [InlineData(true, "steam-access.log", 0L, false)]
-    [InlineData(true, LogSourceLayout.MonolithicStem, 5L, true)]
+    [InlineData(false, "steam-access.log", 5L, 0, LogReadOutcome.SomethingElseLeft)]
+    [InlineData(false, "", 0L, 0, LogReadOutcome.SomethingElseLeft)]
+    [InlineData(true, "steam-access.log", 5L, 0, LogReadOutcome.SomethingElseLeft)]
+    [InlineData(true, "steam-access.log", 5L, 1, LogReadOutcome.SomethingElseLeft)]
+    [InlineData(true, "steam-access.log", 0L, 0, LogReadOutcome.SomethingElseLeft)]
+    [InlineData(true, LogSourceLayout.MonolithicStem, 5L, 0, LogReadOutcome.EveryLogRead)]
+    [InlineData(true, LogSourceLayout.MonolithicStem, 5L, 1, LogReadOutcome.OnlyRefusedLogsLeft)]
     public async Task ReadToEndCountsEveryLogOnlyWhenEverySeriesReadBeforeIsFoundAsync(
         bool passFoundAccessLog,
         string savedStem,
         long savedPosition,
-        bool readToEnd)
+        int refusedLogs,
+        LogReadOutcome expected)
     {
         await using var fixture = new ProcessorFixture(transport: true);
         if (savedStem.Length > 0)
@@ -803,20 +812,30 @@ public sealed class LogProcessingOperationOwnershipTests
 
         var read = fixture.Track(fixture.Processor.ReadToEndAsync(datasource, CancellationToken.None));
         await fixture.Pipe!.ConnectAsync();
-        await fixture.Pipe.SendAsync(
-            TerminalProgress(0, 0, "completed_with_warnings", sourcePosition: passFoundAccessLog ? 9 : null),
-            exitCode: 0);
+        LogProcessingProgress pass =
+            TerminalProgress(0, 0, "completed_with_warnings", sourcePosition: passFoundAccessLog ? 9 : null);
+        pass.FilesLeftUnread = refusedLogs;
+        pass.RefusedFilesLeftUnread = refusedLogs;
+        await fixture.Pipe.SendAsync(pass, exitCode: 0);
 
-        Assert.Equal(readToEnd, await read.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(expected, await read.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
     // A pass that resumes past a rotated log an earlier pass could not open ends completed with
-    // that log still unread.
+    // that log still unread. A pass that failed or was canceled says nothing about the other logs.
     [Theory]
-    [InlineData("completed")]
-    [InlineData("completed_with_warnings")]
-    [InlineData("partial")]
-    public async Task ReadToEndRefusesAPassThatLeftALogUnreadWhateverItsStatusAsync(string terminalStatus)
+    [InlineData("completed", 0, LogReadOutcome.SomethingElseLeft)]
+    [InlineData("completed_with_warnings", 0, LogReadOutcome.SomethingElseLeft)]
+    [InlineData("partial", 0, LogReadOutcome.SomethingElseLeft)]
+    [InlineData("completed", 1, LogReadOutcome.OnlyRefusedLogsLeft)]
+    [InlineData("completed_with_warnings", 1, LogReadOutcome.OnlyRefusedLogsLeft)]
+    [InlineData("partial", 1, LogReadOutcome.OnlyRefusedLogsLeft)]
+    [InlineData("failed", 1, LogReadOutcome.SomethingElseLeft)]
+    [InlineData("canceled", 1, LogReadOutcome.SomethingElseLeft)]
+    public async Task ReadToEndRefusesAPassThatLeftALogUnreadWhateverItsStatusAsync(
+        string terminalStatus,
+        int refusedFilesLeftUnread,
+        LogReadOutcome expected)
     {
         await using var fixture = new ProcessorFixture(transport: true);
         var datasource = new ResolvedDatasource
@@ -829,9 +848,36 @@ public sealed class LogProcessingOperationOwnershipTests
         await fixture.Pipe!.ConnectAsync();
         var pass = TerminalProgress(0, 4, terminalStatus, sourcePosition: 4);
         pass.FilesLeftUnread = 1;
+        pass.RefusedFilesLeftUnread = refusedFilesLeftUnread;
         await fixture.Pipe.SendAsync(pass, exitCode: 0);
 
-        Assert.False(await read.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(expected, await read.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    // The live monitor keeps the log sizes it remembers when the answer is false, so it starts the next pass without
+    // a new line in any log and reads the refused log once its rights are corrected. The positions are saved either way.
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public async Task ALivePassThatSavedNothingBesideARefusedLogIsTriedAgainAsync(
+        bool liveIngest,
+        bool savedNothingBesideRefusedLog,
+        bool expected)
+    {
+        await using var fixture = new ProcessorFixture(transport: true);
+
+        Task<bool> run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest));
+        await fixture.Pipe!.ConnectAsync();
+        LogProcessingProgress partial = TerminalProgress(0, 4, "partial", sourcePosition: 4);
+        partial.FilesWithErrors = ["steam-access.log: Failed to open file"];
+        partial.FilesLeftUnread = 1;
+        partial.RefusedFilesLeftUnread = 1;
+        partial.SavedNothingBesideRefusedLog = savedNothingBesideRefusedLog;
+        await fixture.Pipe.SendAsync(partial, exitCode: 0);
+
+        Assert.Equal(expected, await run.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(4, fixture.State.GetLogSourcePositions("alpha")[LogSourceLayout.MonolithicStem]);
     }
 
     [Fact]
@@ -847,7 +893,7 @@ public sealed class LogProcessingOperationOwnershipTests
 
         var read = fixture.Track(fixture.Processor.ReadToEndAsync(datasource, CancellationToken.None));
 
-        Assert.False(await read.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(LogReadOutcome.SomethingElseLeft, await read.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
     [Theory]
@@ -2010,7 +2056,7 @@ public sealed class LogProcessingOperationOwnershipTests
         private readonly ServiceProvider _services;
         private readonly OperationStateService _repairOwner;
         private readonly Dictionary<string, string> _logs = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<Task<bool>> _runs = [];
+        private readonly List<Task> _runs = [];
         private readonly SemaphoreSlim? _postPassLock;
 
         public ProcessorFixture(
@@ -2146,7 +2192,7 @@ public sealed class LogProcessingOperationOwnershipTests
         public OperationRepairTests.FailingStateService State { get; }
         public LogPipe? Pipe { get; }
 
-        public Task<bool> Track(Task<bool> run)
+        public Task<T> Track<T>(Task<T> run)
         {
             _runs.Add(run);
             return run;

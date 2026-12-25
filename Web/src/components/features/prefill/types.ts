@@ -15,6 +15,7 @@ import type { MultiSelectOption } from '@components/ui/MultiSelectDropdown';
 import type { PrefillLoginEnding } from '@/types';
 import type { NetworkDiagnostics } from '@services/api.service';
 import type { DaemonSessionStatus, DaemonAuthState } from '@/types/operations';
+import { resolveDisplayLocale } from '@utils/dateTimeFormat';
 import type { PrefillRun } from './hooks/prefillTypes';
 import type { EstimateReasonCode } from './estimateText';
 import { MAX_THREAD_VALUE, STATIC_THREAD_VALUES } from './hooks/prefillConstants';
@@ -152,6 +153,57 @@ export const OS_OPTIONS: MultiSelectOption[] = [
   { value: 'macos', label: '', description: '' }
 ];
 
+/** The pick that stands for every language, alone in the list. */
+export const ALL_LANGUAGES = 'all';
+
+/**
+ * The languages Riot names its files with, without `ALL_LANGUAGES`. The server checks a saved pick
+ * against the same list: `RiotLanguages` in `Api/LancacheManager/Models/ApiRequests/ApiRequests.cs`.
+ */
+export const RIOT_LANGUAGES: string[] = [
+  'en',
+  'ar_AE',
+  'cs_CZ',
+  'de_DE',
+  'el_GR',
+  'es_AR',
+  'es_ES',
+  'es_MX',
+  'fr_FR',
+  'hu_HU',
+  'id_ID',
+  'it_IT',
+  'ja_JP',
+  'ko_KR',
+  'pl_PL',
+  'pt_BR',
+  'ro_RO',
+  'ru_RU',
+  'th_TH',
+  'tr_TR',
+  'vi_VN',
+  'zh_CN',
+  'zh_MY',
+  'zh_SG',
+  'zh_TW'
+];
+
+/**
+ * The name of a Riot language in the page's language. The country stands beside it only where the
+ * list holds the language more than once, as in "Spanish (Mexico)".
+ */
+export function shownLanguageName(language: string): string {
+  if (language === ALL_LANGUAGES) return i18n.t('prefill.languages.all');
+  const [spoken] = language.split('_');
+  const listed = RIOT_LANGUAGES.filter((other) => other.split('_')[0] === spoken);
+  const names = new Intl.DisplayNames(resolveDisplayLocale(), {
+    type: 'language',
+    languageDisplay: 'standard'
+  });
+  // Intl reads "es-MX" and refuses "es_MX".
+  return names.of(listed.length > 1 ? language.replace('_', '-') : spoken) ?? language;
+}
+
 // Prefill panel defaults as the server returns them, resolved for the calling session
 export interface PrefillDefaults {
   operatingSystems: string[];
@@ -160,6 +212,8 @@ export interface PrefillDefaults {
   autoMaxConcurrency: number;
   /** Steam download mode: `full` or `incremental`. */
   mode: string;
+  /** Languages every Riot run downloads: codes of `RIOT_LANGUAGES`, or `ALL_LANGUAGES` alone. */
+  languages: string[];
 }
 
 // Build dynamic thread options based on optional guest thread limit

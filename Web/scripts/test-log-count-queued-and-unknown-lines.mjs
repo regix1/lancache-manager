@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hookStore, turn } from './component-hooks.mjs';
-import { buttonLabeled, elementsIn, inert, textsIn } from './component-tree.mjs';
+import { buttonLabeled, elementsIn, inert, ofType, textsIn } from './component-tree.mjs';
 import { mountSection } from './log-sources-section.mjs';
-import { heldTimers, logRemovalManagerOn } from './removal-managers.mjs';
+import {
+  countsRow,
+  heldTimers,
+  logRemovalManagerOn,
+  mountLogRemoval,
+  readSentOn
+} from './removal-managers.mjs';
 import { make } from './transpile-module.mjs';
 
 const VARIANT_BY_STATUS = make('src/utils/statusVariant.ts', 'VARIANT_BY_STATUS', {});
@@ -34,7 +40,8 @@ test('LogRemovalManager renders only the Queued badge from statusVariant when co
           enabled: true,
           countFailed: false,
           countQueued: true,
-          serviceCounts: {}
+          serviceCounts: {},
+          unreadableLogs: []
         }
       ]
     }
@@ -89,6 +96,59 @@ test('LogRemovalManager renders only the Queued badge from statusVariant when co
     assert.deepEqual(textsIn(badges[0]), ['status.words.queued']);
   } finally {
     unmount();
+  }
+});
+
+test('LogRemovalManager names the logs a count left out, also while the next count is queued', async () => {
+  for (const [serviceCounts, services] of [
+    [{ steam: 1200 }, 1],
+    [{}, 0]
+  ]) {
+    const card = mountLogRemoval({
+      useTranslation: () => ({
+        t: (key, values) => (values?.logs ? `${key}: ${values.logs} (${values.count})` : key)
+      })
+    });
+    const shown = () => {
+      const tree = card.drawOnce();
+      const body = ofType(tree, 'DatasourceListItem')[0]?.props.children;
+      return {
+        warnings: ofType(body, 'Alert')
+          .filter((alert) => alert.props.color === 'warning')
+          .flatMap(textsIn),
+        services: ofType(body, 'ServiceRow').length,
+        saysNoEntries: textsIn(body).includes('management.logRemoval.noEntriesForDatasource'),
+        saysNothingFound: ofType(tree, 'EmptyState').length > 0
+      };
+    };
+    const expected = {
+      warnings: [
+        'management.logRemoval.errors.unreadLogs: access.log.1, steam-access.log.2.gz (2)'
+      ],
+      services,
+      saysNoEntries: false,
+      saysNothingFound: false
+    };
+    try {
+      await card.settle();
+      await card.answer(
+        [card.reads[0]],
+        [
+          {
+            ...countsRow(false),
+            serviceCounts,
+            unreadableLogs: ['access.log.1', 'steam-access.log.2.gz']
+          }
+        ]
+      );
+      assert.deepEqual(shown(), expected, `counted with ${services} service(s)`);
+
+      const queuedRead = await readSentOn(card, 'ServiceCountsChanged');
+      await card.answer([queuedRead], [countsRow(true)]);
+      assert.deepEqual(shown(), expected, `queued after ${services} service(s)`);
+    } finally {
+      card.unmount();
+    }
   }
 });
 

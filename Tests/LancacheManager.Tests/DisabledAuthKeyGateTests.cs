@@ -9,6 +9,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
+// The rotation touches the process-wide shared session (SessionService._authDisabledAdminSession).
+[Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class DisabledAuthKeyGateTests : IDisposable
 {
     private readonly string _root;
@@ -107,6 +109,40 @@ public sealed class DisabledAuthKeyGateTests : IDisposable
         Assert.Equal(StatusCodes.Status401Unauthorized, response.StatusCode);
         Assert.Equal(originalKey, _apiKeyService.GetApiKey());
         Assert.Equal(originalKey, File.ReadAllText(_apiKeyPath));
+    }
+
+    /// <summary>
+    /// Sign-in was turned off in a finished setup, so no account exists that could own the installation: the key alone
+    /// decides.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithSignInTurnedOffTheRightKeyIsReplacedAndAWrongOneIsRefusedAsync(bool rightKey)
+    {
+        await using SignInModeScene installation = await SignInModeScene.CreateAsync(new Dictionary<string, string?>(), access =>
+        {
+            access.Mode = AccountMode.Unauthenticated;
+            access.SetupVersion = AccessSettings.RequiredSetupVersion;
+        });
+        (string RawToken, UserSession Session)? shared =
+            await installation.Sessions.GetOrCreateAuthDisabledAdminSessionAsync(new DefaultHttpContext());
+        string originalKey = installation.ApiKey.GetApiKey();
+        ApiKeysController controller = installation.Rotation(shared!.Value.Session);
+        controller.Request.Headers["X-Api-Key"] = rightKey ? originalKey : "not-the-key";
+
+        ObjectResult answer = Assert.IsAssignableFrom<ObjectResult>(await controller.RegenerateApiKeyAsync());
+
+        if (rightKey)
+        {
+            Assert.IsType<OkObjectResult>(answer);
+            Assert.NotEqual(originalKey, installation.ApiKey.GetApiKey());
+        }
+        else
+        {
+            Assert.Equal(StatusCodes.Status403Forbidden, answer.StatusCode);
+            Assert.Equal(originalKey, installation.ApiKey.GetApiKey());
+        }
     }
 
     private static DefaultHttpContext AuthenticatedContext()

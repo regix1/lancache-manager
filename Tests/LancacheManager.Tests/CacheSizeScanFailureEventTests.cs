@@ -34,6 +34,33 @@ public sealed class CacheSizeScanFailureEventTests
     }
 
     [Fact]
+    public async Task ACacheRootThatGoesAwayBeforeItsScan_SendsTheFolderWithItsKeyAsync()
+    {
+        string root = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "lm-scan-goes-away-" + Guid.NewGuid().ToString("N"))).FullName;
+        string walker = Path.GetTempFileName();
+        try
+        {
+            // The scan asks for its program after the first check of the folder and before the second.
+            CacheSizeScanComplete complete = await RunFailedScanAsync(root, CreateProxy<IPathResolver>((_, _) =>
+            {
+                Directory.Delete(root);
+                return walker;
+            }));
+
+            Assert.False(complete.Success);
+            Assert.Equal("signalr.cacheSizeScan.rootUnavailable", complete.StageKey);
+            Assert.Equal(complete.StageKey, complete.Error);
+            Assert.NotNull(complete.Context);
+            Assert.Equal(root, Assert.IsType<string>(complete.Context!["cachePath"]));
+        }
+        finally
+        {
+            File.Delete(walker);
+        }
+    }
+
+    [Fact]
     public async Task AWalkerFailure_SendsTheErrorTextWithItsKeyAsync()
     {
         var root = Directory.CreateDirectory(
@@ -95,7 +122,9 @@ public sealed class CacheSizeScanFailureEventTests
         SetField(service, "_operationStateService", OperationConflictTestServices.Owner);
         var run = typeof(CacheManagementService).GetMethod("RunFullScanAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-        await (Task)run.Invoke(service, [new List<string> { cachePath }, CancellationToken.None, null, null])!;
+        // Only a result replaces the stored scan, so with none the old size stays.
+        Assert.Null(await (Task<CacheSizeResponse?>)run.Invoke(
+            service, [new List<string> { cachePath }, CancellationToken.None, null, null])!);
 
         return Assert.IsType<CacheSizeScanComplete>(
             await recorder.WaitForAsync(SignalREvents.CacheSizeScanComplete, _ => true));

@@ -17,6 +17,8 @@ import {
   refreshThrottleSource,
   steamContainer
 } from './scheduled-containers.mjs';
+import { runCard } from './prefill-panel.mjs';
+import { runningRun } from './prefill-page.mjs';
 import {
   appTranslator,
   bindLifted,
@@ -26,6 +28,8 @@ import {
   liftHookCallback,
   parseSource
 } from './transpile-module.mjs';
+
+const { shownGameName } = await import(await compileToUrl('../src/utils/shownGameName.ts'));
 
 const detailSource = parseSource(
   'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillScheduleDetail.tsx',
@@ -1002,6 +1006,7 @@ function createGamePicker(overrides = {}) {
     ConfirmationModal: 'ConfirmationModal',
     EmptyState: 'EmptyState',
     resolveCacheStatus,
+    shownGameName,
     isTimeoutError: () => false
   });
   const props = {
@@ -1233,7 +1238,7 @@ test('the picker shows a game without a name by its app id, on one line', () => 
     ],
     selectedAppIds: []
   });
-  assert.equal(textOf(picker.row('Hidden-ID')), 'prefill.progress.appId');
+  assert.equal(textOf(picker.row('Hidden-ID')), 'prefill.log.unnamedApp');
   assert.equal(textOf(picker.row('Zed-ID')).includes('prefill.gameSelection.appId'), true);
   const order = () =>
     walk(picker.tree(), 'Button')
@@ -1241,10 +1246,21 @@ test('the picker shows a game without a name by its app id, on one line', () => 
       .filter(Boolean);
   assert.deepEqual(order(), ['Ace-ID', 'Hidden-ID', 'Zed-ID']);
 
-  walk(picker.tree(), 'SearchInput')[0].props.onChange({ target: { value: 'progress.APPID' } });
+  walk(picker.tree(), 'SearchInput')[0].props.onChange({ target: { value: 'log.UNNAMEDapp' } });
   picker.draw();
   picker.draw();
   assert.deepEqual(order(), ['Hidden-ID']);
+});
+
+test('the run card names a game without a name by its app number', () => {
+  for (const name of ['', null, undefined]) {
+    const run = runningRun();
+    run.snapshot.currentItem = { appId: '620980', name, bytesTransferred: 0, totalBytes: 100 };
+    assert.ok(
+      runCard(run).includes('prefill.log.unnamedApp {&quot;appId&quot;:&quot;620980&quot;}'),
+      `the card names no game when its name is ${JSON.stringify(name)}`
+    );
+  }
 });
 
 const rowContainers = (patch = {}) => ({
@@ -2036,6 +2052,7 @@ const activityBindings = {
   getPrefillProgressStateKey: (state) => `state.${state}`,
   getPrefillRunReasonKey: (reason) => (reason ? `reason.${reason}` : null),
   prefillRunKey: (run) => `key:${run.runId}`,
+  shownGameName,
   formatTimestamp: (value) => value,
   formatDurationFromSeconds: (seconds) => `${seconds}s`,
   formatEtaShort: (seconds) => `${seconds}s`,
@@ -4231,7 +4248,7 @@ async function openRecentRun(run, answer) {
     ...activityBindings,
     ...runtime,
     useTranslation: () => ({
-      t: (key, values) => (values?.id ? `${key}:${values.id}` : key)
+      t: (key, values) => (values?.appId ? `${key}:${values.appId}` : key)
     }),
     ApiService: {
       getPersistentPrefillRunFailedGames: async (service, runId, signal) => {
@@ -4275,14 +4292,16 @@ test('recent run details list each failed game by name or app id with its reason
     activityRun('run-failed', 'failed', { snapshot: { failedApps: 2 } }),
     [
       { appId: '10', name: 'Known Game', reasonKey: 'errors.prefill.gameFailed' },
-      { appId: '20', reasonKey: 'errors.prefill.depotMissing' }
+      { appId: '20', reasonKey: 'errors.prefill.depotMissing' },
+      { appId: '30', name: '', reasonKey: 'errors.prefill.depotMissing' }
     ]
   );
   assert.deepEqual(
     walk(failed, 'li').map((item) => item.children.map(textOf)),
     [
       ['Known Game', 'errors.prefill.gameFailed'],
-      ['prefill.progress.appId:20', 'errors.prefill.depotMissing']
+      ['prefill.log.unnamedApp:20', 'errors.prefill.depotMissing'],
+      ['prefill.log.unnamedApp:30', 'errors.prefill.depotMissing']
     ]
   );
   assert.equal(walk(failed, 'ErrorBlock').length, 0);

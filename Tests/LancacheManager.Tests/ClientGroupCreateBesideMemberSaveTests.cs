@@ -125,10 +125,10 @@ public sealed class ClientGroupCreateBesideMemberSaveTests
             }
         }).Options;
 
-    // The read of which other groups already hold the addresses being added (ClientGroupsService.SetMembersAsync).
+    // Only the owner check selects from the member table itself: a create in ClientGroupsService.GetIpMappingAsync,
+    // a member save in SetMembersAsync. A read of a group joins its members to the group table.
     private static bool IsOwnerCheck(DbCommand command)
-        => command.CommandText.Contains("FROM \"ClientGroupMembers\"", StringComparison.Ordinal)
-            && command.CommandText.Contains("\"ClientGroupId\" <>", StringComparison.Ordinal);
+        => command.CommandText.Contains("FROM \"ClientGroupMembers\"", StringComparison.Ordinal);
 
     internal static ClientGroupsController Controller(AppDbContext context)
         => ClientGroupWriteBesideAStalledPushTests.Controller(

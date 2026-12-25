@@ -40,6 +40,37 @@ public sealed class OwnershipDeniedLogsFolderRefusalTests
         }
     }
 
+    [LinuxFact]
+    public async Task ALogsFolderClosedSinceTheLastProbeIsNotReportedAsAMissingLogAsync()
+    {
+        using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture();
+        string logs = fixture.AlphaLogPath;
+        string aside = logs + "-aside";
+        string accessLog = Path.Combine(logs, "access.log");
+        await File.WriteAllTextAsync(accessLog, "one\n", CancellationToken.None);
+        fixture.Datasources.GetDatasource("alpha")!.LogsWriteAccess = DirectoryWriteAccess.Writable;
+
+        Directory.Move(logs, aside);
+        try
+        {
+            RefusedFileLink.Create(logs);
+            Assert.False(File.Exists(accessLog), "the log can still be looked at, so this case proves nothing");
+
+            BadRequestObjectResult refused = Assert.IsType<BadRequestObjectResult>(
+                await fixture.Controller.DeleteLogFileAsync("alpha"));
+
+            ErrorResponse error = Assert.IsType<ErrorResponse>(refused.Value);
+            Assert.Equal(DeniedKey, error.StageKey);
+            Assert.Contains(Advice, error.Error, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(logs);
+            Directory.Move(aside, logs);
+        }
+        Assert.Equal("one\n", await File.ReadAllTextAsync(accessLog, CancellationToken.None));
+    }
+
     [Fact]
     public async Task TheLogRoutesNameALogsFolderTheProbeCouldNotCheckAsUncheckedAsync()
     {

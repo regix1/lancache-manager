@@ -201,6 +201,7 @@ export function useAnchorFollow(options: AnchorFollowOptions): void {
   const moveRef = useRef<AnchorMoveHandler>(onAnchorMove);
   const lostRef = useRef<AnchorLostHandler | undefined>(onAnchorLost);
   const closingRef = useRef<boolean>(closing);
+  const anchorLostRef = useRef<boolean>(false);
 
   useEffect(() => {
     moveRef.current = onAnchorMove;
@@ -210,19 +211,20 @@ export function useAnchorFollow(options: AnchorFollowOptions): void {
   // Updated before paint so a closing render never scrolls on its first frame.
   useLayoutEffect(() => {
     closingRef.current = closing;
+    if (!closing) anchorLostRef.current = false;
   }, [closing]);
 
   useEffect(() => {
     if (!enabled) return;
 
+    anchorLostRef.current = false;
     let frameId = 0;
     let lastPoint: DocumentPoint | null = null;
     let lastScrolledTop: number | null = null;
-    let lost = false;
     let active = true;
 
     const closeLost = (): void => {
-      lost = true;
+      anchorLostRef.current = true;
       lostRef.current?.();
     };
 
@@ -264,7 +266,7 @@ export function useAnchorFollow(options: AnchorFollowOptions): void {
 
     const reposition = (): void => {
       const anchor = anchorRef.current;
-      if (anchor === null || lost) return;
+      if (anchor === null || anchorLostRef.current) return;
 
       if (!anchor.isConnected) {
         closeLost();
@@ -306,7 +308,7 @@ export function useAnchorFollow(options: AnchorFollowOptions): void {
     // clip-path.
     const clipObserver = new IntersectionObserver((entries) => {
       const entry = entries[entries.length - 1];
-      if (lost || entry === undefined || entry.isIntersecting) return;
+      if (anchorLostRef.current || entry === undefined || entry.isIntersecting) return;
       const anchor = anchorRef.current;
       if (anchor === null || !anchor.isConnected) {
         closeLost();

@@ -9,21 +9,23 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Proves that a credential challenge received for a
 /// session (the same event that populates <see cref="DaemonSession.PendingLoginChallenge"/> - see
-/// PersistentLoginChallengeResumeTests.cs) is also pushed to the account holders via
-/// <c>NotifyAdminAsync</c>, mirroring the existing AuthStateChanged mirror in
-/// <c>NotifyAuthStateChangeAsync</c>. This is what lets the persistent-container config modal -
+/// PersistentLoginChallengeResumeTests.cs) is also pushed to the group of the role Admin, and
+/// to the main admin's group alone for the main admin's own session. This is what lets the persistent-container config modal -
 /// which never calls <c>SubscribeToSessionAsync</c>, unlike the mapping-flow live login - receive
 /// the challenge instantly instead of waiting on the REST challenge poll.
 /// </summary>
 public class PersistentLoginChallengePushTests
 {
-    [Fact]
-    public async Task OnCredentialChallengeAsync_PushesChallengeToDownloadHub()
+    [Theory]
+    [InlineData(false, DownloadHub.AdminRoleGroup)]
+    [InlineData(true, DownloadHub.MainAdminGroup)]
+    public async Task OnCredentialChallengeAsync_PushesChallengeToDownloadHub(bool ownedByMainAdmin, string group)
     {
         var (daemon, session) = TestableSteamDaemonService.CreateSessionWithClient(
             DispatchProxy.Create<IDaemonClient, NullReturningProxy>(),
             notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
+        session.OwnedByMainAdmin = ownedByMainAdmin;
 
         var challenge = new CredentialChallenge
         {
@@ -34,6 +36,7 @@ public class PersistentLoginChallengePushTests
         await daemon.InvokeOnCredentialChallengeAsync(session, challenge);
 
         var pushed = Assert.Single(recorder.AdminCalls);
+        Assert.Equal(group, pushed.Group);
         Assert.Equal(SignalREvents.CredentialChallenge, pushed.EventName);
         Assert.Equal(session.Id, pushed.SessionId);
         Assert.Equal("chal-push-1", pushed.ChallengeId);
@@ -62,12 +65,12 @@ public class PersistentLoginChallengePushTests
         Assert.Single(recorder.AdminCalls);
     }
 
-    private sealed record HubCall(string EventName, string SessionId, string ChallengeId);
+    private sealed record HubCall(string Group, string EventName, string SessionId, string ChallengeId);
 
     private sealed record RawClientSend(string ConnectionId, string EventName);
 
     /// <summary>
-    /// Records calls to NotifyAdminAsync (the mirror this test proves fires) and
+    /// Records calls to NotifyGroupAsync (the mirror this test proves fires) and
     /// SendToPrefillClientRawAsync (the pre-existing per-connection broadcast), reading the
     /// sessionId/challenge fields off the anonymous payload by reflection (mirrors the `stage`
     /// property pattern in ScheduledPrefillAnonymousRunPathTests.RecordingNotificationsProxy).
@@ -79,13 +82,13 @@ public class PersistentLoginChallengePushTests
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod?.Name == nameof(ISignalRNotificationService.NotifyAdminAsync) && args is { Length: >= 2 })
+            if (targetMethod?.Name == nameof(ISignalRNotificationService.NotifyGroupAsync) && args is { Length: >= 3 })
             {
-                var eventName = args[0] as string ?? string.Empty;
-                var data = args[1];
-                var sessionId = data?.GetType().GetProperty("sessionId")?.GetValue(data) as string ?? string.Empty;
-                var challenge = data?.GetType().GetProperty("challenge")?.GetValue(data) as CredentialChallenge;
-                AdminCalls.Add(new HubCall(eventName, sessionId, challenge?.ChallengeId ?? string.Empty));
+                var eventName = args[1] as string ?? string.Empty;
+                object? body = args[2];
+                var sessionId = body?.GetType().GetProperty("sessionId")?.GetValue(body) as string ?? string.Empty;
+                var challenge = body?.GetType().GetProperty("challenge")?.GetValue(body) as CredentialChallenge;
+                AdminCalls.Add(new HubCall(args[0] as string ?? string.Empty, eventName, sessionId, challenge?.ChallengeId ?? string.Empty));
             }
             else if (targetMethod?.Name == nameof(ISignalRNotificationService.SendToPrefillClientRawAsync) && args is { Length: >= 2 })
             {

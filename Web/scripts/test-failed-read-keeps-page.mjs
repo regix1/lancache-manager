@@ -5,6 +5,7 @@ import typescript from 'typescript';
 import { group, mountClients } from './clients-page.mjs';
 import { heldPage, hookStore, loadLifecycle, mount, quietConsole } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn, inert, ofType, withStubs } from './component-tree.mjs';
+import { answerAll, openGrafanaCard, POLLING_PICKS } from './grafana-card.mjs';
 import { prefillAnswers, steamHubRoute } from './prefill-page.mjs';
 import { openTab } from './tab-page.mjs';
 import {
@@ -280,4 +281,95 @@ test('an open Steam sign-in dialog outlives a failed Steam status read', () => {
     undefined,
     'an unread status is drawn as signed out'
   );
+});
+
+test('Grafana card keeps controls under ErrorBlock after a good read, and hides them before one', async () => {
+  const prevWindow = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  try {
+    const card = openGrafanaCard(POLLING_PICKS[0]);
+    const { page } = card;
+    page.drawOnce();
+    await answerAll(page, card.reads, card.store, card.reply);
+    await card.reconnect();
+    page.reads.splice(0).forEach((read) => read.reject(new Error(DOWN)));
+    await page.settle();
+    const afterGood = page.drawOnce();
+    const afterGoodErrors = ofType(afterGood, 'ErrorBlock');
+    const afterGoodDropdowns = ofType(afterGood, 'EnhancedDropdown');
+    assert.ok(afterGoodDropdowns.length > 0, 'controls stay on the card after a good read');
+    assert.equal(afterGoodErrors.length, 1);
+    assert.equal(afterGoodErrors[0].props.className, 'mb-4');
+    const allAfterGood = elementsIn(afterGood);
+    assert.ok(
+      allAfterGood.indexOf(afterGoodErrors[0]) < allAfterGood.indexOf(afterGoodDropdowns[0]),
+      'ErrorBlock sits above the controls'
+    );
+    page.unmount();
+
+    const fresh = openGrafanaCard(POLLING_PICKS[0]);
+    fresh.page.drawOnce();
+    fresh.page.reads.splice(0).forEach((read) => read.reject(new Error(DOWN)));
+    await fresh.page.settle();
+    const beforeGood = fresh.page.drawOnce();
+    const beforeGoodErrors = ofType(beforeGood, 'ErrorBlock');
+    assert.equal(beforeGoodErrors.length, 1);
+    assert.equal(beforeGoodErrors[0].props.className, undefined);
+    assert.equal(ofType(beforeGood, 'EnhancedDropdown').length, 0);
+    fresh.page.unmount();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('hostname lookup form stays visible under ErrorBlock after a good read, and hides before one', () => {
+  const hostnames = {
+    enabled: false,
+    loading: false,
+    error: DOWN,
+    loaded: true,
+    reason: 'none',
+    settings: {
+      resolver: '',
+      guestAccess: false,
+      routerLookup: true,
+      dockerLookup: true
+    },
+    getHostnameForIp: () => null,
+    refreshHostnames: async () => undefined,
+    setEnabled: async () => true,
+    setSettings: async () => true
+  };
+  const pane = mount(
+    'src/components/features/management/sections/HostnameLookupPane.tsx',
+    'HostnameLookupPane',
+    {
+      useTranslation,
+      useClientHostnames: () => hostnames,
+      useSaveFailure: () => [null, () => undefined],
+      getOnOffOptions: () => [],
+      getClientHostnameReasonKey: () => null,
+      noAutofill: {}
+    }
+  );
+  const props = { mockMode: false, unnamedCount: 0, namedCount: 0, onSuccess: () => undefined };
+
+  const afterGood = pane.draw(props);
+  const afterGoodErrors = ofType(afterGood, 'ErrorBlock');
+  const switches = ofType(afterGood, 'ToggleSwitch');
+  const inputs = ofType(afterGood, 'TextInput');
+  assert.equal(afterGoodErrors.length, 1);
+  assert.equal(afterGoodErrors[0].props.className, undefined);
+  assert.equal(switches.length, 4);
+  assert.equal(inputs.length, 1);
+  const allAfterGood = elementsIn(afterGood);
+  assert.ok(allAfterGood.indexOf(afterGoodErrors[0]) < allAfterGood.indexOf(switches[0]));
+  assert.ok(allAfterGood.indexOf(afterGoodErrors[0]) < allAfterGood.indexOf(inputs[0]));
+
+  hostnames.loaded = false;
+  const beforeGood = pane.draw(props);
+  const beforeGoodErrors = ofType(beforeGood, 'ErrorBlock');
+  assert.equal(beforeGoodErrors.length, 1);
+  assert.equal(ofType(beforeGood, 'ToggleSwitch').length, 0);
 });

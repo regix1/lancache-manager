@@ -201,15 +201,15 @@ public sealed class CacheMountFallbackAndParallelAskTests
             return new ProcessExecutionResult { ExitCode = 0 };
         };
 
-        Dictionary<string, Dictionary<string, long>?>? counts = await fixture.CacheManagement
+        Dictionary<string, ServiceLogCounts?>? counts = await fixture.CacheManagement
             .TryGetServiceLogCountsByDatasourceAsync(fixture.Datasources.GetDatasources(), CancellationToken.None)
             .WaitAsync(AnswerWindow);
 
         Assert.NotNull(counts);
         Assert.NotNull(counts!["alpha"]);
         Assert.NotNull(counts["beta"]);
-        Assert.Equal(5L, counts["alpha"]!["steam"]);
-        Assert.Equal(5L, counts["beta"]!["steam"]);
+        Assert.Equal(5L, counts["alpha"]!.Counts["steam"]);
+        Assert.Equal(5L, counts["beta"]!.Counts["steam"]);
     }
 
     [Fact]

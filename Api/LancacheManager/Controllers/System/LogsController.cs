@@ -89,7 +89,7 @@ public class LogsController : ControllerBase
     public async Task<ActionResult<Dictionary<string, ulong>>> GetServiceCountsAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<ResolvedDatasource> datasources = _datasourceService.GetDatasources();
-        Dictionary<string, Dictionary<string, long>?>? countsByDatasource =
+        Dictionary<string, ServiceLogCounts?>? countsByDatasource =
             await _cacheManagementService.TryGetServiceLogCountsByDatasourceAsync(datasources, cancellationToken);
         if (countsByDatasource == null)
         {
@@ -104,16 +104,16 @@ public class LogsController : ControllerBase
 
         foreach (ResolvedDatasource ds in datasources)
         {
-            // A total that leaves out a datasource it could not count would read as complete.
-            Dictionary<string, long>? counts = countsByDatasource.TryGetValue(ds.Name, out Dictionary<string, long>? dsCounts)
+            // A total that leaves out a datasource or a log it could not count would read as complete.
+            ServiceLogCounts? counts = countsByDatasource.TryGetValue(ds.Name, out ServiceLogCounts? dsCounts)
                 ? dsCounts
                 : null;
-            if (counts == null)
+            if (counts is not { UnreadableLogs.Count: 0 })
             {
                 throw CacheManagementService.LogCountFailed(ds.Name);
             }
 
-            foreach (KeyValuePair<string, long> kvp in counts)
+            foreach (KeyValuePair<string, long> kvp in counts.Counts)
             {
                 ulong value = kvp.Value > 0 ? (ulong)kvp.Value : 0UL;
                 if (aggregatedCounts.ContainsKey(kvp.Key))
@@ -135,7 +135,7 @@ public class LogsController : ControllerBase
         CancellationToken cancellationToken)
     {
         IReadOnlyList<ResolvedDatasource> datasources = _datasourceService.GetDatasources();
-        Dictionary<string, Dictionary<string, long>?>? countsByDatasource =
+        Dictionary<string, ServiceLogCounts?>? countsByDatasource =
             await _cacheManagementService.TryGetServiceLogCountsByDatasourceAsync(datasources, cancellationToken);
         var result = new List<DatasourceServiceCountsResponse>();
 
@@ -152,7 +152,8 @@ public class LogsController : ControllerBase
                     Enabled = ds.Enabled,
                     CountFailed = false,
                     CountQueued = true,
-                    ServiceCounts = new Dictionary<string, ulong>()
+                    ServiceCounts = new Dictionary<string, ulong>(),
+                    UnreadableLogs = []
                 });
             }
 
@@ -163,7 +164,7 @@ public class LogsController : ControllerBase
         // cost one limit instead of stacking.
         DirectoryWriteAccess?[] writeAccesses = await Task.WhenAll(datasources.Select(async ds =>
         {
-            Dictionary<string, long>? counts = countsByDatasource.TryGetValue(ds.Name, out Dictionary<string, long>? dsCounts)
+            ServiceLogCounts? counts = countsByDatasource.TryGetValue(ds.Name, out ServiceLogCounts? dsCounts)
                 ? dsCounts
                 : null;
             if (counts == null)
@@ -187,11 +188,11 @@ public class LogsController : ControllerBase
 
         foreach ((ResolvedDatasource ds, DirectoryWriteAccess? writeAccess) in datasources.Zip(writeAccesses))
         {
-            Dictionary<string, long>? counts = countsByDatasource.TryGetValue(ds.Name, out Dictionary<string, long>? dsCounts)
+            ServiceLogCounts? counts = countsByDatasource.TryGetValue(ds.Name, out ServiceLogCounts? dsCounts)
                 ? dsCounts
                 : null;
             Dictionary<string, ulong> serviceCounts = counts != null
-                ? counts.ToDictionary(kvp => kvp.Key, kvp => kvp.Value > 0 ? (ulong)kvp.Value : 0UL)
+                ? counts.Counts.ToDictionary(kvp => kvp.Key, kvp => kvp.Value > 0 ? (ulong)kvp.Value : 0UL)
                 : new Dictionary<string, ulong>();
 
             result.Add(new DatasourceServiceCountsResponse
@@ -203,7 +204,8 @@ public class LogsController : ControllerBase
                 Enabled = ds.Enabled,
                 CountFailed = writeAccess == null,
                 CountQueued = false,
-                ServiceCounts = serviceCounts
+                ServiceCounts = serviceCounts,
+                UnreadableLogs = counts != null ? counts.UnreadableLogs : []
             });
         }
 
@@ -820,14 +822,23 @@ public class LogsController : ControllerBase
         }
 
         // The listing can move LogPath, so access.log is looked for in the directory it lists.
-        var accessLogExists = await LogMount.AskAsync(
-            () =>
-            {
-                datasource.RefreshLogSources();
-                return System.IO.File.Exists(Path.Combine(datasource.LogPath, "access.log"));
-            },
-            datasource.LogPath,
-            CancellationToken.None);
+        bool accessLogExists;
+        try
+        {
+            accessLogExists = await LogMount.AskAsync(
+                () =>
+                {
+                    datasource.RefreshLogSources();
+                    return FilePresence.IsThere(Path.Combine(datasource.LogPath, "access.log"));
+                },
+                datasource.LogPath,
+                CancellationToken.None);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // The folder's rights changed after the last write probe, so its stored access still reads as writable.
+            return BadRequest(LogsReadOnly(datasourceName, DirectoryWriteAccess.OwnershipOrModeDenied));
+        }
 
         // A monolithic-only datasource keeps the original single-file delete. When
         // per-service sources exist (bare-metal / mixed layouts), the whole source SET is

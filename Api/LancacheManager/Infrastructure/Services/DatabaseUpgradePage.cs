@@ -19,6 +19,11 @@ internal sealed class DatabaseUpgradePage : IHostedService, IAsyncDisposable, ID
     internal const string NotAllowedKey = "errors.databaseUpgrade.notAllowed";
     internal const string UnexpectedKey = "errors.databaseUpgrade.unexpected";
 
+    // A tab that was open before the update may have no text for the stage key. Its i18n call gets the answer's
+    // context as options and prints defaultValue for a key it does not know. Today's page has a text for every key.
+    private const string OldTabSentence =
+        "The database upgrade did not finish. Reload this page to see the reason.";
+
     private const string MarkerFileName = "database_upgrade_unfinished";
 
     private static readonly TimeSpan _shutdownLimit = TimeSpan.FromSeconds(2);
@@ -444,6 +449,7 @@ internal sealed class DatabaseUpgradePage : IHostedService, IAsyncDisposable, ID
             {
                 Code = ErrorResponse.DatabaseUpgradeFailedCode,
                 StageKey = stageKey,
+                Context = new Dictionary<string, object?> { ["defaultValue"] = OldTabSentence },
                 StatusCode = StatusCodes.Status503ServiceUnavailable
             }
             : new ErrorResponse

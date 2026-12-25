@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { commandCard, confirmOpen, runCard } from './prefill-panel.mjs';
+import { commandCard, confirmOpen, runCard, t } from './prefill-panel.mjs';
 
 /**
  * A size estimate for games already in the cache never reads as 0 B. With only cached games picked,
@@ -160,8 +160,29 @@ test('a pick with no size that could be read says so in the confirm total, on th
   }
 
   const partly = await confirmOpen(UNSIZED);
-  assert.ok(partly.logs.includes('prefill.log.estimatedSizeReady {"size":"7000 B"}'));
+  const line = t('prefill.commands.sizesUnread', { size: '7000 B', count: 1 });
+  assert.ok(partly.logs.includes(t('prefill.log.estimatedSizeReady', { size: line })));
   assert.ok(pickCard({ bytes: 7000, loading: false, apps: UNSIZED.apps }).includes('7000 B'));
+});
+
+test('a confirm row of a game without a name shows its app number, in its tooltip too', async () => {
+  const apps = ['', '  ', null, undefined, 'Portal 2'].map((name, index) => ({
+    appId: String(index + 1),
+    name,
+    downloadSize: 1000,
+    isUpToDate: false
+  }));
+  const shown = await confirmOpen({ totalDownloadSize: 5000, apps });
+  const names = [
+    ...['1', '2', '3', '4'].map((appId) => t('prefill.log.unnamedApp', { appId })),
+    'Portal 2'
+  ];
+  assert.deepEqual(
+    apps.map((app) => shown.rowTexts(app.appId)),
+    names.map((name) => [name, '1000 B'])
+  );
+  for (const name of names)
+    assert.ok(shown.tooltips.includes(name), `no tooltip ${name}: ${shown.tooltips}`);
 });
 
 /** The command card for a pick of exactly the games this estimate sizes. */

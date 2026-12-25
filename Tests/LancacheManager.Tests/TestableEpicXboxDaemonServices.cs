@@ -25,7 +25,7 @@ internal sealed record DaemonDeps(
 // (the fake reconnect client reports null live status, so no auth hooks that would use it ever fire;
 // a scripted client's sign-in reaches Epic's owned-games hook, which logs its failure and goes on),
 // so it is passed null here rather than standing up its heavy dependency graph.
-internal sealed class TestEpicDaemon : EpicPrefillDaemonService
+internal class TestEpicDaemon: EpicPrefillDaemonService
 {
     private readonly IDaemonClient? _client;
 
@@ -41,7 +41,7 @@ internal sealed class TestEpicDaemon : EpicPrefillDaemonService
     public void InjectSession(DaemonSession session) => _sessions[session.Id] = session;
 }
 
-internal sealed class TestXboxDaemon : XboxPrefillDaemonService
+internal class TestXboxDaemon: XboxPrefillDaemonService
 {
     private readonly IDaemonClient? _client;
 

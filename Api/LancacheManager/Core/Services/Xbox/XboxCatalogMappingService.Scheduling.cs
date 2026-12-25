@@ -105,7 +105,21 @@ public partial class XboxCatalogMappingService
             // database, and banner backfill reads the public DisplayCatalog with no token.
             // Returning here would leave every download logged since the last signed-in pass
             // sitting as an unnamed row, which for a daemon-only setup is nearly always.
-            bool hasSavedLogin = _authStorage.HasSavedCredentials();
+            //
+            // A saved login that cannot be read ends the run as failed with that reason, after the steps that need no
+            // account.
+            RunWarning? libraryFailure = null;
+            bool hasSavedLogin = false;
+            try
+            {
+                hasSavedLogin = _authStorage.ReadHasSavedCredentials();
+            }
+            catch (Exception ex)
+            {
+                libraryFailure = new RunWarning("errors.integration.loginFileUnreadable", new Dictionary<string, object?>());
+                _logger.LogWarning(ex, "Xbox catalog refresh could not read the saved login");
+            }
+
             bool signedIn = IsAuthenticated || hasSavedLogin || daemon?.IsAnyDaemonAuthenticated() == true;
             if (!signedIn)
             {
@@ -126,8 +140,7 @@ public partial class XboxCatalogMappingService
                 20,
                 "signalr.xboxMapping.collecting",
                 CreateXboxMappingContext());
-            RunWarning? libraryFailure = null;
-            if (IsAuthenticated || hasSavedLogin)
+            if (libraryFailure is null && (IsAuthenticated || hasSavedLogin))
             {
                 try
                 {

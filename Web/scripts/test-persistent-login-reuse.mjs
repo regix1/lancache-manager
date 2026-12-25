@@ -8,7 +8,9 @@ import {
   MemoryStorage,
   moduleUrl
 } from './transpile-module.mjs';
+import { turns } from './component-hooks.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
+import { challenge, CODE_STEPS, openTabOn, sendCode } from './login-hook-drivers.mjs';
 
 const storeUrls = new Map();
 
@@ -620,3 +622,141 @@ for (const reason of ['unknown', null])
         error.message === 'errors.integration.statusUnavailable'
     );
   });
+
+const REFUSED = {
+  '2fa': 'modals.steamAuth.errors.codeRejected',
+  steamguard: 'modals.steamAuth.errors.emailCodeRejected',
+  'authorization-url': 'modals.epicAuth.errors.codeRejected'
+};
+
+/**
+ * A container's sign-in at the code step `type`, left by a reload after `before` ran. `ask` hands the
+ * reloaded page a question: read from the server, or pushed once the saved clock is back in place.
+ */
+const reloadedCodeStep = async (t, type, before) => {
+  const [service] = CODE_STEPS[type];
+  const storage = new MemoryStorage();
+  const left = await openTabOn(t, storage, service);
+  left.reply = { ...challenge('code-1', type), sessionId: 'session' };
+  await left.start();
+  await before(left);
+  await turns(2);
+  left.hide();
+  left.depart();
+  const key = `persistent-login-deadline:${service}`;
+  const saved = JSON.parse(storage.getItem(key));
+  const reload = async () => {
+    const flow = await openTabOn(t, storage, service);
+    return {
+      flow,
+      ask: async (way, id, credentialType = type) => {
+        const question = { ...challenge(id, credentialType), sessionId: 'session' };
+        const texts = flow.store.persistentLoginMessages((text) => text, service);
+        if (way === 'read') {
+          flow.poll = async () => question;
+          await flow.store.reconcilePersistentLoginFromServer(service, 'session', texts);
+        } else {
+          flow.store.restorePersistentLoginClock(service, 'session', texts);
+          flow.handlers.get(`challenge:${service}`)({ sessionId: 'session', challenge: question });
+        }
+        const { state } = flow.render();
+        assert.equal(
+          flow.store.getPersistentLoginState(service).pendingChallenge.challengeId,
+          id,
+          'the question is not on screen'
+        );
+        assert.equal(state.loading, false, 'the box of the question is locked');
+        return state.error;
+      }
+    };
+  };
+  return { storage, key, saved, reload };
+};
+
+for (const type of Object.keys(CODE_STEPS))
+  for (const way of ['read', 'push']) {
+    test(`a refused ${type} code says so after a reload, by ${way}`, async (t) => {
+      const { reload } = await reloadedCodeStep(t, type, (flow) => void sendCode(flow, type));
+      const { ask } = await reload();
+      assert.equal(await ask(way, 'code-2'), REFUSED[type]);
+    });
+
+    test(`the same ${type} question again after a reload is no refusal, by ${way}`, async (t) => {
+      const { reload } = await reloadedCodeStep(t, type, (flow) => void sendCode(flow, type));
+      const { ask } = await reload();
+      assert.equal(await ask(way, 'code-1'), null);
+    });
+
+    test(`a ${type} question after a reload without a sent code is no refusal, by ${way}`, async (t) => {
+      const { reload } = await reloadedCodeStep(t, type, () => undefined);
+      const { ask } = await reload();
+      assert.equal(await ask(way, 'code-2'), null);
+    });
+  }
+
+test('the same question again after a reload keeps the sent code, so the next one reads as refused', async (t) => {
+  const { reload } = await reloadedCodeStep(t, '2fa', (flow) => void sendCode(flow, '2fa'));
+  const { ask } = await reload();
+  assert.equal(await ask('read', 'code-1'), null);
+  assert.equal(await ask('push', 'code-2'), REFUSED['2fa']);
+});
+
+test('a refusal shown before the reload is not shown again for a later question', async (t) => {
+  const { reload } = await reloadedCodeStep(t, '2fa', async (flow) => {
+    void sendCode(flow, '2fa');
+    await turns(2);
+    flow.handlers.get('challenge:Steam')({
+      sessionId: 'session',
+      challenge: challenge('code-2', '2fa')
+    });
+    assert.equal(
+      flow.store.getPersistentLoginState('Steam').refusedCodeError,
+      REFUSED['2fa'],
+      'the page did not show the refusal before the reload'
+    );
+  });
+  const { ask } = await reload();
+  assert.equal(await ask('push', 'code-3'), null);
+});
+
+test('a code send that failed before the reload leaves the next question a plain one', async (t) => {
+  const { reload } = await reloadedCodeStep(t, '2fa', async (flow) => {
+    flow.provide = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    await sendCode(flow, '2fa');
+  });
+  const { ask } = await reload();
+  assert.equal(await ask('push', 'code-2'), null);
+});
+
+test('a code sent for one kind of question says nothing about another kind', async (t) => {
+  const { reload } = await reloadedCodeStep(t, '2fa', (flow) => void sendCode(flow, '2fa'));
+  const { ask } = await reload();
+  assert.equal(await ask('push', 'mail-1', 'steamguard'), null);
+  assert.equal(await ask('push', 'code-2'), null);
+});
+
+test('a sign-in clock saved without the sent code keeps its sign-in and its deadline', async (t) => {
+  const { storage, key, saved, reload } = await reloadedCodeStep(t, '2fa', () => undefined);
+  const { version, deadline, phoneDeadline, sessionId, operationId, challengeId } = saved;
+  const { loginId, loginAttempt, codeBoxOpen, codeSentDuringPhoneWait } = saved;
+  storage.setItem(
+    key,
+    JSON.stringify({
+      version,
+      deadline,
+      phoneDeadline,
+      sessionId,
+      operationId,
+      challengeId,
+      loginId,
+      loginAttempt,
+      codeBoxOpen,
+      codeSentDuringPhoneWait
+    })
+  );
+  const { flow, ask } = await reload();
+  assert.equal(await ask('push', 'code-1'), null);
+  assert.equal(flow.store.getPersistentLoginState('Steam').loginDeadline, deadline);
+});

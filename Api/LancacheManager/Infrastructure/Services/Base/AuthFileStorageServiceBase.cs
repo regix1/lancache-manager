@@ -1038,14 +1038,19 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             if (!File.Exists(_authFilePath))
                 return false;
 
-            var data = GetAuthData();
-            return HasCredentials(data);
+            return ReadHasSavedCredentials();
         }
         catch
         {
             return false;
         }
     }
+
+    /// <summary>
+    /// <see cref="HasSavedCredentials"/> for a caller that has to tell a login it cannot read from none: the read error
+    /// comes through. A missing file reads as no login.
+    /// </summary>
+    public bool ReadHasSavedCredentials() => HasCredentials(GetAuthData());
 
     public string GetCredentialsFilePath() => _authFilePath;
 

@@ -14,6 +14,8 @@ interface ClientHostnameContextType {
 
   // Loading/error states
   loading: boolean;
+  // True once this viewer's names were read.
+  loaded: boolean;
   error: string | null;
 
   // Helper functions

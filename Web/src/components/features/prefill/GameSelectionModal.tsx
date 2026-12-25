@@ -1,6 +1,7 @@
 import { noAutofill } from '@utils/autofill';
 import { formatBytes } from '@utils/formatters';
 import { isTimeoutError } from '@utils/error';
+import { shownGameName } from '@utils/shownGameName';
 import {
   useState,
   useMemo,
@@ -88,9 +89,9 @@ export function GameSelectionModal({
   const games = useMemo(
     (): ListedGame[] =>
       ownedGames.map((game) =>
-        game.name
+        game.name?.trim()
           ? game
-          : { ...game, name: t('prefill.progress.appId', { id: game.appId }), unnamed: true }
+          : { ...game, name: shownGameName(game.name, game.appId, t), unnamed: true }
       ),
     [ownedGames, t]
   );

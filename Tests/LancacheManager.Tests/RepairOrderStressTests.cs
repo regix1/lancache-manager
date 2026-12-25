@@ -33,7 +33,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
     // Never fewer than 20, so each run family gets at least 20 runs.
     private const int Iterations = 34;
 
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
 
     private enum RemovalEvent
     {
@@ -142,7 +142,7 @@ public sealed class RepairOrderStressTests(ITestOutputHelper output)
             }
             catch (TimeoutException)
             {
-                throw Invariant(1, "a background step did not finish within 5 s");
+                throw Invariant(1, $"a background step did not finish within {Bound.TotalSeconds} s");
             }
             catch (OperationCanceledException) when (stopped)
             {

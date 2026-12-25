@@ -579,8 +579,8 @@ public abstract partial class PrefillDaemonServiceBase
     /// <summary>
     /// Reconnects to a running persistent container as its session; each caller first checks that the
     /// session was not stopped. Returns the active persistent session, or null when the container was not
-    /// adopted. A Docker timeout says nothing about the container, and a caller's cancel is not an adopt
-    /// failure, so both end the caller and the container stays.
+    /// adopted. A Docker timeout or a database error says nothing about the container, and a caller's cancel is
+    /// not an adopt failure, so all three end the caller and the container stays.
     /// </summary>
     private async Task<DaemonSession?> AdoptPersistentContainerAsync(
         ContainerListResponse target, PersistentImageChange? imageChange, CancellationToken cancellationToken)
@@ -589,14 +589,21 @@ public abstract partial class PrefillDaemonServiceBase
         {
             await ReconnectPersistentSessionAsync(target, startupReadopt: false, cancellationToken, imageChange);
         }
-        catch (Exception ex) when (ex is not TimeoutException && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is not TimeoutException && !IsDatabaseError(ex)
+            && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex,
                 "Failed to adopt existing persistent {ServiceName} container {Id}",
                 ServiceName, ShortContainerId(target.ID));
         }
 
-        return GetActivePersistentSession();
+        DaemonSession? adopted = GetActivePersistentSession();
+        if (adopted is not null)
+        {
+            SetReadoptOwed(false);
+        }
+
+        return adopted;
     }
 
     // Runs one temporary create for this user at a time; a later one waits, then its reuse check finds the earlier
@@ -1603,7 +1610,17 @@ public abstract partial class PrefillDaemonServiceBase
         // follows another life keeps a container that was logged off signed out.
         if (isReconnect)
         {
-            var stored = await _sessionService.GetSessionAsync(sessionId);
+            PrefillSession? stored;
+            try
+            {
+                stored = await _sessionService.GetSessionAsync(sessionId);
+            }
+            catch (Exception ex) when (IsDatabaseError(ex))
+            {
+                // The container keeps running for a later adopt, which connects a client of its own.
+                await DisposeClientWithDrainAsync(session, CancellationToken.None);
+                throw;
+            }
             session.LoginCanceledByPerson = stored?.LoginCanceledByPerson == true;
             session.LoggedInWhilePersonCanceled = stored?.LoggedInWhilePersonCanceled == true;
             session.SignedOut = stored?.SignedOut == true;
@@ -1687,13 +1704,22 @@ public abstract partial class PrefillDaemonServiceBase
         // same unique SessionId keeps the PrefillHistory linkage) rather than inserting a duplicate.
         if (isReconnect || imageChange is not null)
         {
-            await _sessionService.ReactivateSessionAsync(
-                sessionId,
-                userId,
-                containerId,
-                containerName,
-                session.ExpiresAt,
-                ServiceName);
+            try
+            {
+                await _sessionService.ReactivateSessionAsync(
+                    sessionId,
+                    userId,
+                    containerId,
+                    containerName,
+                    session.ExpiresAt,
+                    ServiceName);
+            }
+            catch (Exception ex) when (startupReadopt && IsDatabaseError(ex))
+            {
+                // The container keeps running, and the next image check re-adopts it with a new session.
+                await UnlistSessionAsync(session);
+                throw;
+            }
         }
         else
         {
@@ -1711,15 +1737,8 @@ public abstract partial class PrefillDaemonServiceBase
             catch (Exception) when (guestStart is null && !_stopping)
             {
                 // No download can be saved for a session without its row, so it leaves the list and the caller's
-                // clean-up removes the container. A teardown that already took the session owns both; a guest start
-                // and a shutdown have their own clean-up.
-                if (_sessions.TryRemove(new KeyValuePair<string, DaemonSession>(sessionId, session)))
-                {
-                    session.LoginStopReason ??= "common.notifications.warnings.signInSessionEnded";
-                    CompleteLoginOperation(session);
-                    await DisposeClientWithDrainAsync(session, CancellationToken.None);
-                    await ReportSessionActivityAsync(session, present: false);
-                }
+                // clean-up removes the container. A guest start and a shutdown have their own clean-up.
+                await UnlistSessionAsync(session);
                 throw;
             }
         }
@@ -1847,6 +1866,21 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         return session;
+    }
+
+    /// <summary>
+    /// Takes a session whose row the database refused off the list and closes its client without a command to the
+    /// container. A teardown that already took the session owns both.
+    /// </summary>
+    private async Task UnlistSessionAsync(DaemonSession session)
+    {
+        if (_sessions.TryRemove(new KeyValuePair<string, DaemonSession>(session.Id, session)))
+        {
+            session.LoginStopReason ??= "common.notifications.warnings.signInSessionEnded";
+            CompleteLoginOperation(session);
+            await DisposeClientWithDrainAsync(session, CancellationToken.None);
+            await ReportSessionActivityAsync(session, present: false);
+        }
     }
 
     /// <summary>

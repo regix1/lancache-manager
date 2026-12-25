@@ -8,9 +8,10 @@ import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
 import { ActionMenuDangerItem } from '@components/ui/ActionMenu';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes } from '@utils/formatters';
+import { resolveDisplayLocale } from '@utils/dateTimeFormat';
 import type { GameServiceId } from '@/types/gameService';
 import { Database } from 'lucide-react';
-import { cachedEstimateText, isSizeUnread } from './estimateText';
+import { isSizeUnread, partialEstimateText } from './estimateText';
 import {
   type CommandButton,
   type CommandType,
@@ -18,7 +19,10 @@ import {
   PREFILL_COMMANDS,
   UTILITY_COMMANDS,
   OS_OPTIONS,
-  getThreadOptions
+  ALL_LANGUAGES,
+  RIOT_LANGUAGES,
+  getThreadOptions,
+  shownLanguageName
 } from './types';
 
 interface PrefillCommandButtonsProps {
@@ -39,6 +43,8 @@ interface PrefillCommandButtonsProps {
   autoMaxConcurrency: number | null;
   /** Steam download mode, `full` or `incremental`; null hides the row (other services, guests). */
   mode: string | null;
+  /** Riot languages every run downloads; null hides the row (other services, guests). */
+  languages: string[] | null;
   /**
    * Prefill presets this service's daemon actually supports (prefillServiceConfig.prefillCommands).
    * PREFILL_COMMANDS is the full catalog; daemons differ (e.g. Battle.net/Riot are all-only),
@@ -60,6 +66,7 @@ interface PrefillCommandButtonsProps {
   onSelectedOSChange: (values: string[]) => void;
   onMaxConcurrencyChange: (value: string) => void;
   onModeChange: (value: string) => void;
+  onLanguagesChange: (values: string[]) => void;
 }
 
 export function PrefillCommandButtons({
@@ -78,6 +85,7 @@ export function PrefillCommandButtons({
   maxThreadLimit,
   autoMaxConcurrency,
   mode,
+  languages,
   supportedCommands,
   supportedOperatingSystems,
   cachedAppIds,
@@ -85,7 +93,8 @@ export function PrefillCommandButtons({
   onCommandClick,
   onSelectedOSChange,
   onMaxConcurrencyChange,
-  onModeChange
+  onModeChange,
+  onLanguagesChange
 }: PrefillCommandButtonsProps) {
   const { t } = useTranslation();
 
@@ -141,8 +150,8 @@ export function PrefillCommandButtons({
     if (estimatedSize.error) return estimatedSize.error;
     if (isSizeUnread(estimatedSize.bytes, estimatedSize.apps))
       return t('prefill.confirm.sizeFailed');
-    const cachedLine = cachedEstimateText(estimatedSize, t);
-    if (cachedLine) return cachedLine;
+    const partialLine = partialEstimateText(estimatedSize, t);
+    if (partialLine) return partialLine;
     return t('prefill.commands.estimatedSizeValue', { size: formatBytes(estimatedSize.bytes) });
   };
   const estimateLine = getEstimateLine();
@@ -292,6 +301,33 @@ export function PrefillCommandButtons({
                       disabled: isGlobalDisabled
                     }
                   ]}
+                />
+              </div>
+            </div>
+          )}
+          {languages !== null && (
+            <div className="stat-pair">
+              <span className="stat-pair__label flex items-center gap-2">
+                {t('prefill.languages.label')}
+                <HelpPopover aria-label={t('prefill.languages.label')}>
+                  {t('prefill.languages.help')}
+                </HelpPopover>
+              </span>
+              <div className="stat-pair__value w-48">
+                <MultiSelectDropdown
+                  options={[
+                    { value: ALL_LANGUAGES, label: shownLanguageName(ALL_LANGUAGES) },
+                    ...RIOT_LANGUAGES.map((language) => ({
+                      value: language,
+                      label: shownLanguageName(language)
+                    })).sort((a, b) => a.label.localeCompare(b.label, resolveDisplayLocale()))
+                  ]}
+                  values={languages}
+                  onChange={onLanguagesChange}
+                  disabled={isGlobalDisabled}
+                  minSelections={1}
+                  searchable
+                  placeholder={t('prefill.languages.label')}
                 />
               </div>
             </div>

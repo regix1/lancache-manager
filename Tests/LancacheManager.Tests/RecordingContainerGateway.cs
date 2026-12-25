@@ -768,7 +768,7 @@ internal sealed class FakeReconnectDaemonClient : IDaemonClient
     }
     public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
+    public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, IReadOnlyList<string>? languages, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task ShutdownAsync(CancellationToken cancellationToken = default)
         => ShutdownHandler is null ? throw new NotSupportedException() : ShutdownHandler(cancellationToken);
@@ -1123,7 +1123,7 @@ internal sealed class ScriptedLoginDaemonClient : IDaemonClient
         => PrefillHandler is null ? throw new NotSupportedException() : PrefillHandler(cancellationToken);
     public Task<ClearCacheResult> ClearCacheAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
-    public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, CancellationToken cancellationToken = default)
+    public Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(List<string>? operatingSystems, List<CachedAppInput> cachedApps, List<CachedDepotInput> cachedDepots, IReadOnlyList<string>? languages, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     public Task ShutdownAsync(CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
@@ -1209,6 +1209,7 @@ internal abstract class TestDaemonClientBase : IDaemonClient
         List<string>? operatingSystems,
         List<CachedAppInput> cachedApps,
         List<CachedDepotInput> cachedDepots,
+        IReadOnlyList<string>? languages,
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 

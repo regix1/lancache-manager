@@ -1403,6 +1403,7 @@ public abstract class DaemonClientBase : IDaemonClient
         List<string>? operatingSystems,
         List<CachedAppInput> cachedApps,
         List<CachedDepotInput> cachedDepots,
+        IReadOnlyList<string>? languages,
         CancellationToken cancellationToken = default)
     {
         // The run gets these same lists, so the estimate decides from what the run decides from; an empty
@@ -1413,6 +1414,8 @@ public abstract class DaemonClientBase : IDaemonClient
             ["cachedDepots"] = JsonSerializer.Serialize(cachedDepots, _jsonOptions),
             ["cachedApps"] = JsonSerializer.Serialize(cachedApps, _jsonOptions)
         };
+        if (languages is not null)
+            parameters["languages"] = JsonSerializer.Serialize(languages, _jsonOptions);
 
         return await ReadResultAsync<SelectedAppsStatus>("get-selected-apps-status", parameters,
             TimeSpan.FromMinutes(5), cancellationToken);
@@ -1564,6 +1567,7 @@ public abstract class DaemonClientBase : IDaemonClient
     public async Task<CacheStatusResult> CheckCacheStatusAsync(
         IReadOnlyList<CachedAppInput> cachedApps,
         DateTimeOffset expiresAtUtc,
+        IReadOnlyList<string>? languages,
         CancellationToken cancellationToken = default)
     {
         var requestedApps = cachedApps
@@ -1612,6 +1616,8 @@ public abstract class DaemonClientBase : IDaemonClient
                 revision = app.Revision
             }), _jsonOptions)
         };
+        if (languages is not null)
+            parameters["languages"] = JsonSerializer.Serialize(languages, _jsonOptions);
         if (statusV2)
         {
             parameters["cacheStatusVersion"] = "2";
@@ -1818,6 +1824,8 @@ public abstract class DaemonClientBase : IDaemonClient
             parameters["cacheGeneration"] = options.CacheGeneration;
         if (options.PieceBytes is long pieceBytes)
             parameters["pieceBytes"] = pieceBytes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (options.Languages is not null)
+            parameters["languages"] = JsonSerializer.Serialize(options.Languages, _jsonOptions);
         if (options.AppIds is not null)
             parameters["appIds"] = JsonSerializer.Serialize(options.AppIds, _jsonOptions);
         switch (options.Selection)

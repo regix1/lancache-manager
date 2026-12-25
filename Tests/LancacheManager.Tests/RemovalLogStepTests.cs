@@ -1192,6 +1192,152 @@ public sealed class RemovalLogStepTests
         Assert.Equal("common.notifications.warnings.logLinesKept", Assert.Single(repair.Warnings!).StageKey);
     }
 
+    /// <summary>
+    /// The import left one log unread because it refuses the app. The purge leaves that log as it is, so the removal
+    /// goes on and its card names the file, also when a repair redoes the step after it reset the position.
+    /// </summary>
+    [Theory]
+    [InlineData(OperationType.GameRemoval, "access.log.1", false)]
+    [InlineData(OperationType.GameRemoval, "steam-access.log", false)]
+    [InlineData(OperationType.GameRemoval, "steam-access.log", true)]
+    [InlineData(OperationType.ServiceRemoval, "access.log.1", false)]
+    [InlineData(OperationType.ServiceRemoval, "access.log.1", true)]
+    [InlineData(OperationType.ServiceRemoval, "steam-access.log", false)]
+    public async Task ARemovalGoesOnBesideALogThatRefusesTheAppAndNamesItAsync(
+        OperationType type,
+        string refusedLog,
+        bool redoneByTheRepair)
+    {
+        // The refused log links to a Linux kernel path.
+        if (!OperatingSystem.IsLinux()) return;
+
+        string root = Root();
+        await using RemovalRepairHarness harness = await RemovalRepairHarness.CreateProducerAsync(root, type);
+        RemovalRepairHarness.RemovalRustProcessHelper rust = harness.Rust;
+        rust.BetaSucceeds = true;
+        rust.PurgeLinesRemoved = 5;
+        rust.FailingPurges = redoneByTheRepair ? 1 : 0;
+        await using (AppDbContext seed = rust.Contexts.CreateDbContext())
+        {
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
+            await seed.SaveChangesAsync();
+        }
+        // The kernel lists this write-only setting as a file and refuses to open it for reading to root too.
+        File.CreateSymbolicLink(Path.Combine(root, "alpha-logs", refusedLog), "/proc/sys/vm/compact_memory");
+        harness.Importer.OnRead = datasource => Task.FromResult(datasource.Name == "beta");
+        harness.Importer.LeftUnread = LogReadOutcome.OnlyRefusedLogsLeft;
+        RemovalOperationConfig<(int Files, long Bytes)> config = harness.CreateConfig(type, Metrics(type), async (operationId, cancellationToken, report) =>
+        {
+            if (type == OperationType.GameRemoval)
+            {
+                CacheManagementService.GameCacheRemovalReport game = await harness.Manager.RemoveGameFromCacheAsync(
+                    SteamAppId, Progress(report), operationId, cancellationToken);
+                return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
+            }
+
+            CacheManagementService.ServiceCacheRemovalReport service = await harness.Manager.RemoveServiceFromCacheAsync(
+                "steam", Progress(report), operationId, removalMode: null, cancellationToken);
+            return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
+        });
+
+        Guid operationId = await TrackedRemovalOperationRunner.StartAsync(
+            harness.Tracker,
+            harness.NotificationService,
+            config);
+        OperationInfo terminal = await harness.WaitForTerminalAsync(operationId);
+        OperationRepair repair = await harness.WaitForCompletedRepairAsync(operationId);
+
+        Assert.True(terminal.Status == OperationStatus.Completed, terminal.Message);
+        Assert.Equal(redoneByTheRepair ? 3 : 2, rust.Launches.Count(launch => launch.Purge));
+        Assert.All(repair.Sources, source => Assert.True(source.LogPositionsKept));
+        RunWarning warning = Assert.Single(
+            repair.Warnings!, warning => warning.StageKey == "common.notifications.warnings.logLinesKept");
+        Assert.Equal($"alpha ({refusedLog})", warning.Context["datasources"]!.ToString());
+        await using AppDbContext check = rust.Contexts.CreateDbContext();
+        Assert.False(await check.Downloads.AnyAsync());
+    }
+
+    /// <summary>
+    /// Alpha's purge kept log lines and the delete of its downloads was then refused, so the repair purges its
+    /// logs again. The warning names alpha once, also beside beta, whose purge kept lines too.
+    /// </summary>
+    [Theory]
+    [InlineData(OperationType.GameRemoval, false)]
+    [InlineData(OperationType.GameRemoval, true)]
+    [InlineData(OperationType.ServiceRemoval, false)]
+    [InlineData(OperationType.ServiceRemoval, true)]
+    public async Task ARepairedRemovalNamesEachDatasourceOnceInItsWarningAsync(OperationType type, bool betaKeepsLines)
+    {
+        // Alone, alpha keeps its lines through a refused log that links to a Linux kernel path.
+        if (!betaKeepsLines && !OperatingSystem.IsLinux()) return;
+
+        string root = Root();
+        await using RemovalRepairHarness harness = await RemovalRepairHarness.CreateProducerAsync(root, type);
+        RemovalRepairHarness.RemovalRustProcessHelper rust = harness.Rust;
+        rust.BetaSucceeds = true;
+        rust.PurgeLinesRemoved = 5;
+        await using (AppDbContext seed = rust.Contexts.CreateDbContext())
+        {
+            AddRow(seed, "alpha", "steam", SteamAppId, depotId: 2, "/depot/2/alpha");
+            AddRow(seed, "beta", "steam", SteamAppId, depotId: 2, "/depot/2/beta");
+            await seed.SaveChangesAsync();
+            // A sequence keeps its count when the refused delete rolls back, so only the first one is refused.
+            await seed.Database.ExecuteSqlRawAsync("""
+                CREATE SEQUENCE refuse_download_delete_count;
+                CREATE FUNCTION refuse_download_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF nextval('refuse_download_delete_count') = 1 THEN
+                        RAISE EXCEPTION 'the download delete was refused';
+                    END IF;
+                    RETURN OLD;
+                END
+                $$;
+                CREATE TRIGGER refuse_download_delete BEFORE DELETE ON "Downloads"
+                    FOR EACH ROW EXECUTE FUNCTION refuse_download_delete();
+                """);
+        }
+        if (betaKeepsLines)
+        {
+            rust.PurgePermissionErrors = 1;
+        }
+        else
+        {
+            File.CreateSymbolicLink(Path.Combine(root, "alpha-logs", "access.log.1"), "/proc/sys/vm/compact_memory");
+            harness.Importer.OnRead = datasource => Task.FromResult(datasource.Name == "beta");
+            harness.Importer.LeftUnread = LogReadOutcome.OnlyRefusedLogsLeft;
+        }
+        RemovalOperationConfig<(int Files, long Bytes)> config = harness.CreateConfig(type, Metrics(type), async (operationId, cancellationToken, report) =>
+        {
+            if (type == OperationType.GameRemoval)
+            {
+                CacheManagementService.GameCacheRemovalReport game = await harness.Manager.RemoveGameFromCacheAsync(
+                    SteamAppId, Progress(report), operationId, cancellationToken);
+                return (game.CacheFilesDeleted, checked((long)game.TotalBytesFreed));
+            }
+
+            CacheManagementService.ServiceCacheRemovalReport service = await harness.Manager.RemoveServiceFromCacheAsync(
+                "steam", Progress(report), operationId, removalMode: null, cancellationToken);
+            return (service.CacheFilesDeleted, checked((long)service.TotalBytesFreed));
+        });
+
+        Guid operationId = await TrackedRemovalOperationRunner.StartAsync(
+            harness.Tracker,
+            harness.NotificationService,
+            config);
+        await harness.WaitForTerminalAsync(operationId);
+        OperationRepair repair = await harness.WaitForCompletedRepairAsync(operationId);
+
+        Assert.Equal(3, rust.Launches.Count(launch => launch.Purge));
+        Assert.All(repair.Sources, source => Assert.True(source.LogPositionsKept));
+        RunWarning warning = Assert.Single(
+            repair.Warnings!, warning => warning.StageKey == "common.notifications.warnings.logLinesKept");
+        string[] expected = betaKeepsLines ? ["alpha", "beta"] : ["alpha (access.log.1)"];
+        Assert.Equal(expected, warning.Context["datasources"]!.ToString()!.Split(", ").Order());
+        await using AppDbContext check = rust.Contexts.CreateDbContext();
+        Assert.False(await check.Downloads.AnyAsync());
+    }
+
     [Theory]
     [InlineData(OperationType.GameRemoval)]
     [InlineData(OperationType.ServiceRemoval)]

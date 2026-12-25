@@ -3222,30 +3222,51 @@ const failedOutRow = (operationId, fields = {}) =>
     ...fields
   });
 const HIDDEN_REPAIRS_KEY = 'lancache_hidden_repairing_runs';
+/** A removal: the one kind of canceled job whose card names its repair. */
+const CLEAR = { operationType: 'cacheClearing', name: 'Cache Clearing' };
 
 test('a job that ends while its repair runs keeps its card, teal, until the repair ends', () => {
-  globalThis.sessionStorage = new MemoryStorage();
-  const browser = new Browser();
-  browser.push(row('R'));
-  browser.state = setRunCancel(browser.state, 'R', { cancelRequested: true, cancelSent: true });
-  browser.push(repairingRow('R'));
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:repairing']);
-  const card = browser.card('R');
-  assert.equal(card.message, 'common.notifications.repairing.canceled');
-  assert.equal(card.progress, undefined);
-  assert.equal(card.details.cancelRequested, undefined, 'an ended job carries no cancel to force');
-  const entry = browser.state.entries.get('R');
-  assert.equal(entry.retained, false, 'a repairing card is not a kept ending');
-  assert.equal(entry.leaving, false);
-  assert.deepEqual(
-    browser.ended,
-    [{ operationId: 'R', status: 'canceled', error: undefined }],
-    'the job ended, so its waiters resolve'
-  );
+  // A canceled scan or import still says it is canceling; a canceled removal names its repair.
+  for (const [fields, type, status, message] of [
+    [{}, 'eviction_scan', 'canceling', 'Canceling...'],
+    [
+      { operationType: 'logProcessing', name: 'Log Processing' },
+      'log_processing',
+      'canceling',
+      'Canceling...'
+    ],
+    [CLEAR, 'cache_clearing', 'repairing', 'common.notifications.repairing.canceled']
+  ]) {
+    globalThis.sessionStorage = new MemoryStorage();
+    const browser = new Browser();
+    browser.push(row('R', fields));
+    browser.state = setRunCancel(browser.state, 'R', { cancelRequested: true, cancelSent: true });
+    browser.push(repairingRow('R', fields));
+    assert.deepEqual(browser.drawn(), [`R:${type}:${status}`]);
+    const card = browser.card('R');
+    assert.equal(card.message, message);
+    assert.equal(card.progress, undefined);
+    assert.equal(card.details.repairing, true, 'its X hides the card and cancels nothing');
+    assert.equal(card.details.canceled, undefined, 'it is not drawn gray before its repair ends');
+    assert.equal(
+      card.details.cancelRequested,
+      undefined,
+      'an ended job carries no cancel to force'
+    );
+    const entry = browser.state.entries.get('R');
+    assert.equal(entry.retained, false, 'a repairing card is not a kept ending');
+    assert.equal(entry.leaving, false);
+    assert.deepEqual(
+      browser.ended,
+      [{ operationId: 'R', status: 'canceled', error: undefined }],
+      'the job ended, so its waiters resolve'
+    );
 
-  browser.push(row('R', { status: 'canceled', repairing: false, repairError: null }));
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:canceled'], 'then it ends as it does today');
-  assert.equal(browser.state.entries.get('R').leaving, true);
+    browser.push(row('R', { ...fields, status: 'canceled', repairing: false, repairError: null }));
+    assert.deepEqual(browser.drawn(), [`R:${type}:canceled`], 'then it ends as it does today');
+    assert.equal(browser.card('R').details.repairing, undefined);
+    assert.equal(browser.state.entries.get('R').leaving, true);
+  }
 
   for (const status of ['completed', 'failed', 'skipped']) {
     const fresh = new Browser();
@@ -3279,10 +3300,10 @@ test('a run row carries repairing, repairError and fullRepair only in their wire
 test('a repair that fails out turns its card red with Retry, and Retry turns it teal again', () => {
   globalThis.sessionStorage = new MemoryStorage();
   const browser = new Browser({ keepSuccessVisible: true });
-  browser.push(row('R'));
-  browser.push(repairingRow('R'));
-  browser.push(failedOutRow('R'));
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:failed']);
+  browser.push(row('R', CLEAR));
+  browser.push(repairingRow('R', CLEAR));
+  browser.push(failedOutRow('R', CLEAR));
+  assert.deepEqual(browser.drawn(), ['R:cache_clearing:failed']);
   const red = browser.card('R');
   assert.equal(red.message, 'Repair failed: disk busy');
   assert.equal(red.details.repairFailed, true);
@@ -3314,15 +3335,21 @@ test('a repair that fails out turns its card red with Retry, and Retry turns it 
   assert.equal(refused.card('G').error, '此实现不支持原生 Windows Manager 修改日志。');
 
   // Retry: the server runs the repair again under the same id.
-  browser.push(repairingRow('R'));
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:repairing']);
+  browser.push(repairingRow('R', CLEAR));
+  assert.deepEqual(browser.drawn(), ['R:cache_clearing:repairing']);
   assert.equal(browser.card('R').details.repairFailed, undefined);
   // Turning Keep Notifications Visible off releases kept successes, never a repairing card.
   browser.state = releaseKeptSuccess(browser.state);
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:repairing']);
-  browser.push(failedOutRow('R'));
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:failed']);
+  assert.deepEqual(browser.drawn(), ['R:cache_clearing:repairing']);
+  browser.push(failedOutRow('R', CLEAR));
+  assert.deepEqual(browser.drawn(), ['R:cache_clearing:failed']);
   assert.equal(browser.card('R').details.repairFailed, true);
+
+  // Retry of a canceled scan's repair says it is canceling again.
+  refused.push(repairingRow('K'));
+  assert.equal(refused.card('K').status, 'canceling');
+  assert.equal(refused.card('K').message, 'Canceling...');
+  assert.equal(refused.card('K').details.repairFailed, undefined);
 });
 
 test('a failed-out repair with a reason fills its folder in both languages and drops bad rows', () => {
@@ -3369,9 +3396,9 @@ test('a failed-out repair with a reason fills its folder in both languages and d
     }
   };
   const browser = new Browser({ keepSuccessVisible: true });
-  browser.push(row('M'));
-  browser.push(repairingRow('M'));
-  browser.push(failedOutRow('M', mountFailureFields));
+  browser.push(row('M', CLEAR));
+  browser.push(repairingRow('M', CLEAR));
+  browser.push(failedOutRow('M', { ...CLEAR, ...mountFailureFields }));
   assert.equal(
     browser.card('M').message,
     'Repair failed: 日志目录 /logs/lan2 没有响应。请检查日志挂载，然后重试。'
@@ -3394,19 +3421,19 @@ test('a failed-out repair with a reason fills its folder in both languages and d
     globalThis.readerLanguage = previousLanguage;
   }
 
-  browser.push(repairingRow('M', { repairFailureReason: null }));
-  assert.deepEqual(browser.drawn(), ['M:eviction_scan:repairing']);
+  browser.push(repairingRow('M', { ...CLEAR, repairFailureReason: null }));
+  assert.deepEqual(browser.drawn(), ['M:cache_clearing:repairing']);
   assert.equal(browser.card('M').details.repairFailed, undefined);
   assert.equal(browser.state.entries.get('M').run.repairFailureReason, null);
 });
 
 test('a repair row after a cancel answered "already finished" brings the card back, teal', () => {
   const browser = new Browser();
-  browser.push(row('R'));
+  browser.push(row('R', CLEAR));
   browser.state = removeRuns(browser.state, ['R']);
   assert.deepEqual(browser.drawn(), []);
-  browser.push(repairingRow('R'));
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:repairing']);
+  browser.push(repairingRow('R', CLEAR));
+  assert.deepEqual(browser.drawn(), ['R:cache_clearing:repairing']);
 
   // A copy older than a snapshot applied since changes nothing: that snapshot did not hold it.
   const late = new Browser();
@@ -3419,28 +3446,34 @@ test('a repair row after a cancel answered "already finished" brings the card ba
 });
 
 test('closing a repairing card hides it to the strip until its repair ends, through reconnects and reloads', () => {
-  globalThis.sessionStorage = new MemoryStorage();
-  const browser = new Browser();
-  browser.push(row('R'));
-  browser.push(repairingRow('R'));
-  browser.state = hideRun(browser.state, 'R');
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:repairing']);
-  assert.equal(browser.card('R').stripOnly, true);
-  assert.equal(globalThis.sessionStorage.getItem(HIDDEN_REPAIRS_KEY), '["R"]');
+  // A canceled scan's card hides the same way while it still says it is canceling.
+  for (const [fields, drawn] of [
+    [CLEAR, 'R:cache_clearing:repairing'],
+    [{}, 'R:eviction_scan:canceling']
+  ]) {
+    globalThis.sessionStorage = new MemoryStorage();
+    const browser = new Browser();
+    browser.push(row('R', fields));
+    browser.push(repairingRow('R', fields));
+    browser.state = hideRun(browser.state, 'R');
+    assert.deepEqual(browser.drawn(), [drawn]);
+    assert.equal(browser.card('R').stripOnly, true);
+    assert.equal(globalThis.sessionStorage.getItem(HIDDEN_REPAIRS_KEY), '["R"]');
 
-  browser.reconnect();
-  browser.snapshot([repairingRow('R')]);
-  assert.equal(browser.card('R').stripOnly, true, 'a new connection keeps it hidden');
-  const reloaded = new Browser();
-  reloaded.snapshot([repairingRow('R')]);
-  assert.equal(reloaded.card('R').stripOnly, true, 'a reload of the same tab keeps it hidden');
+    browser.reconnect();
+    browser.snapshot([repairingRow('R', fields)]);
+    assert.equal(browser.card('R').stripOnly, true, 'a new connection keeps it hidden');
+    const reloaded = new Browser();
+    reloaded.snapshot([repairingRow('R', fields)]);
+    assert.equal(reloaded.card('R').stripOnly, true, 'a reload of the same tab keeps it hidden');
 
-  // The repair succeeds: the card does not come back, Keep Notifications Visible or not.
-  browser.keepSuccessVisible = true;
-  browser.push(row('R', { status: 'canceled', repairing: false, repairError: null }));
-  assert.deepEqual(browser.drawn(), []);
-  assert.equal(browser.state.entries.size, 0);
-  assert.equal(globalThis.sessionStorage.getItem(HIDDEN_REPAIRS_KEY), '[]');
+    // The repair succeeds: the card does not come back, Keep Notifications Visible or not.
+    browser.keepSuccessVisible = true;
+    browser.push(row('R', { ...fields, status: 'canceled', repairing: false, repairError: null }));
+    assert.deepEqual(browser.drawn(), []);
+    assert.equal(browser.state.entries.size, 0);
+    assert.equal(globalThis.sessionStorage.getItem(HIDDEN_REPAIRS_KEY), '[]');
+  }
 });
 
 test("a hidden repair of a failed job shows the job's red card when the repair ends", () => {
@@ -3458,15 +3491,15 @@ test("a hidden repair of a failed job shows the job's red card when the repair e
 test('a hidden repair that fails out shows its red card, and its Retry shows the full teal card', () => {
   globalThis.sessionStorage = new MemoryStorage();
   const browser = new Browser();
-  browser.push(row('R'));
-  browser.push(repairingRow('R'));
+  browser.push(row('R', CLEAR));
+  browser.push(repairingRow('R', CLEAR));
   browser.state = hideRun(browser.state, 'R');
-  browser.push(failedOutRow('R'));
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:failed']);
+  browser.push(failedOutRow('R', CLEAR));
+  assert.deepEqual(browser.drawn(), ['R:cache_clearing:failed']);
   assert.equal(browser.card('R').stripOnly, undefined);
   assert.equal(globalThis.sessionStorage.getItem(HIDDEN_REPAIRS_KEY), '[]');
-  browser.push(repairingRow('R'));
-  assert.deepEqual(browser.drawn(), ['R:eviction_scan:repairing']);
+  browser.push(repairingRow('R', CLEAR));
+  assert.deepEqual(browser.drawn(), ['R:cache_clearing:repairing']);
   assert.equal(browser.card('R').stripOnly, undefined);
 });
 
@@ -3621,14 +3654,14 @@ test('every run whose repair still runs is listed, folded and Hidden ones includ
   assert.deepEqual(
     browser
       .cards()
-      .filter((card) => card.status === 'repairing')
+      .filter((card) => card.details?.repairing)
       .map((card) => card.id),
     ['C'],
     'only the card run draws its repair'
   );
   assert.deepEqual(
     deriveRepairingRuns(browser.state).map((run) => `${run.id}:${run.type}:${run.status}`),
-    ['I1:game_removal:repairing', 'H:eviction_scan:repairing', 'C:eviction_scan:repairing']
+    ['I1:game_removal:repairing', 'H:eviction_scan:canceling', 'C:eviction_scan:canceling']
   );
 });
 
@@ -3659,16 +3692,16 @@ test('a failed-out repair under a failed batch card does not keep that card', ()
 test('hiding a live card whose row already says repairing hides it like any live card', () => {
   globalThis.sessionStorage = new MemoryStorage();
   const browser = new Browser();
-  browser.push(row('B'));
-  browser.push(row('B', { repairing: true }));
-  assert.deepEqual(browser.drawn(), ['B:eviction_scan:running']);
+  browser.push(row('B', CLEAR));
+  browser.push(row('B', { ...CLEAR, repairing: true }));
+  assert.deepEqual(browser.drawn(), ['B:cache_clearing:running']);
   browser.state = hideRun(browser.state, 'B');
   assert.deepEqual(browser.drawn(), []);
   assert.equal(globalThis.sessionStorage.getItem(HIDDEN_REPAIRS_KEY), null);
 
   // The job's ending row draws the card again, teal.
-  browser.push(repairingRow('B'));
-  assert.deepEqual(browser.drawn(), ['B:eviction_scan:repairing']);
+  browser.push(repairingRow('B', CLEAR));
+  assert.deepEqual(browser.drawn(), ['B:cache_clearing:repairing']);
   assert.equal(browser.card('B').stripOnly, undefined);
 });
 

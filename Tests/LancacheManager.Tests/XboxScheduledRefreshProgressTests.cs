@@ -950,6 +950,52 @@ public partial class XboxScheduledRefreshProgressTests
         Assert.Equal("common.notifications.warnings.xboxBannersNotRefreshed", warning.StageKey);
     }
 
+    /// <summary>
+    /// An account whose three games were mapped before is read again, and Xbox leaves the list of games out or sends an
+    /// empty one. Without the list the card ends failed after its later steps, and the count and the login stay.
+    /// </summary>
+    [Theory]
+    [InlineData("{}", OperationStatus.Failed, "signalr.xboxMapping.failed", 3)]
+    [InlineData(EmptyTitlesBody, OperationStatus.Completed, "signalr.xboxMapping.completed", 0)]
+    public async Task ARefreshWithoutTheListOfGamesFailsAndKeepsTheCountAndTheLoginAsync(
+        string titles, OperationStatus expectedStatus, string expectedStageKey, int expectedCount)
+    {
+        using var answers = new HttpMessageInvoker(new StubDeviceCodeHandler
+        {
+            TokenBody = ApprovedTokenBody,
+            CompleteHarvest = true,
+            OwnedProductIds = ThreeOwnedTitles
+        });
+        bool mapped = false;
+        using var auth = new StubHttpMessageHandler((request, cancellationToken) =>
+            mapped && request.RequestUri!.ToString().StartsWith(XboxAuthConstants.TitleHubBaseUrl, StringComparison.Ordinal)
+                ? Task.FromResult(StubHttpMessageHandler.JsonResponse(titles))
+                : answers.SendAsync(request, cancellationToken));
+        using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
+        using var harness = new Harness(catalog, auth);
+        await harness.Service.StartLoginAsync(null, caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
+        await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
+        Assert.Equal(3, harness.AuthStorage.GetAuthData().GamesDiscovered);
+        int sentBefore = harness.Notifications.XboxLifecycleEvents().Count;
+
+        mapped = true;
+        await harness.Service.RefreshNowAsync();
+        await WaitForAsync(() => harness.Notifications.XboxLifecycleEvents().Skip(sentBefore).Any(e => e.IsTerminal));
+
+        List<ProgressSnapshot> events = harness.Notifications.XboxLifecycleEvents().Skip(sentBefore).ToList();
+        ProgressSnapshot terminal = Assert.Single(events, e => e.IsTerminal);
+        Assert.Equal(expectedStatus, terminal.Status);
+        Assert.Equal(expectedStageKey, terminal.StageKey);
+        Assert.Contains(events, e => e.StageKey == "signalr.xboxMapping.resolving");
+        Assert.Contains(events, e => e.StageKey == "signalr.xboxMapping.backfilling");
+        Assert.Empty(harness.Tracker.GetOperation(terminal.OperationId)!.Warnings);
+        Assert.Equal(expectedCount, harness.AuthStorage.GetAuthData().GamesDiscovered);
+        Assert.Equal(expectedCount, harness.Service.GamesDiscovered);
+        Assert.False(string.IsNullOrEmpty(harness.AuthStorage.GetAuthData().RefreshToken));
+        Assert.True(harness.Service.IsAuthenticated);
+    }
+
     /// <summary>Fails a save that writes banner art onto an existing mapping, as a database error would; seeding adds rows, so it still saves.</summary>
     private sealed class BannerSaveFailureInterceptor : SaveChangesInterceptor
     {
@@ -1010,7 +1056,7 @@ public partial class XboxScheduledRefreshProgressTests
         }
     }
 
-    private sealed class Harness : IDisposable
+    internal sealed class Harness : IDisposable
     {
         private readonly string _root;
         private readonly HttpClient _authHttp;
@@ -1035,12 +1081,15 @@ public partial class XboxScheduledRefreshProgressTests
         /// rename runs a bulk update the in-memory provider cannot). Left null each harness gets its own in-memory database.</param>
         /// <param name="createDaemon">Makes the Xbox daemon service a refresh also reads, over the harness's own
         /// mapping service. Left null no daemon service is registered.</param>
+        /// <param name="createStorage">Makes the store of the saved login, so a test can make its read fail. Left null
+        /// it is the app's own.</param>
         public Harness(
             HttpMessageHandler? catalogHandler = null,
             HttpMessageHandler? authHandler = null,
             SaveChangesInterceptor? saveInterceptor = null,
             DbContextOptions<AppDbContext>? database = null,
-            Func<XboxMappingService, XboxPrefillDaemonService>? createDaemon = null)
+            Func<XboxMappingService, XboxPrefillDaemonService>? createDaemon = null,
+            Func<IPathResolver, SecureStateEncryptionService, XboxAuthStorageService>? createStorage = null)
         {
             _apiHttp = catalogHandler is null ? new HttpClient() : new HttpClient(catalogHandler);
             _authHttp = authHandler is null ? new HttpClient() : new HttpClient(authHandler);
@@ -1065,7 +1114,7 @@ public partial class XboxScheduledRefreshProgressTests
                 apiKeyService,
                 NullLogger<SecureStateEncryptionService>.Instance);
 
-            AuthStorage = new XboxAuthStorageService(
+            AuthStorage = createStorage?.Invoke(pathResolver, encryption) ?? new XboxAuthStorageService(
                 NullLogger<XboxAuthStorageService>.Instance,
                 pathResolver,
                 encryption);

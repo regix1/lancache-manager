@@ -94,6 +94,13 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
   useEffect(() => {
     formIdentityRef.current = identity;
     requestRef.current += 1;
+    // The answer of a running Test or Save is dropped below, so its card ends here. The server may
+    // have stored the key of that Save.
+    if (busyRef.current === 'test') {
+      settleWebApiCard('completed', t('signalr.steamWebApi.canceled'), 'warning', true);
+    } else if (busyRef.current === 'save') {
+      settleWebApiCard('failed', t('common.errors.changeNoAnswer'), 'error');
+    }
     busyRef.current = null;
     webApiCardIdRef.current = null;
     setApiKey('');
@@ -104,6 +111,8 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
       if (busyRef.current === 'save') dismissedRef.current = true;
       else requestRef.current += 1;
     };
+    // Only a changed session empties the form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity]);
 
   const upsertWebApiCard = (message: string): void => {

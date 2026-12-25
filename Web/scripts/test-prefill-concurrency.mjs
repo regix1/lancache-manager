@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compileToUrl, bindLifted, liftHookCallback, liftConstArrow } from './transpile-module.mjs';
 import { moduleUrl } from './transpile-module.mjs';
-import { failedAttempt } from './failure-attempt.mjs';
+import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
 import { runningRun, runningSession, signInPushes, signInStore } from './prefill-page.mjs';
 
 const {
@@ -199,6 +199,7 @@ test('targeted cancel waits for server terminal without affecting siblings or ar
       sessionRef: { current: { id: 'session' } },
       runsRef,
       cancelRunsRef,
+      unansweredCancelsRef: { current: new Set() },
       isPrefillRunActive,
       updateRuns: (next) => {
         runs = mergePrefillRuns(runs, next);
@@ -235,6 +236,7 @@ test('persistent cancellation targets the selected run while another cancel is p
       getPersistentServiceId: () => 'Steam',
       persistentContainerByService: new Map([['Steam', container]]),
       cancelingRunsRef: { current: new Set() },
+      unansweredCancelsRef: { current: new Set() },
       isPrefillRunActive,
       setCancelingRunIds: (ids) => {
         pendingIds = ids;
@@ -284,6 +286,8 @@ test('a persistent run cancel keeps the earlier error on screen until the cancel
       getPersistentServiceId: () => 'Steam',
       persistentContainerByService: new Map([['Steam', container]]),
       cancelingRunsRef: { current: new Set() },
+      unansweredCancelsRef: { current: new Set() },
+      isTimeoutError,
       isPrefillRunActive,
       setCancelingRunIds: () => undefined,
       setRunErrors: (update) => {
@@ -341,6 +345,7 @@ test('a Prefill tab run cancel keeps the earlier error on screen until the cance
       sessionRef: { current: { id: 'session' } },
       runsRef,
       cancelRunsRef: { current: new Set() },
+      unansweredCancelsRef: { current: new Set() },
       isPrefillRunActive,
       updateRuns: (next) => {
         runs = mergePrefillRuns(runs, next);
@@ -542,6 +547,7 @@ const runList = (listed, sessionRef, runsRef = { current: [] }) => {
       runsRequestRef: { current: new Map() },
       runsAgainRef: { current: new Set() },
       updateRuns,
+      clearSettledCancels: () => undefined,
       dropUnlistedFinishedRuns,
       isPrefillRunActive,
       getErrorMessage: (error) => error.message
@@ -599,7 +605,11 @@ test('a session update after a reset drops the finished runs the server no longe
       sessionRef,
       setSession: (update) => {
         sessionRef.current = update(sessionRef.current);
-        bindLifted(sessionEffect, { session: sessionRef.current, updateRuns })();
+        bindLifted(sessionEffect, {
+          session: sessionRef.current,
+          clearSettledCancels: () => undefined,
+          updateRuns
+        })();
       },
       setTimeRemaining: () => undefined,
       rehydratePrefillProgress: (sessionId) => {

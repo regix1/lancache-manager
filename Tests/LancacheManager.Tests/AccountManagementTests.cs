@@ -3,6 +3,7 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
@@ -824,9 +825,8 @@ public sealed class AccountManagementTests : IDisposable
                 }
             }
         ]);
-        var failing = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(database.Options)
-            .AddInterceptors(new AccountDeleteFails())
-            .Options);
+        TestDbContextFactory failing = DeletingContexts(
+            database, () => throw new DbUpdateException("The account delete could not be saved"));
         // The delete-every-account action deletes through AccessService, so its context fails too.
         var access = new AccessService(files.State, new ConfigurationBuilder().Build(), failing);
         var controller = NewController(failing, await SeedSessionAsync(database.Factory, owner), accessService: access);
@@ -846,19 +846,193 @@ public sealed class AccountManagementTests : IDisposable
         Assert.Contains(member.Id, files.State.GetState().Access.Logins.Single().AccountIds.Values);
     }
 
-    /// <summary>Fails the save that deletes accounts, the way a lost database connection would.</summary>
-    private sealed class AccountDeleteFails : SaveChangesInterceptor
+    /// <summary>
+    /// The account stores a Steam, an Epic and an Xbox login after the delete cleared them and before the
+    /// delete is saved, and holds a sign-in open at each. None of it outlives the account.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGameLoginStoredWhileTheAccountIsDeletedGoesWithIt(bool wipe)
     {
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        UserAccount owner = await SeedAccountAsync(database.Factory, "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = await SeedAccountAsync(database.Factory, "member", SessionType.User);
+        var late = new LateGameLogins(_logins, member.Id);
+        TestDbContextFactory watched = DeletingContexts(database, late.StoreAsync);
+        AccountsController controller = NewController(watched, await SeedSessionAsync(database.Factory, owner));
+
+        int status = wipe
+            ? StatusOf(await controller.WipeAccountsAsync())
+            : StatusOf(await controller.DeleteAccountAsync(member.Id));
+
+        Assert.Equal(StatusCodes.Status200OK, status);
+        late.AssertGone();
+    }
+
+    /// <summary>
+    /// The clear after the delete fails at the Steam store. The accounts are gone by then, so the delete is
+    /// answered as finished, the failure is logged, and the other two stores are cleared all the same.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedClearAfterTheDeleteLeavesTheDeleteFinished(bool wipe)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        UserAccount owner = await SeedAccountAsync(database.Factory, "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = await SeedAccountAsync(database.Factory, "member", SessionType.User);
+        var late = new LateGameLogins(_logins, member.Id);
+        TestDbContextFactory watched = DeletingContexts(database, async () =>
+        {
+            await late.StoreAsync();
+            _logins.Storage.FailDelete = true;
+        });
+        var controllerLog = new CapturingLogger<AccountsController>();
+        var accessLog = new CapturingLogger<AccessService>();
+        AccountsController controller = NewController(
+            watched,
+            await SeedSessionAsync(database.Factory, owner),
+            accessService: new AccessService(_logins.State, new ConfigurationBuilder().Build(), watched, accessLog),
+            logger: controllerLog);
+
+        int status;
+        try
+        {
+            status = wipe
+                ? StatusOf(await controller.WipeAccountsAsync())
+                : StatusOf(await controller.DeleteAccountAsync(member.Id));
+        }
+        finally
+        {
+            _logins.Storage.FailDelete = false;
+        }
+
+        Assert.Equal(StatusCodes.Status200OK, status);
+        await using AppDbContext read = database.Factory.CreateDbContext();
+        Assert.False(await read.UserAccounts.AnyAsync(account => account.Id == member.Id));
+        late.AssertGone(steamKept: true);
+        LogEntry failure = Assert.Single(
+            wipe ? accessLog.Entries : controllerLog.Entries, entry => entry.Level == LogLevel.Error);
+        Assert.IsType<IOException>(failure.Exception);
+    }
+
+    /// <summary>
+    /// The account's sessions could not be ended after its delete was saved. The request answers with that
+    /// error, and the logins stored meanwhile are cleared all the same.
+    /// </summary>
+    [Fact]
+    public async Task AGameLoginStoredWhileTheAccountIsDeletedGoesWhenItsSessionsCannotBeEnded()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        UserAccount owner = await SeedAccountAsync(database.Factory, "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = await SeedAccountAsync(database.Factory, "member", SessionType.User);
+        var late = new LateGameLogins(_logins, member.Id);
+        bool deleting = false;
+        TestDbContextFactory watched = DeletingContexts(
+            database,
+            async () =>
+            {
+                await late.StoreAsync();
+                deleting = true;
+            },
+            new CleanupCommandGate
+            {
+                ReaderStarting = (command, _) => deleting && command.CommandText.Contains("FROM \"UserSessions\"", StringComparison.Ordinal)
+                    ? throw new InvalidOperationException("The sessions could not be read")
+                    : Task.CompletedTask
+            });
+        AccountsController controller = NewController(watched, await SeedSessionAsync(database.Factory, owner));
+
+        InvalidOperationException thrown = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.DeleteAccountAsync(member.Id));
+
+        Assert.Equal("The sessions could not be read", thrown.Message);
+        late.AssertGone();
+    }
+
+    /// <summary>
+    /// The sign-in links of the deleted accounts cannot be removed, because the state file refuses the write.
+    /// The request answers with that error, and the logins stored meanwhile are cleared all the same.
+    /// </summary>
+    [Fact]
+    public async Task AGameLoginStoredWhileEveryAccountIsDeletedGoesWhenTheSignInLinksStayAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        UserAccount owner = await SeedAccountAsync(database.Factory, "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = await SeedAccountAsync(database.Factory, "member", SessionType.User);
+        var late = new LateGameLogins(_logins, member.Id);
+        TestDbContextFactory watched = DeletingContexts(database, async () =>
+        {
+            await late.StoreAsync();
+            _logins.State.FailWrites = true;
+        });
+        AccountsController controller = NewController(watched, await SeedSessionAsync(database.Factory, owner));
+
+        await Assert.ThrowsAsync<ServiceUnavailableException>(() => controller.WipeAccountsAsync());
+
+        await using AppDbContext read = database.Factory.CreateDbContext();
+        Assert.False(await read.UserAccounts.AnyAsync());
+        late.AssertGone();
+    }
+
+    internal static TestDbContextFactory DeletingContexts(
+        TestDatabase database, Func<Task> deleting, params IInterceptor[] others)
+        => new(new DbContextOptionsBuilder<AppDbContext>(database.Options)
+            .AddInterceptors([new BeforeAccountDelete(deleting), .. others])
+            .Options);
+
+    /// <summary>Runs <paramref name="deleting"/> as a save that deletes accounts starts.</summary>
+    private sealed class BeforeAccountDelete(Func<Task> deleting) : SaveChangesInterceptor
+    {
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData saving,
             InterceptionResult<int> result,
             CancellationToken cancellationToken = default)
         {
             if (saving.Context?.ChangeTracker.Entries<UserAccount>().Any(entry => entry.State == EntityState.Deleted) == true)
             {
-                throw new DbUpdateException("The account delete could not be saved");
+                await deleting();
             }
-            return base.SavingChangesAsync(saving, result, cancellationToken);
+            return await base.SavingChangesAsync(saving, result, cancellationToken);
+        }
+    }
+
+    /// <summary>One account's Steam, Epic and Xbox logins, stored and then signed in again at the same moment.</summary>
+    internal sealed class LateGameLogins(IntegrationFixture stores, Guid accountId)
+    {
+        private IntegrationLogin? _steamSignIn;
+        private IntegrationLogin? _epicSignIn;
+        private IntegrationLogin? _xboxSignIn;
+
+        public async Task StoreAsync()
+        {
+            var caller = new IntegrationCaller(accountId, Guid.NewGuid(), AuthenticationEnabled: true);
+            stores.Storage.SaveAuthData(new SteamAuthData { OwnerAccountId = accountId, Mode = "authenticated", Username = "steam", RefreshToken = "steam" });
+            stores.Epic.SaveAuthData(new EpicAuthData { OwnerAccountId = accountId, RefreshToken = "epic", AccountId = "epic" });
+            stores.Xbox.SaveAuthData(new XboxAuthData { OwnerAccountId = accountId, RefreshToken = "xbox", DeviceKeyPkcs8 = "xbox" });
+            _steamSignIn = await stores.Storage.BeginIntegrationLoginAsync(caller);
+            _epicSignIn = await stores.Epic.BeginIntegrationLoginAsync(caller);
+            _xboxSignIn = await stores.Xbox.BeginIntegrationLoginAsync(caller);
+        }
+
+        /// <param name="steamKept">The Steam store refused the clear, so what it holds is not looked at.</param>
+        public void AssertGone(bool steamKept = false)
+        {
+            Assert.NotNull(_steamSignIn);
+            (string What, bool Kept)[] kept =
+            [
+                ("the saved Steam login", !steamKept && stores.Storage.HasSavedLogin(accountId)),
+                ("the active Steam login", !steamKept && stores.Storage.GetAuthData().OwnerAccountId == accountId),
+                ("the open Steam sign-in", !steamKept && stores.Storage.IsIntegrationLoginCurrent(_steamSignIn)),
+                ("the saved Epic login", stores.Epic.HasSavedLogin(accountId)),
+                ("the active Epic login", stores.Epic.GetAuthData().OwnerAccountId == accountId),
+                ("the open Epic sign-in", stores.Epic.IsIntegrationLoginCurrent(_epicSignIn!)),
+                ("the saved Xbox login", stores.Xbox.HasSavedLogin(accountId)),
+                ("the active Xbox login", stores.Xbox.GetAuthData().OwnerAccountId == accountId),
+                ("the open Xbox sign-in", stores.Xbox.IsIntegrationLoginCurrent(_xboxSignIn!))
+            ];
+            Assert.Empty(kept.Where(login => login.Kept).Select(login => login.What));
         }
     }
 
@@ -881,7 +1055,8 @@ public sealed class AccountManagementTests : IDisposable
         AccountLockout? lockout = null,
         AccountClaimWindow? claimWindow = null,
         ISignalRNotificationService? notifications = null,
-        AccessService? accessService = null)
+        AccessService? accessService = null,
+        ILogger<AccountsController>? logger = null)
     {
         var configuration = NewConfiguration(authenticationEnabled);
         // One service list for the controller and the request, as the app has: the delete-every-account
@@ -901,7 +1076,7 @@ public sealed class AccountManagementTests : IDisposable
             .AddSingleton(lockout ?? new AccountLockout(NullLogger<AccountLockout>.Instance))
             .AddSingleton(claimWindow ?? new AccountClaimWindow(NullLogger<AccountClaimWindow>.Instance))
             .AddSingleton(notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>())
-            .AddSingleton<ILogger<AccountsController>>(NullLogger<AccountsController>.Instance)
+            .AddSingleton(logger ?? NullLogger<AccountsController>.Instance)
             .AddSingleton(accessService ?? new AccessService(_logins.State, configuration, factory))
             .AddSingleton<SteamAuthStorageService>(_logins.Storage)
             .AddSingleton(_logins.Epic)

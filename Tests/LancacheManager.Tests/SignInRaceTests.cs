@@ -19,7 +19,7 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// Sign-in and account writes that land while another request changes the same thing: a password
-/// sign-in while the sign-in mode is saved, and the delete of every account while another request
+/// sign-in while the sign-in mode or the password is saved, and the delete of every account while another request
 /// deletes or adds one. Also a setup sign-in that saved its login before the database failed: the
 /// browser is told the setup is saved.
 /// </summary>
@@ -27,7 +27,8 @@ namespace LancacheManager.Tests;
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class SignInRaceTests : IDisposable
 {
-    private const string MemberPassword = "member-password";
+    internal const string MemberPassword = "member-password";
+    private const string NewMemberPassword = "Chosen-Badger-3";
     private const string GuestToken = "guest-token-before-the-setup";
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"lcm-sign-in-race-{Guid.NewGuid():N}");
 
@@ -89,11 +90,119 @@ public sealed class SignInRaceTests : IDisposable
 
         var answer = await SignInDuringSaveAsync(scene, owner, member, AccountMode.Oidc);
 
-        var refused = Assert.IsType<ObjectResult>(answer.Result);
-        Assert.Equal(StatusCodes.Status401Unauthorized, refused.StatusCode);
-        Assert.Equal(CredentialRefusalResponse.InvalidCredentials, Assert.IsType<CredentialRefusalResponse>(refused.Value).StageKey);
+        AssertInvalidCredentials(answer);
         Assert.True(await MemberSessionRevokedAsync(scene, member),
             "a member's password session made while single sign-on only was saved outlived the switch");
+    }
+
+    /// <summary>
+    /// The owner sets a new password for the member after the old one was checked. The sign-in with the old
+    /// one is refused like any wrong password, the browser keeps the session it held, and the new password
+    /// stays, also when the checked hash was due for a rewrite.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APasswordSignInWhileThePasswordIsReplaced_IsRefusedAndTheNewPasswordStaysAsync(bool dueForRewrite)
+    {
+        (SignInModeScene scene, UserAccount owner, UserAccount member) = await SceneAsync();
+        await using SignInModeScene installation = scene;
+        if (dueForRewrite)
+            await StoreMemberHashAsync(scene, member, AccountLoginTests.NewHasher(1_000).HashPassword(member, MemberPassword));
+        UserSession saving = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+        (string heldToken, _) = await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner);
+        var request = new DefaultHttpContext();
+        request.Request.Headers.Cookie = $"LancacheManager.Session={heldToken}";
+
+        ActionResult<LoginResponse> answer = await SignInAsync(scene, member, async () =>
+        {
+            ActionResult<AccountResponse> edited = await scene.Controller<AccountsController>(saving)
+                .EditAccountAsync(member.Id, new EditAccountRequest { Username = member.Username, Password = NewMemberPassword });
+            Assert.IsType<OkObjectResult>(edited.Result);
+        }, request);
+
+        AssertInvalidCredentials(answer);
+        Assert.Empty(request.Response.Headers.SetCookie.ToString());
+        Assert.True(await MemberSessionRevokedAsync(scene, member), "the old password left a live session behind");
+        Assert.NotNull(await scene.Sessions.ValidateSessionAsync(heldToken));
+        Assert.Equal(
+            PasswordVerificationResult.Success,
+            new PasswordHasher<UserAccount>().VerifyHashedPassword(
+                member, await AccountLoginTests.StoredHashAsync(scene.Database, member.Id), NewMemberPassword));
+        await using AppDbContext read = await scene.Database.Factory.CreateDbContextAsync();
+        List<IdentityAuditEvent> audited = await read.IdentityAuditEntries
+            .Where(entry => entry.TargetAccountId == member.Id && entry.Event != IdentityAuditEvent.PasswordChanged)
+            .Select(entry => entry.Event)
+            .ToListAsync();
+        Assert.Equal([IdentityAuditEvent.LoginFailed], audited);
+    }
+
+    /// <summary>
+    /// A change that leaves the typed password in force does not refuse the sign-in, and a hash another
+    /// sign-in already rewrote is not written a second time.
+    /// </summary>
+    [Theory]
+    [InlineData("renamed")]
+    [InlineData("hash rewritten")]
+    public async Task APasswordSignInBesideAnotherChangeOfTheAccount_SignsInAsync(string change)
+    {
+        (SignInModeScene scene, UserAccount owner, UserAccount member) = await SceneAsync();
+        await using SignInModeScene installation = scene;
+        await StoreMemberHashAsync(scene, member, AccountLoginTests.NewHasher(1_000).HashPassword(member, MemberPassword));
+        UserSession saving = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+        string rewritten = new PasswordHasher<UserAccount>().HashPassword(member, MemberPassword);
+
+        ActionResult<LoginResponse> answer = await SignInAsync(scene, member, async () =>
+        {
+            if (change == "hash rewritten")
+            {
+                await StoreMemberHashAsync(scene, member, rewritten);
+                return;
+            }
+            ActionResult<AccountResponse> edited = await scene.Controller<AccountsController>(saving)
+                .EditAccountAsync(member.Id, new EditAccountRequest { Username = "renamed" });
+            Assert.IsType<OkObjectResult>(edited.Result);
+        });
+
+        Assert.IsType<OkObjectResult>(answer.Result);
+        Assert.False(await MemberSessionRevokedAsync(scene, member));
+        string stored = await AccountLoginTests.StoredHashAsync(scene.Database, member.Id);
+        Assert.Equal(
+            PasswordVerificationResult.Success,
+            new PasswordHasher<UserAccount>().VerifyHashedPassword(member, stored, MemberPassword));
+        if (change == "hash rewritten")
+            Assert.Equal(rewritten, stored);
+    }
+
+    /// <summary>
+    /// A password change holds the account lock from its read to its save. The sign-in waits for that save
+    /// before it compares the hash, so it cannot read the old hash and then store over the new one.
+    /// </summary>
+    [Fact]
+    public async Task APasswordSignInBesideAPasswordChangeBeingSaved_WaitsForTheSaveAsync()
+    {
+        (SignInModeScene scene, _, UserAccount member) = await SceneAsync();
+        await using SignInModeScene installation = scene;
+        Task<ActionResult<LoginResponse>> signingIn;
+        bool waited;
+        await AccountsController._accountWriteLock.WaitAsync();
+        try
+        {
+            signingIn = SignInAsync(scene, member, () => Task.CompletedTask);
+            // Passes after the full second; a sign-in that does not wait ends long before it.
+            await Task.WhenAny(signingIn, Task.Delay(TimeSpan.FromSeconds(1)));
+            waited = !signingIn.IsCompleted;
+            await StoreMemberHashAsync(scene, member, new PasswordHasher<UserAccount>().HashPassword(member, NewMemberPassword));
+        }
+        finally
+        {
+            AccountsController._accountWriteLock.Release();
+        }
+
+        ActionResult<LoginResponse> answer = await signingIn;
+        Assert.True(waited, "the sign-in did not wait for the password change");
+        AssertInvalidCredentials(answer);
+        Assert.True(await MemberSessionRevokedAsync(scene, member), "the old password left a live session behind");
     }
 
     [Fact]
@@ -203,8 +312,25 @@ public sealed class SignInRaceTests : IDisposable
     private static async Task<ActionResult<LoginResponse>> SignInDuringSaveAsync(
         SignInModeScene scene, UserAccount owner, UserAccount member, AccountMode mode)
     {
-        var saving = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
-        var app = scene.App;
+        UserSession saving = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+        return await SignInAsync(scene, member, async () =>
+        {
+            ActionResult<AccessSetupResponse> saved = await scene.Controller<AccessController>(saving)
+                .SetUpAsync(new AccessSetupRequest { Mode = mode, ApiKey = scene.ApiKey.GetApiKey() });
+            Assert.True(saved.Result is OkObjectResult, $"saving {mode} was answered {(saved.Result as ObjectResult)?.StatusCode}");
+        });
+    }
+
+    /// <summary>
+    /// The member's password sign-in, with <paramref name="meanwhile"/> run after the password was checked
+    /// and before the session is made. <paramref name="request"/> is the browser's request, a new one when null.
+    /// </summary>
+    internal static async Task<ActionResult<LoginResponse>> SignInAsync(
+        SignInModeScene scene, UserAccount member, Func<Task> meanwhile, DefaultHttpContext? request = null)
+    {
+        ServiceProvider app = scene.App;
+        request ??= new DefaultHttpContext();
+        request.RequestServices = app;
         var controller = new AuthController(
             app.GetRequiredService<SessionService>(),
             NullLogger<AuthController>.Instance,
@@ -217,15 +343,25 @@ public sealed class SignInRaceTests : IDisposable
             app.GetRequiredService<IdentityAuditService>(),
             app.GetRequiredService<AccessService>())
         {
-            AccessModeRead = async () =>
-            {
-                var saved = await scene.Controller<AccessController>(saving)
-                    .SetUpAsync(new AccessSetupRequest { Mode = mode, ApiKey = scene.ApiKey.GetApiKey() });
-                Assert.True(saved.Result is OkObjectResult, $"saving {mode} was answered {(saved.Result as ObjectResult)?.StatusCode}");
-            }
+            AccessModeRead = meanwhile
         };
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = app } };
+        controller.ControllerContext = new ControllerContext { HttpContext = request };
         return await controller.LoginAsync(new LoginRequest { Username = member.Username, Password = MemberPassword });
+    }
+
+    /// <summary>Stores the member's password hash as another request would, with no sign-in or edit around it.</summary>
+    private static async Task StoreMemberHashAsync(SignInModeScene scene, UserAccount member, string hash)
+    {
+        await using AppDbContext context = await scene.Database.Factory.CreateDbContextAsync();
+        await context.UserAccounts.Where(account => account.Id == member.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(account => account.PasswordHash, hash));
+    }
+
+    internal static void AssertInvalidCredentials(ActionResult<LoginResponse> answer)
+    {
+        ObjectResult refused = Assert.IsType<ObjectResult>(answer.Result);
+        Assert.Equal(StatusCodes.Status401Unauthorized, refused.StatusCode);
+        Assert.Equal(CredentialRefusalResponse.InvalidCredentials, Assert.IsType<CredentialRefusalResponse>(refused.Value).StageKey);
     }
 
     private static async Task<bool> MemberSessionRevokedAsync(SignInModeScene scene, UserAccount member)

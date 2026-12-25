@@ -108,4 +108,17 @@ internal sealed class PurgeLogEntriesReport
 
     [System.Text.Json.Serialization.JsonPropertyName("error")]
     public string? Error { get; set; }
+
+    /// <summary>File names of the logs the app may not open. The host finds them itself before the purge.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<string> RefusedLogs { get; set; } = [];
+
+    /// <summary>
+    /// The datasource as the warning about kept log lines names it, with its refused logs when they are known,
+    /// or null when the purge kept no line for want of permission.
+    /// </summary>
+    public string? LinesKeptIn(string datasourceName) =>
+        RefusedLogs.Count > 0 ? $"{datasourceName} ({string.Join(", ", RefusedLogs)})"
+        : PermissionErrors > 0 ? datasourceName
+        : null;
 }

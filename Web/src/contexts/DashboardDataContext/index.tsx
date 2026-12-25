@@ -651,6 +651,8 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       // The server writes the nicknames and host names into the client rows of every range, so a
       // change of the lookup, or of what a guest may see, leaves the names on screen wrong.
       ClientHostnamesChanged: () => handleForcedRefreshEvent('ClientHostnamesChanged'),
+      // An import adds download rows to every time range, not just 'live'.
+      LogProcessingComplete: () => handleForcedRefreshEvent('LogProcessingComplete'),
       DefaultGuestPreferencesChanged: (event: DefaultGuestPreferencesChangedEvent) => {
         if (event.key !== 'showClientNicknames') return;
         handleForcedRefreshEvent('DefaultGuestPreferencesChanged');

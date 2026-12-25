@@ -76,6 +76,7 @@ const hooks = {
   useId: () => 'overlay-title'
 };
 const { MODAL_EXIT_MS } = await import(await compileTree('../src/hooks/useExitPresence.ts'));
+const { holdAppRoot, holdScrollLock } = await import(await compileTree('../src/utils/appRoot.ts'));
 const shared = {
   React: { ...React, ...hooks },
   ...hooks,
@@ -83,6 +84,11 @@ const shared = {
   useTranslation: () => ({ t: (key) => key }),
   MODAL_EXIT_MS,
   useDialogFocus: () => undefined,
+  useDialogHold: make('src/hooks/useDialogHold.ts', 'useDialogHold', {
+    ...hooks,
+    holdAppRoot,
+    holdScrollLock
+  }),
   useExitPresence: make('src/hooks/useExitPresence.ts', 'useExitPresence', hooks)
 };
 const components = {

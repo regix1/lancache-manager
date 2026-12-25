@@ -1006,7 +1006,8 @@ public class ScheduledPrefillServiceTests
             await InvokeExecuteWorkAsync(service).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.DoesNotContain(scheduleId, harness.Notifications.Terminals.Keys);
             Assert.DoesNotContain("Scheduled Prefill - Riot - Default", harness.Tracker.RegisteredNames.Skip(1));
-            Assert.Contains(scheduleId.ToString("N"), ((PrefillConfigStateServiceProxy)harness.StateService).BasisWrites);
+            // The held run has not started, so its schedule stays due.
+            Assert.DoesNotContain(scheduleId.ToString("N"), ((PrefillConfigStateServiceProxy)harness.StateService).BasisWrites);
             Assert.Contains("Scheduled Prefill - BattleNet - Default", harness.Tracker.RegisteredNames);
             Assert.Null(service.TriggerServiceRun(PrefillPlatform.Riot, scheduleId));
             Assert.Equal(1, harness.Tracker.ActiveCount);
@@ -1575,7 +1576,7 @@ public class ScheduledPrefillServiceTests
     }
 
     // A tick hands its services to a detached run, so this returns once the tick it started has finished.
-    private static async Task InvokeExecuteWorkAsync(ScheduledPrefillService service)
+    internal static async Task InvokeExecuteWorkAsync(ScheduledPrefillService service)
     {
         var executeWork = typeof(ScheduledPrefillService)
             .GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;

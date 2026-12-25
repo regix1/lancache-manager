@@ -5,8 +5,8 @@
 mod ingest_run;
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
-use std::process::Command;
 use std::str::FromStr;
 
 use ingest_run::IngestSchema;
@@ -93,33 +93,22 @@ async fn lost_database_connection_and_non_permission_check_failure_are_classifie
         "[steam] 10.0.2.9 / - - - [03/Jan/2026:12:00:00 +0000] \"GET /depot/480/chunk/1111111111111111111111111111111111111111 HTTP/1.1\" 200 64 \"-\" \"Valve/Steam HTTP Client 1.0\" \"MISS\" \"lancache.steamcontent.com\" \"-\"\n",
     )
     .unwrap();
-    let positions = temp.path().join("positions.json");
-    fs::write(&positions, r#"{"schema_version":1,"sources":{}}"#).unwrap();
-    let progress_path = temp.path().join("progress.json");
-
-    let run_progress = progress_path.clone();
-    let run_logs = logs.clone();
-    let run_positions = positions.clone();
-    let _output = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_log_processor"))
-            .arg(&run_logs)
-            .arg(&run_progress)
-            .arg("0")
-            .arg("default")
-            .arg(&run_positions)
-            .env("DATABASE_URL", proxy_url)
-            .env("TZ", "UTC")
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap();
+    let mut import = schema.import_command(
+        &logs,
+        temp.path(),
+        &serde_json::json!({}),
+        &[("DATABASE_URL", OsStr::new(&proxy_url))],
+    );
+    let _output = tokio::task::spawn_blocking(move || import.output().unwrap())
+        .await
+        .unwrap();
 
     proxy_task.abort();
     schema.drop().await;
 
     let progress: serde_json::Value =
-        serde_json::from_slice(&fs::read(&progress_path).unwrap()).expect("read progress.json");
+        serde_json::from_slice(&fs::read(temp.path().join("progress.json")).unwrap())
+            .expect("read progress.json");
     let database_error = progress["database_error"].as_str();
     if database_error.is_none() {
         wrong.push(format!(

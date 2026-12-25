@@ -869,7 +869,13 @@ for (const status of ['completed', 'failed', 'canceled']) {
       });
       const [{ source, patch }] = patches;
       assert.equal(source, 'completion');
-      assert.ok(!('detailMessage' in patch), 'an unconfigured detail line is left as it was');
+      // Only a canceled ending clears it, because the last progress line can read as finished.
+      assert.equal(
+        'detailMessage' in patch,
+        status === 'canceled',
+        'an unconfigured detail line is left as it was unless the run was canceled'
+      );
+      assert.equal(patch.detailMessage, undefined);
       const sentences = configured
         ? {
             completed: 'Required completion sentence',

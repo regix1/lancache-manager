@@ -607,7 +607,7 @@ public class PersistentPrefillController : ControllerBase
     }
 
     /// <summary>
-    /// Reads the current credential challenge or login state, without waiting.
+    /// Reads the current credential challenge or login state, without waiting. A user-role account is refused.
     /// </summary>
     /// <remarks>
     /// Of the running persistent session. AccountHolder analog of
@@ -623,6 +623,12 @@ public class PersistentPrefillController : ControllerBase
         [FromQuery] long? loginAttempt = null,
         CancellationToken cancellationToken = default)
     {
+        // UserRoleRefusalFilter lets every read through, and a challenge can carry a sign-in code.
+        if (HttpContext.GetUserSession()?.SessionType == SessionType.User)
+        {
+            return Forbid();
+        }
+
         // sessionId is REQUIRED - no fallback defaults - so a
         // reader pinned to session A can never be served session B's challenge after a stop/start race.
         if (string.IsNullOrWhiteSpace(sessionId))

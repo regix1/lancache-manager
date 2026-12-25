@@ -3,7 +3,6 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Filters;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -239,7 +238,8 @@ public class AccountsController : ControllerBase
     ///
     /// A 409 response has two meanings: <see cref="AccountRefusalResponse"/> when the requested
     /// username is taken, or <see cref="ChangedElsewhereResponse{T}"/> when the account changed
-    /// after <see cref="EditAccountRequest.ExpectedUpdatedAtUtc"/>.
+    /// after <see cref="EditAccountRequest.ExpectedUpdatedAtUtc"/> or no longer has
+    /// <see cref="EditAccountRequest.ExpectedFingerprint"/>.
     /// </remarks>
     [HttpPut("{id:guid}")]
     [HandlerChecksCaller]
@@ -291,9 +291,14 @@ public class AccountsController : ControllerBase
             }
 
             // A save whose name and optional password already match the stored account is a retry
-            // of a lost answer, so it proceeds even with an older time under the route's rate limit.
-            if (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt
-                && !(account.UpdatedAtUtc ?? account.CreatedAtUtc).IsUnchangedSince(expectedUpdatedAt)
+            // of a lost answer, so it proceeds even with an older time or fingerprint under the route's
+            // rate limit.
+            bool changedElsewhere =
+                (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt
+                    && !(account.UpdatedAtUtc ?? account.CreatedAtUtc).IsUnchangedSince(expectedUpdatedAt))
+                || (request.ExpectedFingerprint is { } expectedFingerprint
+                    && !string.Equals(ToResponse(account).Fingerprint, expectedFingerprint, StringComparison.Ordinal));
+            if (changedElsewhere
                 && !(string.Equals(account.Username, credentials.Username, StringComparison.Ordinal)
                     && (request.Password == null
                         || _passwordHasher.VerifyHashedPassword(account, account.PasswordHash, request.Password)
@@ -474,9 +479,7 @@ public class AccountsController : ControllerBase
         // Before the row goes, as the account reset does, so a clear that fails deletes nothing and can
         // be retried; a game login saved by a deleted account would keep signing prefill in as them.
         var ids = new HashSet<Guid> { account.Id };
-        await HttpContext.RequestServices.GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
-        await HttpContext.RequestServices.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
-        await HttpContext.RequestServices.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(ids, CancellationToken.None);
+        await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, ids, CancellationToken.None);
 
         await _accountWriteLock.WaitAsync();
         try
@@ -493,10 +496,26 @@ public class AccountsController : ControllerBase
         {
             _accountWriteLock.Release();
         }
-        // After the delete is saved, so a failed save leaves the account its sign-in links.
-        _accessService.ForgetAccounts([account.Id]);
+        try
+        {
+            // After the delete is saved, so a failed save leaves the account its sign-in links.
+            _accessService.ForgetAccounts([account.Id]);
 
-        await _sessionService.RevokeAccountSessionsAsync(account.Id, HttpContext.RequestServices);
+            await _sessionService.RevokeAccountSessionsAsync(account.Id, HttpContext.RequestServices);
+        }
+        finally
+        {
+            // Until its sessions ended the account could still store a game login after the clear above.
+            // The delete is saved, so a clear that fails here must not report it as failed.
+            try
+            {
+                await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, ids, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Game logins were not all cleared after account {AccountId} was deleted", account.Id);
+            }
+        }
 
         await RecordAsync(IdentityAuditEvent.AccountDeleted, caller, session, account.Id);
 
@@ -603,7 +622,10 @@ public class AccountsController : ControllerBase
                 : null,
             UpdatedAtUtc = account.UpdatedAtUtc is { } updatedAt
                 ? DateTime.SpecifyKind(updatedAt, DateTimeKind.Utc)
-                : null
+                : null,
+            // Forms open across an update send back the text the older version made, so the names and the
+            // order of these values are part of it.
+            Fingerprint = StoredVersion.Of(new { account.Id, account.Username, account.PasswordHash })
         };
     }
 

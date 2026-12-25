@@ -342,11 +342,15 @@ public sealed partial class UnmappedFileRemovalTests
         Assert.Null(await run.StoredBucketAsync());
     }
 
-    [Fact]
-    public async Task ALogTheImporterLeftUnread_IsRefusedAsLogsBehindAsync()
+    // This removal deletes every file no download names, so one log that refuses the app stops it too.
+    [Theory]
+    [InlineData(LogReadOutcome.SomethingElseLeft)]
+    [InlineData(LogReadOutcome.OnlyRefusedLogsLeft)]
+    public async Task ALogTheImporterLeftUnread_IsRefusedAsLogsBehindAsync(LogReadOutcome leftUnread)
     {
         await using var run = await Run.CreateAsync();
         run.Importer.OnRead = _ => Task.FromResult(false);
+        run.Importer.LeftUnread = leftUnread;
 
         var refused = await run.RemoveAsync();
 
@@ -1442,7 +1446,12 @@ public sealed partial class UnmappedFileRemovalTests
     {
         public Func<ResolvedDatasource, Task<bool>> OnRead { get; set; } = _ => Task.FromResult(true);
 
-        internal override Task<bool> ReadToEndAsync(ResolvedDatasource datasource, CancellationToken cancellationToken) =>
-            OnRead(datasource);
+        /// <summary>The answer when <see cref="OnRead"/> says that a log is left unread.</summary>
+        public LogReadOutcome LeftUnread { get; set; } = LogReadOutcome.SomethingElseLeft;
+
+        internal override async Task<LogReadOutcome> ReadToEndAsync(
+            ResolvedDatasource datasource,
+            CancellationToken cancellationToken) =>
+            await OnRead(datasource) ? LogReadOutcome.EveryLogRead : LeftUnread;
     }
 }

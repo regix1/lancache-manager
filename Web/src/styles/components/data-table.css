@@ -112,7 +112,13 @@
     opacity: 0.3;
   }
 
-  .data-table-resize-handle:hover .data-table-resize-line {
+  .data-table-resize-handle:focus-visible {
+    /* The full-height line below is the focus mark. */
+    outline: none;
+  }
+
+  .data-table-resize-handle:hover .data-table-resize-line,
+  .data-table-resize-handle:focus-visible .data-table-resize-line {
     height: 100%;
     width: 2px;
   }
@@ -128,7 +134,8 @@
     background-color: var(--theme-primary);
   }
 
-  .data-table-resize-handle:hover .data-table-resize-line-hover {
+  .data-table-resize-handle:hover .data-table-resize-line-hover,
+  .data-table-resize-handle:focus-visible .data-table-resize-line-hover {
     opacity: 1;
   }
 

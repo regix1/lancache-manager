@@ -137,22 +137,6 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
         return Task.CompletedTask;
     }
 
-    // ===== Post-Create Hook =====
-
-    protected override async Task<ClientGroup> PostCreateAsync(ClientGroup entity, CreateClientGroupRequest request)
-    {
-        // Add initial IPs if provided
-        if (request.InitialIps?.Count > 0)
-        {
-            var desiredIps = ClientIpList.Normalize(request.InitialIps, out _);
-            await _clientGroupsRepository.SetMembersAsync(entity.Id, desiredIps);
-
-            // Refresh to get updated members
-            entity = await _clientGroupsRepository.GetByIdAsync(entity.Id) ?? entity;
-        }
-        return entity;
-    }
-
     // ===== Override Create to return Created with location =====
 
     /// <summary>
@@ -161,7 +145,7 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     /// <remarks>
     /// An address that could not be taken (already owned by another group, or not a valid
     /// address) is named in <see cref="CreateClientGroupResponse.RejectedIps"/> rather than
-    /// silently dropped; if none of the requested addresses could be taken, the group is not kept.
+    /// silently dropped; if none of the requested addresses could be taken, the group is not created.
     /// </remarks>
     [HttpPost]
     [Authorize(Policy = "AccountHolder")]
@@ -169,50 +153,44 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     public override async Task<IActionResult> CreateAsync([FromBody] CreateClientGroupRequest request)
     {
         // The initial addresses are a member save, so a member save of another group taking the same
-        // address at the same moment would otherwise fail this create on the unique address index
-        // and leave the new group saved with none of them.
-        // The create takes no request token: a disconnect after the group row is saved would otherwise leave it
-        // without its addresses, without the discard below and without its push.
+        // address at the same moment would otherwise fail this create on the unique address index.
+        // The create takes no request token: a disconnect once the save started would otherwise leave a
+        // stored group without its push.
         await _stampedWriteLock.WaitAsync(CancellationToken.None);
         try
         {
             await ValidateCreateAsync(request);
 
-            var entity = FromCreateRequest(request);
-            ClientGroup created = await _repository.CreateAsync(entity, CancellationToken.None);
-            try
+            ClientGroup entity = FromCreateRequest(request);
+
+            // The addresses no other group holds go into the group's own save, so a save that fails leaves
+            // no group behind whose nickname would refuse the next try. Under the lock they stay free
+            // until then.
+            List<string> requestedIps = ClientIpList.Normalize(request.InitialIps, out _);
+            if (requestedIps.Count > 0)
             {
-                created = await PostCreateAsync(created, request);
+                Dictionary<string, ClientGroupAssignment> assignedIps =
+                    await _clientGroupsRepository.GetIpMappingAsync(CancellationToken.None);
+                foreach (string ip in requestedIps.Where(ip => !assignedIps.ContainsKey(ip)))
+                {
+                    entity.Members.Add(new ClientGroupMember { ClientIp = ip, AddedAtUtc = DateTime.UtcNow });
+                }
             }
-            catch (Exception ex)
+
+            // An address the caller asked for that the group does not get is already named by another
+            // group, or it was not an address. Naming it here is what stops a group being created with
+            // fewer addresses than the user chose while the response reads as a clean success.
+            List<string> rejectedIps = RejectedInitialIps(request.InitialIps, entity.Members.Select(m => m.ClientIp).ToList());
+
+            // Not one of the addresses the caller chose could be taken, so a stored group would leave a
+            // nickname holding nothing they asked for behind a response that reads as a success. Nothing
+            // is saved, and the addresses that blocked it are named. A create that asked for no addresses
+            // is a different thing and still succeeds.
+            if (rejectedIps.Count > 0 && entity.Members.Count == 0)
             {
-                // The answer is an error, so the group must not stay saved without the addresses it was
-                // created with: a retry would then be refused as a duplicate nickname.
-                _logger.LogWarning(ex, "Discarded {Resource} {Nickname}: its addresses could not be saved",
-                    ResourceName, created.Nickname);
-                await _clientGroupsRepository.DeleteAsync(created.Id, CancellationToken.None);
-                throw;
-            }
-
-            var dto = ToDto(created);
-
-            // An address the caller asked for that is not on the group afterwards did not make it - it is
-            // already named by another group, or it was not an address. Naming it here is what stops a
-            // group being created with fewer addresses than the user chose while the response reads as a
-            // clean success.
-            var rejectedIps = RejectedInitialIps(request.InitialIps, dto.MemberIps);
-
-            // Not one of the addresses the caller chose could be taken, so keeping the group would leave a
-            // nickname holding nothing they asked for behind a response that reads as a success. Removing
-            // it puts them back where they started, with the addresses that blocked it named. A create
-            // that asked for no addresses is a different thing and still succeeds.
-            if (rejectedIps.Count > 0 && dto.MemberIps.Count == 0)
-            {
-                await _clientGroupsRepository.DeleteAsync(created.Id, CancellationToken.None);
-
                 _logger.LogWarning(
-                    "Discarded {Resource} {Nickname}: none of the {Count} requested addresses could be taken",
-                    ResourceName, created.Nickname, rejectedIps.Count);
+                    "Did not create {Resource} {Nickname}: none of the {Count} requested addresses could be taken",
+                    ResourceName, entity.Nickname, rejectedIps.Count);
 
                 return Conflict(new RejectedClientIpsResponse
                 {
@@ -220,6 +198,9 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
                     RejectedIps = rejectedIps
                 });
             }
+
+            ClientGroup created = await _repository.CreateAsync(entity, CancellationToken.None);
+            ClientGroupDto dto = ToDto(created);
 
             await OnCreatedAsync(created, dto);
 

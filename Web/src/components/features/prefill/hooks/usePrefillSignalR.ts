@@ -132,6 +132,22 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   const runsRequestRef = useRef<Map<string, Promise<void>>>(new Map());
   const runsAgainRef = useRef(new Set<string>());
   const cancelRunsRef = useRef(new Set<string>());
+  // Runs whose Cancel got no answer in time. Their text is over once a list of the server shows the cancel or
+  // the run's end; the text an End left on the same run is not in here.
+  const unansweredCancelsRef = useRef(new Set<string>());
+  const clearSettledCancels = useCallback((listed: PrefillRun[]) => {
+    const settled = listed.filter(
+      (run) =>
+        unansweredCancelsRef.current.has(run.runId) &&
+        (run.cancelRequested || !isPrefillRunActive(run))
+    );
+    if (settled.length === 0) return;
+    for (const run of settled) unansweredCancelsRef.current.delete(run.runId);
+    setRunErrors((errors) => ({
+      ...errors,
+      ...Object.fromEntries(settled.map((run) => [run.runId, '']))
+    }));
+  }, []);
   const endingRunsRef = useRef(new Set<string>());
   const [endingRunIds, setEndingRunIds] = useState<string[]>([]);
   const pendingProgressRef = useRef(new Map<string, PrefillProgress>());
@@ -153,12 +169,16 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     setRuns(runsRef.current);
     setRunErrors({});
     cancelRunsRef.current.clear();
+    unansweredCancelsRef.current.clear();
     endingRunsRef.current.clear();
     setEndingRunIds([]);
   }, [session?.id]);
+  // Only a list the server sent runs this: the same runs merged again would undo a newer read.
   useEffect(() => {
-    if (session?.runs) updateRuns(session.runs);
-  }, [session, updateRuns]);
+    if (!session?.runs) return;
+    clearSettledCancels(session.runs);
+    updateRuns(session.runs);
+  }, [session?.runs, clearSettledCancels, updateRuns]);
   const [isConnecting, setIsConnecting] = useState(false);
   // Reactive "the hub socket is up" flag, driven by the connection lifecycle below. Consumers
   // depend on it to re-run one-shot reads (e.g. the size estimate) once the socket returns.
@@ -213,6 +233,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
                 const currentRuns = await ApiService.handleResponse<PrefillRun[]>(response);
                 if (sessionRef.current?.id !== sessionId) return;
                 runsRef.current = dropUnlistedFinishedRuns(runsRef.current, currentRuns);
+                clearSettledCancels(currentRuns);
                 updateRuns(currentRuns);
               } catch (error: unknown) {
                 if (sessionRef.current?.id !== sessionId) return;
@@ -232,7 +253,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         return request;
       }
     },
-    [updateRuns, serviceBasePath]
+    [updateRuns, clearSettledCancels, serviceBasePath]
   );
 
   const refreshRuns = useCallback(async () => {
@@ -275,6 +296,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       updateRuns([{ ...run, cancelRequested: true }]);
       try {
         await ApiService.cancelPrefillRun(currentSession.id, runId, serviceBasePath);
+        unansweredCancelsRef.current.delete(runId);
         setRunErrors((errors) => ({ ...errors, [runId]: '' }));
         await refreshRuns();
       } catch (error: unknown) {
@@ -283,11 +305,17 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           item.runId === runId ? { ...item, cancelRequested: false } : item
         );
         setRuns(runsRef.current);
-        const text = isTimeoutError(error)
+        const unanswered = isTimeoutError(error);
+        const text = unanswered
           ? t('common.errors.changeNoAnswer')
           : t('prefill.log.failedCancelPrefill');
         setRunErrors((errors) => ({ ...errors, [runId]: text }));
         console.warn('Prefill cancellation:', getErrorMessage(error));
+        if (unanswered) {
+          unansweredCancelsRef.current.add(runId);
+          // The server may have accepted the cancel before the limit ended.
+          void refreshRuns();
+        } else unansweredCancelsRef.current.delete(runId);
       } finally {
         cancelRunsRef.current.delete(runId);
       }
@@ -309,10 +337,12 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       setEndingRunIds([...endingRunsRef.current]);
       try {
         await ApiService.endReconnectingPrefillRun(currentSession.id, runId, serviceBasePath);
+        unansweredCancelsRef.current.delete(runId);
         setRunErrors((errors) => ({ ...errors, [runId]: '' }));
         await refreshRuns();
       } catch (error: unknown) {
         if (sessionRef.current?.id !== currentSession.id) return;
+        unansweredCancelsRef.current.delete(runId);
         const text = isTimeoutError(error)
           ? t('common.errors.changeNoAnswer')
           : t('prefill.log.failedEndRun');
@@ -369,7 +399,12 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         registerPrefillEventHandlers(connection, {
           applyRunProgress,
           addLog,
-          onAuthStateChanged,
+          // The held session keeps the newest state, so a page still loading never goes back to an older one.
+          onAuthStateChanged: (authState) => {
+            if (sessionRef.current) sessionRef.current = { ...sessionRef.current, authState };
+            setSession((current) => current && { ...current, authState });
+            onAuthStateChanged(authState);
+          },
           setSession,
           setTimeRemaining,
           setIsLoggedIn,
@@ -485,31 +520,41 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           t('prefill.log.reconnectingExistingSession'),
           t('prefill.log.sessionDetail', { id: activeSession.id })
         );
+        const heldBefore = sessionRef.current;
         await connection.invoke('SubscribeToSessionAsync', activeSession.id);
 
-        setSession(activeSession);
-        sessionRef.current = activeSession;
-        setTimeRemaining(
-          Math.max(0, Math.floor((Date.parse(activeSession.expiresAt) - Date.now()) / 1000))
-        );
-        setIsLoggedIn(activeSession.authState === 'Authenticated');
+        // The server sends the session as it is now before it answers the subscribe, and a sign-in state can
+        // follow it. Both are newer than the listed session, so they stay.
+        const pushed = sessionRef.current;
+        const adopted =
+          pushed && pushed !== heldBefore && pushed.id === activeSession.id
+            ? pushed
+            : activeSession;
+        if (adopted === activeSession) {
+          setSession(activeSession);
+          sessionRef.current = activeSession;
+          setTimeRemaining(
+            Math.max(0, Math.floor((Date.parse(activeSession.expiresAt) - Date.now()) / 1000))
+          );
+          setIsLoggedIn(activeSession.authState === 'Authenticated');
+        }
 
         // Server truth: a prefill is already running on the daemon. Seed the runs the session
         // carries, then read the run list. This is what fixes the "already-running prefill shows
         // no bar / no cancel" core bug.
-        if (supportsConcurrentPrefill(activeSession)) {
-          updateRuns(activeSession.runs ?? []);
-          await rehydratePrefillProgress(activeSession.id);
+        if (supportsConcurrentPrefill(adopted)) {
+          updateRuns(adopted.runs ?? []);
+          await rehydratePrefillProgress(adopted.id);
           return;
         }
 
         addLog(
           'success',
           t('prefill.log.reconnectedExistingSession'),
-          t('prefill.log.containerDetail', { name: activeSession.containerName })
+          t('prefill.log.containerDetail', { name: adopted.containerName })
         );
         // A session with no time left gets no "expires in" line; the expired panel says it.
-        const secondsLeft = Math.floor((Date.parse(activeSession.expiresAt) - Date.now()) / 1000);
+        const secondsLeft = Math.floor((Date.parse(adopted.expiresAt) - Date.now()) / 1000);
         if (secondsLeft > 0) {
           addLog(
             'info',
@@ -518,7 +563,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         }
 
         // A service without a login gets no line about one.
-        if (requiresLogin && activeSession.authState === 'Authenticated') {
+        if (requiresLogin && adopted.authState === 'Authenticated') {
           addLog('info', t('prefill.log.alreadyLoggedIn', { service: t(serviceNameKey) }));
         } else if (requiresLogin) {
           addLog('info', t('prefill.log.loginPrompt', { service: t(serviceNameKey) }));

@@ -1,4 +1,5 @@
 using LancacheManager.Core.Services.SteamPrefill;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 
 namespace LancacheManager.Core.Services;
@@ -28,6 +29,13 @@ public abstract partial class PrefillDaemonServiceBase
         var terminated = 0;
         var stalledFailed = 0;
         var abandonedLoginsCanceled = 0;
+
+        // Written before the sessions are looked at: the run of a kept record may have ended and its session closed.
+        if (await _cacheService.WriteKeptRecordsAsync(Platform, _stateService.GetCacheGeneration,
+                record => DatabaseStepAsync(null, () => RecordCacheAsync(record.AppId, record.AppName, record.TotalBytes,
+                    record.CachedBy, record.CacheRevision, record.Depots, record.RunStartedAtUtc, record.CachedAtUtc)),
+                cancellationToken))
+            await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
 
         // A session with no runs still needs a pass while it is recovering or a pass skipped its read. The reads
         // run together because one whose daemon cannot be reached waits out the client's connect bound, and the
@@ -245,7 +253,7 @@ public abstract partial class PrefillDaemonServiceBase
                 return false;
             if (run.SilentFor(nowUtc) is not { } silentFor || silentFor <= stallThreshold)
                 return false;
-            await RecordRunCancellationAsync(run.PrefillRunId, "stalled");
+            await RecordRunCancellationAsync(run, "stalled");
             run.CancelReason = "stalled";
             run.CancelDeadlineUtc = nowUtc + stallThreshold;
             run.CancelRequested = true;

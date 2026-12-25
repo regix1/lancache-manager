@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -200,6 +201,13 @@ internal static class CacheScanGateHarness
             _ => throw new NotSupportedException(method.Name)
         }))
         .BuildServiceProvider();
+
+    internal static LancacheMetricsService NewMetrics() => new(
+        MetricsServices(),
+        NullLogger<LancacheMetricsService>.Instance,
+        new ConfigurationBuilder().Build(),
+        Stopwatch.GetTimestamp,
+        () => new DownloadSpeedSnapshot { StreamId = "silent-disk-tests" });
 
     /// <summary>A prefill rule for one address; an empty address and no services mean every address and every service.</summary>
     internal static ClientExclusionRule PrefillRule(string ip, string mode, params PrefillPlatform[] services) => new()

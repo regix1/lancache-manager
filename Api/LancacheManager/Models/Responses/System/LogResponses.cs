@@ -129,6 +129,13 @@ public class DatasourceServiceCountsResponse
 
     [JsonPropertyName("serviceCounts")]
     public Dictionary<string, ulong> ServiceCounts { get; set; } = new();
+
+    /// <summary>
+    /// File names of the logs that could not be read, so <see cref="ServiceCounts"/> misses their entries;
+    /// empty when every log was read.
+    /// </summary>
+    [JsonPropertyName("unreadableLogs")]
+    public IReadOnlyList<string> UnreadableLogs { get; set; } = [];
 }
 
 /// <summary>

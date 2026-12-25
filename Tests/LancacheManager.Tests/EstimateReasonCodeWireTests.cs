@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Text.Json;
+using LancacheManager.Core.Services.SteamPrefill;
 
 namespace LancacheManager.Tests;
 
@@ -42,7 +43,7 @@ public sealed class EstimateReasonCodeWireTests
                 }));
         }, timeout.Token);
 
-        var estimate = await client.GetSelectedAppsStatusAsync(["windows"], [], [], timeout.Token);
+        SelectedAppsStatus estimate = await client.GetSelectedAppsStatusAsync(["windows"], [], [], languages: null, timeout.Token);
         await daemon;
 
         // The hub hands this same object to the browser, so its serialized form is the browser's answer.

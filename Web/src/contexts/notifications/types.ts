@@ -259,6 +259,8 @@ export interface UnifiedNotification {
 
     // Cancellation flag
     canceled?: boolean;
+    /** The job ended and its cache repair still runs, so no cancel can reach the card. */
+    repairing?: boolean;
     /** The run's cache repair gave up; the card offers Retry. */
     repairFailed?: boolean;
   };

@@ -390,6 +390,22 @@ public class LogRemovalProgressTests
             paths, null!, null!, null!, null!, null!, datasources, null!, null!, null!, null!);
     }
 
+    /// <summary>Writes the log result of a child that left every log it was asked about as it was.</summary>
+    internal static async Task WriteUnchangedLogResultAsync(ProcessStartInfo start, CancellationToken cancellationToken)
+    {
+        NginxPublicationCheckFile check = JsonSerializer.Deserialize<NginxPublicationCheckFile>(
+            await File.ReadAllTextAsync(start.Environment["LANCACHE_LOG_CHECK"]!, cancellationToken),
+            JsonSerializerOptions.Web)!;
+        var unchanged = new NginxPublicationResult(
+            true,
+            check.Files.Select(file => new NginxPublicationRecord(
+                file.TargetPath, file.OriginalIdentity, null, file.OriginalIdentity, Changed: false, Deleted: false)).ToList());
+        await File.WriteAllTextAsync(
+            start.Environment["LANCACHE_LOG_RESULT"]!,
+            JsonSerializer.Serialize(unchanged, JsonSerializerOptions.Web),
+            cancellationToken);
+    }
+
     [Fact]
     public async Task LogStep_HoldsTheLogLockAndMarksItsSourceAroundTheChildAsync()
     {

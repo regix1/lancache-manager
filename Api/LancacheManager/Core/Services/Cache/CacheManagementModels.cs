@@ -3,6 +3,13 @@ using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services;
 
+/// <summary>
+/// One datasource's log lines per service, and the names of the logs the count had to leave out.
+/// </summary>
+public sealed record ServiceLogCounts(
+    IReadOnlyDictionary<string, long> Counts,
+    IReadOnlyList<string> UnreadableLogs);
+
 public partial class CacheManagementService
 {
     private class LogCountProgress

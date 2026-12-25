@@ -14,6 +14,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 
 namespace LancacheManager.Tests;
 
@@ -691,8 +692,14 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.NotNull(first);
         await s.Clock.WaitForActiveTimersAsync(timers + 1);
 
-        // A signed-in state the session holds without any sign-in having been applied.
+        // A signed-in state the session holds without any sign-in having been applied. One old reply still confirms it,
+        // and the next read says signed out.
         s.Session.AuthState = DaemonAuthState.Authenticated;
+        client.StatusHandler = _ =>
+        {
+            s.UseSteamAnswers();
+            return Task.FromResult<DaemonStatus?>(SteamStatus(s.Instance, signedIn: true));
+        };
         s.Clock.Advance(SignInAgainFirstWait);
         await first!.WaitAsync(TestTimeout);
 
@@ -924,16 +931,15 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.NotNull(first);
         await s.Clock.WaitForActiveTimersAsync(timers + 1);
 
-        // A signed-in state the session holds with no sign-in counted: the first retry's try will only confirm it.
-        s.Session.AuthState = DaemonAuthState.Authenticated;
         s.Clock.Advance(SignInAgainFirstWait);
         await client.StartLoginEntered.Task.WaitAsync(TestTimeout);
 
-        // A newer retry took the place meanwhile.
+        // The first retry was stopped, and a newer one took the place before it ended.
+        CancellationTokenSource firstStop = s.Session.SignInAgainCancel!;
         var newer = new TaskCompletionSource().Task;
         s.Session.SignInAgainAfterDrop = newer;
         s.Session.SignInAgainCancel = new CancellationTokenSource();
-        client.ReleaseStartLogin.SetResult();
+        await firstStop.CancelAsync();
         await first!.WaitAsync(TestTimeout);
 
         Assert.Same(newer, s.Session.SignInAgainAfterDrop);
@@ -1536,6 +1542,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         var client = new ScriptedLoginDaemonClient();
         using var s = await StartSignedInSteamAsync(client);
         await s.Client.RaiseStatusAsync(LogOffStatus(s.Instance));
+        // The daemon may still run an earlier sign-in.
+        s.Session.LoginLeftRunning = true;
         client.CancelAcknowledged = false;
 
         await Assert.ThrowsAsync<ConflictException>(() => s.Daemon.CancelLoginAsync(s.Session.Id));
@@ -2053,6 +2061,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         var client = new ScriptedLoginDaemonClient();
         using var s = await StartSignedInSteamAsync(client, interceptors: [failing]);
         await s.Client.RaiseStatusAsync(LogOffStatus(s.Instance));
+        // The daemon may still run an earlier sign-in.
+        s.Session.LoginLeftRunning = true;
         client.CancelAcknowledged = false;
         failing.Armed = true;
 
@@ -2288,9 +2298,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             client.LogoutCount == 0 ? LoggedInRead(s.Instance) : LogOffStatus(s.Instance));
         s.Daemon.HeldSavedLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var login = s.Daemon.ReusePersistentIntegrationLoginAsync(
-            s.Session.Id, null, () => { }, Guid.NewGuid(),
-            lease: new IntegrationLease(s.Daemon, 0, null, () => { }, () => { }), loginId: Guid.NewGuid());
+        Task<CredentialChallenge?> login = DaemonTestMethods.StartSavedLoginAsync(s.Daemon, s.Session);
         await s.Daemon.SavedLoginEntered.Task.WaitAsync(TestTimeout);
 
         Assert.Equal(1, client.LogoutCount);
@@ -2763,9 +2771,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         inner.StatusHandler = _ => Task.FromResult<DaemonStatus?>(LoggedInRead(s.Instance));
         s.Daemon.HeldSavedLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var refused = await Record.ExceptionAsync(() => s.Daemon.ReusePersistentIntegrationLoginAsync(
-            s.Session.Id, null, () => { }, Guid.NewGuid(),
-            lease: new IntegrationLease(s.Daemon, 0, null, () => { }, () => { }), loginId: Guid.NewGuid()).WaitAsync(TestTimeout));
+        Exception? refused = await Record.ExceptionAsync(
+            () => DaemonTestMethods.StartSavedLoginAsync(s.Daemon, s.Session).WaitAsync(TestTimeout));
         s.Daemon.HeldSavedLogin.TrySetResult();
 
         Assert.Equal("errors.prefill.heldAccountNotLoggedOut", Assert.IsType<ConflictException>(refused).StageKey);
@@ -3076,6 +3083,70 @@ public sealed partial class PrefillContainerOrchestrationTests
         recreated.Dispose();
     }
 
+    // Steam reports the old account logged off while a person's Log in runs, and the Log in then works. The container is
+    // signed in again, so the next image update and the next manager use its saved login.
+    [Theory]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task ALogInThatWorksAfterALogOffDuringItKeepsTheSavedLoginInUseAsync(PersistenceMode mode)
+    {
+        AdoptedContainer c = await AdoptSignedInAsync(PrefillPlatform.Steam, mode, DateTime.UtcNow, []);
+        UseOperationTracker(c.Daemon);
+        // The container's status cannot be read, so the Log in goes on from a session still held as signed in.
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(null);
+        c.Client.HoldStartLogin = true;
+        int starts = c.Client.StartLoginCallCount;
+        Task<CredentialChallenge?> login = c.Daemon.StartPersistentLoginAsync(
+            c.Session.Id, TimeSpan.FromSeconds(30), () => { }, Guid.NewGuid());
+        await WaitForStartsAsync(c.Client, starts + 1);
+        await c.Client.RaiseStatusAsync(LogOffStatus(c.Instance));
+        Assert.True((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(SteamStatus(c.Instance, signedIn: true));
+        await c.Client.RaiseStatusAsync(CommitPush(c.Instance));
+        c.Client.ReleaseStartLogin.SetResult();
+        await login.WaitAsync(TestTimeout);
+
+        Assert.Equal(DaemonAuthState.Authenticated, c.Session.AuthState);
+        Assert.False(c.Session.SignedOut);
+        Assert.False((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+
+        // The new container's daemon reads its saved login only when it receives a login.
+        c.Client.HoldStartLogin = false;
+        starts = c.Client.StartLoginCallCount;
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(
+            c.Client.StartLoginCallCount > starts ? SteamStatus(c.Instance, signedIn: true) : LogOffStatus(c.Instance));
+        c.Gateway.ResolvedImageId = "sha256:image-b";
+        await c.Daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+        if (c.Daemon.LastHeadlessSelfAuthAttempt is { } attempt) await attempt.WaitAsync(TestTimeout);
+
+        DaemonSession successor = c.Daemon.GetActivePersistentSession()!;
+        Assert.NotEqual(c.Session.Id, successor.Id);
+        Assert.Equal(starts + 1, c.Client.StartLoginCallCount);
+        Assert.Equal(DaemonAuthState.Authenticated, successor.AuthState);
+        FakeContainer container = c.Gateway.FindByName(successor.ContainerName)!;
+        c.Daemon.Dispose();
+        (PrefillDaemonServiceBase restarted, ScriptedLoginDaemonClient restartClient, _) = await RestartAsync(c, container);
+        Assert.Equal(1, restartClient.StartLoginCallCount);
+        restarted.Dispose();
+    }
+
+    // A person's Cancel keeps the container signed out, so a report that its sign-in finished clears no log-off mark.
+    [Fact]
+    public async Task ASignedInReportUnderAPersonsCancelKeepsTheLogOffMarkAsync()
+    {
+        AdoptedContainer c = await AdoptSignedInAsync(PrefillPlatform.Steam, PersistenceMode.FullPersistence, DateTime.UtcNow, []);
+        await LogOffAsync(c);
+        c.Session.LoginCanceledByPerson = true;
+
+        await c.Client.RaiseStatusAsync(CommitPush(c.Instance));
+
+        Assert.Equal(DaemonAuthState.NotAuthenticated, c.Session.AuthState);
+        Assert.True(c.Session.SignedOut);
+        Assert.True((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+        c.Daemon.Dispose();
+    }
+
     // A person's Start that replaces an errored session after a log-off keeps the mark, in memory and on the new row,
     // so FullPersistence does not sign the account back in with the kept login.
     [Theory]
@@ -3322,7 +3393,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                     FailuresLeft--;
                 }
 
-                throw new DbUpdateException("The database is unavailable.");
+                throw new DbUpdateException("The database is unavailable.", new NpgsqlException("The connection was refused."));
             }
 
             return ValueTask.FromResult(result);

@@ -1,13 +1,10 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -133,12 +130,7 @@ public sealed class MetricsPrefillSeparationTests
 
     private static async Task<LancacheMetricsService> RunCycleAsync(TestDatabase database, bool separate)
     {
-        var service = new LancacheMetricsService(
-            CacheScanGateHarness.MetricsServices(),
-            NullLogger<LancacheMetricsService>.Instance,
-            new ConfigurationBuilder().Build(),
-            Stopwatch.GetTimestamp,
-            () => new DownloadSpeedSnapshot { StreamId = "metrics-prefill-tests" });
+        LancacheMetricsService service = CacheScanGateHarness.NewMetrics();
         await RefreshAsync(service, database, separate);
         return service;
     }

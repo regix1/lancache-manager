@@ -2092,7 +2092,7 @@ public sealed class LogsControllerRustFileOperationsTests
         childStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using (var cancelPerDatasource = new CancellationTokenSource())
         {
-            Task<Dictionary<string, Dictionary<string, long>?>?> perDatasource =
+            Task<Dictionary<string, ServiceLogCounts?>?> perDatasource =
                 fixture.CacheManagement.TryGetServiceLogCountsByDatasourceAsync(
                     fixture.Datasources.GetDatasources(),
                     cancellationToken: cancelPerDatasource.Token);

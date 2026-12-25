@@ -1113,8 +1113,14 @@ public class RustLogProcessorService
     /// rotated log an earlier pass could not open ends completed while that log stays unread.
     /// </summary>
     internal static bool ReadEveryLog(LogProcessingProgress? progress) =>
+        ReadEveryLogItMayOpen(progress) && progress!.FilesLeftUnread == 0;
+
+    /// <summary>
+    /// <see cref="ReadEveryLog"/>, or every log the pass left unread is one the app has no permission for.
+    /// </summary>
+    private static bool ReadEveryLogItMayOpen(LogProcessingProgress? progress) =>
         IsValidTerminalCheckpoint(progress)
-        && progress!.FilesLeftUnread == 0
+        && progress!.FilesLeftUnread == progress.RefusedFilesLeftUnread
         && progress.TerminalStatus is "completed" or "completed_with_warnings" or "partial";
 
     /// <summary>
@@ -1158,10 +1164,10 @@ public class RustLogProcessorService
     }
 
     /// <summary>
-    /// Runs one import pass of the datasource, after any pass already running, and returns whether
-    /// the processor read every log it handles to the end. A pass that fails returns false.
+    /// Runs one import pass of the datasource, after any pass already running, and returns what it
+    /// left unread of the logs the processor handles.
     /// </summary>
-    internal virtual async Task<bool> ReadToEndAsync(ResolvedDatasource datasource, CancellationToken cancellationToken)
+    internal virtual async Task<LogReadOutcome> ReadToEndAsync(ResolvedDatasource datasource, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -1169,7 +1175,7 @@ public class RustLogProcessorService
             // the install, so the log counts as not read until the live monitor has seeded it.
             if (_stateService.IsLogStartUnset(datasource.Name))
             {
-                return false;
+                return LogReadOutcome.SomethingElseLeft;
             }
 
             // A start refused while another pass runs logs a warning, so the wait does not ask for one.
@@ -1194,8 +1200,12 @@ public class RustLogProcessorService
             {
                 // A pass publishes a position for each log series it found. No position at all, or a
                 // missing series read before, leaves lines unread.
-                return ReadEveryLog(result)
-                    && !LogsOutOfSight(_stateService.GetLogSourcePositions(datasource.Name), result!.SourcePositions.Keys);
+                if (!ReadEveryLogItMayOpen(result)
+                    || LogsOutOfSight(_stateService.GetLogSourcePositions(datasource.Name), result!.SourcePositions.Keys))
+                {
+                    return LogReadOutcome.SomethingElseLeft;
+                }
+                return ReadEveryLog(result) ? LogReadOutcome.EveryLogRead : LogReadOutcome.OnlyRefusedLogsLeft;
             }
 
             // Another pass holds the processor; this one has to start after it.
@@ -1984,7 +1994,9 @@ public class RustLogProcessorService
                         _operationTracker.CompleteOperation(ownerOperationId.Value, true, onCompleting: operation => operation.Metadata = terminalMetrics);
                     }
                     childSucceeded = true;
-                    return true;
+                    // The live monitor keeps the log sizes it remembers on false and tries again, so a log whose
+                    // rights are corrected is read without a new line in any log.
+                    return !(liveIngest && finalProgress.SavedNothingBesideRefusedLog);
                 }
 
                 // Success is an ALLOWLIST, not "anything that wasn't rejected": a checkpoint

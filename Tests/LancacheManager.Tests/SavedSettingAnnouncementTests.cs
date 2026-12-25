@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using LancacheManager.Controllers;
@@ -96,13 +95,7 @@ public sealed class SavedSettingAnnouncementTests : IDisposable
     [Fact]
     public void ASavedMetricsSettingIsAnnouncedToAdminsOnlyAndARefusedOneIsNot()
     {
-        using ServiceProvider services = CacheScanGateHarness.MetricsServices();
-        using var metrics = new LancacheMetricsService(
-            services,
-            NullLogger<LancacheMetricsService>.Instance,
-            new ConfigurationBuilder().Build(),
-            Stopwatch.GetTimestamp,
-            () => new DownloadSpeedSnapshot { StreamId = "saved-setting-tests" });
+        using LancacheMetricsService metrics = CacheScanGateHarness.NewMetrics();
         var controller = new MetricsController(
             new ConfigurationBuilder().Build(), metrics, CreateStateService(_root), _notifications,
             NullLogger<MetricsController>.Instance);

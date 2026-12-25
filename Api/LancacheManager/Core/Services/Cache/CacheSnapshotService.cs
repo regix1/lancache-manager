@@ -105,7 +105,7 @@ public class CacheSnapshotService : ScopedScheduledBackgroundService
     {
         var cacheInfo = await _cacheService.GetCacheInfoAsync();
 
-        // Skip if no valid data (e.g., on Windows development) or while a cache disk does not answer: a point
+        // Skip if no valid data (e.g., on Windows development) or while a cache disk is missing or does not answer: a point
         // without that disk would show as a drop for as long as the history is kept. An automatic run returns
         // before starting so a run with nothing to record never surfaces a card, and a Run Now reports itself
         // skipped below so the click is answered.
@@ -115,7 +115,7 @@ public class CacheSnapshotService : ScopedScheduledBackgroundService
         if (nothingToRecord)
         {
             _logger.LogDebug(
-                "Skipping cache snapshot - no complete cache info available ({Count} disk(s) did not answer)",
+                "Skipping cache snapshot - no complete cache info available ({Count} disk(s) missing or not answering)",
                 cacheInfo.DatasourcesNotAnswering.Count);
             if (CurrentRunNotice.Trigger != RunTrigger.Manual) return;
         }

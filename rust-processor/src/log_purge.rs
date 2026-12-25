@@ -38,9 +38,10 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::cache_utils;
-use crate::log_layout::{discover_log_sources, kind_for_stem, logical_stem, SourceKind};
-use crate::log_reader::LogFileReader;
-use crate::log_resume::{self, ResumeFile};
+use crate::log_discovery::{order_log_series, LogFile};
+use crate::log_layout::{discover_log_sources, kind_for_stem, logical_stem, SourceKind, SourceSet};
+use crate::log_reader::{is_permission_error, LogFileReader};
+use crate::log_resume::{self, FileMark, StemResume};
 use crate::models::LogEntry;
 use crate::parser::{parse_log_line, LogParser};
 use crate::parser_http_detailed::HttpDetailedParser;
@@ -167,6 +168,64 @@ pub fn file_identity(_path: &Path) -> Result<FileIdentity> {
 #[cfg(not(any(windows, unix)))]
 pub fn file_identity_of(_file: &File) -> Result<FileIdentity> {
     anyhow::bail!("file identity is unsupported on this platform")
+}
+
+/// The identity of a log whose status cannot be read: its folder still lists its number, and it
+/// is on the folder's device. None for a symbolic link, whose entry holds the link's own number.
+#[cfg(unix)]
+fn listed_identity(path: &Path) -> Option<FileIdentity> {
+    use std::os::unix::fs::DirEntryExt;
+
+    let folder = path.parent()?;
+    let entry = std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .find(|entry| Some(entry.file_name().as_os_str()) == path.file_name())?;
+    if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+        return None;
+    }
+    Some(FileIdentity {
+        first: file_identity(folder).ok()?.first,
+        second: entry.ino(),
+    })
+}
+
+#[cfg(not(unix))]
+fn listed_identity(_path: &Path) -> Option<FileIdentity> {
+    None
+}
+
+/// The logs in the folder of `source_set` whose status cannot be read, with their identities.
+pub fn refused_logs(source_set: &SourceSet) -> Vec<(PathBuf, FileIdentity)> {
+    source_set
+        .unreadable
+        .keys()
+        .filter(|path| path.parent() == Some(source_set.dir.as_path()))
+        .filter_map(|path| Some((path.clone(), listed_identity(path)?)))
+        .collect()
+}
+
+/// `files` with the refused logs of `stem` at their rotation places.
+pub fn with_refused_logs(
+    files: &[LogFile],
+    stem: &str,
+    refused: &[(PathBuf, FileIdentity)],
+) -> Vec<LogFile> {
+    let mut series = files.to_vec();
+    series.extend(
+        refused
+            .iter()
+            .filter(|(path, _)| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(logical_stem)
+                    .as_deref()
+                    == Some(stem)
+            })
+            .map(|(path, _)| LogFile::from_path(path)),
+    );
+    order_log_series(&mut series);
+    series
 }
 
 fn read_publication_check() -> Result<Option<PublicationCheck>> {
@@ -648,6 +707,8 @@ fn is_read(read_limit: Option<u64>, series_index: u64) -> bool {
     read_limit.is_none_or(|limit| series_index < limit)
 }
 
+/// `resume` is the importer's record. The rewritten logs have new identities and fewer read
+/// records, so the entry of each changed stem is saved again and the next import goes on there.
 fn rewrite_matching_log_entries_outcome<F>(
     log_dir: &Path,
     description: &str,
@@ -656,7 +717,7 @@ fn rewrite_matching_log_entries_outcome<F>(
     should_remove_line: Option<&LogLinePredicate<'_>>,
     on_file_processed: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
     stem_positions: Option<&HashMap<String, u64>>,
-    resume: Option<&ResumeFile>,
+    resume: Option<&Path>,
     keep_unread_lines: bool,
 ) -> Result<LogRewriteOutcome>
 where
@@ -670,6 +731,10 @@ where
     let cachelog = LogParser::new(chrono_tz::UTC);
     let detailed = HttpDetailedParser::new(chrono_tz::UTC);
     let source_set = discover_log_sources(log_dir)?;
+    let refused = refused_logs(&source_set);
+    let mut record = resume.map(log_resume::load).unwrap_or_default();
+    let changed_entries: std::sync::Mutex<Vec<(String, StemResume)>> =
+        std::sync::Mutex::new(Vec::new());
     // Each stem's rotation series is processed OLDEST -> NEWEST sequentially, so a removed
     // line's series index (running offset + in-file index) is known the moment it is removed.
     // Comparing that index against the stem's saved ingestion position splits the removals
@@ -694,49 +759,58 @@ where
         // read, so nothing is subtracted from the (zero) position.
         let stem_position: Option<u64> =
             stem_positions.map(|m| m.get(&source.stem).copied().unwrap_or(0));
-        let saved_entry = resume.and_then(|resume| resume.stems.get(&source.stem));
+        let saved_entry = record.stems.get(&source.stem);
+        // An entry for another position says nothing about the lines this position counts.
+        let entry = saved_entry.filter(|entry| stem_position == Some(entry.position));
+        let files = with_refused_logs(&source.files, &source.stem, &refused);
+        let named = match saved_entry {
+            Some(entry) => {
+                let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+                log_resume::marks_for_position(entry, stem_position, &paths, &refused)
+            }
+            None => vec![None; files.len()],
+        };
         // The saved position still counts the records of logs logrotate deleted since the last
         // pass. The importer drops those before it reads on, so the lines read here are measured
         // against the position without them, and a position this purge lowers loses them too:
-        // the lowered position no longer matches the resume record, so the importer stops
-        // dropping them itself.
-        let deleted = match (stem_position, saved_entry) {
-            (Some(position), Some(entry)) if entry.position == position => {
-                let paths: Vec<PathBuf> =
-                    source.files.iter().map(|file| file.path.clone()).collect();
-                log_resume::deleted_prefix_records(entry, &paths)
-            }
-            _ => 0,
-        };
+        // their marks then leave the entry, so the importer stops dropping them itself.
+        let deleted = entry.map_or(0, |entry| {
+            log_resume::deleted_records(entry, &named).unwrap_or(entry.position)
+        });
         let stem_position = stem_position.map(|position| position.saturating_sub(deleted));
+        let mut rewritten: Vec<(usize, Option<FileMark>)> = Vec::new();
         // A line at or past the importer's read point has not been imported yet. Keeping it lets
         // the importer read it as usual instead of losing a download it never saw.
         let mut read_limit: Option<u64> = keep_unread_lines.then(|| stem_position.unwrap_or(0));
-        // A rotated log the importer could not open adds nothing to its position, whatever the
-        // position is now, so none of its lines count as read.
-        let never_opened: Vec<&FileIdentity> = saved_entry
-            .map(|entry| {
-                entry
-                    .older_files
-                    .iter()
-                    .filter(|mark| mark.unread)
-                    .map(|mark| &mark.identity)
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut series_offset: u64 = 0;
         let mut stem_removed: u64 = 0;
         let mut stem_removed_before: u64 = 0;
 
-        for log_file in &source.files {
+        for (index, log_file) in files.iter().enumerate() {
+            // The record says how many lines of a log it names were read, whatever its length is.
+            let named_log = saved_entry.zip(named[index]);
+            let read_records = named_log.map(|(entry, mark)| entry.records(mark));
+            if refused.iter().any(|(path, _)| path == &log_file.path) {
+                match read_records {
+                    Some(records) => series_offset += records,
+                    None => read_limit = read_limit.map(|_| 0),
+                }
+                continue;
+            }
             eprintln!("  Processing file: {}", log_file.path.display());
-            let unread_member = !never_opened.is_empty()
-                && file_identity(&log_file.path)
-                    .is_ok_and(|identity| never_opened.contains(&&identity));
-            let file_read_limit = if unread_member {
-                read_limit.map(|_| 0)
-            } else {
-                read_limit
+            let (file_offset, file_position, file_read_limit) = match read_records {
+                Some(records) => (0, Some(records), read_limit.map(|_| records)),
+                // The position also counts the lines read from the named logs after this one.
+                None => {
+                    let after =
+                        entry.map_or(0, |entry| log_resume::records_after(entry, &named, index));
+                    let before_them = |limit: u64| limit.saturating_sub(after);
+                    (
+                        series_offset,
+                        stem_position.map(before_them),
+                        read_limit.map(before_them),
+                    )
+                }
             };
 
             let file_result = (|| -> Result<(u64, u64, u64)> {
@@ -756,7 +830,7 @@ where
                     &source.kind,
                     &should_remove_entry,
                     should_remove_line,
-                    series_offset,
+                    file_offset,
                     file_read_limit,
                 )?;
 
@@ -799,10 +873,13 @@ where
                     }
                     // The file occupied series indices offset..offset+lines_total; the
                     // already-read share is whatever of that range lies below the position.
-                    let removed_before = match stem_position {
-                        Some(p) => p.saturating_sub(series_offset).min(lines_total),
+                    let removed_before = match file_position {
+                        Some(p) => p.saturating_sub(file_offset).min(lines_total),
                         None => lines_matched,
                     };
+                    if let Some((_, mark)) = named_log {
+                        rewritten.push((mark, None));
+                    }
                     return Ok((lines_total, lines_matched, removed_before));
                 }
 
@@ -819,6 +896,9 @@ where
                 let mut lines_total_rewrite: u64 = 0;
                 let mut lines_removed: u64 = 0;
                 let mut removed_before: u64 = 0;
+                let mut kept_read_bytes: u64 = 0;
+                let mut kept_read_tail: Vec<u8> = Vec::new();
+                let mut kept_unread = false;
 
                 {
                     let mut log_reader = LogFileReader::open(&log_file.path)?;
@@ -863,7 +943,8 @@ where
                             break;
                         }
 
-                        if is_read(file_read_limit, series_offset + lines_total_rewrite)
+                        let line_index = file_offset + lines_total_rewrite;
+                        if is_read(file_read_limit, line_index)
                             && line_should_be_removed(
                                 &line,
                                 prefilter,
@@ -878,12 +959,20 @@ where
                             // An unterminated final record naturally lands in the not-read
                             // bucket: the saved position only ever counts complete records,
                             // so that line's series index is always at or past it.
-                            match stem_position {
-                                Some(p) if series_offset + lines_total_rewrite >= p => {}
+                            match file_position {
+                                Some(p) if line_index >= p => {}
                                 _ => removed_before += 1,
                             }
                         } else {
                             writer.write_all(&line)?;
+                            if named_log.is_some() {
+                                if is_read(file_position, line_index) {
+                                    kept_read_bytes += line.len() as u64;
+                                    log_resume::push_tail(&mut kept_read_tail, &line);
+                                } else {
+                                    kept_unread = true;
+                                }
+                            }
                         }
                         lines_total_rewrite += 1;
                     }
@@ -893,6 +982,7 @@ where
 
                 let temp_path = temp_file.into_temp_path();
                 let temporary_identity = file_identity(&temp_path)?;
+                let rewritten_len = std::fs::metadata(&temp_path)?.len();
                 let kept_path = temp_path
                     .keep()
                     .map_err(|error| error.error)
@@ -938,16 +1028,39 @@ where
                     return Err(error);
                 }
 
+                if let Some((entry, mark)) = named_log {
+                    let older = entry.older_files.get(mark);
+                    let unread = older.is_some_and(|older| older.unread);
+                    // The end of the read part shows the importer where the unread lines start. A
+                    // compressed log without unread lines needs none and is known by its identity.
+                    let no_read_end =
+                        unread || (older.is_some() && log_file.is_compressed && !kept_unread);
+                    rewritten.push((
+                        mark,
+                        Some(FileMark {
+                            identity: temporary_identity,
+                            len: if no_read_end {
+                                rewritten_len
+                            } else {
+                                kept_read_bytes
+                            },
+                            records: entry.records(mark) - removed_before,
+                            offset: (!no_read_end).then_some(kept_read_bytes),
+                            tail_crc: (!no_read_end).then(|| crc32fast::hash(&kept_read_tail)),
+                            unread,
+                            may_hold_unread: older.is_some_and(|older| older.may_hold_unread),
+                        }),
+                    ));
+                }
+
                 Ok((lines_total_rewrite, lines_removed, removed_before))
             })();
 
             match file_result {
                 Ok((lines_total, lines_removed, removed_before)) => {
                     eprintln!("    Removed {} log lines from this file", lines_removed);
-                    if !unread_member {
-                        series_offset += lines_total;
-                        stem_removed_before += removed_before;
-                    }
+                    series_offset += read_records.unwrap_or(lines_total);
+                    stem_removed_before += removed_before;
                     stem_removed += lines_removed;
                     total_lines_removed.fetch_add(lines_removed, Ordering::Relaxed);
                 }
@@ -956,18 +1069,13 @@ where
                     // removed lines in this stem then compare against a too-low offset and
                     // over-count as already-read, which only pulls the position further
                     // back - the replay-safe direction. When unread lines must stay, that
-                    // too-low offset would read them as read, so nothing later in the stem is.
-                    if read_limit.is_some() {
-                        read_limit = Some(0);
+                    // too-low offset would read them as read, so nothing later in the stem is,
+                    // apart from the logs the record names.
+                    match read_records {
+                        Some(records) => series_offset += records,
+                        None => read_limit = read_limit.map(|_| 0),
                     }
-                    let is_permission_denied = e.chain().any(|cause| {
-                        cause
-                            .downcast_ref::<std::io::Error>()
-                            .is_some_and(|io_error| {
-                                io_error.kind() == std::io::ErrorKind::PermissionDenied
-                            })
-                    });
-                    if is_permission_denied {
+                    if is_permission_error(&e) {
                         permission_errors.fetch_add(1, Ordering::Relaxed);
                         // The refused file is as it was, and the host expects a record of every
                         // file its check bound.
@@ -1012,8 +1120,35 @@ where
                 stem_removed_before += deleted;
             }
             *before_by_stem.entry(source.stem.clone()).or_insert(0) += stem_removed_before;
+            if let Some(entry) = entry {
+                changed_entries
+                    .lock()
+                    .expect("changed_entries mutex poisoned")
+                    .push((
+                        source.stem.clone(),
+                        log_resume::entry_after_rewrite(
+                            entry,
+                            &named,
+                            rewritten,
+                            stem_removed_before,
+                        ),
+                    ));
+            }
         }
     });
+
+    let changed_entries = changed_entries
+        .into_inner()
+        .expect("changed_entries mutex poisoned");
+    if let (Some(path), false) = (resume, changed_entries.is_empty()) {
+        record.stems.extend(changed_entries);
+        if let Err(error) = log_resume::save(path, &record) {
+            eprintln!(
+                "Warning: failed to save resume file {}: {error:#}",
+                path.display()
+            );
+        }
+    }
 
     let final_removed = total_lines_removed.load(Ordering::Relaxed);
     let final_permission_errors = permission_errors.load(Ordering::Relaxed);
@@ -1047,7 +1182,7 @@ pub(crate) fn rewrite_matching_log_entries<F>(
     should_remove_entry: F,
     on_file_processed: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
     stem_positions: Option<&HashMap<String, u64>>,
-    resume: Option<&ResumeFile>,
+    resume: Option<&Path>,
     keep_unread_lines: bool,
 ) -> Result<LogRewriteOutcome>
 where
@@ -1075,7 +1210,7 @@ pub fn rewrite_matching_log_entries_strict<F>(
     should_remove_entry: F,
     on_file_processed: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
     stem_positions: Option<&HashMap<String, u64>>,
-    resume: Option<&ResumeFile>,
+    resume: Option<&Path>,
 ) -> Result<LogRewriteOutcome>
 where
     F: Fn(&LogEntry) -> bool + Send + Sync,
@@ -1099,7 +1234,7 @@ pub fn rewrite_matching_log_lines_strict<F>(
     prefilter: &RemovalPrefilter,
     should_remove_line: F,
     stem_positions: Option<&HashMap<String, u64>>,
-    resume: Option<&ResumeFile>,
+    resume: Option<&Path>,
 ) -> Result<LogRewriteOutcome>
 where
     F: Fn(&[u8], &SourceKind) -> bool + Send + Sync,
@@ -1139,7 +1274,7 @@ pub fn remove_log_entries_for_game(
     valid_depot_ids: &HashSet<u32>,
     on_file_processed: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
     stem_positions: Option<&HashMap<String, u64>>,
-    resume: Option<&ResumeFile>,
+    resume: Option<&Path>,
     keep_unread_lines: bool,
 ) -> Result<LogRewriteOutcome> {
     let patterns = urls_to_remove
@@ -1197,7 +1332,7 @@ pub fn remove_log_entries_for_service(
     service: &str,
     urls_to_remove: &HashSet<String>,
     stem_positions: Option<&HashMap<String, u64>>,
-    resume: Option<&ResumeFile>,
+    resume: Option<&Path>,
     keep_unread_lines: bool,
 ) -> Result<LogRewriteOutcome> {
     let normalized_service = service_utils::normalize_service_name(service);
@@ -1220,7 +1355,7 @@ pub fn remove_all_log_entries_for_service(
     log_dir: &Path,
     service: &str,
     stem_positions: Option<&HashMap<String, u64>>,
-    resume: Option<&ResumeFile>,
+    resume: Option<&Path>,
 ) -> Result<LogRewriteOutcome> {
     let normalized_service = service_utils::normalize_service_name(service);
     // No literal prefilter: a tag only names this service after normalization (`[Steam]`, `[192.168.1.5]`
@@ -1436,9 +1571,10 @@ mod tests {
             offset: None,
             tail_crc: None,
             unread: false,
+            may_hold_unread: false,
         };
         // The importer read access.log.2, access.log.1, a and b, so its position is 7.
-        let mut resume = ResumeFile::default();
+        let mut resume = log_resume::ResumeFile::default();
         resume.stems.insert(
             "access.log".to_string(),
             log_resume::StemResume {
@@ -1462,12 +1598,14 @@ mod tests {
         )
         .expect("append unread line");
 
+        let resume_path = dir.path().join("resume.json");
+        log_resume::save(&resume_path, &resume).expect("save resume record");
         let positions = HashMap::from([("access.log".to_string(), 7)]);
         let outcome = remove_all_log_entries_for_service(
             dir.path(),
             "steam",
             Some(&positions),
-            Some(&resume),
+            Some(&resume_path),
         )
         .expect("remove steam records");
 
@@ -1478,6 +1616,9 @@ mod tests {
             outcome.lines_removed_before_position_by_stem["access.log"],
             5
         );
+        let after = log_resume::load(&resume_path);
+        assert_eq!(after.stems["access.log"].position, 2);
+        assert_eq!(after.stems["access.log"].older_files, [mark(&rotated, 2)]);
     }
 
     #[test]
@@ -1505,7 +1646,7 @@ mod tests {
         fs::write(&current, &read).expect("write current log");
         let len = read.len() as u64;
         // A server's resume file after every line was read: one stem, no older files.
-        let mut resume = ResumeFile::default();
+        let mut resume = log_resume::ResumeFile::default();
         resume.stems.insert(
             "access.log".to_string(),
             log_resume::StemResume {
@@ -1518,12 +1659,14 @@ mod tests {
             },
         );
 
+        let resume_path = dir.path().join("resume.json");
+        log_resume::save(&resume_path, &resume).expect("save resume record");
         let positions = HashMap::from([("access.log".to_string(), 4)]);
         let outcome = remove_all_log_entries_for_service(
             dir.path(),
             "ip-address",
             Some(&positions),
-            Some(&resume),
+            Some(&resume_path),
         )
         .expect("remove ip-address records");
 

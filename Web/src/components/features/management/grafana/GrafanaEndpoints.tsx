@@ -129,6 +129,7 @@ const GrafanaEndpoints: React.FC = () => {
   const [scrapeInterval, setScrapeInterval] = useState<string>('15');
   const [topGames, setTopGames] = useState<string>('50');
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   // Mount, reconnect and Retry can overlap; only the newest read writes the card.
   const statusRequestRef = useRef(0);
   // A save, its answer and a pushed update each set the access state after a read already out
@@ -184,6 +185,7 @@ const GrafanaEndpoints: React.FC = () => {
       if (topGamesChange === topGamesChangeRef.current) setTopGames(String(gameLimit));
       else if (topGamesSavesRef.current.open === 0) setTopGames(topGamesSavesRef.current.confirmed);
       setLoadError(null);
+      setLoaded(true);
     } catch (error: unknown) {
       if (isAbortError(error)) return;
       if (request !== statusRequestRef.current) return;
@@ -685,16 +687,16 @@ const GrafanaEndpoints: React.FC = () => {
       onToggle={() => setExpanded((prev) => !prev)}
       badge={loadError !== null ? expanded ? undefined : <SectionErrorChip /> : accessBadge}
     >
-      {loadError !== null ? (
+      {loadError !== null && (
         <ErrorBlock
           title={t('management.grafana.errors.loadMetricsStatus')}
           message={loadError}
           retryLabel={t('common.retry')}
           onRetry={() => loadStatus()}
+          className={loaded ? 'mb-4' : undefined}
         />
-      ) : (
-        controls
       )}
+      {(loadError === null || loaded) && controls}
     </AccordionSection>
   );
 };

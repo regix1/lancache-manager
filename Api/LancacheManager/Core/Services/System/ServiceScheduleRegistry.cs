@@ -98,8 +98,9 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
     // operation lock and never held across an await or a schedule broadcast.
     private readonly object _keptEndingsLock = new();
 
-    // Orders comparison and write of a service's interval and custom schedule across the state
-    // file and running service, so two saves starting from one version cannot both pass.
+    // Orders comparison and write of a service's interval, custom schedule, run on startup and
+    // notification mode across the state file and running service, so two saves starting from one
+    // version cannot both pass and two that overlap cannot leave the file and the service apart.
     // Always taken outside service and StateService locks, and never held across a broadcast.
     private readonly object _timingLock = new();
 
@@ -802,33 +803,39 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
 
     public void SetRunOnStartup(string serviceKey, bool runOnStartup)
     {
-        if (_scheduledServices.TryGetValue(serviceKey, out var scheduled))
+        lock (_timingLock)
         {
-            _stateService.SetServiceRunOnStartup(serviceKey, runOnStartup);
-            scheduled.SetRunOnStartup(runOnStartup);
-            return;
-        }
+            if (_scheduledServices.TryGetValue(serviceKey, out ScheduledBackgroundService? scheduled))
+            {
+                _stateService.SetServiceRunOnStartup(serviceKey, runOnStartup);
+                scheduled.SetRunOnStartup(runOnStartup);
+                return;
+            }
 
-        if (_configurableServices.TryGetValue(serviceKey, out var configurable))
-        {
-            _stateService.SetServiceRunOnStartup(serviceKey, runOnStartup);
-            configurable.SetRunOnStartup(runOnStartup);
+            if (_configurableServices.TryGetValue(serviceKey, out ConfigurableScheduledService? configurable))
+            {
+                _stateService.SetServiceRunOnStartup(serviceKey, runOnStartup);
+                configurable.SetRunOnStartup(runOnStartup);
+            }
         }
     }
 
     public void SetNotificationMode(string serviceKey, NotificationMode mode)
     {
-        if (_scheduledServices.TryGetValue(serviceKey, out var scheduled))
+        lock (_timingLock)
         {
-            _stateService.SetServiceNotificationMode(serviceKey, mode);
-            scheduled.SetNotificationMode(mode);
-            return;
-        }
+            if (_scheduledServices.TryGetValue(serviceKey, out ScheduledBackgroundService? scheduled))
+            {
+                _stateService.SetServiceNotificationMode(serviceKey, mode);
+                scheduled.SetNotificationMode(mode);
+                return;
+            }
 
-        if (_configurableServices.TryGetValue(serviceKey, out var configurable))
-        {
-            _stateService.SetServiceNotificationMode(serviceKey, mode);
-            configurable.SetNotificationMode(mode);
+            if (_configurableServices.TryGetValue(serviceKey, out ConfigurableScheduledService? configurable))
+            {
+                _stateService.SetServiceNotificationMode(serviceKey, mode);
+                configurable.SetNotificationMode(mode);
+            }
         }
     }
 
@@ -992,9 +999,9 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         // Scheduled prefill's notification mode lives per-platform in the config DTO, not in the
         // base-class override the loop above already reset (that reset is a no-op for this service -
         // ScheduledPrefillService never reads EffectiveNotificationMode). Reset each platform's mode
-        // explicitly or a platform left on Manual/Silent survives "Reset to Defaults" unchanged.
-        var prefillConfig = _stateService.GetScheduledPrefillConfig();
-        _stateService.SetScheduledPrefillConfig(ScheduledPrefillConfigFactory.ResetNotificationModes(prefillConfig));
+        // explicitly or a platform left on Manual/Silent survives "Reset to Defaults" unchanged. Read and
+        // written in one step, so a prefill schedule saved at the same moment stays saved.
+        _stateService.UpdateScheduledPrefillConfig(ScheduledPrefillConfigFactory.ResetNotificationModes);
     }
 
     /// <summary>

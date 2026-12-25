@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  english,
   englishI18n,
   loadNotificationModules,
   locales,
@@ -89,17 +90,31 @@ test('the card of a canceled or failed log run names the stored entries and clai
   );
 });
 
+/**
+ * The maintenance jobs. Their ending event carries the job's `.complete` key however the run ended,
+ * and a failed one names its error beside it.
+ */
+const COMPLETE_KEYS = {
+  log_rotation: 'signalr.scheduledRun.logRotation.complete',
+  game_image_fetch: 'signalr.scheduledRun.gameImageFetch.complete',
+  cache_snapshot: 'signalr.scheduledRun.cacheSnapshot.complete',
+  operation_history_cleanup: 'signalr.scheduledRun.operationHistoryCleanup.complete',
+  dashboard_cache_warmer: 'signalr.scheduledRun.dashboardCacheWarmer.complete'
+};
+
 test('no registered run type claims success on the card of a canceled or failed run', () => {
   const claims = [];
   let checked = 0;
   for (const entry of modules.NOTIFICATION_REGISTRY) {
     if (!entry.complete) continue;
     checked += 1;
+    const stageKey = COMPLETE_KEYS[entry.type];
     for (const [name, ending] of Object.entries(ENDINGS))
       modules.buildCompleteHandler(entry, entry.complete, (_operationId, build) => {
         const { message, detailMessage } = build(undefined);
         const text = [message, detailMessage].filter(Boolean).join(' ');
-        if (/success/i.test(text)) claims.push(`${entry.type} ${name}: "${text}"`);
+        if (/success/i.test(text) || (stageKey && text.includes(english(stageKey))))
+          claims.push(`${entry.type} ${name}: "${text}"`);
       })({
         operationId: 'run-1',
         entriesProcessed: 0,
@@ -108,7 +123,14 @@ test('no registered run type claims success on the card of a canceled or failed 
         service: 'steam',
         serviceName: 'steam',
         context: { scope: 'service', key: 'steam' },
-        ...ending
+        ...ending,
+        ...(stageKey
+          ? {
+              stageKey,
+              message: undefined,
+              error: name === 'failed' ? 'signalr.generic.failed' : null
+            }
+          : {})
       });
   }
   assert.ok(checked > 0, 'no registered run type has a completion');

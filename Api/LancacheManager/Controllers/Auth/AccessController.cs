@@ -164,7 +164,7 @@ public sealed class AccessController : ControllerBase
         {
             _claimWindow.Reopen();
         }
-        if (recovery && !response.RequiresOidcTest)
+        else if (recovery && !response.RequiresOidcTest)
         {
             _claimWindow.Expire();
         }

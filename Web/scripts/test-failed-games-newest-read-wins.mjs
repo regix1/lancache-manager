@@ -3,7 +3,9 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turn } from './component-hooks.mjs';
 import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
-import { make } from './transpile-module.mjs';
+import { compileToUrl, make } from './transpile-module.mjs';
+
+const { shownGameName } = await import(await compileToUrl('../src/utils/shownGameName.ts'));
 
 /**
  * The failed games of a scheduled prefill run load when the run's details open, and a failed read
@@ -64,6 +66,7 @@ const mountRow = () => {
     SCHEDULED_PREFILL_PLATFORM_UI: { steam: { icon: stub('SteamIcon'), rowClassName: 'row' } },
     getPersistentServiceId: () => 'steam',
     getPrefillRunReasonKey: () => null,
+    shownGameName,
     formatBytes: (bytes) => `${bytes} B`,
     formatCount: (value) => String(value),
     formatDurationFromSeconds: (seconds) => `${seconds} s`,

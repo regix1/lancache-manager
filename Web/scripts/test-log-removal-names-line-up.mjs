@@ -43,7 +43,8 @@ const logRemovalStub = () => {
       logsDiskFull: source.logsDiskFull,
       enabled: true,
       countFailed: false,
-      serviceCounts: { steam: 18250, epicgames: 4210, wsus: 960 }
+      serviceCounts: { steam: 18250, epicgames: 4210, wsus: 960 },
+      unreadableLogs: []
     }))
   };
 };

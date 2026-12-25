@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { compileToUrl } from './transpile-module.mjs';
+import { openTab } from './tab-page.mjs';
+import { dashboardAnswers } from './live-refetch-harness.mjs';
+import { compileToUrl, server, settle, withBrowser } from './transpile-module.mjs';
 
 /**
  * Cache Files and Games on Disk are not time-range dependent. Their scan-complete
@@ -64,13 +66,14 @@ const dedicatedKeys = () => {
   const declaration = variableNamed('dedicatedHandlers');
   const literal = objectLiteralOf(declaration);
   assert.ok(literal, 'dedicatedHandlers is the map that bypasses the live-only gate');
-  return new Set(
+  return new Map(
     literal.properties.filter(ts.isPropertyAssignment).map((property) => {
       const name = property.name;
+      const text = property.getText(file);
       if (ts.isIdentifier(name) || ts.isStringLiteral(name)) {
-        return name.text;
+        return [name.text, text];
       }
-      return name.getText(file).replaceAll(/['"]/g, '');
+      return [name.getText(file).replaceAll(/['"]/g, ''), text];
     })
   );
 };
@@ -146,6 +149,81 @@ test('Games on Disk display stats follow the latest detection payload', async ()
   assert.equal(after?.gameCount, 46);
   assert.notEqual(before?.totalSize, after?.totalSize);
 });
+
+test('LogProcessingComplete bypasses the live-only refresh gate', () => {
+  const keys = dedicatedKeys();
+  assert.ok(
+    keys.has('LogProcessingComplete'),
+    'LogProcessingComplete must refresh the dashboard in every time range'
+  );
+  assert.match(
+    keys.get('LogProcessingComplete'),
+    /handleForcedRefreshEvent\('LogProcessingComplete'\)/
+  );
+});
+
+test(
+  'with 7d picked, LogProcessingComplete sends one /api/dashboard/batch request',
+  { skip: !process.env.PLAYWRIGHT_PATH },
+  () =>
+    withBrowser(async (browser) => {
+      const serve = server(dashboardAnswers());
+      let batchAnswered = false;
+      let resolveFirstBatch = null;
+      const firstBatchDone = new Promise((resolve) => {
+        resolveFirstBatch = resolve;
+      });
+      let counting = false;
+      let batchAfterEvent = 0;
+      const route = async (request) => {
+        const isBatch = new URL(request.request().url()).pathname === '/api/dashboard/batch';
+        if (isBatch && counting) batchAfterEvent += 1;
+        await serve(request);
+        if (isBatch && !batchAnswered) {
+          batchAnswered = true;
+          resolveFirstBatch();
+        }
+      };
+      const { context, page, hub } = await openTab(browser, {
+        width: 1440,
+        language: 'en',
+        stored: { lancache_time_range: '7d' },
+        route,
+        tab: 'dashboard',
+        shown: '[data-card-key]'
+      });
+      try {
+        await hub.handshakesReach(1);
+        await firstBatchDone;
+        await page.evaluate(settle);
+        counting = true;
+        batchAfterEvent = 0;
+        const nextBatch = page.waitForRequest(
+          (req) => new URL(req.url()).pathname === '/api/dashboard/batch',
+          { timeout: 3500 }
+        );
+        const nextBatchResponse = page.waitForResponse(
+          (res) => new URL(res.url()).pathname === '/api/dashboard/batch',
+          { timeout: 3500 }
+        );
+        hub.send('LogProcessingComplete', {
+          operationId: 'op-1',
+          success: true,
+          status: 'completed',
+          message: 'done',
+          entriesProcessed: 500,
+          linesProcessed: 500,
+          cancelled: false
+        });
+        await nextBatch;
+        await nextBatchResponse;
+        await page.evaluate(settle);
+        assert.equal(batchAfterEvent, 1, 'expected exactly one /api/dashboard/batch after import');
+      } finally {
+        await context.close();
+      }
+    })
+);
 
 test('a completed cache-file scan replaces cache info in a historical range', async () => {
   const { applyDashboardBatchResponse, buildRangeKey } = await import(

@@ -21,6 +21,7 @@ import { useAuth } from '@contexts/useAuth';
 import { useSetupStatus } from '@contexts/useSetupStatus';
 import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
 import { useHeldValue } from '@hooks/useHeldValue';
+import { useKeptPageShown } from '@hooks/useKeptPageShown';
 import authService from '@services/auth.service';
 import { ApiError } from '@services/apiError';
 import { usesOidc, type AccountMode } from '@utils/accountMode';
@@ -307,6 +308,22 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
     let sent = formValues;
     const editedSince = (): boolean =>
       JSON.stringify(formValuesRef.current) !== JSON.stringify(sent);
+    const localLoginEditedSince = (): boolean => {
+      const now = formValuesRef.current;
+      return (
+        now.localUsername !== sent.localUsername ||
+        now.localPassword !== sent.localPassword ||
+        now.localConfirm !== sent.localConfirm
+      );
+    };
+    const passwordStoredText = (): string =>
+      t('accessSetup.passwordStoredBeforeChange', { username: localUsername.trim() });
+    // A stored password cannot be saved again from this form, so a change to it is not told to save
+    // again.
+    const editedText = (): string =>
+      needsLocalPassword && localLoginEditedSince()
+        ? passwordStoredText()
+        : t('accessSetup.changedWhileSaving');
     const clearSecrets = (): void => {
       setPassword('');
       setClientSecret('');
@@ -341,7 +358,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         changing = false;
         if (editedSince()) {
           await refreshAuth();
-          setError(failedAttempt(t('accessSetup.changedWhileSaving')));
+          setError(failedAttempt(editedText()));
           return;
         }
         setLocalPassword('');
@@ -413,7 +430,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
       if (result.stageKey) showToast('error', t(result.stageKey));
       if (editedSince()) {
         await refreshAuth();
-        setError(failedAttempt(t('accessSetup.changedWhileSaving')));
+        setError(failedAttempt(editedText()));
         return;
       }
       clearSecrets();
@@ -428,9 +445,12 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
       await refreshSetupStatus();
       onClose?.();
     } catch (failure: unknown) {
-      // The server keeps going after the browser stops waiting, so it may have saved the change.
-      if (isTimeoutError(failure)) {
-        const status = await refreshAuth();
+      // The server keeps going after the browser stops waiting, so it may have saved the change. A
+      // local password can be stored even when the request after it was refused, and the form must
+      // not ask for a stored one again.
+      const timedOut = isTimeoutError(failure);
+      const status = timedOut || needsLocalPassword ? await refreshAuth() : null;
+      if (timedOut) {
         await refreshSetupStatus();
         // Only a mode that changed or an initial setup that finished shows in the status; new
         // credentials for the same already-configured mode do not.
@@ -445,7 +465,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
           setWipeCount(null);
           setWipeError(null);
           if (editedSince()) {
-            setError(failedAttempt(t('accessSetup.changedWhileSaving')));
+            setError(failedAttempt(editedText()));
             return;
           }
           setError(null);
@@ -467,7 +487,11 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         setWipeCount(count);
         return;
       }
-      const text = changing ? getChangeErrorMessage(failure) : getErrorMessage(failure);
+      const reason = changing ? getChangeErrorMessage(failure) : getErrorMessage(failure);
+      const text =
+        needsLocalPassword && status?.ownerPasswordEnabled === true && localLoginEditedSince()
+          ? `${reason}\n${passwordStoredText()}`
+          : reason;
       if (confirmedCount !== undefined) setWipeError(failedAttempt(text));
       else setError(failedAttempt(text));
     } finally {
@@ -480,6 +504,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
     setWipeError(null);
   };
 
+  useKeptPageShown(() => setBusy(false));
   const testSignIn = async () => {
     if (busy || testBlocked) return;
     if (needsSignIn) {
@@ -1267,7 +1292,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
 
         {error && (
           <div ref={errorMessage} tabIndex={-1} key={error.attempt}>
-            <Alert color="error">{error.text}</Alert>
+            <Alert color="error" className="whitespace-pre-line">
+              {error.text}
+            </Alert>
           </div>
         )}
       </div>

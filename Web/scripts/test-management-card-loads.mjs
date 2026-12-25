@@ -304,6 +304,7 @@ test('an older metrics read that fails after a newer one answered shows no error
     setDataRefreshRate: () => undefined,
     setTopGames: () => undefined,
     setLoadError: (value) => state.errors.push(value),
+    setLoaded: () => undefined,
     isAbortError: () => false,
     getErrorMessage: (error) => `reason: ${error.message}`
   });

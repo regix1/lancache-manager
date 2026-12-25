@@ -1910,56 +1910,66 @@ const repairingCard = {
   message: 'Canceled, repairing cache data…',
   progress: 40,
   startedAt: new Date(0),
-  details: { operationId: 'op', operationIds: ['op'] }
+  details: { operationId: 'op', operationIds: ['op'], repairing: true }
 };
+/** A canceled scan's card until its repair ends: its job is over, so no cancel can reach it. */
+const cancelingRepairCard = { ...repairingCard, status: 'canceling', message: 'Canceling...' };
 
-test('a repairing card spins, draws no bar, and offers only a dismiss X', () => {
-  const tree = renderItem(
-    repairingCard,
-    false,
-    false,
-    () => assert.fail('a repairing card cancels nothing'),
-    undefined,
-    SERVER_CANCEL
-  );
-  assert.match(tree.props.className, /^notification-card notification-status--repairing /);
-  assert.deepEqual(
-    elements(tree)
-      .filter((node) => STATUS_ICONS.has(node.type))
-      .map((node) => node.type),
-    ['LoadingSpinner']
-  );
-  assert.deepEqual(
-    slotsOf(tree).map((item) => item.name),
-    ['message']
-  );
-  const buttons = elements(tree).filter((node) => node.type === 'button');
-  assert.deepEqual(
-    buttons.map((node) => node.props['aria-label']),
-    ['common.dismiss']
-  );
-  assert.equal(
-    elements(tree).some((node) => node.type === 'Tooltip'),
-    false
-  );
+test('a card whose repair runs spins, draws no bar, and offers only a dismiss X', () => {
+  for (const [card, color, word] of [
+    [repairingCard, 'repairing', 'common.notifications.condensedStatus.repairing'],
+    [cancelingRepairCard, 'info', 'status.words.canceling']
+  ]) {
+    for (const connectionLost of [false, true]) {
+      const tree = renderItem(
+        card,
+        false,
+        connectionLost,
+        () => assert.fail('a card whose repair runs cancels nothing'),
+        undefined,
+        SERVER_CANCEL
+      );
+      assert.match(
+        tree.props.className,
+        new RegExp(`^notification-card notification-status--${color} `)
+      );
+      assert.deepEqual(
+        elements(tree)
+          .filter((node) => STATUS_ICONS.has(node.type))
+          .map((node) => node.type),
+        ['LoadingSpinner']
+      );
+      assert.deepEqual(
+        slotsOf(tree).map((item) => item.name),
+        ['message']
+      );
+      const buttons = elements(tree).filter((node) => node.type === 'button');
+      assert.deepEqual(
+        buttons.map((node) => node.props['aria-label']),
+        ['common.dismiss'],
+        `${card.status}, lost=${connectionLost}`
+      );
+      assert.equal(
+        elements(tree).some((node) => node.type === 'Tooltip'),
+        false
+      );
+    }
 
-  const row = renderItem(
-    { ...repairingCard, controlOnly: true },
-    false,
-    false,
-    () => assert.fail('a repairing row cancels nothing'),
-    undefined,
-    SERVER_CANCEL
-  );
-  assert.equal(
-    textOf(elements(row).find((node) => node.props?.role === 'status')),
-    'common.notifications.condensedStatus.repairing'
-  );
-  assert.equal(
-    elements(row).some((node) => node.type === 'Button'),
-    false,
-    'no Cancel or Force stop'
-  );
+    const row = renderItem(
+      { ...card, controlOnly: true },
+      false,
+      false,
+      () => assert.fail('a row whose repair runs cancels nothing'),
+      undefined,
+      SERVER_CANCEL
+    );
+    assert.equal(textOf(elements(row).find((node) => node.props?.role === 'status')), word);
+    assert.equal(
+      elements(row).some((node) => node.type === 'Button'),
+      false,
+      'no Cancel or Force stop'
+    );
+  }
 });
 
 test('a failed-out repair offers one Retry with no icon', () => {

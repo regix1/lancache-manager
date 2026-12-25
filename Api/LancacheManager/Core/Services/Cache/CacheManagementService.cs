@@ -247,7 +247,7 @@ public partial class CacheManagementService
 
                 info.DatasourcesNotAnswering.AddRange(cacheDatasources
                     .Zip(rootStates)
-                    .Where(pair => pair.Second.StallError is not null)
+                    .Where(pair => !pair.Second.Exists)
                     .Select(pair => pair.First.Name));
                 rootUnavailable = rootUnavailable || rootStates.Any(state => !state.Exists);
             }
@@ -295,7 +295,7 @@ public partial class CacheManagementService
 
                 info.DatasourcesNotAnswering.AddRange(cacheDatasources
                     .Zip(rootChecks)
-                    .Where(pair => pair.Second.StallError is not null)
+                    .Where(pair => !pair.Second.MountExists)
                     .Select(pair => pair.First.Name));
                 var filesystems = new List<(string Filesystem, long Capacity, long Free)>();
                 foreach ((string cacheRoot, bool rootExists, string mountPoint, bool mountExists, long totalSize, long availableFreeSpace, ServiceUnavailableException? stallError) in rootChecks)
@@ -619,19 +619,7 @@ public partial class CacheManagementService
                     continue;
                 }
 
-                (bool mountExists, long capacity) = LogMount.Ask(() =>
-                {
-                    if (!Directory.Exists(mountPoint))
-                    {
-                        return (false, 0L);
-                    }
-
-                    return (true, new DriveInfo(mountPoint).TotalSize);
-                }, mountPoint, MountKind.Cache);
-                if (!mountExists)
-                {
-                    continue;
-                }
+                long capacity = LogMount.Ask(() => new DriveInfo(mountPoint).TotalSize, mountPoint, MountKind.Cache);
                 if (capacity > long.MaxValue - configuredSize)
                 {
                     return long.MaxValue;
@@ -645,7 +633,8 @@ public partial class CacheManagementService
                     ex,
                     "Failed to read full-disk capacity for datasource '{Name}'",
                     datasource.Name);
-                // This read can fail after the first one answered; the total then leaves the disk out.
+                // This read can fail, or find no mount point, after the first one answered; the total then leaves
+                // the disk out.
                 if (!datasourcesNotAnswering.Contains(datasource.Name))
                 {
                     datasourcesNotAnswering.Add(datasource.Name);
@@ -1018,19 +1007,20 @@ public partial class CacheManagementService
             // Process each datasource and aggregate counts
             foreach (ResolvedDatasource datasource in datasources)
             {
-                Dictionary<string, long>? dsCounts = await GetLogCountsForDatasourceAsync(
+                ServiceLogCounts? dsCounts = await GetLogCountsForDatasourceAsync(
                     datasource.Name,
                     datasource.LogPath,
                     forceRefresh,
                     returnNullWhenMissing: false,
                     cancellationToken);
-                if (dsCounts == null)
+                // A total that leaves out a log would read as complete.
+                if (dsCounts is not { UnreadableLogs.Count: 0 })
                 {
                     throw LogCountFailed(datasource.Name);
                 }
 
                 // Aggregate counts
-                foreach (KeyValuePair<string, long> kvp in dsCounts)
+                foreach (KeyValuePair<string, long> kvp in dsCounts.Counts)
                 {
                     if (aggregatedCounts.ContainsKey(kvp.Key))
                     {
@@ -1056,7 +1046,7 @@ public partial class CacheManagementService
         private readonly CancellationTokenSource _cancellation;
         public CancellationTokenSource Cancellation => _cancellation;
         public TaskCompletionSource LocksAcquired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Lazy<Task<Dictionary<string, Dictionary<string, long>?>>> Result { get; }
+        public Lazy<Task<Dictionary<string, ServiceLogCounts?>>> Result { get; }
         public int Readers;
         public int ActiveUsers;
         public bool HasLocks;
@@ -1064,11 +1054,11 @@ public partial class CacheManagementService
         public bool Ended;
 
         public CountFlight(
-            Func<CountFlight, Task<Dictionary<string, Dictionary<string, long>?>>> run,
+            Func<CountFlight, Task<Dictionary<string, ServiceLogCounts?>>> run,
             CancellationToken cancellationToken)
         {
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            Result = new Lazy<Task<Dictionary<string, Dictionary<string, long>?>>>(
+            Result = new Lazy<Task<Dictionary<string, ServiceLogCounts?>>>(
                 () => run(this),
                 LazyThreadSafetyMode.ExecutionAndPublication);
         }
@@ -1087,13 +1077,13 @@ public partial class CacheManagementService
     /// An individual datasource entry is null when its directory is missing, stalled, or failed to
     /// count.
     /// </summary>
-    public async Task<Dictionary<string, Dictionary<string, long>?>?> TryGetServiceLogCountsByDatasourceAsync(
+    public async Task<Dictionary<string, ServiceLogCounts?>?> TryGetServiceLogCountsByDatasourceAsync(
         IReadOnlyList<ResolvedDatasource> datasources,
         CancellationToken cancellationToken = default)
     {
         if (datasources.Count == 0)
         {
-            return new Dictionary<string, Dictionary<string, long>?>(StringComparer.Ordinal);
+            return new Dictionary<string, ServiceLogCounts?>(StringComparer.Ordinal);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -1121,7 +1111,7 @@ public partial class CacheManagementService
         bool queued = false;
         try
         {
-            Task<Dictionary<string, Dictionary<string, long>?>> flightTask = flight.Result.Value;
+            Task<Dictionary<string, ServiceLogCounts?>> flightTask = flight.Result.Value;
             using (CancellationTokenSource lockWaitBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 lockWaitBudget.CancelAfter(LogMount.AnswerLimit);
@@ -1199,7 +1189,7 @@ public partial class CacheManagementService
         }
     }
 
-    private async Task<Dictionary<string, Dictionary<string, long>?>> RunCountFlightAsync(
+    private async Task<Dictionary<string, ServiceLogCounts?>> RunCountFlightAsync(
         CountFlight flight,
         IReadOnlyList<ResolvedDatasource> datasources)
     {
@@ -1228,12 +1218,12 @@ public partial class CacheManagementService
                 await _notifications.NotifyAllAsync(SignalREvents.ServiceCountsChanged);
             }
 
-            (string DatasourceKey, Dictionary<string, long>? Counts)[] entries = await Task.WhenAll(
+            (string DatasourceKey, ServiceLogCounts? Counts)[] entries = await Task.WhenAll(
                 datasources.Select(async (ResolvedDatasource ds) =>
                 {
                     try
                     {
-                        Dictionary<string, long>? counts = await GetLogCountsForDatasourceAsync(
+                        ServiceLogCounts? counts = await GetLogCountsForDatasourceAsync(
                             ds.Name,
                             ds.LogPath,
                             forceRefresh: false,
@@ -1248,11 +1238,11 @@ public partial class CacheManagementService
                     catch (Exception ex)
                     {
                         _logger.LogWarning(ex, "Failed to count logs for datasource '{Name}'", ds.Name);
-                        return (ds.Name, (Dictionary<string, long>?)null);
+                        return (ds.Name, (ServiceLogCounts?)null);
                     }
                 }));
-            var countsByDatasource = new Dictionary<string, Dictionary<string, long>?>(StringComparer.Ordinal);
-            foreach ((string datasourceKey, Dictionary<string, long>? counts) in entries)
+            var countsByDatasource = new Dictionary<string, ServiceLogCounts?>(StringComparer.Ordinal);
+            foreach ((string datasourceKey, ServiceLogCounts? counts) in entries)
             {
                 countsByDatasource[datasourceKey] = counts;
             }
@@ -1300,7 +1290,7 @@ public partial class CacheManagementService
     /// <summary>
     /// Get service log counts for a specific datasource, or null if the count could not be read.
     /// </summary>
-    private async Task<Dictionary<string, long>?> GetLogCountsForDatasourceAsync(
+    private async Task<ServiceLogCounts?> GetLogCountsForDatasourceAsync(
         string datasourceName,
         string logDir,
         bool forceRefresh,
@@ -1317,7 +1307,7 @@ public partial class CacheManagementService
             }
 
             LogThrottledWarning($"Log directory not found for datasource '{datasourceName}': {logDir}");
-            return new Dictionary<string, long>();
+            return new ServiceLogCounts(new Dictionary<string, long>(), []);
         }
 
         string operationsDir = _pathResolver.GetOperationsDirectory();
@@ -1366,7 +1356,14 @@ public partial class CacheManagementService
 
                 if (parsed != null)
                 {
-                    return parsed.ToDictionary(kvp => kvp.Key, kvp => (long)kvp.Value);
+                    // The count leaves this field out when it read every log.
+                    IReadOnlyList<string> unreadableLogs =
+                        jsonElement.TryGetProperty("unreadable_sources", out JsonElement unreadable)
+                            ? unreadable.EnumerateArray().Select(log => log.GetString()!).ToList()
+                            : [];
+                    return new ServiceLogCounts(
+                        parsed.ToDictionary(kvp => kvp.Key, kvp => (long)kvp.Value),
+                        unreadableLogs);
                 }
 
                 return null;
@@ -2353,13 +2350,14 @@ public partial class CacheManagementService
 
     /// <summary>
     /// Runs the Rust cache-size binary against the given cache path and returns the parsed result,
-    /// or null if the binary is not found or the scan fails.
+    /// or no result if the binary is not found or the scan fails. A cache folder that is not there is
+    /// told apart, because the caller names it.
     /// When <paramref name="operationId"/> is set the spawned process is associated with the
     /// tracked operation (universal cancel / force-kill) and, when <paramref name="onProgress"/>
     /// is provided, the binary's progress JSON (written to the output file during the scan and
     /// calibration phases) is polled and relayed to the callback.
     /// </summary>
-    private async Task<CacheSizeResponse?> RunCacheSizeScanAsync(
+    private async Task<(CacheSizeResponse? Result, bool CacheFolderMissing)> RunCacheSizeScanAsync(
         string cachePath,
         Guid? operationId = null,
         Func<CacheScanProgress, Task>? onProgress = null,
@@ -2370,7 +2368,7 @@ public partial class CacheManagementService
         if (!File.Exists(rustBinaryPath))
         {
             _logger.LogError("Rust cache-size binary not found at {Path}", rustBinaryPath);
-            return null;
+            return (null, false);
         }
 
         bool cachePathExists = await LogMount.AskAsync(
@@ -2380,26 +2378,7 @@ public partial class CacheManagementService
             cancellationToken);
         if (!cachePathExists)
         {
-            _logger.LogWarning("Cache path does not exist: {CachePath}", cachePath);
-            return new CacheSizeResponse
-            {
-                TotalBytes = 0,
-                TotalFiles = 0,
-                TotalDirectories = 0,
-                HexDirectories = 0,
-                ScanDurationMs = 0,
-                FormattedSize = FormatBytes(0),
-                Timestamp = DateTime.UtcNow,
-                EstimatedDeletionTimes = new EstimatedDeletionTimes
-                {
-                    PreserveSeconds = 0,
-                    FullSeconds = 0,
-                    RsyncSeconds = 0,
-                    PreserveFormatted = "< 1 second",
-                    FullFormatted = "< 1 second",
-                    RsyncFormatted = "< 1 second"
-                }
-            };
+            return (null, true);
         }
 
         // NOT _cacheLock (see _sizeScanProcessLock declaration): only one cache_size process
@@ -2457,7 +2436,7 @@ public partial class CacheManagementService
                 _logger.LogError("Cache size calculation failed with exit code {ExitCode}: {Error}",
                     processResult.ExitCode, processResult.Error);
                 await _rustProcessHelper.DeleteTempFileAsync(outputFile);
-                return null;
+                return (null, false);
             }
 
             var result = await _rustProcessHelper.ReadProgressFileAsync<CacheSizeResult>(outputFile);
@@ -2466,10 +2445,10 @@ public partial class CacheManagementService
             if (result == null)
             {
                 _logger.LogError("Failed to read cache size result from {OutputFile}", outputFile);
-                return null;
+                return (null, false);
             }
 
-            return new CacheSizeResponse
+            return (new CacheSizeResponse
             {
                 TotalBytes = (long)result.TotalBytes,
                 TotalFiles = (long)result.TotalFiles,
@@ -2487,7 +2466,7 @@ public partial class CacheManagementService
                     FullFormatted = result.EstimatedDeletionTimes.FullFormatted,
                     RsyncFormatted = result.EstimatedDeletionTimes.RsyncFormatted
                 }
-            };
+            }, false);
         }
         finally
         {
@@ -2913,6 +2892,20 @@ public partial class CacheManagementService
             var completedFiles = 0L;
             var completedBytes = 0L;
 
+            void EndWithRootUnavailable(string currentPath)
+            {
+                _logger.LogWarning(
+                    "[CacheSizeScan] Cache root is unavailable or changed identity: {CachePath}",
+                    currentPath);
+                _operationTracker.CompleteOperation(
+                    operationId,
+                    success: false,
+                    error: "signalr.cacheSizeScan.rootUnavailable",
+                    onCompleting: operation => operation.FailureReason = new RunWarning(
+                        "signalr.cacheSizeScan.rootUnavailable",
+                        new Dictionary<string, object?> { ["cachePath"] = currentPath }));
+            }
+
             for (var cachePathIndex = 0; cachePathIndex < cachePaths.Count; cachePathIndex++)
             {
                 var cachePath = cachePaths[cachePathIndex];
@@ -2924,16 +2917,7 @@ public partial class CacheManagementService
                     linked.Token);
                 if (!currentPathExists || !CachePathComparer.Equals(currentPath, cachePath))
                 {
-                    _logger.LogWarning(
-                        "[CacheSizeScan] Cache root is unavailable or changed identity: {CachePath}",
-                        currentPath);
-                    _operationTracker.CompleteOperation(
-                        operationId,
-                        success: false,
-                        error: "signalr.cacheSizeScan.rootUnavailable",
-                        onCompleting: operation => operation.FailureReason = new RunWarning(
-                            "signalr.cacheSizeScan.rootUnavailable",
-                            new Dictionary<string, object?> { ["cachePath"] = currentPath }));
+                    EndWithRootUnavailable(currentPath);
                     return null;
                 }
 
@@ -2959,13 +2943,18 @@ public partial class CacheManagementService
                     await ReportProgressAsync(operationId, overallProgress);
                 }
 
-                var datasourceResult = await RunCacheSizeScanAsync(
+                (CacheSizeResponse? datasourceResult, bool cacheFolderMissing) = await RunCacheSizeScanAsync(
                     cachePath,
                     operationId,
                     onProgress: RelayDatasourceProgressAsync,
                     linked.Token);
 
                 linked.Token.ThrowIfCancellationRequested();
+                if (cacheFolderMissing)
+                {
+                    EndWithRootUnavailable(currentPath);
+                    return null;
+                }
                 if (datasourceResult == null)
                 {
                     _operationTracker.CompleteOperation(operationId, success: false, error: "signalr.cacheSizeScan.failed");

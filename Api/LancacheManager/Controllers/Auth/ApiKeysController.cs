@@ -136,7 +136,7 @@ public class ApiKeysController : ControllerBase
     public async Task<IActionResult> RegenerateApiKeyAsync()
     {
         var authenticationEnabled = _accessService is not null
-            ? !_accessService.IsSetupRequired() || _accessService.IsAuthenticationEnabled()
+            ? _accessService.IsAuthenticationEnabled()
             : SignInEnvironment.ReadMode(_configuration) is { } environmentMode
                 ? environmentMode != AccountMode.Unauthenticated
                 : _configuration.GetValue<bool>("Security:EnableAuthentication", true);
@@ -278,6 +278,7 @@ public class ApiKeysController : ControllerBase
             {
                 await using AppDbContext accounts = await _dbContextFactory.CreateDbContextAsync();
                 List<UserAccount> otherAccounts;
+                HashSet<Guid> removedIds;
                 // A conflict means another request changed or deleted an account between this attempt's load and
                 // its save. Three attempts clear the case seen, one other request deleting an account, with room
                 // for a second.
@@ -294,10 +295,8 @@ public class ApiKeysController : ControllerBase
                         .ToList();
                     // The release above cleared only the active logins. Each removed account's saved game logins
                     // go before its row, as the account reset does, so a clear that fails deletes no account.
-                    HashSet<Guid> removedIds = otherAccounts.Select(account => account.Id).ToHashSet();
-                    await _steamAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
-                    await _epicAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
-                    await _xboxAuthStorage.ClearAccountLoginsAsync(removedIds, CancellationToken.None);
+                    removedIds = otherAccounts.Select(account => account.Id).ToHashSet();
+                    await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, removedIds, CancellationToken.None);
                     accounts.UserAccounts.RemoveRange(otherAccounts);
                     try
                     {
@@ -310,8 +309,24 @@ public class ApiKeysController : ControllerBase
                     }
                 }
                 removedAccounts = otherAccounts.Count;
-                // After the delete is saved, so a failed save leaves every account its sign-in links.
-                _accessService?.ForgetAccounts(otherAccounts.Select(account => account.Id));
+                try
+                {
+                    // After the delete is saved, so a failed save leaves every account its sign-in links.
+                    _accessService?.ForgetAccounts(otherAccounts.Select(account => account.Id));
+                }
+                finally
+                {
+                    // A request let in before its session ended could still store a game login after the clear
+                    // above. The accounts are gone, so a clear that fails here must not skip their audit rows.
+                    try
+                    {
+                        await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, removedIds, CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Game logins were not all cleared after the other accounts were removed during API key rotation");
+                    }
+                }
 
                 foreach (var removed in otherAccounts)
                 {

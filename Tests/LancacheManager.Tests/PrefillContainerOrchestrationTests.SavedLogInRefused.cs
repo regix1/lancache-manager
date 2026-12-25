@@ -1,6 +1,5 @@
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -65,10 +64,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         var ended = new List<OperationInfo>();
         tracker.OperationCompleting += ended.Add;
 
-        var refused = await Record.ExceptionAsync(() => s.Daemon.ReusePersistentIntegrationLoginAsync(
-            s.Session.Id, null, () => { }, Guid.NewGuid(),
-            lease: new IntegrationLease(s.Daemon, 0, null, () => { }, () => { }),
-            loginId: Guid.NewGuid()).WaitAsync(TestTimeout));
+        Exception? refused = await Record.ExceptionAsync(
+            () => DaemonTestMethods.StartSavedLoginAsync(s.Daemon, s.Session).WaitAsync(TestTimeout));
 
         Assert.NotNull(refused);
         Assert.False(s.Daemon.SavedLoginEntered.Task.IsCompleted);

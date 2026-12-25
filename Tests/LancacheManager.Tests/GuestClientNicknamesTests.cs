@@ -109,8 +109,20 @@ public sealed class GuestClientNicknamesTests
         // Guests may see host names here, so both readers ask with the same host-name setting and only
         // the nickname switch can keep their cached batches apart.
         var state = host.Application.Services.GetRequiredService<IStateService>();
-        var hostnamesForGuests = state.GetClientHostnameGuestAccess();
-        state.SetClientHostnameGuestAccess(true);
+        var settingsBefore = new ClientHostnameSettings
+        {
+            Resolver = state.GetClientHostnameResolver(),
+            GuestAccess = state.GetClientHostnameGuestAccess(),
+            RouterLookup = state.GetClientHostnameRouterLookup(),
+            DockerLookup = state.GetClientHostnameDockerLookup()
+        };
+        state.SetClientHostnameSettings(new ClientHostnameSettings
+        {
+            Resolver = settingsBefore.Resolver,
+            GuestAccess = true,
+            RouterLookup = settingsBefore.RouterLookup,
+            DockerLookup = settingsBefore.DockerLookup
+        });
 
         try
         {
@@ -135,7 +147,7 @@ public sealed class GuestClientNicknamesTests
         }
         finally
         {
-            state.SetClientHostnameGuestAccess(hostnamesForGuests);
+            state.SetClientHostnameSettings(settingsBefore);
             await SetSwitchAsync(adminClient, false);
             using var cleanup = await adminClient.DeleteAsync($"/api/client-groups/{groupId}");
             await RemoveDownloadAsync(host, downloadId);

@@ -13,6 +13,7 @@ const { CACHE_REASON_KEYS } = await import(
 const { resolveCacheStatus } = await import(
   await compileToUrl('../src/components/features/prefill/cachedApps.ts')
 );
+const { shownGameName } = await import(await compileToUrl('../src/utils/shownGameName.ts'));
 
 const GAMES = [
   { appId: '1', name: 'Alpha' },
@@ -80,7 +81,8 @@ const mountPicker = (onSave, onClose = () => undefined) => {
       formatBytes: (bytes) => String(bytes),
       isTimeoutError: () => false,
       CACHE_REASON_KEYS,
-      resolveCacheStatus
+      resolveCacheStatus,
+      shownGameName
     })
   );
   const firstDraw = (props) => {

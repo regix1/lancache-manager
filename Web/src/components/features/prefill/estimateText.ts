@@ -18,14 +18,19 @@ export function isSizeUnread(bytes: number, apps: EstimatedSizeApp[] | undefined
 }
 
 /**
- * The estimate line for a selection that holds games already in the cache, or null when it holds
- * none. An all-cached selection says there is nothing to download instead of showing 0 B; a partly
- * cached one gives the size once, with the count of cached games it leaves out.
+ * The estimate line for a selection whose size leaves games out, or null when it covers them all.
+ * An all-cached selection says there is nothing to download instead of showing 0 B; any other gives
+ * the size once, with the count of cached games and of games whose size the daemon could not read.
  */
-export function cachedEstimateText(estimate: EstimatedSize, t: TFunction): string | null {
+export function partialEstimateText(estimate: EstimatedSize, t: TFunction): string | null {
   const apps = estimate.apps ?? [];
   const cached = apps.filter((app) => app.isUpToDate).length;
-  if (cached === 0) return null;
+  const unread = apps.filter((app) => app.unavailableReasonCode === 'size-failed').length;
+  if (cached === 0 && unread === 0) return null;
   if (cached === apps.length) return t('prefill.commands.alreadyCached');
-  return t('prefill.commands.cachedSkipped', { size: formatBytes(estimate.bytes), count: cached });
+  const size =
+    cached === 0
+      ? formatBytes(estimate.bytes)
+      : t('prefill.commands.cachedSkipped', { size: formatBytes(estimate.bytes), count: cached });
+  return unread === 0 ? size : t('prefill.commands.sizesUnread', { size, count: unread });
 }

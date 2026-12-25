@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import React from 'react';
 import ts from 'typescript';
+import { markupOf } from './prefill-panel.mjs';
 import { collectNodes, location, parseSource, shippedTsx } from './source-contracts.mjs';
 
 // Every plain box that does something on a click does it from the keyboard too: it takes the focus
@@ -36,7 +38,7 @@ const POINTER_ONLY = [
   [
     'components/features/dashboard/Dashboard.tsx',
     'onCardTap',
-    'moving a card is a pointer gesture: a drag, or two taps in the edit mode'
+    'the grip in the card moves it with the arrow keys'
   ]
 ];
 
@@ -103,4 +105,53 @@ test('every box that opens something on a click opens it from the keyboard too',
     [],
     'a click opens these boxes, but Tab never stops on them and Enter does nothing'
   );
+});
+
+test('the edge of a column has a name for a screen reader, also without a header text', () => {
+  const markup = markupOf(
+    'src/components/ui/DataTable.tsx',
+    'DataTable',
+    {
+      forwardRef: React.forwardRef,
+      useImperativeHandle: React.useImperativeHandle,
+      useLayoutEffect: React.useLayoutEffect,
+      storage: { getItem: () => null }
+    },
+    {
+      columns: [
+        { key: 'image', header: '', edgeName: 'Picture', render: () => null },
+        { key: 'name', header: 'Game', render: () => null },
+        { key: 'id', header: 'App ID', render: () => null }
+      ],
+      data: [],
+      keyExtractor: () => '',
+      resizable: true
+    }
+  );
+  const edges = [...markup.matchAll(/<[^>]*role="separator"[^>]*>/g)].map(
+    ([edge]) => /aria-label="([^"]*)"/.exec(edge)?.[1]
+  );
+  assert.deepEqual(edges, ['Picture', 'Game']);
+
+  const unnamed = shippedTsx().flatMap(({ shown, text }) => {
+    const source = parseSource(shown, text);
+    return collectNodes(source, ts.isObjectLiteralExpression)
+      .filter((column) => {
+        const fields = new Map(
+          column.properties
+            .filter(ts.isPropertyAssignment)
+            .map((field) => [field.name.getText(source), field.initializer])
+        );
+        const header = fields.get('header');
+        return (
+          fields.has('render') &&
+          header !== undefined &&
+          ts.isStringLiteral(header) &&
+          header.text === '' &&
+          !fields.has('edgeName')
+        );
+      })
+      .map((column) => location(source, column));
+  });
+  assert.deepEqual(unnamed, [], 'these columns have neither a header text nor an edge name');
 });

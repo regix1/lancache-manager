@@ -5,8 +5,11 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Security;
+using Microsoft.AspNetCore.Authentication.OAuth;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -15,6 +18,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -63,6 +67,38 @@ public sealed class MainAdminRecoveryTests : IDisposable
         Assert.Contains(
             await context.UserSessions.ToListAsync(),
             session => session.AccountId == account.Id && !session.IsRevoked);
+    }
+
+    /// <summary>
+    /// A sign-in with the old password holds the account lock while it stores that password's hash again.
+    /// The recovery waits for it, so the new password is stored last and the old one stays out.
+    /// </summary>
+    [Fact]
+    public async Task ARecoveryBesideASignInWithTheOldPassword_KeepsTheNewPasswordAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        UserAccount owner = await SeedAccountAsync(database.Factory, "owner", mainAdmin: true);
+        Task<ActionResult<MessageResponse>> recovering;
+        await AccountsController._accountWriteLock.WaitAsync();
+        try
+        {
+            recovering = RecoverAsync(database, NewRequest("owner", _apiKeyService.GetApiKey()));
+            // Passes after the full second; a recovery that does not wait ends long before it.
+            await Task.WhenAny(recovering, Task.Delay(TimeSpan.FromSeconds(1)));
+            string rewritten = new PasswordHasher<UserAccount>().HashPassword(owner, OldPassword);
+            await using AppDbContext signIn = database.Factory.CreateDbContext();
+            await signIn.UserAccounts.Where(account => account.Id == owner.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(account => account.PasswordHash, rewritten));
+        }
+        finally
+        {
+            AccountsController._accountWriteLock.Release();
+        }
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await recovering));
+        UserAccount stored = await ReadAccountAsync(database, "owner");
+        Assert.Equal(PasswordVerificationResult.Success, Verify(stored, NewPassword));
+        Assert.Equal(PasswordVerificationResult.Failed, Verify(stored, OldPassword));
     }
 
     /// <summary>
@@ -121,6 +157,53 @@ public sealed class MainAdminRecoveryTests : IDisposable
         Assert.Equal(StatusCodes.Status403Forbidden, StatusOf(result));
         Assert.Equal(AccountSetupRefusalResponse.RecoveryWindowClosed, StageKeyOf(result));
         Assert.Equal(PasswordVerificationResult.Success, Verify(await ReadAccountAsync(database, "owner"), OldPassword));
+    }
+
+    /// <summary>
+    /// Recovery turns sign-in back on. Without an account the first administrator comes next, so the hour for it stays
+    /// open; with an account it closes.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveryThatTurnsSignInOnKeepsTheHourForTheFirstAdministratorOnlyWithoutAnAccountAsync(bool accountExists)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        if (accountExists)
+        {
+            await SeedAccountAsync(database.Factory, "owner", mainAdmin: true);
+        }
+        StateService state = StateTestMethods.CreateStateService(_root);
+        state.UpdateAccess(access =>
+        {
+            access.Mode = AccountMode.Unauthenticated;
+            access.SetupVersion = AccessSettings.RequiredSetupVersion;
+        });
+        AccountClaimWindow window = NewRecoveryWindow();
+        var setup = new AccessController(
+            new AccessService(state, _configuration, database.Factory),
+            _apiKeyService,
+            window,
+            new OidcChallengeStore(TimeProvider.System),
+            new OptionsCache<OpenIdConnectOptions>(),
+            new OptionsCache<OAuthOptions>())
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+        ActionResult<AccessSetupResponse> turnedOn = await setup.SetUpAsync(new AccessSetupRequest
+        {
+            Mode = AccountMode.ApiKeyPassword,
+            ApiKey = _apiKeyService.GetApiKey(),
+            Recovery = true
+        });
+
+        Assert.IsType<OkObjectResult>(turnedOn.Result);
+        Assert.False(window.IsRecoveryOpen);
+        Assert.Equal(!accountExists, window.IsOpen);
+        ActionResult<MessageResponse> created = await NewController(database.Factory, _apiKeyService, claimWindow: window)
+            .CreateFirstAdminAsync(NewRequest("first", _apiKeyService.GetApiKey()));
+        Assert.Equal(accountExists, StatusOf(created) >= StatusCodes.Status400BadRequest);
     }
 
     /// <summary>

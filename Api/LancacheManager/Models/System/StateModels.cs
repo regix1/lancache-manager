@@ -108,9 +108,14 @@ public class AppState
     public string DefaultPrefillMaxConcurrency { get; set; } = "default";
     // Steam download mode for prefill runs: "full" or "incremental".
     public string DefaultPrefillMode { get; set; } = "full";
+    // Languages every Riot prefill downloads: values of RiotLanguages.All, never empty.
+    public List<string> DefaultPrefillLanguages { get; set; } = new() { "en" };
 
     // Id of the cache record the prefill daemons compare against; replaced when the cache is cleared or repaired.
     public string? CacheGeneration { get; set; }
+
+    // When CacheGeneration last changed; a state file of an older version holds none.
+    public DateTime? CacheGenerationChangedAtUtc { get; set; }
 
     // 12-hex identifier minted once per install to isolate persistent prefill containers and login volumes across installs sharing one Docker host.
     public string? PrefillInstallId { get; set; }

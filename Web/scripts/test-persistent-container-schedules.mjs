@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { bindLifted, liftConstArrow } from './transpile-module.mjs';
+import { bindLifted, liftConstArrow, translator } from './transpile-module.mjs';
 
 // The two helpers ship inside a .tsx, which only exports React components, so the shipped
 // code can only be driven by lifting it out of the file.
@@ -121,3 +121,37 @@ test('a saved recurrence wins over the interval it sits beside', () => {
 
   assert.equal(scheduleIntervalLabel(withRecurrence, translate), `${NEXT_RUN_KEY}.customSchedule`);
 });
+
+// The schedule line puts each text into scheduleMeta.runs; the detail and the Prefill Sessions page draw it alone.
+const nextRunTexts = {
+  en: {
+    inMinutes: 'runs in 10m',
+    inHours: 'runs in 10h',
+    inDays: 'runs in 10d',
+    soon: 'runs soon',
+    paused: 'paused',
+    startupOnly: 'runs on startup',
+    customSchedule: 'custom schedule'
+  },
+  zh: {
+    inMinutes: '10 分钟后运行',
+    inHours: '10 小时后运行',
+    inDays: '10 天后运行',
+    soon: '即将运行',
+    paused: '已暂停',
+    startupOnly: '启动时运行',
+    customSchedule: '自定义计划'
+  }
+};
+
+for (const [locale, texts] of Object.entries(nextRunTexts)) {
+  test(`the next run reads as a full phrase in the schedule line and alone (${locale})`, () => {
+    const t = translator(locale);
+    for (const [name, text] of Object.entries(texts)) {
+      const alone = t(`${NEXT_RUN_KEY}.${name}`, { count: 10 });
+      assert.equal(alone, text);
+      const line = t(NEXT_RUN_KEY.replace('nextRunSummary', 'scheduleMeta.runs'), { when: alone });
+      assert.equal(line, text);
+    }
+  });
+}

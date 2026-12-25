@@ -67,6 +67,24 @@ public sealed class TopSelectionWireTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PrefillCarriesTheLanguagesOnlyWhenTheRunHasThemAsync(bool hasLanguages)
+    {
+        JsonElement parameters = await CapturePrefillParametersAsync(new DaemonRunOptions
+        {
+            Selection = "selected",
+            AppIds = ["valorant"],
+            MaxConcurrency = 1,
+            Languages = hasLanguages ? ["en", "de_DE"] : null
+        });
+
+        // The Riot daemon reads a JSON array and refuses a comma list; without the parameter it downloads English.
+        Assert.Equal(hasLanguages ? "[\"en\",\"de_DE\"]" : null,
+            parameters.TryGetProperty("languages", out JsonElement sent) ? sent.GetString() : null);
+    }
+
+    [Theory]
     [InlineData("g3")]
     [InlineData(null)]
     public async Task CacheStatusCarriesTheCacheGenerationOnlyWhenGivenAsync(string? cacheGeneration)

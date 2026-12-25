@@ -3473,11 +3473,11 @@ class ApiService {
     return ApiService.handleResponse<PrefillDefaults>(response);
   }
 
-  static async updatePrefillDefaults(body: Record<string, unknown>): Promise<void> {
+  static async updatePrefillDefaults(changes: Partial<PrefillDefaults>): Promise<void> {
     const response = await fetch(
       `${API_BASE}/system/prefill-defaults`,
       // Later picks on the same control wait behind this save, so it cannot be left unanswered.
-      this.getJsonFetchOptions(body, {
+      this.getJsonFetchOptions(changes, {
         method: 'PATCH',
         signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
       })

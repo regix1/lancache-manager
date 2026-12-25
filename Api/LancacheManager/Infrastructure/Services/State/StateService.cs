@@ -15,7 +15,8 @@ namespace LancacheManager.Infrastructure.Services;
 
 /// <summary>
 /// Service for managing consolidated operational state in state.json
-/// Replaces individual files: position.txt, cache_clear_status.json, operation_states.json
+/// Replaces individual files: logposition.txt, cache_clear_status.json, setup_completed.txt,
+/// last_pics_crawl.txt, operation_states.json
 /// </summary>
 public class StateService : IStateService
 {
@@ -176,8 +177,9 @@ public class StateService : IStateService
             {
                 // A read the file system refused is not a broken file and can succeed on the next call, so nothing
                 // is cached and the file is not marked unreadable: a default kept here would be written over the
-                // saved settings by the next save.
-                _logger.LogError(ex, "Failed to read state file {Path}; the next read tries it again", _stateFilePath);
+                // saved settings by the next save. The refused file is state.json or one of the files it
+                // replaced, and the error's own message holds its path.
+                _logger.LogError(ex, "Failed to read saved state; the next read tries it again: {Reason}", ex.Message);
                 throw;
             }
             catch (Exception ex)
@@ -204,6 +206,21 @@ public class StateService : IStateService
             if ((anchorsSeeded || notificationModeMigrated || utcTimeFormatMigrated || guestThreadLimitsSeeded || prefillRulesMigrated) && !_stateLoadFailed && !loadedWithSectionRecovery)
             {
                 SaveLoadedState(loadedState);
+            }
+
+            // Every start without a state.json takes the old files over, so an old log position left beside a
+            // stored state would bring back lines someone reset. While the state could not be written, the
+            // file is still the only place that holds the moment, so it stays for the next start.
+            if (File.Exists(_stateFilePath) && Path.Exists(LegacyLogPositionPath))
+            {
+                try
+                {
+                    File.Delete(LegacyLogPositionPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not delete the old log position file {Path}; the next start tries it again", LegacyLogPositionPath);
+                }
             }
 
             return loadedState;
@@ -571,6 +588,24 @@ public class StateService : IStateService
                     (logProcessing.SeedListedDatasources ??= new HashSet<string>()).UnionWith(added);
                 }
             });
+        }
+    }
+
+    /// <summary>
+    /// Stores the UTC time of a first start that has no datasource, and no list: an empty list would end the first
+    /// start. The next start with a datasource lists it and seeds it from this time.
+    /// </summary>
+    public void StoreFirstStartTime()
+    {
+        lock (_lock)
+        {
+            // Every start without a datasource asks; one that has nothing to store must not rewrite the state file.
+            if (HasProcessedLogs() || GetSeedPendingSinceUtc() != null)
+            {
+                return;
+            }
+            DateTime sinceUtc = _firstLogSeedTryUtc ??= DateTime.UtcNow;
+            UpdateState(state => state.LogProcessing.SeedPendingSinceUtc ??= sinceUtc);
         }
     }
 
@@ -2302,72 +2337,65 @@ public class StateService : IStateService
         return GetState().DepotProcessing;
     }
 
+    /// <summary>The file in which versions before state.json kept their place in access.log.</summary>
+    private string LegacyLogPositionPath => Path.Combine(_pathResolver.GetDataDirectory(), "logposition.txt");
+
     /// <summary>
-    /// Migrates from legacy individual files to consolidated state
+    /// Migrates from legacy individual files to consolidated state. A file that is there and cannot be read
+    /// ends the load, because a state.json saved without its value would lose that value for good. Damaged
+    /// content loses only the value of its own file.
     /// </summary>
     private AppState MigrateFromLegacyFiles()
     {
         var state = new AppState();
 
-        try
+        // Migrate logposition.txt. Its number is a byte offset and today's position counts lines, so the time it
+        // was last written is taken as the moment the first start imports from. A 0 asked for the whole log.
+        string? positionText = AtomicFile.ReadIfPresent(LegacyLogPositionPath)?.Trim();
+        if (long.TryParse(positionText, out long position) && position > 0)
         {
-            // Migrate position.txt
-            var positionFile = Path.Combine(_pathResolver.GetDataDirectory(), "position.txt");
-            if (File.Exists(positionFile))
-            {
-                var positionText = File.ReadAllText(positionFile).Trim();
-                if (long.TryParse(positionText, out var position))
-                {
-                    state.LogProcessing.Position = position;
-                }
-                _logger.LogInformation("Migrated log position: {Position}", state.LogProcessing.Position);
-            }
+            state.LogProcessing.SeedPendingSinceUtc = File.GetLastWriteTimeUtc(LegacyLogPositionPath);
+            _logger.LogInformation("Migrated log position: the import starts at the lines since {SinceUtc}", state.LogProcessing.SeedPendingSinceUtc);
+        }
 
-            // Migrate cache_clear_status.json
-            var cacheClearFile = Path.Combine(_pathResolver.GetDataDirectory(), "cache_clear_status.json");
-            if (File.Exists(cacheClearFile))
+        // Migrate cache_clear_status.json
+        string? cacheClearJson = AtomicFile.ReadIfPresent(Path.Combine(_pathResolver.GetDataDirectory(), "cache_clear_status.json"));
+        if (!string.IsNullOrWhiteSpace(cacheClearJson))
+        {
+            try
             {
-                var cacheClearJson = File.ReadAllText(cacheClearFile);
-                if (!string.IsNullOrWhiteSpace(cacheClearJson) && cacheClearJson != "[]")
+                List<CacheClearOperation>? operations = JsonSerializer.Deserialize<List<CacheClearOperation>>(cacheClearJson);
+                if (operations != null)
                 {
-                    var operations = JsonSerializer.Deserialize<List<CacheClearOperation>>(cacheClearJson);
-                    if (operations != null)
-                    {
-                        state.CacheClearOperations = operations;
-                    }
+                    state.CacheClearOperations = operations;
                 }
                 _logger.LogInformation("Migrated cache clear operations: {Count}", state.CacheClearOperations.Count);
             }
-
-            // Note: operation_states.json migration removed - states are temporary and don't need migration
-
-            // Migrate setup_completed.txt
-            var setupCompletedFile = Path.Combine(_pathResolver.GetDataDirectory(), "setup_completed.txt");
-            if (File.Exists(setupCompletedFile))
+            catch (JsonException ex)
             {
-                var content = File.ReadAllText(setupCompletedFile).Trim();
-                state.SetupCompleted = content == "1" || string.Equals(content, "true", StringComparison.OrdinalIgnoreCase);
-                _logger.LogInformation("Migrated setup completed status: {SetupCompleted}", state.SetupCompleted);
+                _logger.LogError(ex, "Error during migration from legacy files");
             }
-
-            // Migrate last_pics_crawl.txt
-            var lastPicsCrawlFile = Path.Combine(_pathResolver.GetDataDirectory(), "last_pics_crawl.txt");
-            if (File.Exists(lastPicsCrawlFile))
-            {
-                var content = File.ReadAllText(lastPicsCrawlFile).Trim();
-                if (DateTime.TryParse(content, out var lastCrawl))
-                {
-                    state.LastPicsCrawl = lastCrawl;
-                    _logger.LogInformation("Migrated last PICS crawl time: {LastPicsCrawl}", state.LastPicsCrawl);
-                }
-            }
-
-            _logger.LogInformation("Migration from legacy files completed");
         }
-        catch (Exception ex)
+
+        // Note: operation_states.json migration removed - states are temporary and don't need migration
+
+        // Migrate setup_completed.txt
+        string? setupCompleted = AtomicFile.ReadIfPresent(Path.Combine(_pathResolver.GetDataDirectory(), "setup_completed.txt"))?.Trim();
+        if (setupCompleted != null)
         {
-            _logger.LogError(ex, "Error during migration from legacy files");
+            state.SetupCompleted = setupCompleted == "1" || string.Equals(setupCompleted, "true", StringComparison.OrdinalIgnoreCase);
+            _logger.LogInformation("Migrated setup completed status: {SetupCompleted}", state.SetupCompleted);
         }
+
+        // Migrate last_pics_crawl.txt
+        string? lastPicsCrawl = AtomicFile.ReadIfPresent(Path.Combine(_pathResolver.GetDataDirectory(), "last_pics_crawl.txt"))?.Trim();
+        if (DateTime.TryParse(lastPicsCrawl, out DateTime lastCrawl))
+        {
+            state.LastPicsCrawl = lastCrawl;
+            _logger.LogInformation("Migrated last PICS crawl time: {LastPicsCrawl}", state.LastPicsCrawl);
+        }
+
+        _logger.LogInformation("Migration from legacy files completed");
 
         return state;
     }
@@ -2768,6 +2796,7 @@ public class StateService : IStateService
         state.DefaultPrefillMaxConcurrency ??= "default";
         // A missing or unknown stored mode reads as the full download.
         state.DefaultPrefillMode = state.DefaultPrefillMode is "incremental" ? "incremental" : "full";
+        state.DefaultPrefillLanguages = RiotLanguages.Normalize(state.DefaultPrefillLanguages);
         state.ExcludedClientIps ??= new List<string>();
         state.ExcludedClientRules = ResolveExcludedClientRules(state);
         state.DatasourceCacheSizeOverrides = NormalizeDatasourceCacheSizeOverrides(state.DatasourceCacheSizeOverrides);
@@ -3210,19 +3239,9 @@ public class StateService : IStateService
         return GetState().ClientHostnameResolver;
     }
 
-    public void SetClientHostnameResolver(string? resolverIp)
-    {
-        UpdateState(state => state.ClientHostnameResolver = resolverIp);
-    }
-
     public bool GetClientHostnameGuestAccess()
     {
         return GetState().ClientHostnameGuestAccess;
-    }
-
-    public void SetClientHostnameGuestAccess(bool allowed)
-    {
-        UpdateState(state => state.ClientHostnameGuestAccess = allowed);
     }
 
     public bool GetClientHostnameRouterLookup()
@@ -3230,19 +3249,20 @@ public class StateService : IStateService
         return GetState().ClientHostnameRouterLookup;
     }
 
-    public void SetClientHostnameRouterLookup(bool enabled)
-    {
-        UpdateState(state => state.ClientHostnameRouterLookup = enabled);
-    }
-
     public bool GetClientHostnameDockerLookup()
     {
         return GetState().ClientHostnameDockerLookup;
     }
 
-    public void SetClientHostnameDockerLookup(bool enabled)
+    public void SetClientHostnameSettings(ClientHostnameSettings settings)
     {
-        UpdateState(state => state.ClientHostnameDockerLookup = enabled);
+        UpdateState(state =>
+        {
+            state.ClientHostnameResolver = settings.Resolver;
+            state.ClientHostnameGuestAccess = settings.GuestAccess;
+            state.ClientHostnameRouterLookup = settings.RouterLookup;
+            state.ClientHostnameDockerLookup = settings.DockerLookup;
+        });
     }
 
     private static List<ClientExclusionRule> ResolveExcludedClientRules(AppState state)
@@ -3448,7 +3468,13 @@ public class StateService : IStateService
 
     public void SetDefaultPrefillMode(string mode) => UpdateState(state => state.DefaultPrefillMode = mode);
 
+    public List<string> GetDefaultPrefillLanguages() => GetState().DefaultPrefillLanguages;
+
+    public void SetDefaultPrefillLanguages(List<string> languages) => UpdateState(state => state.DefaultPrefillLanguages = RiotLanguages.Normalize(languages));
+
     public string? GetCacheGeneration() => GetState().CacheGeneration;
+
+    public DateTime? GetCacheGenerationChangedAtUtc() => GetState().CacheGenerationChangedAtUtc;
 
     public string? GetPrefillInstallId() => GetState().PrefillInstallId;
 
@@ -3512,7 +3538,11 @@ public class StateService : IStateService
                 await readersDone.WaitAsync(cancellationToken);
             }
 
-            UpdateState(state => state.CacheGeneration = Guid.NewGuid().ToString("N"));
+            UpdateState(state =>
+            {
+                state.CacheGeneration = Guid.NewGuid().ToString("N");
+                state.CacheGenerationChangedAtUtc = DateTime.UtcNow;
+            });
         }
         finally
         {

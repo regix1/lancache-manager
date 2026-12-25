@@ -123,11 +123,7 @@ public sealed class AccountPasswordTests
 
         var hasher = host.Application.Services.GetRequiredService<IPasswordHasher<UserAccount>>();
         var account = new UserAccount { Username = "operator" };
-        var weaker = new PasswordHasher<UserAccount>(Options.Create(new PasswordHasherOptions
-        {
-            CompatibilityMode = PasswordHasherCompatibilityMode.IdentityV3,
-            IterationCount = 100_000
-        }));
+        PasswordHasher<UserAccount> weaker = AccountLoginTests.NewHasher(100_000);
 
         var result = hasher.VerifyHashedPassword(account, weaker.HashPassword(account, Password), Password);
 

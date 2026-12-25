@@ -449,6 +449,8 @@ export interface DatasourceServiceCounts {
   /** True when the count wait timed out while another log operation held the logs. */
   countQueued: boolean;
   serviceCounts: Record<string, number>;
+  /** File names of the logs that could not be read, so `serviceCounts` misses their entries. */
+  unreadableLogs: string[];
 }
 
 export interface Config {

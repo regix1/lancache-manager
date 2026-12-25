@@ -133,6 +133,74 @@ public sealed class SetupStatusVisibilityTests : IDisposable
     }
 
     /// <summary>
+    /// Asking for the password here would open the database form on an install that has one saved, and the form
+    /// would write over it. The answer goes to anyone who can reach the port, so it says neither where the file
+    /// is nor what the system reported.
+    /// </summary>
+    [Theory]
+    [InlineData("embedded", null, null)]
+    [InlineData("external", null, null)]
+    [InlineData("external", "db.lan", null)]
+    [InlineData("external", null, "from-the-environment")]
+    public void SavedCredentialsThatCannotBeRead_AreAnErrorAndNotAMissingPassword(
+        string mode, string? host, string? password)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string refusalText = RefuseCredentialsFolder();
+
+        ActionResult<SetupStatusResponse> result =
+            WithPostgresEnvironment(mode, host, password, _controller.GetSetupStatus);
+
+        ObjectResult answer = Assert.IsAssignableFrom<ObjectResult>(result.Result);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, answer.StatusCode);
+        ErrorResponse error = Assert.IsType<ErrorResponse>(answer.Value);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, error.StatusCode);
+        Assert.Equal("errors.setup.credentialsUnreadable", error.StageKey);
+        Assert.NotEmpty(error.Error);
+
+        string body = JsonSerializer.Serialize(error, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.DoesNotContain(_root, body, StringComparison.Ordinal);
+        Assert.DoesNotContain(nameof(IPathResolver.GetPostgresCredentialsPath), body, StringComparison.Ordinal);
+        Assert.DoesNotContain(refusalText, body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("embedded", null)]
+    [InlineData("external", "db.lan")]
+    public void WithThePasswordInTheEnvironment_ARefusedCredentialsFolderChangesNothing(string mode, string? host)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        RefuseCredentialsFolder();
+        _controller.HttpContext.Items["Session"] = NewSession();
+
+        SetupStatusResponse body =
+            WithPostgresEnvironment(mode, host, "from-the-environment", ReadSetupStatus);
+
+        Assert.False(body.NeedsPostgresCredentials);
+        Assert.Equal(host ?? "/var/run/postgresql", body.PostgresHost);
+    }
+
+    [Theory]
+    [InlineData("embedded")]
+    [InlineData("external")]
+    public void WithNoCredentialsSavedAndNoneInTheEnvironment_TheyAreAskedFor(string mode)
+    {
+        File.Delete(_pathResolver.GetPostgresCredentialsPath());
+
+        SetupStatusResponse body = WithPostgresEnvironment(mode, null, null, ReadSetupStatus);
+
+        Assert.True(body.NeedsPostgresCredentials);
+    }
+
+    /// <summary>
     /// The upgrade, as an installation actually arrives at it: setup finished long ago, people were
     /// signed in, and the account table the new build introduced is empty. Sessions are seeded so the
     /// answer cannot come from "somebody is signed in", which is the shortcut that would report an
@@ -394,6 +462,40 @@ public sealed class SetupStatusVisibilityTests : IDisposable
         ExpiresAtUtc = DateTime.UtcNow.AddDays(1),
         LastSeenAtUtc = DateTime.UtcNow
     };
+
+    // The folder is a link to itself: every access below it fails, for root too, while File.Exists answers that the
+    // file is not there, as it does for a folder the app has no rights on.
+    private string RefuseCredentialsFolder()
+    {
+        string folder = Path.Combine(_root, "refused");
+        Directory.CreateSymbolicLink(folder, folder);
+        ((PathResolverProxy)(object)_pathResolver).Root = folder;
+
+        string credentialsPath = _pathResolver.GetPostgresCredentialsPath();
+        Assert.False(File.Exists(credentialsPath), "the refused file reads as present, so this case proves nothing");
+        IOException refusal = Assert.Throws<IOException>(() => File.ReadAllText(credentialsPath));
+        return refusal.Message.Split(" : ")[0];
+    }
+
+    private static T WithPostgresEnvironment<T>(string mode, string? host, string? password, Func<T> read)
+    {
+        string? previousMode = Environment.GetEnvironmentVariable("POSTGRES_MODE");
+        string? previousHost = Environment.GetEnvironmentVariable("POSTGRES_HOST");
+        string? previousPassword = Environment.GetEnvironmentVariable("POSTGRES_PASSWORD");
+        Environment.SetEnvironmentVariable("POSTGRES_MODE", mode);
+        Environment.SetEnvironmentVariable("POSTGRES_HOST", host);
+        Environment.SetEnvironmentVariable("POSTGRES_PASSWORD", password);
+        try
+        {
+            return read();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("POSTGRES_MODE", previousMode);
+            Environment.SetEnvironmentVariable("POSTGRES_HOST", previousHost);
+            Environment.SetEnvironmentVariable("POSTGRES_PASSWORD", previousPassword);
+        }
+    }
 
     private SetupStatusResponse ReadSetupStatus() => ReadSetupStatus(_controller);
 

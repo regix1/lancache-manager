@@ -74,11 +74,17 @@ const gateWorld = () => {
     useId: () => 'gate-title',
     useEffect: (effect) => effects.push(effect)
   };
+  const useDialogHold = make('src/hooks/useDialogHold.ts', 'useDialogHold', {
+    ...hooks,
+    document,
+    HTMLElement: class {},
+    holdAppRoot,
+    holdScrollLock
+  });
   const SetupGate = make('src/components/modals/SetupGate.tsx', 'SetupGate', {
     ...hooks,
     React: { ...React, ...hooks },
     document,
-    HTMLElement: class {},
     createPortal: (node) => node,
     Badge: () => null,
     ProgressBar: () => null,
@@ -87,8 +93,7 @@ const gateWorld = () => {
     useExitPresence: (open) => ({ present: open, closing: false }),
     getFocusable: () => [],
     useDialogFocus: () => undefined,
-    holdAppRoot,
-    holdScrollLock
+    useDialogHold
   });
 
   /** Draws one open gate and runs its effect; the returned function is its close. */

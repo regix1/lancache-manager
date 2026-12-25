@@ -520,6 +520,16 @@ public class DatabaseService
                 : null;
             logLockHeld = logLock is not null;
 
+            // A prefill record whose write failed is kept in memory for a later write, which would put its game back
+            // into the cleared list. The drop waits for a write on its way, and never inside the transaction: a clear
+            // of the prefill cache holds the same gate while it waits for the reset's table locks.
+            if (tablesToClear.Contains("PrefillCachedApps") || tablesToClear.Contains("PrefillCachedDepots"))
+            {
+                await scope.ServiceProvider.GetRequiredService<PrefillCacheService>().DropKeptRecordsAsync(
+                    tablesToClear.Contains("PrefillCachedApps") ? Enum.GetValues<PrefillPlatform>() : [PrefillPlatform.Steam],
+                    cancellationToken);
+            }
+
             // Wrap all deletion operations in a transaction for atomicity
             var deleteStrategy = context.Database.CreateExecutionStrategy();
             await deleteStrategy.ExecuteAsync(async () =>

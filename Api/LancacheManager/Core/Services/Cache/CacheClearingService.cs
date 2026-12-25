@@ -25,7 +25,6 @@ public class CacheClearingService : ScheduledBackgroundService
     private readonly IOperationConflictChecker _conflictChecker;
     private readonly SemaphoreSlim _startLock = new(1, 1);
     private string _cachePath = null!;
-    private CacheDeleteMode _deleteMode;
     private Guid? _currentTrackerOperationId;
     private volatile bool _rsyncAvailable;
 
@@ -58,8 +57,6 @@ public class CacheClearingService : ScheduledBackgroundService
         _capabilityService = capabilityService;
         _operationStateService = operationStateService;
         _conflictChecker = conflictChecker;
-
-        _deleteMode = stateService.GetCacheDeleteMode();
 
         LoadStateOverrides(stateService);
         LoadOperations();
@@ -458,6 +455,10 @@ public class CacheClearingService : ScheduledBackgroundService
 
             OperationInfo? operation;
 
+            // Read once: a mode saved while this clear runs takes effect with the next one, so every
+            // datasource is cleared the same way and the speed is stored under the mode that gave it.
+            CacheDeleteMode deleteMode = _stateService.GetCacheDeleteMode();
+
             // Process each datasource cache path sequentially
             for (var dsIndex = 0; dsIndex < validCachePaths.Count; dsIndex++)
             {
@@ -501,7 +502,7 @@ public class CacheClearingService : ScheduledBackgroundService
                 // Build arguments - Rust auto-detects optimal thread count. --progress enables
                 // cache_clear.rs's live stdout progress events, which the hybrid callback below
                 // waits on; without it ProgressReporter.is_enabled() is false and no events flow.
-                var arguments = $"\"{cachePath}\" \"{progressFile}\" {_deleteMode.ToWireString()} --progress --operation-id \"{operationId}\"";
+                var arguments = $"\"{cachePath}\" \"{progressFile}\" {deleteMode.ToWireString()} --progress --operation-id \"{operationId}\"";
 
                 var startInfo = _rustProcessHelper.CreateProcessStartInfo(
                     rustBinaryPath,
@@ -579,7 +580,7 @@ public class CacheClearingService : ScheduledBackgroundService
                             var activeInfo = progressData.ActiveCount > 0
                                 ? $" | Active: {progressData.ActiveCount} [{string.Join(", ", progressData.ActiveDirectories)}]"
                                 : "";
-                            _logger.LogInformation($"[{GetDeleteModeDisplayName()}] Cache Clear Progress: {percentComplete:F1}% complete - {currentDirsProcessed}/{totalDirectoriesAllDatasources} directories cleared{activeInfo}");
+                            _logger.LogInformation($"[{deleteMode.ToDisplayName()}] Cache Clear Progress: {percentComplete:F1}% complete - {currentDirsProcessed}/{totalDirectoriesAllDatasources} directories cleared{activeInfo}");
                             lastLoggedDirs = progressData.DirectoriesProcessed;
                             lastLogTime = DateTime.UtcNow;
                         }
@@ -618,7 +619,7 @@ public class CacheClearingService : ScheduledBackgroundService
                     continue;
                 }
 
-                _logger.LogInformation($"[{GetDeleteModeDisplayName()}] Rust cache cleaner output: {result.Output}");
+                _logger.LogInformation($"[{deleteMode.ToDisplayName()}] Rust cache cleaner output: {result.Output}");
 
                 var finalProgress = await _rustProcessHelper.ReadProgressFileAsync<RustCacheProgress>(progressFile);
                 if (finalProgress?.UndeletedFiles > 0)
@@ -736,7 +737,7 @@ public class CacheClearingService : ScheduledBackgroundService
             // measured nothing.
             if (totalFilesDeleted > 0 && duration > 0)
             {
-                _stateService.SetCacheClearRate(_deleteMode, new CacheClearRate
+                _stateService.SetCacheClearRate(deleteMode, new CacheClearRate
                 {
                     FilesDeleted = totalFilesDeleted,
                     DurationSeconds = duration
@@ -1369,20 +1370,13 @@ public class CacheClearingService : ScheduledBackgroundService
 
     public void SetDeleteMode(CacheDeleteMode deleteMode)
     {
-        // Stored first, so a refused save leaves the mode in force as it was.
         _stateService.SetCacheDeleteMode(deleteMode);
-        _deleteMode = deleteMode;
         _logger.LogInformation($"Cache clear delete mode updated to {deleteMode.ToWireString()}");
     }
 
     public CacheDeleteMode GetDeleteMode()
     {
-        return _deleteMode;
-    }
-
-    private string GetDeleteModeDisplayName()
-    {
-        return _deleteMode.ToDisplayName();
+        return _stateService.GetCacheDeleteMode();
     }
 
     public async Task<bool> IsRsyncAvailableAsync(CancellationToken cancellationToken = default)

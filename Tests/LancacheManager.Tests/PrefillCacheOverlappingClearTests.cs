@@ -51,7 +51,10 @@ public class PrefillCacheOverlappingClearTests
             .UseNpgsql(database.ConnectionString)
             .AddInterceptors(gate)
             .Options;
-        var service = new PrefillCacheService(new TestDbContextFactory(gatedOptions), NullLogger<PrefillCacheService>.Instance);
+        // One service lets one clear in at a time. Each clear here has its own, so their statements overlap in the
+        // database, whose isolation then decides alone.
+        PrefillCacheService firstService = DepotOwnerLockTests.NewService(gatedOptions);
+        PrefillCacheService secondService = DepotOwnerLockTests.NewService(gatedOptions);
         var wrong = new List<string>();
 
         foreach ((string Clear, bool Commit)[] order in _orders)
@@ -60,10 +63,10 @@ public class PrefillCacheOverlappingClearTests
             await SeedCacheAsync(database);
             var clears = new Dictionary<string, (HeldDelete Held, Func<Task> Send)>
             {
-                ["first"] = (NewHeldDelete("\"PrefillCachedApps\""), () => service.ClearAllCacheAsync(PrefillPlatform.Steam)),
+                ["first"] = (NewHeldDelete("\"PrefillCachedApps\""), () => firstService.ClearAllCacheAsync(PrefillPlatform.Steam)),
                 ["second"] = (NewHeldDelete("\"PrefillCachedApps\""), second == "a second clear all"
-                    ? () => service.ClearAllCacheAsync(PrefillPlatform.Steam)
-                    : () => service.ClearAppCacheAsync(PrefillPlatform.Steam, "10"))
+                    ? () => secondService.ClearAllCacheAsync(PrefillPlatform.Steam)
+                    : () => secondService.ClearAppCacheAsync(PrefillPlatform.Steam, "10"))
             };
             var running = new Dictionary<string, Task>();
 
@@ -368,6 +371,8 @@ public class PrefillCacheOverlappingClearTests
         var tracker = new UnifiedOperationTracker(
             new ProcessManager(NullLogger<ProcessManager>.Instance),
             NullLogger<UnifiedOperationTracker>.Instance);
+        PrefillCacheService recordService = DepotOwnerLockTests.NewService(
+            DepotOwnerLockTests.RetryOptions(database, new CleanupCommandGate()));
         var service = new DatabaseService(
             resetContext,
             notifications,
@@ -377,13 +382,11 @@ public class PrefillCacheOverlappingClearTests
             null!,
             null!,
             null!,
-            new ServiceCollection().BuildServiceProvider(),
+            new ServiceCollection().AddSingleton(recordService).BuildServiceProvider(),
             null!,
             null!,
             null!,
             tracker);
-        PrefillCacheService recordService = DepotOwnerLockTests.NewService(
-            DepotOwnerLockTests.RetryOptions(database, new CleanupCommandGate()));
         using CancellationTokenSource cancellationSource = new();
         Guid operationId = tracker.RegisterOperation(OperationType.DatabaseReset, "reset", cancellationSource);
         MethodInfo doReset = typeof(DatabaseService)
@@ -399,7 +402,7 @@ public class PrefillCacheOverlappingClearTests
         await gateState.Reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         Task recordTask = Task.Run(() => recordService.RecordSteamCacheAsync(
-            newAppId, "App 611", 10, null, [DepotOwnerLockTests.Depot(newDepotId)], cancellationSource.Token));
+            newAppId, "App 611", 10, null, [DepotOwnerLockTests.Depot(newDepotId)], cancellationToken: cancellationSource.Token));
         await Task.WhenAny(
             recordTask,
             DownloadHistoryUpgradeTests.WaitForWaitingLockAsync(database.ConnectionString, "PrefillCachedApps"))
@@ -411,6 +414,74 @@ public class PrefillCacheOverlappingClearTests
         Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
         (bool hasApp, bool hasDepot) = await ReadAppPresenceAsync(database, newAppId);
         Assert.Equal(hasApp, hasDepot);
+    }
+
+    /// <summary>
+    /// A record whose write failed is kept for the pass of the next minute. Neither that pass, nor one whose write is on
+    /// its way to the database while the reset starts, may put a game back into the list the reset emptied. A reset of
+    /// the Steam depots alone leaves the kept records of the other services.
+    /// </summary>
+    [Theory]
+    [InlineData("PrefillCachedApps", false)]
+    [InlineData("PrefillCachedApps", true)]
+    [InlineData("PrefillCachedDepots", false)]
+    [InlineData("PrefillCachedDepots", true)]
+    public async Task DatabaseResetLeavesNoKeptRecordForALaterWriteAsync(string table, bool writeOnItsWay)
+    {
+        const string epicAppId = "epic-game";
+
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await SeedAppAsync(database, appId: 710, depotId: 7101, manifestId: 1);
+        await using var resetContext = new AppDbContext(database.Options);
+
+        HeldDelete laterWrite = NewHeldDelete("\"PrefillCachedApps\"");
+        var gate = new CleanupCommandGate
+        {
+            NonQueryStarting = async (command, cancellationToken) =>
+            {
+                if (!command.CommandText.Contains($"INSERT INTO {laterWrite.Table}", StringComparison.Ordinal)) return;
+                laterWrite.Reached.TrySetResult();
+                // TaskCompletionSource.Task takes no token
+                await laterWrite.Release.Task.WaitAsync(cancellationToken);
+            }
+        };
+        PrefillCacheService records = DepotOwnerLockTests.NewService(DepotOwnerLockTests.RetryOptions(database, gate));
+        DateTime runStarted = DateTime.UtcNow.AddMinutes(-2);
+        PrefillCacheService.UnwrittenRecord steam = new(PrefillPlatform.Steam, "720", "Kept 720", 1, null, null,
+            [DepotOwnerLockTests.Depot(7201)], runStarted, runStarted.AddMinutes(1), null);
+        records.KeepUnwritten(steam);
+        records.KeepUnwritten(steam with { Platform = PrefillPlatform.Epic, AppId = epicAppId, Depots = null });
+        Task<bool> WriteKeptAsync(PrefillPlatform platform) => records.WriteKeptRecordsAsync(platform, () => null,
+            record => platform == PrefillPlatform.Steam
+                ? records.RecordSteamCacheAsync(long.Parse(record.AppId, CultureInfo.InvariantCulture), record.AppName,
+                    record.TotalBytes, record.CachedBy, record.Depots, record.RunStartedAtUtc, record.CachedAtUtc)
+                : records.RecordCachedAppAsync(platform, record.AppId, record.AppName, record.TotalBytes, record.CachedBy,
+                    record.CacheRevision, record.RunStartedAtUtc, record.CachedAtUtc),
+            CancellationToken.None);
+
+        await using ServiceProvider app = new ServiceCollection().AddSingleton(records).BuildServiceProvider();
+        (DatabaseService service, UnifiedOperationTracker tracker, Guid operationId) = DatabaseResetSessionsClearedTests.NewReset(
+            database, resetContext, app, DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>());
+
+        Task heldPass = Task.CompletedTask;
+        if (writeOnItsWay)
+        {
+            heldPass = WriteKeptAsync(PrefillPlatform.Steam);
+            await laterWrite.Reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        Task reset = DatabaseResetSessionsClearedTests.RunResetAsync(service, operationId, [table], CancellationToken.None);
+        // A reset that does not wait for the write on its way ends within this time.
+        await Task.WhenAny(reset, Task.Delay(TimeSpan.FromSeconds(1)));
+        laterWrite.Release.TrySetResult();
+        await Task.WhenAll(heldPass, reset).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
+
+        await WriteKeptAsync(PrefillPlatform.Steam);
+        await WriteKeptAsync(PrefillPlatform.Epic);
+
+        List<string> expected = table == "PrefillCachedDepots" ? [epicAppId] : [];
+        await using AppDbContext verify = database.Factory.CreateDbContext();
+        Assert.Equal(expected, await verify.PrefillCachedApps.Select(cached => cached.AppId).ToListAsync());
     }
 
     private static async Task SeedAppAsync(TestDatabase database, long appId, long depotId, ulong manifestId)

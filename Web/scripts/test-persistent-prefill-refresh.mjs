@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bindLifted, liftConstArrow, liftHookCallback, compileToUrl } from './transpile-module.mjs';
 import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { mountContainers, steamContainer } from './scheduled-containers.mjs';
 
 const { mergePrefillRuns, dropUnlistedFinishedRuns } = await import(
   await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
@@ -36,6 +37,7 @@ const create = () => {
     dropUnlistedFinishedRuns,
     persistentContainersRequestRef: requestRef,
     persistentContainersRef: containersRef,
+    unansweredCancelsRef: { current: new Set() },
     ApiService: {
       getPersistentPrefillContainers: (signal) =>
         new Promise((resolve, reject) => {
@@ -438,4 +440,39 @@ test('a Stop settles while every slow list answer queues the next read', async (
   });
   await runUntil(clock + 1000);
   assert.equal(stops, 2);
+});
+
+/** The card of a signed-in container whose Log out was refused, with the refusal on it. */
+const refusedLogout = async (t) => {
+  const signedIn = { ...steamContainer('session'), isAuthenticated: true };
+  const card = mountContainers([signedIn], {
+    getPersistentLoginState: () => ({ sessionId: null, authenticated: false }),
+    getPersistentLoginStartRequest: () => undefined,
+    readPersistentLoginClock: () => null
+  });
+  t.after(card.unmount);
+  card.api.logoutPersistentPrefillContainer = async () => {
+    throw new Error('no answer to the sign-out');
+  };
+  const state = await card.settle();
+  await state.handleLogoutPersistent('steam');
+  const shown = await card.settle();
+  assert.equal(shown.errors.steam, 'no answer to the sign-out');
+  return { card, shown, signedIn };
+};
+
+test('a status that could not be read keeps the error of a failed Log out', async (t) => {
+  const { card, shown, signedIn } = await refusedLogout(t);
+  const unread = { ...signedIn, isAuthenticated: false, authUnknown: true };
+  let state = await card.reload(shown, [unread]);
+  assert.equal(state.errors.steam, 'no answer to the sign-out');
+
+  state = await card.reload(state, [{ ...unread, authUnknown: false }]);
+  assert.equal(state.errors.steam, undefined, 'a signed-out account still shows the error');
+});
+
+test('a status that reads signed out removes the error of a failed Log out', async (t) => {
+  const { card, shown, signedIn } = await refusedLogout(t);
+  const state = await card.reload(shown, [{ ...signedIn, isAuthenticated: false }]);
+  assert.equal(state.errors.steam, undefined);
 });

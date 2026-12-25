@@ -112,7 +112,7 @@ test('a refused owner sign-in shows the reason the server gave', async () => {
   assert.deepEqual(calls.requests, []);
 });
 
-test('an owner password saved while the form changed says the form changed', async () => {
+test('an owner password changed while it is stored says which one is stored', async () => {
   const values = { mode: 'password', apiKey: 'key', localPassword: 'secret' };
   const formValuesRef = { current: values };
   const { save, calls } = saveHarness(() => ({}), {
@@ -134,7 +134,7 @@ test('an owner password saved while the form changed says the form changed', asy
 
   await save();
 
-  assert.deepEqual(calls.errors, ['accessSetup.changedWhileSaving']);
+  assert.deepEqual(calls.errors, ['accessSetup.passwordStoredBeforeChange']);
   assert.equal(calls.closed, 0);
 });
 

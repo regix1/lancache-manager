@@ -19,6 +19,7 @@ import { Alert } from '../../ui/Alert';
 import { CollapsibleRegion } from '../../ui/CollapsibleRegion';
 import { ProgressBar } from '../../ui/ProgressBar';
 import Badge from '@components/ui/Badge';
+import { shownGameName } from '@utils/shownGameName';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { FormattedTimestamp } from '@components/common/FormattedDateTime';
 import type { GameServiceId } from '@/types/gameService';
@@ -92,10 +93,7 @@ export function PrefillProgressCard({
       ? Math.floor(remainingBytes / progress.bytesPerSecond)
       : null;
 
-  const currentAppLabel =
-    progress.currentAppName === undefined
-      ? t('prefill.progress.appId', { id: progress.currentAppId })
-      : progress.currentAppName;
+  const currentAppLabel = shownGameName(progress.currentAppName, progress.currentAppId, t);
 
   if (run) {
     const active = isPrefillRunActive(run);

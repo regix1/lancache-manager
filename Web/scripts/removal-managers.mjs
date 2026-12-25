@@ -412,7 +412,8 @@ export const countsRow = (countQueued, steam = 1200) => ({
   enabled: true,
   countFailed: false,
   countQueued,
-  serviceCounts: countQueued ? {} : { steam }
+  serviceCounts: countQueued ? {} : { steam },
+  unreadableLogs: []
 });
 
 /** The read `event` sends on `page`; fails the case when it sends none. */

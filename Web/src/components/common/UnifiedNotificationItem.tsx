@@ -407,9 +407,9 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
             : t(statusKey)}
         </span>
         {/* A cancel cannot reach an unreachable server, so the row offers none until the
-            connection returns; it has no close button either. A repairing row's job already
-            ended, and its repair cannot be stopped. */}
-        {onCancel && !connectionLost && notification.status !== 'repairing' && (
+            connection returns; it has no close button either. The job of a row whose repair runs
+            already ended, and its repair cannot be stopped. */}
+        {onCancel && !connectionLost && !cancelUnreachable(notification) && (
           <Button
             type="button"
             onClick={() => onCancel(notification)}
@@ -575,9 +575,11 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
             A serverOp cancel is an API call keyed by details.operationId - the same field
             handleCancel bails on - so a card that has none shows no X. Every run card carries its
             id from its first row; a sign-in card has none until its login has an operation.
-            clientQueue cards carry no operation id by design and keep theirs. */}
+            clientQueue cards carry no operation id by design and keep theirs. A canceled scan whose
+            repair runs reads 'canceling' with nothing left to cancel, so it gets the close button. */}
         {!closable &&
           notification.type in CANCEL_CONFIG_BY_TYPE &&
+          !cancelUnreachable(notification) &&
           (notification.status === 'running' ||
             notification.status === 'queued' ||
             notification.status === 'canceling') &&
@@ -626,7 +628,7 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
             {t('common.retry')}
           </Button>
         )}
-        {/* A repairing card's X only hides it: the job already ended and its repair keeps running. */}
+        {/* The X of a card whose repair runs only hides it: the job ended and its repair goes on. */}
         {(cancelUnreachable(notification) || closable) && (
           <button
             onClick={() => onDismiss(notification.id)}

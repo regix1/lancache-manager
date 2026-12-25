@@ -1,5 +1,8 @@
+using System.Reflection;
 using System.Text.Json;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamKit2;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -144,5 +147,45 @@ public sealed class SteamKit2HybridScanModeTests : IDisposable
         var reader = StateTestMethods.CreateStateService(_root);
 
         Assert.False(SteamKit2Service.IsIncrementalMode(reader.GetCrawlIncrementalMode(), null, Now));
+    }
+
+    // Storing the mode and using it are two writes, and nothing between them can be held from outside
+    // the service. So the test takes the lock both writes need: a save that gets past it could finish
+    // between the two writes of another one and leave the stored and the used mode apart.
+    [Fact]
+    public async Task TwoModeSavesThatOverlapTakeTurnsAndLeaveTheStoredAndTheUsedModeEqualAsync()
+    {
+        using var fixture = new IntegrationFixture();
+        using var service = new SteamKit2Service(
+            NullLogger<SteamKit2Service>.Instance,
+            scopeFactory: null!,
+            steamService: null!,
+            picsDataService: null!,
+            fixture.State,
+            httpClientFactory: null!,
+            notifications: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            steamWebApiService: null!,
+            fixture.Storage,
+            operationTracker: null!,
+            prefillCache: null!);
+        service.CrawlIncrementalMode = "hybrid";
+        int writes = 0;
+        fixture.State.BeforeWrite = () => Interlocked.Increment(ref writes);
+
+        Task[] saves;
+        lock (CacheScanGateHarness.GetField(service, "_crawlModeLock")!)
+        {
+            saves =
+            [
+                Task.Run(() => service.CrawlIncrementalMode = "github"),
+                Task.Run(() => service.CrawlIncrementalMode = true)
+            ];
+            Assert.False(SpinWait.SpinUntil(() => Volatile.Read(ref writes) > 0, TimeSpan.FromMilliseconds(500)));
+            Assert.Equal("hybrid", service.CrawlIncrementalMode);
+        }
+        await Task.WhenAll(saves);
+
+        Assert.Equal(2, writes);
+        Assert.Equal(fixture.State.GetCrawlIncrementalMode().ToString(), service.CrawlIncrementalMode.ToString());
     }
 }

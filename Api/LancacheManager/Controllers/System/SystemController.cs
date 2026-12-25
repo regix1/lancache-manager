@@ -359,13 +359,30 @@ public class SystemController : ControllerBase
         var hasEnvPassword = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("POSTGRES_PASSWORD"));
         var hasEnvHost = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("POSTGRES_HOST"));
         var credentialsFilePath = _pathResolver.GetPostgresCredentialsPath();
-        var hasCredentialsFile = System.IO.File.Exists(credentialsFilePath);
 
         // External mode needs both a host and a password; embedded only needs the password
         // (the host is the fixed Unix socket).
-        var needsPostgresCredentials = mode == "external"
-            ? !(hasEnvPassword && hasEnvHost) && !hasCredentialsFile
-            : !hasEnvPassword && !hasCredentialsFile;
+        bool hasEnvCredentials = hasEnvPassword && (mode != "external" || hasEnvHost);
+        bool hasCredentialsFile;
+        try
+        {
+            // With credentials in the environment the file only adds detail below, so a refusal may read as "none".
+            hasCredentialsFile = hasEnvCredentials
+                ? System.IO.File.Exists(credentialsFilePath)
+                : FilePresence.IsThere(credentialsFilePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Asking for new credentials here would open the form that writes over the saved ones. Anyone can
+            // read this answer, so the path and the system's reason go to the log only.
+            _logger.LogWarning(ex, "Could not check for the Postgres credentials file {Path}", credentialsFilePath);
+            ErrorResponse error = ApiResponse.Error("The saved database credentials could not be read.");
+            error.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            error.StageKey = "errors.setup.credentialsUnreadable";
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, error);
+        }
+
+        bool needsPostgresCredentials = !hasEnvCredentials && !hasCredentialsFile;
 
         // Answered outside the signed-in block below on purpose: the app reads this response before
         // any session exists, and an installation upgrading from a build that had no accounts owns
@@ -1139,7 +1156,8 @@ public class SystemController : ControllerBase
             MaxConcurrency = maxConcurrency,
             MaxThreadLimit = maxThreadLimit,
             AutoMaxConcurrency = requestLimit,
-            Mode = _stateService.GetDefaultPrefillMode()
+            Mode = _stateService.GetDefaultPrefillMode(),
+            Languages = _stateService.GetDefaultPrefillLanguages()
         });
     }
 
@@ -1156,6 +1174,7 @@ public class SystemController : ControllerBase
     {
         // Checked before any write, so a refused request changes nothing.
         PrefillDownloadMode.RefuseUnknown(request.Mode);
+        RiotLanguages.RefuseUnknown(request.Languages);
 
         int? steamMaxThreadLimit;
         await _defaultGuestPreferencesWriteLock.WaitAsync();
@@ -1173,6 +1192,10 @@ public class SystemController : ControllerBase
             {
                 _stateService.SetDefaultPrefillMode(request.Mode);
             }
+            if (request.Languages != null)
+            {
+                _stateService.SetDefaultPrefillLanguages(request.Languages);
+            }
 
             steamMaxThreadLimit = GetSession() is { } session
                 ? GuestThreadLimit.Resolve(PrefillPlatform.Steam, session, _userPreferencesService, _stateService)
@@ -1184,7 +1207,8 @@ public class SystemController : ControllerBase
                 operatingSystems = _stateService.GetDefaultPrefillOperatingSystems(),
                 maxConcurrency = _stateService.GetDefaultPrefillMaxConcurrency(),
                 maxThreadLimit = steamMaxThreadLimit,
-                mode = _stateService.GetDefaultPrefillMode()
+                mode = _stateService.GetDefaultPrefillMode(),
+                languages = _stateService.GetDefaultPrefillLanguages()
             };
             PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.PrefillDefaultsChanged, stored));
         }
@@ -1199,7 +1223,8 @@ public class SystemController : ControllerBase
             MaxConcurrency = _stateService.GetDefaultPrefillMaxConcurrency(),
             MaxThreadLimit = steamMaxThreadLimit,
             AutoMaxConcurrency = steamMaxThreadLimit ?? DaemonStatus.RequestCeiling,
-            Mode = _stateService.GetDefaultPrefillMode()
+            Mode = _stateService.GetDefaultPrefillMode(),
+            Languages = _stateService.GetDefaultPrefillLanguages()
         });
     }
 

@@ -3,9 +3,9 @@
 #![cfg(target_os = "linux")]
 
 mod deny_open;
+mod log_manager_run;
 
 use std::fs;
-use std::process::Command;
 
 #[test]
 fn a_service_with_its_own_log_is_counted_whole_when_it_rotates() {
@@ -30,17 +30,19 @@ fn a_service_with_its_own_log_is_counted_whole_when_it_rotates() {
         log("steam-access.log"),
     ]
     .join("\n");
-    let progress = temp.path().join("progress.json");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_log_service_manager"))
-        .arg("count")
-        .arg(&logs)
-        .arg(&progress)
-        .env("LD_PRELOAD", &shim)
-        .env("LANCACHE_TEST_RENAME_AFTER_READ", log("steam-access.log.2"))
-        .env("LANCACHE_TEST_RENAMES", renames)
-        .output()
-        .unwrap();
+    let (output, written) = log_manager_run::run_log_manager(
+        &["count".as_ref(), logs.as_os_str()],
+        &temp.path().join("progress.json"),
+        &[
+            ("LD_PRELOAD", shim.as_os_str()),
+            (
+                "LANCACHE_TEST_RENAME_AFTER_READ",
+                log("steam-access.log.2").as_ref(),
+            ),
+            ("LANCACHE_TEST_RENAMES", renames.as_ref()),
+        ],
+    );
 
     assert!(
         output.status.success(),
@@ -51,7 +53,41 @@ fn a_service_with_its_own_log_is_counted_whole_when_it_rotates() {
         logs.join("steam-access.log.3").exists(),
         "the logs did not rotate during the count"
     );
-    let written: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&progress).unwrap()).unwrap();
     assert_eq!(written["service_counts"]["steam"], 12);
+}
+
+#[test]
+fn a_current_log_that_is_renamed_before_its_open_is_counted_whole() {
+    let temp = tempfile::tempdir().unwrap();
+    let shim = deny_open::compile_open_deny_shim(temp.path());
+
+    let mut wrong = Vec::new();
+    for series in ["steam-access.log", "access.log"] {
+        let logs = temp.path().join(format!("logs-{series}"));
+        fs::create_dir_all(&logs).unwrap();
+        let log = |suffix: &str| logs.join(format!("{series}{suffix}")).display().to_string();
+        fs::write(log(".1"), "[steam] one\n".repeat(4)).unwrap();
+        fs::write(log(""), "[steam] one\n".repeat(5)).unwrap();
+        let renames = [log(".1"), log(".2"), log(""), log(".1")].join("\n");
+
+        let (output, written) = log_manager_run::run_log_manager(
+            &["count".as_ref(), logs.as_os_str()],
+            &temp.path().join(format!("{series}.json")),
+            &[
+                ("LD_PRELOAD", shim.as_os_str()),
+                ("LANCACHE_TEST_RENAME_AFTER_READ", log(".1").as_ref()),
+                ("LANCACHE_TEST_RENAMES", renames.as_ref()),
+            ],
+        );
+
+        assert!(
+            logs.join(format!("{series}.2")).exists(),
+            "the logs did not rotate during the count"
+        );
+        if !output.status.success() || written["service_counts"]["steam"] != 9 {
+            wrong.push(format!("{series}: {} with {written}", output.status));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

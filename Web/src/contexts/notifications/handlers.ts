@@ -133,11 +133,13 @@ function terminalDetail(
       ...(isCanceled ? { canceled: true } : {})
     }
   };
-  if (complete.getDetailMessage) {
-    const line = complete.getDetailMessage(event);
+  // A canceled ending without a line of its own still writes one, so the last progress line does not
+  // come back with its message.
+  if (complete.getDetailMessage || isCanceled) {
+    const line = complete.getDetailMessage?.(event);
     // An eviction scan's line is the warning its detection phase left; a terminal with nothing to
     // add keeps it rather than blanking it.
-    detail.detailMessage = type === 'eviction_scan' ? (line ?? existing?.detailMessage) : line;
+    if (type !== 'eviction_scan' || line !== undefined) detail.detailMessage = line;
   }
   return detail;
 }

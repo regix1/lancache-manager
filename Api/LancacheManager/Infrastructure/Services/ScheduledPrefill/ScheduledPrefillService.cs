@@ -36,6 +36,12 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
 
     private const string CacheRemovalSkipKey = "signalr.scheduledPrefill.skippedCacheRemoval";
 
+    // A run that ends on one of these never started, for a reason that passes by itself, so its schedule stays due.
+    private static readonly HashSet<string> _staysDueStageKeys = new(StringComparer.Ordinal)
+    {
+        CacheRemovalSkipKey, "signalr.scheduledPrefill.skippedContainerBusy", "errors.prefill.runLimit"
+    };
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IStateService _stateService;
     private readonly object _scheduleLock = new();
@@ -359,7 +365,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     {
         if (!IsDue(schedule)) return false;
         using IServiceScope scope = _scopeFactory.CreateScope();
-        return MustWait(PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId));
+        return MustWait(PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId), schedule.ScheduleId);
     }
 
     private bool IsDue(ScheduledPrefillServiceConfigDto schedule)
@@ -370,10 +376,13 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 DateTime.UtcNow, _ranThisProcess.Contains(schedule.ScheduleId), schedule.CustomSchedule);
     }
 
-    // A Start would be refused until the removal or the first image check has ended. The tick leaves the schedule out
-    // and stamps nothing, so it stays due.
-    private static bool MustWait(PrefillDaemonServiceBase? daemon) =>
-        daemon is not null && (daemon.RecreateAwaitsFirstImageCheck || daemon.CacheRemovalActive);
+    // A Start would be refused until the removal, the first image check, a pending image change, a reconnect, a sign-in
+    // or sign-out has ended, or until a run slot is free. The tick leaves the schedule out and stamps nothing, so it
+    // stays due. A schedule that holds a run is not held for a busy container, because its own run can take the last
+    // slot or be the one reconnecting; the claim step decides about its stamp.
+    private bool MustWait(PrefillDaemonServiceBase? daemon, Guid scheduleId) =>
+        daemon is not null && (daemon.RecreateAwaitsFirstImageCheck || daemon.CacheRemovalActive
+            || !_runningSchedules.ContainsKey(scheduleId) && daemon.CannotTakeRunNow);
 
     protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
@@ -411,7 +420,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 {
                     scope ??= _scopeFactory.CreateScope();
                     PrefillDaemonServiceBase? daemon = PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId);
-                    if (MustWait(daemon))
+                    if (MustWait(daemon, schedule.ScheduleId))
                     {
                         continue;
                     }
@@ -535,8 +544,13 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 if (!bypassDueCheck)
                 {
                     // A schedule still running from an earlier tick, a Run Now or before a restart gets no second run and
-                    // no card. Its basis moves on, so the next tick does not ask again and its next run stays ahead.
-                    StampScheduleBasis(dueServices.Where(schedule => !claimedPlatforms.ContainsKey(schedule.ScheduleId)).ToList());
+                    // no card. Its basis moves on once the daemon has taken the run, so the next tick does not ask again
+                    // and its next run stays ahead. A run that has not started can still be refused, so its schedule
+                    // stays due.
+                    StampScheduleBasis(dueServices.Where(schedule => !claimedPlatforms.ContainsKey(schedule.ScheduleId)
+                        && PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId)
+                            ?.GetActivePersistentSession()?.Runs.Values.Any((DaemonRun active) => active.IsActive
+                                && !active.AdmissionPending && active.PrefillScheduleId == schedule.ScheduleId) == true).ToList());
                     dueServices = dueServices.Where(schedule => claimedPlatforms.ContainsKey(schedule.ScheduleId)).ToList();
                 }
                 if (dueServices.Count == 0) return;
@@ -836,9 +850,10 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 // retries on its next interval rather than spamming a Started/Completed cycle every
                 // minute. A canceled run is exempt here and handled once by the run itself, which is the
                 // only place that can tell a user's stop (stamp, so it sticks) from app shutdown. A run refused for a
-                // cache removal is exempt too: a schedule that is due starts when the removal ends.
+                // cache removal, a busy container or no free run slot is exempt too: a schedule that is due starts
+                // when that ends.
                 if (!cancellationToken.IsCancellationRequested && !serviceRun.State.Detached
-                    && serviceRun.State.StageKey != CacheRemovalSkipKey)
+                    && !(serviceRun.State.StageKey is { } stageKey && _staysDueStageKeys.Contains(stageKey)))
                 {
                     StampScheduleBasis([serviceConfig]);
                 }
@@ -1295,7 +1310,8 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     /// <summary>
     /// Ends a run whose session ended after the run read it. An image update ends the session and starts the
     /// new container itself, and the adopt finishes a pending one, so only a run left with no container is
-    /// told to start one; a replaced container is busy and the schedule tries again at its next interval.
+    /// told to start one; a replaced container is busy, and a schedule that is due stays due and tries again at the
+    /// next tick.
     /// </summary>
     private async Task<ScheduledPrefillServiceRunResult> ReportSessionEndedAsync(
         PrefillDaemonServiceBase daemon, ISignalRNotificationService notifications, ScheduledPrefillServiceRun serviceRun)
@@ -1358,9 +1374,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         catch (PrefillAlreadyRunningException)
         {
             await ReportProgressAsync(notifications, serviceRun, "skipped",
-                "The prefill daemon has no available run slots. This attempt does not wait to run later.",
+                "The prefill daemon has no available run slots. A scheduled run that is due starts when one is free.",
                 stageKey: "errors.prefill.runLimit");
-            return ScheduledPrefillServiceRunResult.Unavailable;
+            return ScheduledPrefillServiceRunResult.Skipped;
         }
         catch (ConflictException ex) when (ex.StageKey == "errors.conflict.overlappingEntity")
         {
@@ -1399,9 +1415,10 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             // A Stop or an image update ended the session after the run read it.
             return await ReportSessionEndedAsync(daemon, notifications, serviceRun);
         }
-        catch (DaemonCommandException ex) when (ex.ErrorCode == "outcome-unknown")
+        catch (DaemonCommandException ex) when (ex.ErrorCode is "outcome-unknown" or "instance-changed")
         {
-            // The live session refused the run before adding it, while an image update or a recovery holds it.
+            // The live session refused the run before the daemon was asked: an image update, a recovery or a sign-in
+            // holds it, or the container restarted with a new daemon.
             return await ReportContainerBusyAsync(notifications, serviceRun);
         }
         catch (ConflictException ex) when (ex.StageKey == "errors.prefill.persistentContainerBusy")
@@ -1462,6 +1479,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                         && silentFor >= config.StallTimeout;
                     if (serviceRun.Token.IsCancellationRequested || expired)
                     {
+                        // The app's stop cancels the run's token too. It leaves the run going in the container, so a stop
+                        // since the check above detaches the run at the loop's start and sends no cancel.
+                        if (_detachedRunLifetime.IsCancellationRequested) continue;
                         // A cancel the person sent is theirs even when the limit passed before this pass saw it.
                         try
                         {

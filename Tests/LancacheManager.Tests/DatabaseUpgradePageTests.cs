@@ -81,6 +81,7 @@ public sealed class DatabaseUpgradePageTests
             Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
             using JsonDocument json = JsonDocument.Parse(body);
             Assert.False(json.RootElement.TryGetProperty("stageKey", out _));
+            Assert.False(json.RootElement.TryGetProperty("context", out _));
             ErrorResponse? error = JsonSerializer.Deserialize<ErrorResponse>(body, _jsonOptions);
             Assert.NotNull(error);
             Assert.Equal(ErrorResponse.DatabaseUpgradeRunningCode, error.Code);
@@ -160,6 +161,14 @@ public sealed class DatabaseUpgradePageTests
             Assert.Equal(ErrorResponse.DatabaseUpgradeFailedCode, error.Code);
             Assert.Equal(DatabaseUpgradePage.OutOfSpaceKey, error.StageKey);
             Assert.Equal(string.Empty, error.Error);
+            Assert.True(string.IsNullOrEmpty(error.Message), body);
+
+            // A tab opened before the upgrade has no text for the stage key and prints this value instead.
+            using JsonDocument json = JsonDocument.Parse(body);
+            Assert.True(json.RootElement.TryGetProperty("context", out JsonElement context), body);
+            Assert.Equal(
+                """{"defaultValue":"The database upgrade did not finish. Reload this page to see the reason."}""",
+                context.GetRawText());
         }
 
         StopPage(page);

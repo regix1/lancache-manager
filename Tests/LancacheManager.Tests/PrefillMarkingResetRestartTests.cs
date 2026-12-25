@@ -40,29 +40,8 @@ public sealed class PrefillMarkingResetRestartTests : IDisposable
     public async Task AReprocessFollowedByARestartStillMarksTheReimportedRowsOfOldRuns()
     {
         await using var database = await TestDatabase.CreateAsync();
-        await using (var seed = new AppDbContext(database.Options))
-        {
-            seed.PrefillSessions.Add(new PrefillSession
-            {
-                SessionId = "steam-session",
-                Platform = PrefillPlatform.Steam,
-                CreatedAtUtc = Start.AddDays(-3),
-                LastLoginAtUtc = Start.AddDays(-3),
-                ExpiresAtUtc = Start.AddDays(3)
-            });
-            seed.PrefillRuns.Add(new PrefillRun
-            {
-                Id = Guid.NewGuid(),
-                SessionId = "steam-session",
-                DaemonInstanceId = Guid.NewGuid().ToString(),
-                OptionsJson = "{}",
-                SnapshotJson = "{}",
-                ClientAddressesJson = $"[\"{Container}\"]",
-                StartedAtUtc = Start,
-                CompletedAtUtc = Start.AddHours(1)
-            });
-            await seed.SaveChangesAsync();
-        }
+        await PrefillTrafficSeparationTests.SeedRunsAsync(database,
+            PrefillTrafficSeparationTests.Run("steam-session", Start, Start.AddHours(1)));
 
         // Before the reprocess: a pass after the run ended stored its cursor.
         var state = StateTestMethods.CreateStateService(_root);
@@ -98,6 +77,44 @@ public sealed class PrefillMarkingResetRestartTests : IDisposable
         await using var read = new AppDbContext(database.Options);
         Assert.True(await read.Downloads.Where(row => row.Id == reimported.Id).Select(row => row.IsPrefill).SingleAsync(),
             "the reprocessed row of a run that ended before the stored cursor was left counted as client traffic");
+    }
+
+    /// <summary>
+    /// A pass gets a part of a large run marked, and the app restarts before the next one. That pass marks the other
+    /// rows of the run and writes none of the marked ones again.
+    /// </summary>
+    [Fact]
+    public async Task ARestartInTheMiddleOfALargeRunMarksTheRestAndNoRowTwice()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await PrefillTrafficSeparationTests.SeedRunsAsync(database,
+            PrefillTrafficSeparationTests.Run("steam-session", Start, Start.AddHours(1)));
+        await PrefillTrafficSeparationTests.SeedAsync(database, PrefillTrafficSeparationTests.LargeRunRows());
+        StateService state = StateTestMethods.CreateStateService(_root);
+        DateTime? position = await PrefillTrafficSeparationTests.SlowSessions(database)
+            .MarkPrefillRowsAsync("default", Start.AddHours(2), null, NoMeasured, CancellationToken.None);
+        state.SetPrefillMarkingCursorUtc("default", Assert.IsType<DateTime>(position));
+        List<string> before = await MarkedRowVersionsAsync(database);
+        Assert.InRange(before.Count, 1, PrefillTrafficSeparationTests.LargeRunSize - 1);
+
+        StateService restarted = StateTestMethods.CreateStateService(_root);
+        position = await new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)
+            .MarkPrefillRowsAsync("default", Start.AddHours(3), restarted.GetPrefillMarkingCursorUtc("default"),
+                NoMeasured, CancellationToken.None);
+
+        List<string> after = await MarkedRowVersionsAsync(database);
+        Assert.Equal(Start.AddHours(3), position);
+        Assert.Equal(PrefillTrafficSeparationTests.LargeRunSize, after.Count);
+        Assert.Empty(before.Except(after));
+    }
+
+    // PostgreSQL gives a row a new xmin whenever a statement writes it, so an unchanged pair was not written again.
+    private static async Task<List<string>> MarkedRowVersionsAsync(TestDatabase database)
+    {
+        await using var read = new AppDbContext(database.Options);
+        return await read.Database
+            .SqlQueryRaw<string>("SELECT \"Id\"::text || ':' || xmin::text AS \"Value\" FROM \"Downloads\" WHERE \"IsPrefill\"")
+            .ToListAsync();
     }
 
     /// <summary>The log processor of one datasource named "default", over the given state and marking service.</summary>

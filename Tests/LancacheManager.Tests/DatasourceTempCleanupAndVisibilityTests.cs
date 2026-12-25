@@ -164,7 +164,7 @@ public sealed class DatasourceTempCleanupAndVisibilityTests
 
         Assert.Contains(sends, send =>
             send.EventName == SignalREvents.CredentialChallenge
-            && send.Target.Names.Contains(DownloadHub.AdminGroup));
+            && send.Target.Names.Contains(DownloadHub.AdminRoleGroup));
     }
 
     [Fact]

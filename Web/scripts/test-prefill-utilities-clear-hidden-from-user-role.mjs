@@ -51,16 +51,18 @@ const panelState = (sessionType) => ({
   autoMaxConcurrency: null,
   serviceId: 'steam',
   mode: 'full',
+  languages: ['en'],
   serviceConfig: { prefillCommands: ['prefill'], supportedOperatingSystems: [] },
   cachedAppIds: [],
   outdatedAppIds: [],
   unknownAppIds: [],
   currentCachedAppIds: () => [],
-  estimatedSize: { bytes: 0, loading: false },
+  shownSize: { bytes: 0, loading: false },
   handleCommandClick: () => undefined,
   handleOSChange: () => undefined,
   handleConcurrencyChange: () => undefined,
-  handleModeChange: () => undefined
+  handleModeChange: () => undefined,
+  handleLanguagesChange: () => undefined
 });
 
 /**
@@ -146,7 +148,8 @@ test('the prefill Utilities menu offers Clear Database to an admin and not to a 
         ...commandCatalog,
         ...estimateText,
         useTranslation: () => ({ t: translate }),
-        formatBytes: (bytes) => `${bytes} B`
+        formatBytes: (bytes) => `${bytes} B`,
+        resolveDisplayLocale: () => 'en'
       }
     );
     const props = commandButtonProps(sessionType);

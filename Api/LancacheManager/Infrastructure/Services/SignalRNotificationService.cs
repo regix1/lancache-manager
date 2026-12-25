@@ -159,6 +159,11 @@ public class SignalRNotificationService : ISignalRNotificationService
             {
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
             }
+            // An import adds rows of any age, so every range's cached batch is missing some.
+            else if (eventName == SignalREvents.LogProcessingComplete)
+            {
+                _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
+            }
             // A repair changes rows after its run's Complete event already expired the batches, and the
             // browser refetches every range when the repair ends. A reset, removal or rename of rows of any
             // age leaves every range's cached batch describing the old rows in the same way.
@@ -166,7 +171,7 @@ public class SignalRNotificationService : ISignalRNotificationService
             {
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateAllCache();
             }
-            else if (eventName is SignalREvents.DownloadsRefresh or SignalREvents.LogProcessingComplete)
+            else if (eventName == SignalREvents.DownloadsRefresh)
             {
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateLiveCache();
             }

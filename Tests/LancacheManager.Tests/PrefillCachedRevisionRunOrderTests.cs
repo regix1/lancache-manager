@@ -2,10 +2,7 @@ using System.Collections.Concurrent;
 using System.Data.Common;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
-using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -34,25 +31,10 @@ public sealed class PrefillCachedRevisionRunOrderTests
             await step.Release.Task.WaitAsync(cancellationToken);
         }
         var gate = new CleanupCommandGate { ReaderFinished = HoldFirstWriteAsync, NonQueryStarting = HoldFirstWriteAsync };
-        var cache = new PrefillCacheService(
-            new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(fixture.Options).AddInterceptors(gate).Options),
-            NullLogger<PrefillCacheService>.Instance);
         var epic = PrefillRunTests.NewDaemon(fixture, PrefillPlatform.Epic, services: null);
-        PrefillRunTests.SetField(epic, "_cacheService", cache);
-        var older = PrefillRunTests.AddSession<RunClient>(epic, []);
-        var newer = PrefillRunTests.AddSession<RunClient>(epic, []);
-        await using (var context = new AppDbContext(fixture.Options))
-        {
-            foreach (var session in new[] { older.Session, newer.Session })
-                context.PrefillSessions.Add(new PrefillSession
-                {
-                    SessionId = session.Id,
-                    CreatedBySessionId = session.UserId,
-                    CreatedAtUtc = DateTime.UtcNow,
-                    ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
-                });
-            await context.SaveChangesAsync();
-        }
+        PrefillCacheService cache = PrefillCacheRecordRetryTests.UseRecords(fixture, gate, epic);
+        (DaemonSession Session, RunClient Client) older = await PrefillCacheRecordRetryTests.AddSessionAsync(fixture, epic);
+        (DaemonSession Session, RunClient Client) newer = await PrefillCacheRecordRetryTests.AddSessionAsync(fixture, epic);
 
         // A Start also reads its run once in the background. Until the test ends a run, every read outside the test's
         // own refresh sees the run still downloading, so only the test decides when and in which order runs end.

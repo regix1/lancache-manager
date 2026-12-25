@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Text.Json;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
@@ -75,6 +76,112 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
         ResolvedDatasource found = second.Datasources.GetDatasource(names[0])!;
 
         Assert.Equal(OldLines, StartLine(second.State, found.Name));
+    }
+
+    // A file where the log folder belongs leaves the first start without any datasource.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AFirstStartWithoutADatasourceKeepsItsTimeForTheNextStartAsync(bool searchFolders, bool upgrade)
+    {
+        DateTime? positionWrittenUtc = upgrade ? LegacyStateFilesTests.WriteOldLogPosition(_root) : null;
+        SetRootCache(found: searchFolders);
+        await File.WriteAllTextAsync(LogRoot, string.Empty, CancellationToken.None);
+        DateTime beforeUtc = DateTime.UtcNow;
+        DateTime? startedUtc;
+        using (LogsControllerRustFileOperationsTests.ControllerFixture first = await StartAsync(searchFolders))
+        {
+            Assert.Empty(first.Datasources.GetDatasources());
+            startedUtc = first.State.GetSeedPendingSinceUtc();
+        }
+        DateTime afterUtc = DateTime.UtcNow;
+
+        File.Delete(LogRoot);
+        AddLogs("");
+        await AppendAsync("", "new line");
+        using LogsControllerRustFileOperationsTests.ControllerFixture second = await StartAsync(searchFolders);
+
+        if (upgrade)
+        {
+            Assert.Equal(positionWrittenUtc, startedUtc);
+        }
+        else
+        {
+            Assert.NotNull(startedUtc);
+            Assert.InRange(startedUtc.Value, beforeUtc, afterUtc);
+        }
+        Assert.Equal([startedUtc], second.RustHelper.CountSinceUtc);
+        Assert.Equal(OldLines, StartLine(second.State, OnlyName(second)));
+    }
+
+    [Fact]
+    public async Task AnInstallThatProcessedLogsStoresNoTimeOfAStartWithoutADatasourceAsync()
+    {
+        SetRootCache(found: false);
+        await File.WriteAllTextAsync(LogRoot, string.Empty, CancellationToken.None);
+        using LogsControllerRustFileOperationsTests.ControllerFixture start = NewStart();
+        start.State.SetHasProcessedLogs(true);
+        await RunStartAsync(start, start.State);
+
+        Assert.Empty(start.Datasources.GetDatasources());
+        Assert.Null(start.State.GetSeedPendingSinceUtc());
+    }
+
+    // The datasource is in the settings or was found, and its log folder is gone when the live monitor starts.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public async Task AFirstStartWithoutTheLogFolderImportsTheLinesSinceThenAsync(
+        bool searchFolders, bool folderBackWhileRunning, bool upgrade)
+    {
+        DateTime? positionWrittenUtc = upgrade ? LegacyStateFilesTests.WriteOldLogPosition(_root) : null;
+        AddLogs("");
+        SetRootCache(found: searchFolders);
+        LogsControllerRustFileOperationsTests.ControllerFixture current = NewStart(searchFolders);
+        try
+        {
+            current.State.SetSetupCompleted(true);
+            string name = OnlyName(current);
+            Directory.Delete(LogRoot, recursive: true);
+            var monitor = new StalledLogMountLiveMonitorTests.MonitorRuns(current);
+            // RunStartupAsync takes no token; WaitAsync bounds the wait.
+            await monitor.RunStartupAsync().WaitAsync(Limit, CancellationToken.None);
+            DateTime? startedUtc = current.State.GetSeedPendingSinceUtc();
+            Assert.True(
+                current.State.IsLogStartUnset(name),
+                "a missing log folder was settled as one without logs, so its old lines are imported once it is back");
+
+            AddLogs("");
+            await AppendAsync("", "new line");
+            if (folderBackWhileRunning)
+            {
+                EndTheRetryWait(monitor);
+                // RunAsync takes no token; WaitAsync bounds the wait.
+                await monitor.RunAsync().WaitAsync(Limit, CancellationToken.None);
+            }
+            else
+            {
+                current.Dispose();
+                current = await StartAsync(searchFolders);
+            }
+
+            if (upgrade)
+            {
+                Assert.Equal(positionWrittenUtc, startedUtc);
+            }
+            Assert.Equal([startedUtc], current.RustHelper.CountSinceUtc);
+            Assert.Equal(OldLines, StartLine(current.State, name));
+        }
+        finally
+        {
+            current.Dispose();
+        }
     }
 
     // The search names logs directly in the log folder "Default", and a search that finds nothing runs them as
@@ -436,16 +543,11 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
             await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
         // The importer saved a line under the name in use before the repair runs.
         harness.State.SetLogSourcePositions("alpha", new Dictionary<string, long> { [Stem] = OldLines });
-        long? startAtTheRedo = null;
-        harness.Importer.OnRead = _ =>
-        {
-            startAtTheRedo ??= StartLine(harness.State, "alpha");
-            return Task.FromResult(true);
-        };
+        List<long> starts = FirstStartSeedRepairTests.RecordStarts(harness);
         await harness.Owner.StartAsync(CancellationToken.None);
         await harness.WaitForCompletedAsync(removalId);
 
-        Assert.Equal(0, startAtTheRedo);
+        Assert.Equal(0, starts[0]);
     }
 
     // Nothing makes the repair wait for the live monitor, so it can also finish before the names are listed.
@@ -492,6 +594,10 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
         Directory.CreateDirectory(folder);
         File.WriteAllLines(Path.Combine(folder, Stem), Enumerable.Repeat("old", OldLines));
     }
+
+    /// <summary>The next tick reads a waiting datasource again, as it does once the retry time is over.</summary>
+    internal static void EndTheRetryWait(LiveLogMonitorService monitor) =>
+        ((IDictionary)CacheScanGateHarness.GetField(monitor, "_seedRetries")!).Clear();
 
     private void AddCache(string name) => Directory.CreateDirectory(Path.Combine(CacheRoot, name, "00"));
 

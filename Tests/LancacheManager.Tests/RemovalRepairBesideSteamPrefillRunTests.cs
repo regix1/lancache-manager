@@ -3,7 +3,7 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
-using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Hubs;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,6 +32,15 @@ public sealed class RemovalRepairBesideSteamPrefillRunTests
     {
         FinishesBeforeTheRepairBegins,
         FinishesWhileTheRepairRuns
+    }
+
+    /// <summary>What the repair of a removal on datasource "alpha" finds at its start.</summary>
+    private enum LogFolder
+    {
+        Answers,
+        DoesNotAnswer,
+        DatasourceRemoved,
+        DatasourceMoved
     }
 
     private const string SteamAppId = "570";
@@ -144,7 +153,7 @@ public sealed class RemovalRepairBesideSteamPrefillRunTests
             }
             if (refusal is not null)
             {
-                await ExpectRetryAfterTheRunAsync(harness, prefill, run, removalId, refusal, order, wrong);
+                await ExpectRetryAfterTheRunAsync(harness, prefill, run, removalId, refusal, $"{order}", wrong);
             }
         }
 
@@ -200,8 +209,76 @@ public sealed class RemovalRepairBesideSteamPrefillRunTests
             }
             if (refusal is not null)
             {
-                await ExpectRetryAfterTheRunAsync(harness, prefill, run, removalId, refusal, order, wrong);
+                await ExpectRetryAfterTheRunAsync(harness, prefill, run, removalId, refusal, $"{order}", wrong);
             }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("; ", wrong));
+    }
+
+    /// <summary>
+    /// The unfinished log step can have shortened the log below the saved position, which would skip the lines written
+    /// since. A refused repair waits for a Retry, so the refusal itself sets the position back.
+    /// </summary>
+    [Theory]
+    [InlineData(OperationType.ServiceRemoval)]
+    [InlineData(OperationType.GameRemoval)]
+    public async Task ARepairRefusedAtTheStartImportsItsLogAgainBeforeARetryAsync(OperationType type)
+    {
+        var wrong = new List<string>();
+        foreach (LogFolder folder in Enum.GetValues<LogFolder>())
+        {
+            string root = NewRoot();
+            Guid removalId;
+            await using (OperationRepairTests.DispatchHarness stopped = await OperationRepairTests.DispatchHarness.CreateAsync(root))
+            {
+                stopped.State.SetLogSourcePositions("alpha", new Dictionary<string, long> { ["access.log"] = 10 });
+                OperationRepair removal = NewSteamRemoval(stopped, type);
+                OperationRepairSource source = removal.Sources.Single();
+                if (folder == LogFolder.DatasourceRemoved)
+                {
+                    source.Datasource = "removed";
+                }
+                if (folder == LogFolder.DatasourceMoved)
+                {
+                    source.LogRoot = Path.Combine(root, "former-logs");
+                }
+                removalId = removal.Id;
+                await RunToTheLogStepAsync(stopped, removal);
+            }
+
+            await using RunFixture prefill = await RunFixture.CreateAsync(persistent: true);
+            await using OperationRepairTests.DispatchHarness harness = await CreateHarnessAsync(root, prefill);
+            DaemonRun run = await prefill.StartAsync(SteamAppId).WaitAsync(Bound);
+            string alphaLogs = harness.Datasources.GetDatasource("alpha")!.LogPath;
+            TaskCompletionSource<bool>? mount = folder == LogFolder.DoesNotAnswer
+                ? await StalledCacheMountReasonTests.StallAsync(alphaLogs)
+                : null;
+            try
+            {
+                await harness.Owner.StartAsync(CancellationToken.None);
+                await OperationRepairTests.WaitForAsync(() => RepairError(harness, removalId) is not null);
+            }
+            finally
+            {
+                mount?.TrySetResult(true);
+            }
+            // The Retry reads the folder again, and the mount refuses that while the unanswered read still runs.
+            await StalledLogMountBackgroundReadsTests.MountScene.UnansweredReadsEndAsync(alphaLogs).WaitAsync(Bound);
+
+            string refusal = RepairError(harness, removalId)!;
+            long position = harness.State.GetLogSourcePositions("alpha")["access.log"];
+            long expected = folder == LogFolder.Answers ? 0 : 10;
+            if (position != expected)
+            {
+                wrong.Add($"{folder}: the refused repair left the start line at {position} instead of {expected}");
+            }
+            if (folder == LogFolder.Answers
+                && !harness.Notifications.Events.Any(sent => sent.EventName == SignalREvents.ServiceCountsChanged))
+            {
+                wrong.Add($"{folder}: the reset held the log and did not tell the count pages when it ended");
+            }
+            await ExpectRetryAfterTheRunAsync(harness, prefill, run, removalId, refusal, $"{folder}", wrong);
         }
 
         Assert.True(wrong.Count == 0, string.Join("; ", wrong));
@@ -276,10 +353,11 @@ public sealed class RemovalRepairBesideSteamPrefillRunTests
     /// <summary>The removal deletes its files, and its log step begins.</summary>
     private static async Task RunToTheLogStepAsync(OperationRepairTests.DispatchHarness harness, OperationRepair removal)
     {
+        string datasource = removal.Sources.Single().Datasource;
         await harness.Owner.PrepareRepairAsync(removal, CancellationToken.None);
-        await harness.Owner.StartWorkAsync(removal.Id, "alpha", CancellationToken.None);
+        await harness.Owner.StartWorkAsync(removal.Id, datasource, CancellationToken.None);
         await OperationRepairTests.AcceptSourceAsync(harness, removal.Id);
-        await harness.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+        await harness.Owner.MarkLogRewriteStartedAsync(removal.Id, datasource);
     }
 
     /// <summary>A removal whose log step failed ends, which starts its repair in the background.</summary>
@@ -345,7 +423,7 @@ public sealed class RemovalRepairBesideSteamPrefillRunTests
         DaemonRun run,
         Guid removalId,
         string refusal,
-        GameOrder order,
+        string order,
         List<string> wrong)
     {
         if (refusal != OverlapKey)

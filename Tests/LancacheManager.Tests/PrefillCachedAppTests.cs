@@ -570,7 +570,7 @@ public class PrefillCachedAppTests
                         CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     saveTimeout.CancelAfter(TimeSpan.FromSeconds(10));
                     await recordService.RecordSteamCacheAsync(
-                        123, "Game", 10, null, [DepotOwnerLockTests.Depot(124)], saveTimeout.Token);
+                        123, "Game", 10, null, [DepotOwnerLockTests.Depot(124)], cancellationToken: saveTimeout.Token);
                 }
             }
         };
@@ -618,7 +618,7 @@ public class PrefillCachedAppTests
                         CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     saveTimeout.CancelAfter(TimeSpan.FromSeconds(10));
                     await recordService.RecordSteamCacheAsync(
-                        1, "Game", 10, null, [DepotOwnerLockTests.Depot(10)], saveTimeout.Token);
+                        1, "Game", 10, null, [DepotOwnerLockTests.Depot(10)], cancellationToken: saveTimeout.Token);
                 }
             }
         };

@@ -24,7 +24,6 @@ use lancache_processor::cancel;
 use lancache_processor::db;
 use lancache_processor::log_layout;
 use lancache_processor::log_purge;
-use lancache_processor::log_resume;
 use lancache_processor::parser::LogParser;
 use lancache_processor::progress_events;
 use lancache_processor::progress_utils::{self, write_progress, ProgressData};
@@ -1276,7 +1275,7 @@ async fn run_remove_logs(
     progress_path: &Path,
     evidence_path: &Path,
     stem_positions: Option<&std::collections::HashMap<String, u64>>,
-    resume: Option<&log_resume::ResumeFile>,
+    resume: Option<&Path>,
     reporter: &ProgressReporter,
     manual_slice_size: Option<u64>,
 ) -> Result<()> {
@@ -1629,9 +1628,6 @@ async fn main() -> Result<()> {
             let stem_positions = stem_positions
                 .as_deref()
                 .and_then(log_purge::read_stem_positions);
-            let resume = resume
-                .as_deref()
-                .map(|path| log_resume::load(Path::new(path)));
             let result = run_remove_logs(
                 Path::new(&log_dir),
                 Path::new(&cache_dir),
@@ -1639,7 +1635,7 @@ async fn main() -> Result<()> {
                 Path::new(&progress_json),
                 Path::new(&evidence_file),
                 stem_positions.as_ref(),
-                resume.as_ref(),
+                resume.as_deref().map(Path::new),
                 &reporter,
                 manual_slice_size,
             )

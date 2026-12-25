@@ -103,9 +103,9 @@ ls -n /path/to/cache
 
 ### 容器停止并提示 "could not check ... for an existing database"
 
-这适用于内嵌模式下 `/data/postgresql` 中没有数据库的情况。此时启动脚本会在 `/var/lib/postgresql/data` 中查找数据库。如果无法读取该文件夹，容器会停止，并且不会创建或更改任何数据库，因此现有数据库不会被空数据库取代。
+这适用于内嵌模式。启动脚本先在 `/data/postgresql` 中查找数据库，如果其中没有，再在 `/var/lib/postgresql/data` 中查找。如果其中一个文件夹无法读取，容器会停止，并且不会创建或更改任何数据库，因此现有数据库不会被空数据库取代。
 
-1. 用 `docker logs lancache-manager` 查看原因。该行以 `[postgres] ERROR: could not check /var/lib/postgresql/data for an existing database` 开头。
+1. 用 `docker logs lancache-manager` 查看原因。该行以 `[postgres] ERROR: could not check` 开头，并写明是哪个文件夹。
 2. 检查该文件夹所在的磁盘、挂载和权限。
 3. 重新启动容器。
 

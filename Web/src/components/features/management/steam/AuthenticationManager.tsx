@@ -23,6 +23,7 @@ import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/e
 import { LONG_CHANGE_TIMEOUT_MS } from '@utils/saveQueue';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useHeldValue } from '@hooks/useHeldValue';
+import { useKeptPageShown } from '@hooks/useKeptPageShown';
 
 interface AuthenticationManagerProps {
   onError?: (message: string, error?: unknown) => void;
@@ -232,6 +233,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   // One button per active connection; the legacy single custom OpenID Connect entry advertises
   // none and keeps the compatibility button below.
   const services = signInServices(loginServices, accountMode);
+  useKeptPageShown(() => setStartingService(null));
   const startService = async (service: LoginService) => {
     if (startingService !== null) return;
     if (requiresApiKey(accountMode) && !apiKey.trim()) {

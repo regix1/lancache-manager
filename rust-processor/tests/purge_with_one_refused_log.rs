@@ -4,10 +4,10 @@
 #![cfg(target_os = "linux")]
 
 mod deny_open;
+mod purge_run;
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use lancache_processor::log_purge;
 use serde_json::{json, Value};
@@ -54,16 +54,18 @@ fn a_purge_reports_success_while_one_log_is_refused() {
         let report = temp.path().join("report.json");
         let result = temp.path().join("result.json");
 
-        let output = Command::new(env!("CARGO_BIN_EXE_cache_purge_log_entries"))
-            .arg(&logs)
-            .arg(&request)
-            .arg(&report)
-            .env("LANCACHE_LOG_CHECK", &check)
-            .env("LANCACHE_LOG_RESULT", &result)
-            .env("LD_PRELOAD", &shim)
-            .env("LANCACHE_TEST_DENY_PATH", logs.join(refused))
-            .output()
-            .unwrap();
+        let output = purge_run::run_log_purge(
+            &logs,
+            &request,
+            &report,
+            &[],
+            &[
+                ("LANCACHE_LOG_CHECK", check.as_os_str()),
+                ("LANCACHE_LOG_RESULT", result.as_os_str()),
+                ("LD_PRELOAD", shim.as_os_str()),
+                ("LANCACHE_TEST_DENY_PATH", logs.join(refused).as_os_str()),
+            ],
+        );
 
         assert!(
             output.status.success(),

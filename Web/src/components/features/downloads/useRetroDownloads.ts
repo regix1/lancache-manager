@@ -148,15 +148,12 @@ const fetchEveryPage = async (
 };
 
 /**
- * Fired while a download or a log run is still in progress. The card, normal and compact views and
- * the Dashboard answer these only on the Live range (`DashboardDataContext` gates them in
+ * Fired while a download is still in progress. The card, normal and compact views and the
+ * Dashboard answer this only on the Live range (`DashboardDataContext` gates it in
  * `handleRefreshEvent`), and Retro shares the header's range with all of them, so Retro has to make
  * the same distinction or a bounded range leaves it listing rows the other views do not show.
  */
-const RETRO_LIVE_ONLY_EVENTS: readonly SignalREventName[] = [
-  'DownloadsRefresh',
-  'LogProcessingComplete'
-];
+const RETRO_LIVE_ONLY_EVENTS: readonly SignalREventName[] = ['DownloadsRefresh'];
 
 /**
  * The rest: completions that fire once, after an action, and that the other views answer on every

@@ -103,6 +103,27 @@ public sealed class AccountHolderHubAccessTests
         }));
     }
 
+    /// <summary>With sign-in turned off every browser shares one Admin session, which gets the sign-in questions.</summary>
+    [Fact]
+    public async Task TheSharedSessionJoinsTheGroupsOfTheRoleAdminAsync()
+    {
+        using var host = new EndpointAuthorizationHost(authenticationEnabled: false);
+        using HttpClient isolationClient = host.Application.CreateClient();
+        await host.AssertIsolationAsync(isolationClient);
+        using IServiceScope scope = host.Application.Services.CreateScope();
+        SessionService sessions = scope.ServiceProvider.GetRequiredService<SessionService>();
+        (string RawToken, UserSession Session)? shared =
+            await sessions.GetOrCreateAuthDisabledAdminSessionAsync(new DefaultHttpContext());
+        var request = new DefaultHttpContext();
+        request.Items["Session"] = shared!.Value.Session;
+
+        DownloadHubConnection connection = await ConnectToDownloadHubAsync(host, scope, request);
+
+        Assert.Equal(
+            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, DownloadHub.MainAdminGroup, DownloadHub.AdminRoleGroup },
+            connection.Groups.Joined);
+    }
+
     [Fact]
     public void DisconnectingASessionAbortsEveryConnectionAndAnyLateRegistration()
     {
@@ -230,7 +251,8 @@ public sealed class AccountHolderHubAccessTests
     }
 
     /// <summary>
-    /// A user joins the same download-hub group as an admin, and a guest still joins the guest group.
+    /// A user joins the same download-hub group as an admin, and a guest still joins the guest group. The group that
+    /// carries the sign-in questions of the prefill containers is joined by the role Admin alone, on both ways in.
     /// </summary>
     [Fact]
     public async Task TheDownloadHubPutsAUserInTheSameGroupAsAnAdminAndLeavesAGuestWhereItWas()
@@ -245,12 +267,22 @@ public sealed class AccountHolderHubAccessTests
         var user = await SessionCookieAsync(host, scope, SessionType.User);
         var guest = await SessionCookieAsync(host, scope, SessionType.Guest);
 
+        DownloadHubConnection adminConnection = await ConnectToDownloadHubAsync(host, scope, admin);
+        Assert.Equal(
+            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers", DownloadHub.AdminRoleGroup },
+            adminConnection.Groups.Joined);
+        DownloadHubConnection userConnection = await ConnectToDownloadHubAsync(host, scope, user);
         Assert.Equal(
             new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
-            (await ConnectToDownloadHubAsync(host, scope, admin)).Groups.Joined);
+            userConnection.Groups.Joined);
+        adminConnection.Groups.Joined.Clear();
+        await adminConnection.Hub.JoinAuthenticatedGroupAsync();
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
-            (await ConnectToDownloadHubAsync(host, scope, user)).Groups.Joined);
+            new[] { DownloadHub.AdminGroup, "OtherAdminUsers", DownloadHub.AdminRoleGroup },
+            adminConnection.Groups.Joined);
+        userConnection.Groups.Joined.Clear();
+        await userConnection.Hub.JoinAuthenticatedGroupAsync();
+        Assert.Equal(new[] { DownloadHub.AdminGroup, "OtherAdminUsers" }, userConnection.Groups.Joined);
         Assert.Equal(
             new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.GuestGroup },
             (await ConnectToDownloadHubAsync(host, scope, guest)).Groups.Joined);
@@ -309,10 +341,10 @@ public sealed class AccountHolderHubAccessTests
         var secondaryConnection = await ConnectToDownloadHubAsync(host, scope, secondaryRequest);
 
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "MainAdminUsers" },
+            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "MainAdminUsers", DownloadHub.AdminRoleGroup },
             ownerConnection.Groups.Joined);
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
+            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers", DownloadHub.AdminRoleGroup },
             secondaryConnection.Groups.Joined);
 
         var ownerSnapshot = Assert.IsType<ActivitySnapshot>(ownerConnection.Clients.Recorded.Sent.Last());
@@ -550,9 +582,16 @@ public sealed class AccountHolderHubAccessTests
         daemon.InjectSession(otherTemporary);
 
         var connection = await ConnectToSteamDaemonHubAsync(host, scope, userRequest, daemon);
-        await connection.Hub.SubscribeToSessionAsync(persistent.Id);
+        // A subscriber gets the sign-in questions of the always-on container, which the role "user" may not see.
+        await Assert.ThrowsAsync<HubException>(
+            () => connection.Hub.SubscribeToSessionAsync(persistent.Id));
+        Assert.Empty(persistent.SubscribedConnections);
 
-        Assert.Contains(connection.Context.ConnectionId, persistent.SubscribedConnections);
+        (SteamDaemonHub Hub, RecordingHubContext Context) admin = await ConnectToSteamDaemonHubAsync(
+            host, scope, await SessionCookieAsync(host, scope, SessionType.Admin), daemon);
+        await admin.Hub.SubscribeToSessionAsync(persistent.Id);
+
+        Assert.Contains(admin.Context.ConnectionId, persistent.SubscribedConnections);
         Assert.Contains(
             nameof(ISignalRNotificationService.SendToPrefillClientRawAsync),
             notificationRecorder.InvokedMethods);

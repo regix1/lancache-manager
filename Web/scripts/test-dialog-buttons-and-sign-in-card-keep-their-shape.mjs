@@ -178,6 +178,7 @@ test(
         }),
         useErrorHandler: () => ({ notifyError: () => undefined }),
         useNotifySuccess: () => ({ notifySuccess: () => undefined }),
+        useKeptPageShown: () => undefined,
         getErrorMessage: (error) => String(error)
       }
     );

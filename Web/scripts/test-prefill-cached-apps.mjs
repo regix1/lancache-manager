@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
+import { shownGameName } from './prefill-panel.mjs';
 import {
+  appTranslator,
   bindLifted,
   compileToUrl,
   findSoleNode,
@@ -141,6 +143,31 @@ const rowText = (node) => {
   if (typeof node !== 'object') return String(node);
   return rowText(node.props?.children);
 };
+
+test('the picker shows a game without a name by its app number, in the same words as the other lists', () => {
+  const names = ['', '  ', null, undefined, 'Portal 2'];
+  for (const [language, unnamed] of [
+    ['en', 'App 30'],
+    ['zh', '应用 30']
+  ]) {
+    const t = appTranslator.getFixedT(language);
+    const listed = bindLifted(liftHookCallback(gameSelectionPath, 'useMemo', 'ownedGames.map('), {
+      ownedGames: names.map((name) => ({ appId: '30', name })),
+      shownGameName,
+      t
+    })();
+    const shown = listed.map((game) => game.name);
+    assert.deepEqual(shown, [unnamed, unnamed, unnamed, unnamed, 'Portal 2']);
+    assert.deepEqual(
+      shown,
+      names.map((name) => shownGameName(name, '30', t))
+    );
+    assert.deepEqual(
+      listed.map((game) => game.unnamed === true),
+      [true, true, true, true, false]
+    );
+  }
+});
 
 const pickerRow = ({ cached = [], outdated = [], unknown = [], selected = false } = {}) => {
   const toggled = [];
@@ -745,6 +772,7 @@ test('ordinary picker clear-all aborts stale requests, clears status, and reload
   picker.bindings.setUnknownAppIds(['B']);
   Object.assign(picker.bindings, {
     ownedGames: [],
+    isSessionActiveRef: { current: true },
     setIsClearingAllCache: () => undefined,
     notifyError: assert.fail,
     refreshGames: async () => {

@@ -2,7 +2,9 @@
 //! the device, so a remount refuses a resume. If the sidecar is missing or invalidated, one pass
 //! uses the line skip and writes a fresh sidecar.
 
+use crate::log_discovery::LogFile;
 use crate::log_purge::{file_identity, FileIdentity};
+use crate::log_reader::{open_file_shared_read, LogFileReader};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -26,6 +28,10 @@ pub struct FileMark {
     /// past it never opens it again, so the mark carries that forward.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// The member could not be read after the pass that saved its records, so it can hold newer
+    /// ones. Passes that go past it count it as left unread until it answers again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_hold_unread: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -36,6 +42,32 @@ pub struct StemResume {
     pub offset: u64,
     pub file_records: u64,
     pub tail_crc: u32,
+}
+
+impl StemResume {
+    /// The records the position counts in the log `marks_of_logs` gave `mark` for.
+    pub fn records(&self, mark: usize) -> u64 {
+        self.older_files
+            .get(mark)
+            .map_or(self.file_records, |older| older.records)
+    }
+
+    /// The mark for a pass that goes past the log without reading it. The last read log can hold
+    /// lines that came after the part that was read.
+    pub fn mark(&self, mark: usize) -> FileMark {
+        self.older_files
+            .get(mark)
+            .cloned()
+            .unwrap_or_else(|| FileMark {
+                identity: self.file_identity.clone(),
+                len: self.offset,
+                records: self.file_records,
+                offset: Some(self.offset),
+                tail_crc: Some(self.tail_crc),
+                unread: false,
+                may_hold_unread: true,
+            })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -52,22 +84,28 @@ pub struct ResumePoint {
 }
 
 pub fn load(path: &Path) -> ResumeFile {
-    let contents = match std::fs::read_to_string(path) {
+    read(path).unwrap_or_else(|error| {
+        eprintln!(
+            "Warning: resume file {} unreadable ({}); using the line position",
+            path.display(),
+            error
+        );
+        ResumeFile::default()
+    })
+}
+
+/// Reads the record and returns the error of a file that is there and cannot be read. A missing
+/// file is an empty record, and so is a damaged one: it would otherwise stop every later pass.
+pub fn read(path: &Path) -> std::io::Result<ResumeFile> {
+    let contents = match std::fs::read(path) {
         Ok(contents) => contents,
         // A first pass and a reset log position both leave no file, so its absence is normal.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return ResumeFile::default();
+            return Ok(ResumeFile::default());
         }
-        Err(error) => {
-            eprintln!(
-                "Warning: resume file {} unreadable ({}); using the line position",
-                path.display(),
-                error
-            );
-            return ResumeFile::default();
-        }
+        Err(error) => return Err(error),
     };
-    let file = match serde_json::from_str::<ResumeFile>(&contents) {
+    let file = match serde_json::from_slice::<ResumeFile>(&contents) {
         Ok(file) => file,
         Err(error) => {
             eprintln!(
@@ -75,7 +113,7 @@ pub fn load(path: &Path) -> ResumeFile {
                 path.display(),
                 error
             );
-            return ResumeFile::default();
+            return Ok(ResumeFile::default());
         }
     };
     if file.schema_version != RESUME_SCHEMA_VERSION {
@@ -84,9 +122,9 @@ pub fn load(path: &Path) -> ResumeFile {
             path.display(),
             file.schema_version
         );
-        return ResumeFile::default();
+        return Ok(ResumeFile::default());
     }
-    file
+    Ok(file)
 }
 
 pub fn save(path: &Path, file: &ResumeFile) -> Result<()> {
@@ -95,9 +133,37 @@ pub fn save(path: &Path, file: &ResumeFile) -> Result<()> {
     crate::progress_utils::write_progress_json(path, &saved)
 }
 
+/// Hashes the bytes immediately before an offset into the log's text, which for a compressed log
+/// is an offset into its uncompressed bytes. A log with fewer bytes is an error.
 pub fn tail_crc(path: &Path, offset: u64) -> std::io::Result<u32> {
-    let mut file = std::fs::File::open(path)?;
-    tail_crc_of(&mut file, offset)
+    if plain(path) {
+        let mut file = std::fs::File::open(path)?;
+        return tail_crc_of(&mut file, offset);
+    }
+    let mut reader = LogFileReader::open(path).map_err(std::io::Error::other)?;
+    let mut line = Vec::new();
+    let mut tail = Vec::new();
+    let mut left = offset;
+    while left > 0 {
+        line.clear();
+        let bytes = reader
+            .read_until_newline(&mut line)
+            .map_err(std::io::Error::other)? as u64;
+        if bytes == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        line.truncate(bytes.min(left) as usize);
+        push_tail(&mut tail, &line);
+        left -= line.len() as u64;
+    }
+    Ok(crc32fast::hash(&tail))
+}
+
+/// Adds the next bytes of a log to `tail`, which keeps only the ones `tail_crc` hashes.
+pub fn push_tail(tail: &mut Vec<u8>, bytes: &[u8]) {
+    tail.extend_from_slice(bytes);
+    let surplus = tail.len().saturating_sub(TAIL_CRC_BYTES as usize);
+    tail.drain(..surplus);
 }
 
 /// Hashes the bytes immediately before an offset on an already opened file.
@@ -109,38 +175,67 @@ pub fn tail_crc_of(file: &mut std::fs::File, offset: u64) -> std::io::Result<u32
     Ok(crc32fast::hash(&bytes))
 }
 
+/// The identity `refused` holds for a log whose status cannot be read.
+fn refused_identity<'a>(
+    refused: &'a [(PathBuf, FileIdentity)],
+    path: &Path,
+) -> Option<&'a FileIdentity> {
+    refused
+        .iter()
+        .find(|(log, _)| log == path)
+        .map(|(_, identity)| identity)
+}
+
+/// `refused` holds the logs whose status cannot be read. Nothing can compare their bytes, so one
+/// counts as the log with its identity, and the pass goes past it instead of starting over.
 pub fn resume_point(
     entry: &StemResume,
     start_position: u64,
     files: &[PathBuf],
+    refused: &[(PathBuf, FileIdentity)],
 ) -> Option<ResumePoint> {
     if entry.position != start_position {
         return None;
     }
 
     let file_index = files.iter().position(|path| {
-        file_identity(path).ok().as_ref() == Some(&entry.file_identity)
-            && !matches!(
-                path.extension().and_then(|value| value.to_str()),
-                Some("gz" | "zst")
-            )
+        plain(path)
+            && match refused_identity(refused, path) {
+                Some(identity) => identity == &entry.file_identity,
+                None => file_identity(path).ok().as_ref() == Some(&entry.file_identity),
+            }
     })?;
     if file_index > entry.older_files.len() {
         return None;
     }
 
     let suffix_start = entry.older_files.len() - file_index;
-    let older_files = entry.older_files[suffix_start..].to_vec();
-    for (path, mark) in files[..file_index].iter().zip(&older_files) {
+    let mut older_files = entry.older_files[suffix_start..].to_vec();
+    for (path, mark) in files[..file_index].iter().zip(&mut older_files) {
+        if let Some(identity) = refused_identity(refused, path) {
+            if identity != &mark.identity {
+                return None;
+            }
+            continue;
+        }
         let identity = file_identity(path).ok()?;
         let len = std::fs::metadata(path).ok()?.len();
-        if identity != mark.identity || len != mark.len || !proof_holds(mark, path, false) {
+        // Once it opens again it is read on when it is longer than the part that was read.
+        mark.may_hold_unread &= open_file_shared_read(path).is_err();
+        let unchanged = if mark.may_hold_unread {
+            len >= mark.len || !plain(path)
+        } else {
+            len == mark.len && proof_holds(mark, path, false)
+        };
+        if identity != mark.identity || !unchanged {
             return None;
         }
     }
 
-    if std::fs::metadata(&files[file_index]).ok()?.len() < entry.offset
-        || tail_crc(&files[file_index], entry.offset).ok()? != entry.tail_crc
+    let target = &files[file_index];
+    if refused_identity(refused, target).is_none()
+        && (std::fs::metadata(target).ok()?.len() < entry.offset
+            || tail_crc(target, entry.offset).ok()? != entry.tail_crc)
     {
         return None;
     }
@@ -200,43 +295,279 @@ pub fn target_matches(entry: &StemResume, path: &Path, identity: &FileIdentity, 
         && tail_crc(path, entry.offset).ok() == Some(entry.tail_crc)
 }
 
+/// Whether a log with this identity and length is the one saved mark `mark` stands for, where the
+/// mark has no bytes to compare: it never opened, it was empty, or it is compressed and its length
+/// on disk stands in for the hash.
+fn identity_matches(entry: &StemResume, mark: usize, identity: &FileIdentity, len: u64) -> bool {
+    let saved = entry.mark(mark);
+    identity == &saved.identity
+        && (saved.unread || saved.offset == Some(0) || (saved.offset.is_none() && len == saved.len))
+}
+
+/// Which saved mark each log of a stem stands for, oldest log first: an index into `older_files`,
+/// and `older_files.len()` for the last read log. None is a log the record does not name.
+///
+/// logrotate gives a log it compresses or copies a new identity, so such a log is found by its
+/// uncompressed bytes. The file system hands a deleted log's number to a new log, so a match by
+/// identity alone also has to keep the order the marks have.
+pub fn marks_of_logs(
+    entry: &StemResume,
+    files: &[PathBuf],
+    refused: &[(PathBuf, FileIdentity)],
+) -> Vec<Option<usize>> {
+    let last = entry.older_files.len();
+    // A refused log has no length.
+    let listed: Vec<(Option<FileIdentity>, Option<u64>)> = files
+        .iter()
+        .map(|path| match refused_identity(refused, path) {
+            Some(identity) => (Some(identity.clone()), None),
+            None => (
+                file_identity(path).ok(),
+                std::fs::metadata(path)
+                    .ok()
+                    .map(|attributes| attributes.len()),
+            ),
+        })
+        .collect();
+    let hashed = |mark: usize| {
+        let offset = entry
+            .older_files
+            .get(mark)
+            .map_or(Some(entry.offset), |older| older.offset);
+        offset.is_some_and(|offset| offset > 0)
+    };
+
+    let mut proven: Vec<Option<usize>> = files
+        .iter()
+        .zip(&listed)
+        .map(|(path, listed)| {
+            let (Some(identity), Some(len)) = listed else {
+                return None;
+            };
+            (0..=last).filter(|mark| hashed(*mark)).find(|mark| {
+                match entry.older_files.get(*mark) {
+                    Some(older) => mark_matches(older, path, identity, *len),
+                    None => target_matches(entry, path, identity, *len),
+                }
+            })
+        })
+        .collect();
+
+    // logrotate deletes the oldest log first, so every log after a named one is still there and two
+    // named logs are at least as far apart as their marks. A purge that deletes the last read log
+    // leaves a mark of no records without one.
+    let fits = |named: &[Option<usize>], index: usize, mark: usize| {
+        let before = (0..index)
+            .rev()
+            .find_map(|at| named[at].map(|older| (at, older)));
+        let after = (index + 1..files.len()).find_map(|at| named[at].map(|newer| (at, newer)));
+        let newest = last - usize::from(entry.file_records == 0 && last > 0);
+        before.is_none_or(|(at, older)| mark > older && mark - older <= index - at)
+            && match after {
+                Some((at, newer)) => mark < newer && newer - mark <= at - index,
+                None => newest.saturating_sub(mark) < files.len() - index,
+            }
+    };
+    // Adds the matches by identity alone.
+    let with_identities = |proven: &[Option<usize>]| {
+        let mut named = proven.to_vec();
+        for index in 0..files.len() {
+            if let (None, (Some(identity), Some(len))) = (named[index], &listed[index]) {
+                named[index] = (0..=last).find(|mark| {
+                    fits(&named, index, *mark) && identity_matches(entry, *mark, identity, *len)
+                });
+            }
+        }
+        // A log that cannot be read has only its number to show. When a log before it has no mark,
+        // or the last read log is gone, a new log took the number of a deleted one.
+        let last_left = entry.file_records == 0 || named.contains(&Some(last));
+        for index in (0..files.len()).rev() {
+            let (None, (Some(identity), len)) = (named[index], &listed[index]) else {
+                continue;
+            };
+            let older_named = (0..index).all(|at| named[at].is_some() || listed[at].1.is_none());
+            named[index] = (0..=last).find(|mark| {
+                let saved = entry.mark(*mark);
+                // The saved length counts text, which the length of a compressed log does not.
+                let unreadable = len.is_none_or(|len| {
+                    hashed(*mark)
+                        && (len >= saved.len || !plain(&files[index]))
+                        && open_file_shared_read(&files[index]).is_err()
+                });
+                identity == &saved.identity
+                    && fits(&named, index, *mark)
+                    && (*mark == last || (older_named && last_left))
+                    && unreadable
+            });
+        }
+        named
+    };
+
+    // A log is decompressed only while a saved hash is missing its log: first the logs no
+    // identity names, newest first, because logrotate compresses the newest.
+    let mut missing: Vec<usize> = (0..=last)
+        .filter(|mark| hashed(*mark) && !proven.contains(&Some(*mark)))
+        .collect();
+    let named = with_identities(&proven);
+    let mut search: Vec<usize> = (0..files.len()).rev().collect();
+    search.sort_by_key(|index| named[*index].is_some());
+    for index in search {
+        let path = &files[index];
+        if proven[index].is_some() || listed[index].1.is_none() {
+            continue;
+        }
+        let copied = LogFile::from_path(path).rotation_number.is_some();
+        let found = missing.iter().position(|mark| {
+            let (offset, len, crc) = match entry.older_files.get(*mark) {
+                Some(older) if !plain(path) => (older.offset, older.len, older.tail_crc),
+                None if copied => (Some(entry.offset), entry.offset, Some(entry.tail_crc)),
+                _ => return false,
+            };
+            offset.is_some_and(|offset| {
+                tail_crc(path, offset).ok() == crc && (len == offset || tail_crc(path, len).is_ok())
+            })
+        });
+        if let Some(found) = found {
+            proven[index] = Some(missing.remove(found));
+        }
+    }
+
+    let mut named = with_identities(&proven);
+    // A log that was empty when it was read, or that never opened, has no bytes to compare. It
+    // stands directly before the log of the next mark.
+    for (mark, older) in entry.older_files.iter().enumerate().rev() {
+        if !(older.unread || older.offset == Some(0)) || named.contains(&Some(mark)) {
+            continue;
+        }
+        let next = named.iter().position(|named| *named == Some(mark + 1));
+        if let Some(index) = next.and_then(|next| next.checked_sub(1)) {
+            named[index].get_or_insert(mark);
+        }
+    }
+    named
+}
+
+/// `marks_of_logs` for a position that may not be the record's. A removal can move the position
+/// away from the record, and its counts are then of no use. Only a log that would not open keeps
+/// its mark: it added nothing to the position, whatever the position is now.
+pub fn marks_for_position(
+    entry: &StemResume,
+    position: Option<u64>,
+    files: &[PathBuf],
+    refused: &[(PathBuf, FileIdentity)],
+) -> Vec<Option<usize>> {
+    let mut named = marks_of_logs(entry, files, refused);
+    if position != Some(entry.position) {
+        for mark in &mut named {
+            *mark = mark.filter(|mark| {
+                entry
+                    .older_files
+                    .get(*mark)
+                    .is_some_and(|older| older.unread)
+            });
+        }
+    }
+    named
+}
+
+/// The records the position counts in the named logs after the one at `index`. A log the record
+/// does not name takes no line from them.
+pub fn records_after(entry: &StemResume, named: &[Option<usize>], index: usize) -> u64 {
+    named[index + 1..]
+        .iter()
+        .flatten()
+        .map(|mark| entry.records(*mark))
+        .sum()
+}
+
 /// Returns the saved record count that is proven absent before the earliest surviving anchor.
 /// With no anchor left, a rotation may have deleted read records and renamed unread ones, so
 /// none of the position is proven and the whole of it counts: readers start from the series
 /// start and the duplicate check absorbs the records read again.
-pub fn deleted_prefix_records(entry: &StemResume, files: &[PathBuf]) -> u64 {
-    proven_deleted_records(entry, files).unwrap_or(entry.position)
+pub fn deleted_prefix_records(
+    entry: &StemResume,
+    files: &[PathBuf],
+    refused: &[(PathBuf, FileIdentity)],
+) -> u64 {
+    proven_deleted_records(entry, files, refused).unwrap_or(entry.position)
 }
 
 /// Returns the saved record count proven absent before the earliest surviving anchor, or None
 /// when no saved log or saved current log is left to prove where the importer stopped.
-pub fn proven_deleted_records(entry: &StemResume, files: &[PathBuf]) -> Option<u64> {
-    let current: Vec<(&Path, FileIdentity, u64)> = files
+pub fn proven_deleted_records(
+    entry: &StemResume,
+    files: &[PathBuf],
+    refused: &[(PathBuf, FileIdentity)],
+) -> Option<u64> {
+    deleted_records(entry, &marks_of_logs(entry, files, refused))
+}
+
+/// The first mark whose log is left. A log that gave no records does not show which are gone.
+fn first_left(entry: &StemResume, named: &[Option<usize>]) -> Option<usize> {
+    let last = entry.older_files.len();
+    named
         .iter()
-        .filter_map(|path| {
-            Some((
-                path.as_path(),
-                file_identity(path).ok()?,
-                std::fs::metadata(path).ok()?.len(),
-            ))
-        })
-        .collect();
-    if let Some(first_present) = entry.older_files.iter().position(|mark| {
-        current
-            .iter()
-            .any(|(path, identity, len)| mark_matches(mark, path, identity, *len))
-    }) {
-        return Some(
-            entry.older_files[..first_present]
-                .iter()
-                .map(|mark| mark.records)
-                .sum(),
-        );
+        .flatten()
+        .copied()
+        .filter(|mark| *mark == last || entry.records(*mark) > 0)
+        .min()
+}
+
+/// `proven_deleted_records` for logs `marks_of_logs` already named.
+pub fn deleted_records(entry: &StemResume, named: &[Option<usize>]) -> Option<u64> {
+    let last = entry.older_files.len();
+    named.iter().flatten().next()?;
+    let older = first_left(entry, named).unwrap_or(last);
+    let read_last = if named.contains(&Some(last)) {
+        0
+    } else {
+        entry.file_records
+    };
+    Some((0..older).map(|mark| entry.records(mark)).sum::<u64>() + read_last)
+}
+
+/// The record after a purge took `removed` records off the position. `rewritten` holds, for each
+/// log the purge changed, its mark and what stands for the log now: None when the log is gone.
+pub fn entry_after_rewrite(
+    entry: &StemResume,
+    named: &[Option<usize>],
+    rewritten: Vec<(usize, Option<FileMark>)>,
+    removed: u64,
+) -> StemResume {
+    let last = entry.older_files.len();
+    let mut after = entry.clone();
+    after.position = entry.position.saturating_sub(removed);
+    // The records of logs logrotate deleted leave the position with the first line the purge
+    // takes off it, so the next pass must not take them off again.
+    let mut gone: Vec<usize> = if removed > 0 {
+        (0..first_left(entry, named).unwrap_or(last))
+            .chain([last])
+            .filter(|mark| !named.contains(&Some(*mark)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for (mark, now) in rewritten {
+        match (now, after.older_files.get_mut(mark)) {
+            (Some(now), Some(older)) => *older = now,
+            (Some(now), None) => {
+                after.file_identity = now.identity;
+                after.offset = now.offset.unwrap_or(0);
+                after.file_records = now.records;
+                after.tail_crc = now.tail_crc.unwrap_or(0);
+            }
+            (None, _) => gone.push(mark),
+        }
     }
-    current
-        .iter()
-        .any(|(path, identity, len)| target_matches(entry, path, identity, *len))
-        .then(|| entry.older_files.iter().map(|mark| mark.records).sum())
+    if gone.contains(&last) {
+        after.file_records = 0;
+    }
+    let mut mark = 0;
+    after.older_files.retain(|_| {
+        mark += 1;
+        !gone.contains(&(mark - 1))
+    });
+    after
 }
 
 /// Returns a saved record count only when the observed member proves the saved boundary.
@@ -267,12 +598,10 @@ pub fn entry_after_run(
     published: u64,
     start: u64,
 ) -> Option<StemResume> {
-    if !frozen {
-        fresh
-    } else if published == start {
+    if frozen && published == start {
         previous.cloned()
     } else {
-        None
+        fresh
     }
 }
 
@@ -289,7 +618,15 @@ mod tests {
             offset: None,
             tail_crc: None,
             unread: false,
+            may_hold_unread: false,
         }
+    }
+
+    fn write_gzip(path: &Path, contents: &[u8]) {
+        let file = std::fs::File::create(path).expect("create compressed fixture");
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, contents).expect("write compressed fixture");
+        encoder.finish().expect("finish compressed fixture");
     }
 
     fn entry(path: &Path, position: u64, offset: u64) -> StemResume {
@@ -310,13 +647,13 @@ mod tests {
         std::fs::write(&path, b"one\ntwo\nthree\n").expect("write resume fixture");
         let saved = entry(&path, 2, 8);
 
-        assert!(resume_point(&saved, 3, std::slice::from_ref(&path)).is_none());
+        assert!(resume_point(&saved, 3, std::slice::from_ref(&path), &[]).is_none());
 
         std::fs::write(&path, b"short\n").expect("truncate resume fixture");
-        assert!(resume_point(&saved, 2, std::slice::from_ref(&path)).is_none());
+        assert!(resume_point(&saved, 2, std::slice::from_ref(&path), &[]).is_none());
 
         std::fs::write(&path, b"ONE\ntwo\nthree\n").expect("rewrite resume fixture");
-        assert!(resume_point(&saved, 2, std::slice::from_ref(&path)).is_none());
+        assert!(resume_point(&saved, 2, std::slice::from_ref(&path), &[]).is_none());
     }
 
     #[test]
@@ -332,7 +669,7 @@ mod tests {
         saved.older_files = vec![oldest_mark, older_mark.clone()];
         std::fs::remove_file(&oldest).expect("remove oldest fixture");
 
-        let point = resume_point(&saved, 4, &[older, current]).expect("resume from suffix");
+        let point = resume_point(&saved, 4, &[older, current], &[]).expect("resume from suffix");
 
         assert_eq!(point.file_index, 1);
         assert_eq!(
@@ -352,12 +689,12 @@ mod tests {
         let mut saved = entry(&current, 3, 8);
         saved.older_files = vec![older_mark];
         std::fs::write(&older, b"changed\n").expect("replace older fixture");
-        assert!(resume_point(&saved, 3, &[older, current]).is_none());
+        assert!(resume_point(&saved, 3, &[older, current], &[]).is_none());
 
         let compressed = directory.path().join("access.log.gz");
-        std::fs::write(&compressed, b"one\ntwo\n").expect("write compressed fixture");
+        write_gzip(&compressed, b"one\ntwo\n");
         let compressed_saved = entry(&compressed, 2, 8);
-        assert!(resume_point(&compressed_saved, 2, &[compressed]).is_none());
+        assert!(resume_point(&compressed_saved, 2, &[compressed], &[]).is_none());
     }
 
     #[test]
@@ -373,17 +710,21 @@ mod tests {
         saved.older_files = vec![first_mark.clone(), second_mark.clone()];
 
         assert_eq!(
-            deleted_prefix_records(&saved, &[first.clone(), second.clone(), current.clone()]),
+            deleted_prefix_records(
+                &saved,
+                &[first.clone(), second.clone(), current.clone()],
+                &[]
+            ),
             0
         );
         std::fs::remove_file(&first).expect("remove oldest fixture");
         assert_eq!(
-            deleted_prefix_records(&saved, &[second.clone(), current.clone()]),
+            deleted_prefix_records(&saved, &[second.clone(), current.clone()], &[]),
             first_mark.records
         );
         std::fs::remove_file(&second).expect("remove remaining rotation");
         assert_eq!(
-            deleted_prefix_records(&saved, std::slice::from_ref(&current)),
+            deleted_prefix_records(&saved, std::slice::from_ref(&current), &[]),
             first_mark.records + second_mark.records
         );
     }
@@ -437,13 +778,13 @@ mod tests {
         std::fs::write(&current, b"current-a\ncurrent-b\n").expect("replace current fixture");
 
         assert_eq!(
-            deleted_prefix_records(&saved, &[older, current]),
+            deleted_prefix_records(&saved, &[older, current], &[]),
             saved.position
         );
     }
 
     #[test]
-    fn deleted_prefix_counts_the_whole_position_after_a_rotation_leaves_no_anchor() {
+    fn deleted_prefix_finds_the_last_read_log_after_it_was_compressed_or_copied() {
         let directory = tempfile::tempdir().expect("create resume fixture");
         let older = directory.path().join("access.log.1");
         let current = directory.path().join("access.log");
@@ -456,13 +797,15 @@ mod tests {
         // rotate 1 + compress without delaycompress: the read rotation is deleted, the read
         // current log becomes a new compressed file, and nginx starts a new current log.
         std::fs::remove_file(&older).expect("delete read rotation");
-        std::fs::write(&compressed, b"t1\nt2\nu1\nu2\n").expect("write compressed rotation");
+        write_gzip(&compressed, b"t1\nt2\nu1\nu2\n");
         std::fs::remove_file(&current).expect("rename current fixture");
         std::fs::write(&current, b"n1\nn2\n").expect("write new current fixture");
         assert_eq!(
-            deleted_prefix_records(&saved, &[compressed.clone(), current.clone()]),
-            5
+            deleted_prefix_records(&saved, &[compressed.clone(), current.clone()], &[]),
+            3
         );
+        // Without the compressed log nothing shows where the importer stopped.
+        assert_eq!(deleted_prefix_records(&saved, &[current.clone()], &[]), 5);
 
         // copytruncate + rotate 1: the read rotation is replaced by a copy, and the current log
         // keeps its identity but is cut below the saved offset.
@@ -476,7 +819,7 @@ mod tests {
         std::fs::remove_file(&older).expect("delete read rotation");
         std::fs::write(&older, b"t1\nt2\nu1\n").expect("write copied rotation");
         std::fs::write(&current, b"n1\n").expect("truncate current fixture");
-        assert_eq!(deleted_prefix_records(&saved, &[older, current]), 6);
+        assert_eq!(deleted_prefix_records(&saved, &[older, current], &[]), 4);
     }
 
     #[test]
@@ -496,7 +839,7 @@ mod tests {
         saved.older_files = vec![collision.clone()];
 
         assert_eq!(
-            deleted_prefix_records(&saved, &[replacement.clone(), current]),
+            deleted_prefix_records(&saved, &[replacement.clone(), current], &[]),
             saved.position
         );
         assert_eq!(
@@ -526,9 +869,15 @@ mod tests {
         saved.older_files = vec![older_mark.clone()];
         std::fs::write(&older, b"old-a\nold-b\nlate\n").expect("append older fixture");
 
-        assert_eq!(deleted_prefix_records(&saved, &[older.clone(), current]), 0);
+        assert_eq!(
+            deleted_prefix_records(&saved, &[older.clone(), current], &[]),
+            0
+        );
         std::fs::write(&older, b"changed-prefix\nlate\n").expect("rewrite older fixture");
-        assert_eq!(deleted_prefix_records(&saved, &[older]), saved.position);
+        assert_eq!(
+            deleted_prefix_records(&saved, &[older], &[]),
+            saved.position
+        );
     }
 
     #[test]
@@ -556,21 +905,31 @@ mod tests {
         // position, not zero.
         let with_current = [recycled.clone(), current.clone()];
         assert_eq!(
-            proven_deleted_records(&saved, &with_current),
+            proven_deleted_records(&saved, &with_current, &[]),
             Some(older_mark.records)
         );
-        assert!(resume_point(&saved, 5, &with_current).is_none());
+        assert!(resume_point(&saved, 5, &with_current, &[]).is_none());
 
         // No other log proves where the importer stopped, so the whole position counts.
         std::fs::rename(&current, &moved_current).expect("move saved current fixture");
-        assert_eq!(proven_deleted_records(&saved, &[recycled.clone()]), None);
-        assert_eq!(deleted_prefix_records(&saved, &[recycled]), saved.position);
+        assert_eq!(
+            proven_deleted_records(&saved, std::slice::from_ref(&recycled), &[]),
+            None
+        );
+        assert_eq!(
+            deleted_prefix_records(&saved, &[recycled], &[]),
+            saved.position
+        );
 
-        // The same number and the same bytes is the log the record names.
+        // The same number and the same bytes is the log the record names. The last read log is gone,
+        // so its records are.
         let mut unchanged_mark = older_mark.clone();
         unchanged_mark.identity = file_identity(&unchanged).expect("read unchanged identity");
         saved.older_files = vec![unchanged_mark];
-        assert_eq!(proven_deleted_records(&saved, &[unchanged]), Some(0));
+        assert_eq!(
+            proven_deleted_records(&saved, &[unchanged], &[]),
+            Some(saved.file_records)
+        );
     }
 
     #[test]
@@ -630,16 +989,16 @@ mod tests {
         // shown to be that log.
         assert!(!mark_matches(&mark, &newer, &mark.identity, mark.len));
         let with_current = [newer.clone(), current.clone()];
-        assert!(resume_point(&saved, 5, &with_current).is_none());
+        assert!(resume_point(&saved, 5, &with_current, &[]).is_none());
         assert_eq!(
-            proven_deleted_records(&saved, &with_current),
+            proven_deleted_records(&saved, &with_current, &[]),
             Some(mark.records)
         );
 
         // With no other log to prove where the importer stopped, the whole position counts.
-        assert_eq!(proven_deleted_records(&saved, &[newer.clone()]), None);
+        assert_eq!(proven_deleted_records(&saved, &[newer.clone()], &[]), None);
         assert_eq!(
-            deleted_prefix_records(&saved, &[newer.clone()]),
+            deleted_prefix_records(&saved, &[newer.clone()], &[]),
             saved.position
         );
 
@@ -663,14 +1022,18 @@ mod tests {
 
         assert_eq!(
             entry_after_run(Some(&previous), Some(fresh.clone()), false, 3, 2),
-            Some(fresh)
+            Some(fresh.clone())
         );
         assert_eq!(
             entry_after_run(Some(&previous), None, true, 2, 2),
             Some(previous.clone())
         );
         assert_eq!(entry_after_run(None, None, true, 2, 2), None);
-        assert_eq!(entry_after_run(Some(&previous), None, true, 3, 2), None);
+        // The pass stopped at a newer log, and the entry names the last one it read.
+        assert_eq!(
+            entry_after_run(Some(&previous), Some(fresh.clone()), true, 3, 2),
+            Some(fresh)
+        );
     }
 
     #[test]
@@ -692,5 +1055,8 @@ mod tests {
                 .expect("load old schema mark");
         assert_eq!(old_mark.offset, None);
         assert_eq!(old_mark.tail_crc, None);
+        assert!(!old_mark.may_hold_unread);
+        let written = serde_json::to_string(&old_mark).expect("write mark");
+        assert!(!written.contains("may_hold_unread"), "{written}");
     }
 }

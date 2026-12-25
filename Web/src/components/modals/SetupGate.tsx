@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Badge from '@components/ui/Badge';
 import { ProgressBar } from '@components/ui/ProgressBar';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import { MODAL_EXIT_MS, useExitPresence } from '@hooks/useExitPresence';
 import { useDialogFocus } from '@hooks/useDialogFocus';
-import { holdAppRoot, holdScrollLock } from '@utils/appRoot';
+import { useDialogHold } from '@hooks/useDialogHold';
 import { getFocusable } from '@utils/focus';
 
 interface SetupGateProps {
@@ -54,19 +54,7 @@ export const SetupGate: React.FC<SetupGateProps> = ({
   const titleId = useId();
   const { present } = useExitPresence(opened, MODAL_EXIT_MS);
   const stepText = steps ? `${steps.current} / ${steps.total}` : '';
-  useEffect(() => {
-    if (!present) return;
-    const previous = document.activeElement;
-    const element = dialog.current;
-    if (element && !element.contains(previous)) element.focus();
-    const releaseScrollLock = holdScrollLock();
-    const releaseRoot = holdAppRoot(true);
-    return () => {
-      releaseScrollLock();
-      releaseRoot();
-      if (previous instanceof HTMLElement && document.contains(previous)) previous.focus();
-    };
-  }, [present]);
+  useDialogHold(dialog, present);
   useDialogFocus(dialog, opened, present, 80);
   if (!present) return null;
   return createPortal(

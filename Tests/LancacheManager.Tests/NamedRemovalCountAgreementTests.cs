@@ -328,8 +328,8 @@ public sealed class NamedRemovalCountAgreementTests
         : RustLogProcessorService(NullLogger<RustLogProcessorService>.Instance, pathResolver, notifications, state,
             services, rust, datasources, operationTracker, TimeProvider.System)
     {
-        internal override Task<bool> ReadToEndAsync(ResolvedDatasource datasource, CancellationToken cancellationToken)
-            => Task.FromResult(true);
+        internal override Task<LogReadOutcome> ReadToEndAsync(ResolvedDatasource datasource, CancellationToken cancellationToken)
+            => Task.FromResult(LogReadOutcome.EveryLogRead);
     }
 
     /// <summary>An application that runs until the test stops it.</summary>

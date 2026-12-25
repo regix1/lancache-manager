@@ -132,6 +132,18 @@ public abstract partial class PrefillDaemonServiceBase
                     return;
                 }
 
+                // Pushed while a person's sign-in runs that has not signed in itself, it speaks of the account before that
+                // sign-in: the daemon sends it right after it took the new login command. The sign-in, its prompt and its
+                // card stay; only a signed-in answer read before this refusal is outdated by it.
+                if (status.Status == "auth-required"
+                    && signOutCount is null
+                    && session.LoginOperationId is not null
+                    && session.SignInCount == session.SignInCountAtLoginStart)
+                {
+                    session.SignOutCount++;
+                    return;
+                }
+
                 previousAuthState = session.AuthState;
                 var reportedAuthState = status.Status switch
                 {
@@ -174,10 +186,12 @@ public abstract partial class PrefillDaemonServiceBase
                     {
                         if (previousAuthState != DaemonAuthState.Authenticated) session.SignInCount++;
                         session.SignInAgainAfterDrop = null;
+                        // The log-off mark goes with them: a log-off reported during a sign-in that then worked is over.
                         cancelMarkCleared = session.LoginCanceledByPerson || session.LoggedInWhilePersonCanceled
-                            || _loginStateRowsOutOfDate.ContainsKey(session.Id);
+                            || session.SignedOut || _loginStateRowsOutOfDate.ContainsKey(session.Id);
                         session.LoginCanceledByPerson = false;
                         session.LoggedInWhilePersonCanceled = false;
+                        session.SignedOut = false;
                     }
                     else if (previousAuthState == DaemonAuthState.Authenticated)
                     {
@@ -218,12 +232,13 @@ public abstract partial class PrefillDaemonServiceBase
                             || signOutCount is null
                             || (status.DaemonInstanceId is { } readInstance
                                 && session.Capabilities?.DaemonInstanceId is { } knownInstance
-                                && readInstance != knownInstance)
-                            || (session.PendingLoginChallenge is { } prompt
-                                && prompt.ExpiresAt != default
-                                && prompt.ExpiresAt <= CacheStatusClock.GetUtcNow().UtcDateTime))
+                                && readInstance != knownInstance))
                         {
                             ClearPendingLoginChallenge(session);
+                        }
+                        else
+                        {
+                            ClearExpiredLoginChallenge(session);
                         }
                     }
 
@@ -584,7 +599,14 @@ public abstract partial class PrefillDaemonServiceBase
         }));
     }
 
-    protected async Task NotifyAuthStateChangeAsync(DaemonSession session)
+    /// <summary>
+    /// Announces the session's sign-in state to its pages and the account holders, ends the sign-in's card on a finished
+    /// state, and stores the sign-in time of a person's finished Log in.
+    /// </summary>
+    /// <param name="session">The session whose sign-in state is announced.</param>
+    /// <param name="signInFinished">False for a Log in whose command never reached the daemon and that goes back to
+    /// signed in: nobody signed in, so the stored sign-in time, its date and the re-login flag stay.</param>
+    protected async Task NotifyAuthStateChangeAsync(DaemonSession session, bool signInFinished = true)
     {
         lock (session.PrefillLock)
         {
@@ -616,15 +638,15 @@ public abstract partial class PrefillDaemonServiceBase
         // that challenge is stale and must never be served to a later resume.
         if (session.AuthState == DaemonAuthState.Authenticated)
         {
-            if (!session.PreserveLoginExpiry)
+            if (signInFinished && !session.PreserveLoginExpiry)
             {
                 session.NeedsRelogin = false;
             }
-            ClearPendingLoginChallenge(session);
             // A tracked sign-in that ended signed in is settled the same way an untracked status push settles one;
             // nothing else marks it, and a persistent container's image update waits for it.
             lock (session.PrefillLock)
             {
+                ClearPendingLoginChallenge(session);
                 if (!session.SuppressLoginChallengePublication)
                 {
                     session.LoginSettled = true;
@@ -633,7 +655,7 @@ public abstract partial class PrefillDaemonServiceBase
 
             // A person's finished Log in starts a new re-login window from now, stored so a restart reads it.
             // The automatic sign-ins keep the stored sign-in time and date.
-            if (personLogin && session.IsPersistent)
+            if (personLogin && signInFinished && session.IsPersistent)
             {
                 var lastLoginAt = DateTime.UtcNow;
                 session.LastLoginAt = lastLoginAt;
@@ -712,12 +734,14 @@ public abstract partial class PrefillDaemonServiceBase
                 return;
         }
 
-        // Mirror to the allowed account holders (matches NotifyAuthStateChangeAsync's AuthStateChanged mirror
-        // above) so the persistent-container config modal - which never calls SubscribeToSessionAsync,
-        // unlike the mapping-flow live login - receives the challenge the instant the daemon emits it
-        // instead of waiting on the REST challenge poll. Only allowed account holders get this copy: a challenge
-        // carries sign-in codes, so no other browser may receive it.
-        await NotifySessionAdminsAsync(session, EventCredentialChallenge, new { sessionId = session.Id, challenge });
+        // Mirror to the admins' management pages so the persistent-container config modal - which never calls
+        // SubscribeToSessionAsync, unlike the mapping-flow live login - receives the challenge the instant the
+        // daemon emits it instead of waiting on the REST challenge poll. A challenge carries sign-in codes, so
+        // AdminGroup, which the role "user" joins too, does not get this copy.
+        await _notifications.NotifyGroupAsync(
+            await IsOwnedByMainAdminAsync(session) ? DownloadHub.MainAdminGroup : DownloadHub.AdminRoleGroup,
+            EventCredentialChallenge,
+            new { sessionId = session.Id, challenge });
     }
 
     private async Task NotifyStatusChangeAsync(DaemonSession session, DaemonStatus status)
@@ -850,6 +874,19 @@ public abstract partial class PrefillDaemonServiceBase
         CancellationTokenSource? checkToken = null;
         try
         {
+            // A cancel the database refused is saved before the daemon is asked, so a container that does not answer does
+            // not hold it up, and before the check's time starts, so a slow database is not counted against the
+            // container. A step that holds the run's work leaves its cancel to the next pass.
+            foreach (var run in session.Runs.Values.Where(run => run.CancelUnsaved && run.TerminalCompletedFlag == 0))
+            {
+                if (!await run.PrefillWork.WaitAsync(0, cancellationToken)) continue;
+                try { await RecordRunCancellationAsync(run, run.CancelReason); }
+                finally
+                {
+                    run.PrefillWork.Release();
+                    ReconcileIfRequested(session, run);
+                }
+            }
             if (readLimit is { } limit)
             {
                 checkDeadline = new CancellationTokenSource(limit, CacheStatusClock);
@@ -859,10 +896,12 @@ public abstract partial class PrefillDaemonServiceBase
             RecoveryCheck? check = checkToken is null ? null : new RecoveryCheck(checkToken.Token);
             int signInCount;
             int signOutCount;
+            long? sentLoginAttempt;
             lock (session.PrefillLock)
             {
                 signInCount = session.SignInCount;
                 signOutCount = session.SignOutCount;
+                sentLoginAttempt = SentLoginAttempt(session);
             }
             DaemonStatus? status;
             try
@@ -955,6 +994,11 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 // It saves the sign-in state, and its own daemon calls do not use the check's token.
                 await DatabaseStepAsync(check, () => ApplyStatusAsync(session, status, signOutCount, signInCount));
+            }
+            else
+            {
+                // A sign-in refused while the connection was down is over once the daemon says that none runs.
+                await EndLoginNotRunningAsync(session, status, sentLoginAttempt);
             }
             await RecoverRunsAsync(session, status, cancellationToken, check);
         }
@@ -1269,6 +1313,10 @@ public abstract partial class PrefillDaemonServiceBase
         try
         {
             if (!IsSessionLive(session) || run.TerminalCompletedFlag != 0) return;
+            // The generation is read first: a removal lists itself before it changes the generation, so one that
+            // starts between the two reads is either seen running or changes the generation read here.
+            string? cacheGeneration = _stateService.GetCacheGeneration();
+            bool provesWaiting = run.TakenBack && !CacheRemovalActive;
             var items = new List<DaemonRunItem>();
             var offset = 0;
             DaemonRunSnapshot? snapshot = null;
@@ -1300,6 +1348,7 @@ public abstract partial class PrefillDaemonServiceBase
                 offset = page.NextOffset.Value;
             }
             if (!IsSessionLive(session) || snapshot!.Sequence < run.Snapshot.Sequence) return;
+            if (provesWaiting) run.KeepWaitingGames(cacheGeneration, items);
             if (snapshot.State is "completed" or "failed" or "canceled")
                 await FinishRunAsync(session, run, snapshot, items, cancellationToken, check: check);
             else
@@ -1485,17 +1534,37 @@ public abstract partial class PrefillDaemonServiceBase
         if (run.TerminalCompletedFlag == 0) run.PrefillState = PrefillState.Running;
     }
 
+    /// <summary>
+    /// True when the item is a finished game whose files are in the cache under <paramref name="cacheGeneration"/>, the
+    /// present one, so its record may be written.
+    /// </summary>
+    private bool HoldsItsFiles(DaemonRun run, DaemonRunItem item, string? cacheGeneration)
+    {
+        if (item.Result != "completed") return false;
+        // A run this app started keeps its records: only a removal of another service runs beside it.
+        if (!run.TakenBack) return true;
+        // A removal or clear changes the generation before its first delete and does not wait for a run no list
+        // showed, so the files of a taken-back run's games may be gone. The next prefill checks those games again.
+        if (run.Options.CacheGeneration == cacheGeneration) return true;
+        // A run that holds no generation is compared by time. No stored time means that no removal has run since the
+        // version that stores it, and a removal waits for the runs a list shows.
+        if (run.Options.CacheGeneration is null
+            && (_stateService.GetCacheGenerationChangedAtUtc() is not { } changedAtUtc
+                || changedAtUtc < run.Snapshot.StartedAt.UtcDateTime)) return true;
+        return run.WasReadAsWaiting(item.AppId, cacheGeneration);
+    }
+
     private async Task PublishRunAsync(DaemonSession session, DaemonRun run, List<DaemonRunItem> changed, bool terminal,
         RecoveryCheck? check = null)
     {
         foreach (var item in changed)
         {
-            // A removal or clear changes the generation before its first delete and does not wait for a run no list
-            // showed, so the files of a taken-back run's games may be gone. The next prefill checks those games again.
-            // A run this app started keeps its records: only a removal of another service runs beside it.
-            if (item.Result == "completed"
-                && (!run.TakenBack || run.Options.CacheGeneration == _stateService.GetCacheGeneration()))
+            // Read before the write: a removal that starts while the write is out changes it, so a record kept with
+            // this generation is not written over that removal.
+            string? cacheGeneration = _stateService.GetCacheGeneration();
+            if (HoldsItsFiles(run, item, cacheGeneration))
             {
+                DateTime triedAtUtc = DateTime.UtcNow;
                 try
                 {
                     var recorded = await DatabaseStepAsync(check, () => RecordCacheAsync(item.AppId, item.Name,
@@ -1506,6 +1575,9 @@ public abstract partial class PrefillDaemonServiceBase
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Failed to record cached app {AppId} for run {RunId}", item.AppId, run.PrefillRunId);
+                    _cacheService.KeepUnwritten(new PrefillCacheService.UnwrittenRecord(Platform, item.AppId, item.Name,
+                        item.TotalBytes ?? 0, session.AccountUsername, item.CacheRevision, item.Depots,
+                        run.Snapshot.StartedAt.UtcDateTime, triedAtUtc, cacheGeneration));
                 }
             }
         }
@@ -1593,13 +1665,15 @@ public abstract partial class PrefillDaemonServiceBase
         string? cachedBy,
         string? cacheRevision,
         IReadOnlyList<DepotManifestProgressInfo>? depots,
-        DateTime runStartedAtUtc)
+        DateTime runStartedAtUtc,
+        DateTime? firstTriedAtUtc = null)
     {
         if (Platform != PrefillPlatform.Steam)
             return _cacheService.RecordCachedAppAsync(Platform, appId, appName, totalBytes, cachedBy, cacheRevision,
-                runStartedAtUtc);
+                runStartedAtUtc, firstTriedAtUtc);
         return long.TryParse(appId, out var numericAppId)
-            ? _cacheService.RecordSteamCacheAsync(numericAppId, appName, totalBytes, cachedBy, depots)
+            ? _cacheService.RecordSteamCacheAsync(numericAppId, appName, totalBytes, cachedBy, depots, runStartedAtUtc,
+                firstTriedAtUtc)
             : Task.FromResult(false);
     }
 

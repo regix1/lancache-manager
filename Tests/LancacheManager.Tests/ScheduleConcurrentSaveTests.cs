@@ -543,6 +543,92 @@ public sealed class ScheduleConcurrentSaveTests
         Assert.Null(current.CustomSchedule);
     }
 
+    [Fact]
+    public void APrefillScheduleSavedDuringResetToDefaultsStaysAndItsNotificationModeIsReset()
+    {
+        Action? saveOfAnotherPerson = null;
+        using var scene = new ServiceScene(useConfigurableBase: true, (methodName) =>
+        {
+            // The last moment before the reset writes the prefill schedules.
+            if (methodName is nameof(IStateService.SetScheduledPrefillConfig) or nameof(IStateService.UpdateScheduledPrefillConfig))
+            {
+                saveOfAnotherPerson!();
+            }
+        });
+        bool saved = false;
+        saveOfAnotherPerson = () => scene.StoredState.UpdateScheduledPrefillConfig(config =>
+        {
+            saved = true;
+            ScheduledPrefillSchedule before = config.Steam.Schedules[0];
+            config.Steam.Schedules[0] = new ScheduledPrefillSchedule
+            {
+                Id = before.Id,
+                Name = "Weekend",
+                IntervalHours = 5,
+                Preset = before.Preset,
+                OperatingSystems = before.OperatingSystems,
+                NotificationMode = NotificationMode.Silent
+            };
+            return config;
+        });
+
+        scene.Schedules.ResetToDefaults();
+
+        Assert.True(saved, "the reset wrote no prefill schedules, so this case proves nothing");
+        ScheduledPrefillSchedule stored = scene.StoredState.GetScheduledPrefillConfig().Steam.Schedules[0];
+        Assert.Equal("Weekend", stored.Name);
+        Assert.Equal(5, stored.IntervalHours);
+        Assert.Equal(NotificationMode.All, stored.NotificationMode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TwoRunOnStartupSavesThatOverlapLeaveTheStoredAndTheUsedValueEqualAsync(bool useConfigurableBase)
+    {
+        using HeldStateWrite held = new();
+        using var scene = new ServiceScene(useConfigurableBase, afterStateCall: (methodName) =>
+        {
+            if (methodName == nameof(IStateService.SetServiceRunOnStartup))
+            {
+                held.Hold();
+            }
+        });
+
+        Task first = Task.Run(() => scene.Schedules.SetRunOnStartup(scene.ServiceKey, true));
+        held.WaitUntilHeld();
+        Task second = Task.Run(() => scene.Schedules.SetRunOnStartup(scene.ServiceKey, false));
+        await held.ReleaseAfterAsync(second);
+        await Task.WhenAll(first, second);
+
+        Assert.False(scene.StoredState.GetServiceRunOnStartup(scene.ServiceKey));
+        Assert.False(scene.Schedules.Get(scene.ServiceKey)!.RunOnStartup);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TwoNotificationModeSavesThatOverlapLeaveTheStoredAndTheUsedValueEqualAsync(bool useConfigurableBase)
+    {
+        using HeldStateWrite held = new();
+        using var scene = new ServiceScene(useConfigurableBase, afterStateCall: (methodName) =>
+        {
+            if (methodName == nameof(IStateService.SetServiceNotificationMode))
+            {
+                held.Hold();
+            }
+        });
+
+        Task first = Task.Run(() => scene.Schedules.SetNotificationMode(scene.ServiceKey, NotificationMode.Silent));
+        held.WaitUntilHeld();
+        Task second = Task.Run(() => scene.Schedules.SetNotificationMode(scene.ServiceKey, NotificationMode.Manual));
+        await held.ReleaseAfterAsync(second);
+        await Task.WhenAll(first, second);
+
+        Assert.Equal(NotificationMode.Manual, scene.StoredState.GetServiceNotificationMode(scene.ServiceKey));
+        Assert.Equal(NotificationMode.Manual, scene.Schedules.Get(scene.ServiceKey)!.NotificationMode);
+    }
+
     private static SetScheduledPrefillScheduleRequest WithName(
         ScheduledPrefillSchedule source,
         string name,
@@ -570,16 +656,21 @@ public sealed class ScheduleConcurrentSaveTests
         private readonly string _root = Path.Combine(Path.GetTempPath(), "schedule-concurrent-save-" + Guid.NewGuid().ToString("N"));
         private readonly ScheduledServiceBase _service;
 
-        public ServiceScene(bool useConfigurableBase, Action<string>? beforeStateCall = null)
+        public ServiceScene(
+            bool useConfigurableBase,
+            Action<string>? beforeStateCall = null,
+            Action<string>? afterStateCall = null)
         {
             Directory.CreateDirectory(_root);
             StoredState = StateTestMethods.CreateStateService(_root);
-            IStateService state = beforeStateCall is null
+            IStateService state = beforeStateCall is null && afterStateCall is null
                 ? StoredState
                 : CacheScanGateHarness.CreateProxy<IStateService>((method, args) =>
                 {
-                    beforeStateCall(method.Name);
-                    return method.Invoke(StoredState, args);
+                    beforeStateCall?.Invoke(method.Name);
+                    object? answer = method.Invoke(StoredState, args);
+                    afterStateCall?.Invoke(method.Name);
+                    return answer;
                 });
 
             DefaultIntervalHours = 6;

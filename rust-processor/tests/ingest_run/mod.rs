@@ -149,25 +149,39 @@ impl IngestSchema {
         source_positions: &serde_json::Value,
         environment: &[(&str, &OsStr)],
     ) -> serde_json::Value {
+        self.import_command(logs, state, source_positions, environment)
+            .output()
+            .unwrap();
+        serde_json::from_str(&fs::read_to_string(state.join("progress.json")).unwrap()).unwrap()
+    }
+
+    /// The import pass of `import`, not started yet: a test that cancels it or puts a proxy before the
+    /// database starts it itself. Its progress goes to `progress.json` in `state`.
+    #[allow(dead_code)] // each test binary compiles this module; the speed-row test runs the processor with its own arguments
+    pub fn import_command(
+        &self,
+        logs: &Path,
+        state: &Path,
+        source_positions: &serde_json::Value,
+        environment: &[(&str, &OsStr)],
+    ) -> Command {
         let positions = state.join("positions.json");
         fs::write(
             &positions,
             serde_json::json!({ "schema_version": 1, "sources": source_positions }).to_string(),
         )
         .unwrap();
-        let progress = state.join("progress.json");
-        Command::new(env!("CARGO_BIN_EXE_log_processor"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_log_processor"));
+        command
             .arg(logs)
-            .arg(&progress)
+            .arg(state.join("progress.json"))
             .arg("0")
             .arg("default")
             .arg(&positions)
             .env("DATABASE_URL", self.scoped_database_url())
             .env("TZ", "UTC")
-            .envs(environment.iter().copied())
-            .output()
-            .unwrap();
-        serde_json::from_str(&fs::read_to_string(&progress).unwrap()).unwrap()
+            .envs(environment.iter().copied());
+        command
     }
 
     pub async fn drop(self) {

@@ -1,5 +1,5 @@
+using System.Data.Common;
 using System.Diagnostics;
-using System.Diagnostics.Metrics;
 using System.Net;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -21,6 +21,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace LancacheManager.Tests;
 
@@ -300,7 +301,6 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
 
     // With no stored cursor a catch-up pass marks the open run and every completed run, and
     // returns the ingest start; a pass that did not read to the end of its logs returns none.
-    // The budget stop itself has no test seam.
     [Fact]
     public async Task ACatchUpPassMarksOpenAndCompletedRunsAndReturnsTheIngestStart()
     {
@@ -322,6 +322,75 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
             Assert.True(await IsMarkedAsync(database, row.Id));
         }
         Assert.Null(await sessions.MarkPrefillRowsAsync("default", null, null, NoMeasured, CancellationToken.None));
+    }
+
+    // Every pass keeps the part of the large run it got done, the small run that ended after it is marked in the first
+    // pass, and the stored position stays at the large run until all of it is marked.
+    [Fact]
+    public async Task ARunTooLargeForOnePassGetsFurtherInEachAndLeavesTheSmallRunBehindItItsTurn()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await SeedRunsAsync(database,
+            Run("steam-session", Start, Start.AddHours(1)),
+            Run("steam-session", Start, Start.AddHours(2), OtherContainer));
+        Download small = Row("steam", OtherContainer, 0, 100, start: Start.AddMinutes(10));
+        await SeedAsync(database, [.. LargeRunRows(), small]);
+        DateTime ingest = Start.AddHours(5);
+        DateTime? position = null;
+        var marked = new List<int> { 0 };
+
+        while (position != ingest && marked.Count < 8)
+        {
+            position = await SlowSessions(database).MarkPrefillRowsAsync("default", ingest, position, NoMeasured, CancellationToken.None);
+
+            Assert.True(await IsMarkedAsync(database, small.Id), "the large run kept the small one behind it unmarked");
+            await using var read = new AppDbContext(database.Options);
+            int now = await read.Downloads.CountAsync(row => row.IsPrefill && row.ClientIp == Container);
+            Assert.True(now > marked[^1], $"pass {marked.Count} got no further than {marked[^1]} rows");
+            marked.Add(now);
+            Assert.Equal(now == LargeRunSize ? ingest : Start.AddHours(1), position);
+        }
+
+        Assert.Equal(LargeRunSize, marked[^1]);
+    }
+
+    internal const int LargeRunSize = 1200;
+
+    /// <summary>The downloads of one run, more than <see cref="SlowSessions"/> marks in one pass.</summary>
+    internal static Download[] LargeRunRows()
+        => Enumerable.Range(0, LargeRunSize).Select(_ => Row("steam", Container, 0, 100, start: Start.AddMinutes(10))).ToArray();
+
+    /// <summary>
+    /// The marking service of one pass on a slow database. A statement that changes half of a large run's rows or more
+    /// never ends, and a pass gets only one statement on that run done. A single row is always changed at once.
+    /// </summary>
+    internal static PrefillSessionService SlowSessions(TestDatabase database)
+    {
+        int largeRunStatements = 0;
+        var gate = new CleanupCommandGate
+        {
+            NonQueryStarting = async (command, cancellationToken) =>
+            {
+                int rows = await RowsChangedByAsync(database, command, cancellationToken);
+                if (rows <= 1 || (rows < LargeRunSize / 2 && ++largeRunStatements == 1)) return;
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+        };
+        return new PrefillSessionService(
+            new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>(database.Options).AddInterceptors(gate).Options),
+            NullLogger<PrefillSessionService>.Instance);
+    }
+
+    // Runs the statement on a connection of its own and rolls it back.
+    private static async Task<int> RowsChangedByAsync(TestDatabase database, DbCommand command, CancellationToken cancellationToken)
+    {
+        await using var connection = new NpgsqlConnection(database.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using NpgsqlTransaction undone = await connection.BeginTransactionAsync(cancellationToken);
+        await using NpgsqlCommand copy = ((NpgsqlCommand)command).Clone();
+        copy.Connection = connection;
+        copy.Transaction = undone;
+        return await copy.ExecuteNonQueryAsync(cancellationToken);
     }
 
     // Host mode, the production shape: two services share the LANCACHE_IP alias and one daemon
@@ -1109,7 +1178,6 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
     {
         await using var database = await TestDatabase.CreateAsync();
         await SeedAsync(database, Row("steam", Device, 1000, 200), Row("steam", Container, 0, 5000, isPrefill: true));
-        string[] names = ["lancache_downloads_total", "lancache_bytes_served_total", "lancache_cache_miss_bytes_total"];
 
         foreach (var (separate, downloads, served) in new[] { (true, 1L, 1200L), (false, 2L, 6200L) })
         {
@@ -1143,25 +1211,9 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
                     [typeof(IServiceProvider), typeof(CancellationToken)])!
                 .Invoke(metrics, [scope.ServiceProvider, CancellationToken.None])!;
 
-            var meter = (Meter)typeof(LancacheMetricsService)
-                .GetField("_meter", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(metrics)!;
-            var read = new Dictionary<string, long>();
-            using var listener = new MeterListener();
-            listener.InstrumentPublished = (instrument, current) =>
-            {
-                if (ReferenceEquals(instrument.Meter, meter) && names.Contains(instrument.Name))
-                {
-                    current.EnableMeasurementEvents(instrument);
-                }
-            };
-            listener.SetMeasurementEventCallback<long>((instrument, value, _, _) => read[instrument.Name] = value);
-            listener.Start();
-            listener.RecordObservableInstruments();
-
-            Assert.Equal(downloads, read["lancache_downloads_total"]);
-            Assert.Equal(served, read["lancache_bytes_served_total"]);
-            Assert.Equal(5200, read["lancache_cache_miss_bytes_total"]);
+            Assert.Equal(downloads, CacheSizeWithASilentDiskTests.ExportedCapacity(metrics, "lancache_downloads_total"));
+            Assert.Equal(served, CacheSizeWithASilentDiskTests.ExportedCapacity(metrics, "lancache_bytes_served_total"));
+            Assert.Equal(5200, CacheSizeWithASilentDiskTests.ExportedCapacity(metrics, "lancache_cache_miss_bytes_total"));
         }
     }
 
@@ -1224,7 +1276,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         ExpiresAtUtc = Start.AddDays(3)
     };
 
-    private static PrefillRun Run(string sessionId, DateTime startedAtUtc, DateTime? completedAtUtc, string address = Container)
+    internal static PrefillRun Run(string sessionId, DateTime startedAtUtc, DateTime? completedAtUtc, string address = Container)
         => RunStoring(sessionId, startedAtUtc, completedAtUtc, $"[\"{address}\"]");
 
     private static PrefillRun RunStoring(string sessionId, DateTime startedAtUtc, DateTime? completedAtUtc, string? addressesJson) => new()
@@ -1240,7 +1292,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
     };
 
     // The Steam and Xbox sessions every marking test's runs belong to, and those runs.
-    private static async Task SeedRunsAsync(TestDatabase database, params PrefillRun[] runs)
+    internal static async Task SeedRunsAsync(TestDatabase database, params PrefillRun[] runs)
     {
         await using var seed = new AppDbContext(database.Options);
         seed.PrefillSessions.Add(Session("steam-session", PrefillPlatform.Steam));

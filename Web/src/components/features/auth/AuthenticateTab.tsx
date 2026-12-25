@@ -12,6 +12,7 @@ import { requiresApiKey, usesOidc } from '@utils/accountMode';
 import { signInServices, type LoginService } from '@utils/loginService';
 import { useAuth } from '@contexts/useAuth';
 import { useErrorHandler, useNotifySuccess } from '@hooks/useErrorHandler';
+import { useKeptPageShown } from '@hooks/useKeptPageShown';
 import { getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
@@ -90,6 +91,7 @@ const AuthenticateTab: React.FC = () => {
   // One button per active connection; the legacy single custom OpenID Connect entry advertises
   // none and keeps the compatibility button below.
   const services = signInServices(loginServices, accountMode);
+  useKeptPageShown(() => setStartingService(null));
   const startService = async (service: LoginService) => {
     if (startingService !== null) return;
     if (requiresApiKey(accountMode) && !apiKey.trim()) {

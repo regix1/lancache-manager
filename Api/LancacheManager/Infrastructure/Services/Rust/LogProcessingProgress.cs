@@ -98,11 +98,40 @@ public class LogProcessingProgress : RustProgressBase
     public int FilesLeftUnread { get; set; }
 
     /// <summary>
+    /// How many of <see cref="FilesLeftUnread"/> are logs the app has no permission to look at or open.
+    /// </summary>
+    [JsonPropertyName("refused_files_left_unread")]
+    public int RefusedFilesLeftUnread { get; set; }
+
+    /// <summary>
+    /// True when a partial run saved no entry and could not open a current log it has no permission for.
+    /// The live monitor then tries again without a new line in any log.
+    /// </summary>
+    [JsonPropertyName("saved_nothing_beside_refused_log")]
+    public bool SavedNothingBesideRefusedLog { get; set; }
+
+    /// <summary>
     /// The database error that stopped the run; null when none did. The processor stops reading every
     /// source at it, so a partial run that carries one fails with this error.
     /// </summary>
     [JsonPropertyName("database_error")]
     public string? DatabaseError { get; set; }
+}
+
+/// <summary>What an import pass left unread of a datasource's logs. It decides what a removal may do next.</summary>
+public enum LogReadOutcome
+{
+    /// <summary>The pass read every log it handles to the end.</summary>
+    EveryLogRead,
+
+    /// <summary>Every log the pass left unread is one the app has no permission for.</summary>
+    OnlyRefusedLogsLeft,
+
+    /// <summary>
+    /// The pass failed or was canceled, left a log unread for another reason, did not find a log series read before,
+    /// or did not run because the log's start is not set.
+    /// </summary>
+    SomethingElseLeft
 }
 
 public sealed class LogProcessingBatchState

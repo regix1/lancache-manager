@@ -159,10 +159,13 @@ public sealed class ClientHostnameService : IClientHostnameService
             return false;
         }
 
-        _stateService.SetClientHostnameResolver(string.IsNullOrEmpty(trimmed) ? null : trimmed);
-        _stateService.SetClientHostnameGuestAccess(settings.GuestAccess);
-        _stateService.SetClientHostnameRouterLookup(settings.RouterLookup);
-        _stateService.SetClientHostnameDockerLookup(settings.DockerLookup);
+        _stateService.SetClientHostnameSettings(new ClientHostnameSettings
+        {
+            Resolver = string.IsNullOrEmpty(trimmed) ? null : trimmed,
+            GuestAccess = settings.GuestAccess,
+            RouterLookup = settings.RouterLookup,
+            DockerLookup = settings.DockerLookup
+        });
 
         // Same reasoning as the toggle: someone who has just changed which servers are asked is
         // watching the screen, not waiting out the chain's ten-minute window. Switching a source
@@ -348,8 +351,16 @@ public sealed class ClientHostnameService : IClientHostnameService
         {
             try
             {
-                await Task.WhenAll(
-                    pendingIps.Select(clientIp => _cache.GetAsync(clientIp, CancellationToken.None)));
+                try
+                {
+                    await Task.WhenAll(
+                        pendingIps.Select(clientIp => _cache.GetAsync(clientIp, CancellationToken.None)));
+                }
+                catch (NoResolverException)
+                {
+                    // A settings save left no server to ask. That ends the lookup too, and the page that
+                    // asks again on the event below is told the reason.
+                }
 
                 // The caller was already told the lookup is still running, so the settle is announced
                 // whether or not a name came back. Staying quiet when nothing was found leaves that

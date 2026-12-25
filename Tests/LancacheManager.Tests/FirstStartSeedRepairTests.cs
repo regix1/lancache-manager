@@ -9,6 +9,8 @@ namespace LancacheManager.Tests;
 /// </summary>
 public sealed class FirstStartSeedRepairTests : IDisposable
 {
+    private static readonly Dictionary<string, long> _counted = new() { ["access.log"] = 4 };
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "lm-first-start-seed-repair-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
@@ -21,47 +23,144 @@ public sealed class FirstStartSeedRepairTests : IDisposable
 
     [Theory]
     [InlineData(false, false, 4)]
-    [InlineData(false, true, 0)]
+    [InlineData(false, true, 4)]
     [InlineData(true, false, 0)]
+    [InlineData(true, true, 0)]
     public async Task ARepairLowersOnlyAPositionItsStepBeganWithAsync(
         bool countedBeforeTheStep, bool begunAgainAfterTheCount, long expectedStart)
     {
-        var counted = new Dictionary<string, long> { ["access.log"] = 4 };
-        Guid removalId;
-        await using (OperationRepairTests.DispatchHarness stopped = await OperationRepairTests.DispatchHarness.CreateAsync(_root))
-        {
-            stopped.State.StartLogSeed(["alpha"]);
-            if (countedBeforeTheStep)
-            {
-                stopped.State.SetLogSourcePositions("alpha", counted);
-            }
-            OperationRepair removal = stopped.NewRemoval(OperationType.GameRemoval);
-            removal.Target!.SteamDepotIds = [1];
-            removalId = removal.Id;
-            await stopped.Owner.PrepareRepairAsync(removal, CancellationToken.None);
-            await stopped.Owner.StartWorkAsync(removal.Id, "alpha", CancellationToken.None);
-            await stopped.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
-            if (begunAgainAfterTheCount)
-            {
-                stopped.State.SetLogSourcePositions("alpha", counted);
-                await stopped.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
-            }
-        }
+        Guid removalId = await StopInsideTheLogStepAsync(countedBeforeTheStep, begunAgainAfterTheCount);
 
         await using OperationRepairTests.DispatchHarness harness =
             await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
         // The count of the next start ends before the repair gets its turn.
-        harness.State.SetLogSourcePositions("alpha", counted);
-        long? startAtTheRedo = null;
-        harness.Importer.OnRead = _ =>
-        {
-            startAtTheRedo ??= harness.State.GetLogSourcePositions("alpha").GetValueOrDefault("access.log");
-            return Task.FromResult(true);
-        };
+        harness.State.SetLogSourcePositions("alpha", _counted);
+        List<long> starts = RecordStarts(harness);
         await harness.Owner.StartAsync(CancellationToken.None);
         await harness.WaitForCompletedAsync(removalId);
 
-        Assert.Equal(expectedStart, startAtTheRedo);
+        Assert.Equal(expectedStart, starts[0]);
+    }
+
+    /// <summary>The redone step fails twice after the count, and each try is a step that begins again.</summary>
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(true, 0)]
+    public async Task ARepairWhoseLogStepFailsTwiceKeepsItsFirstAnswerAsync(bool countedBeforeTheStep, long expectedStart)
+    {
+        Guid removalId = await StopInsideTheLogStepAsync(countedBeforeTheStep);
+
+        await using OperationRepairTests.DispatchHarness harness =
+            await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
+        harness.State.SetLogSourcePositions("alpha", _counted);
+        harness.RemovalRust.FailingPurges = 2;
+        List<long> starts = RecordStarts(harness);
+        await harness.Owner.StartAsync(CancellationToken.None);
+        await harness.WaitForCompletedAsync(removalId);
+
+        Assert.Equal([expectedStart, expectedStart, expectedStart], starts);
+    }
+
+    /// <summary>The app stops inside the step before the count, and again inside the redone step after it.</summary>
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(true, 0)]
+    public async Task ARepairStoppedTwiceKeepsItsFirstAnswerAsync(bool countedBeforeTheStep, long expectedStart)
+    {
+        Guid removalId = await StopInsideTheLogStepAsync(countedBeforeTheStep);
+        await using (OperationRepairTests.DispatchHarness stoppedAgain =
+            await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false))
+        {
+            stoppedAgain.State.SetLogSourcePositions("alpha", _counted);
+            stoppedAgain.RemovalRust.HeldPurges = 1;
+            await stoppedAgain.Owner.StartAsync(CancellationToken.None);
+            await OperationRepairTests.WaitForAsync(() => stoppedAgain.RemovalRust.Launches.Any(launch => launch.Purge));
+        }
+
+        await using OperationRepairTests.DispatchHarness harness =
+            await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
+        List<long> starts = RecordStarts(harness);
+        await harness.Owner.StartAsync(CancellationToken.None);
+        await harness.WaitForCompletedAsync(removalId);
+
+        Assert.Equal([expectedStart], starts);
+    }
+
+    /// <summary>
+    /// A repair file that cannot be read gives every datasource a full repair. A datasource with no saved position has
+    /// none to set back: a 0 saved for it would settle its first start, and its whole old log would be imported.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADamagedRepairFileSetsNoUnsavedPositionToZeroAsync(bool alreadyListed)
+    {
+        await using OperationRepairTests.DispatchHarness harness =
+            await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
+        harness.State.StartLogSeed(alreadyListed ? ["alpha"] : [], foundBySearch: true);
+        await RunTheFullRepairAsync(harness);
+        // Nothing makes the live monitor list the datasources before the repair ends.
+        harness.State.StartLogSeed(["alpha"], foundBySearch: true);
+
+        Assert.True(
+            harness.State.IsLogStartUnset("alpha"),
+            "the full repair saved line 0 as the start position, so every line from before the install is imported");
+    }
+
+    [Fact]
+    public async Task ADamagedRepairFileSetsASavedPositionToZeroAsync()
+    {
+        await using OperationRepairTests.DispatchHarness harness =
+            await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
+        harness.State.SetLogSourcePositions("alpha", _counted);
+        await RunTheFullRepairAsync(harness);
+
+        Assert.Equal(0, harness.State.GetLogSourcePositions("alpha")["access.log"]);
+    }
+
+    /// <summary>An unreadable repair file gives every datasource a full repair at startup; waits for each one's end.</summary>
+    internal static async Task RunTheFullRepairAsync(OperationRepairTests.DispatchHarness harness)
+    {
+        string repairFile = OperationRepairTests.RepairFilePath(Path.Combine(harness.Root, "state"));
+        Directory.CreateDirectory(Path.GetDirectoryName(repairFile)!);
+        await File.WriteAllTextAsync(repairFile, "not-json", CancellationToken.None);
+        await harness.Owner.StartAsync(CancellationToken.None);
+        await OperationRepairTests.WaitForAsync(() => harness.State.LoadOperationRepairs() is { Count: > 0 } repairs
+            && repairs.All(repair => repair is { CacheClearing.FullRepair: true, Phase: OperationRepairPhase.Completed }));
+    }
+
+    /// <summary>The start line of each read of the log that a redone step begins with.</summary>
+    internal static List<long> RecordStarts(OperationRepairTests.DispatchHarness harness)
+    {
+        var starts = new List<long>();
+        harness.Importer.OnRead = _ =>
+        {
+            starts.Add(harness.State.GetLogSourcePositions("alpha").GetValueOrDefault("access.log"));
+            return Task.FromResult(true);
+        };
+        return starts;
+    }
+
+    /// <summary>The app stops after a removal's log step began, on an install that seeds its log.</summary>
+    private async Task<Guid> StopInsideTheLogStepAsync(bool countedBeforeTheStep, bool begunAgainAfterTheCount = false)
+    {
+        await using OperationRepairTests.DispatchHarness stopped = await OperationRepairTests.DispatchHarness.CreateAsync(_root);
+        stopped.State.StartLogSeed(["alpha"]);
+        if (countedBeforeTheStep)
+        {
+            stopped.State.SetLogSourcePositions("alpha", _counted);
+        }
+        OperationRepair removal = stopped.NewRemoval(OperationType.GameRemoval);
+        removal.Target!.SteamDepotIds = [1];
+        await stopped.Owner.PrepareRepairAsync(removal, CancellationToken.None);
+        await stopped.Owner.StartWorkAsync(removal.Id, "alpha", CancellationToken.None);
+        await stopped.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+        if (begunAgainAfterTheCount)
+        {
+            stopped.State.SetLogSourcePositions("alpha", _counted);
+            await stopped.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+        }
+        return removal.Id;
     }
 
     /// <summary>

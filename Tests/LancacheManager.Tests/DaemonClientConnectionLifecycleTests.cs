@@ -160,6 +160,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                     new CachedAppInput { AppId = "missing/id" }
                 ],
                 expiresAtUtc,
+                languages: null,
                 timeout.Token);
         }
         finally
@@ -228,6 +229,7 @@ public sealed class DaemonClientConnectionLifecycleTests
                     new CachedAppInput { AppId = "missing/id", Revision = "three" }
                 ],
                 DateTimeOffset.UtcNow.AddMinutes(2),
+                languages: null,
                 timeout.Token);
         }
         finally
@@ -281,6 +283,7 @@ public sealed class DaemonClientConnectionLifecycleTests
         var resultTask = client.CheckCacheStatusAsync(
             [new CachedAppInput { AppId = "app/id", Revision = "one" }],
             now.AddSeconds(120),
+            languages: null,
             timeout.Token);
         // TaskCompletionSource.Task takes no token
         var firstId = await statusId.Task.WaitAsync(timeout.Token);
@@ -1538,7 +1541,7 @@ public sealed class DaemonClientConnectionLifecycleTests
         => command switch
         {
             "get-owned-games" => client.GetOwnedGamesAsync(cancellationToken),
-            "get-selected-apps-status" => client.GetSelectedAppsStatusAsync(operatingSystems: null, cachedApps: [], cachedDepots: [], cancellationToken),
+            "get-selected-apps-status" => client.GetSelectedAppsStatusAsync(operatingSystems: null, cachedApps: [], cachedDepots: [], languages: null, cancellationToken),
             "check-cache-status" => QueryCacheStatusAsync(client, cancellationToken),
             _ => throw new ArgumentException("Unknown command", nameof(command))
         };

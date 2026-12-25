@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { shownGameName } from './prefill-panel.mjs';
 import {
   appTranslator,
   compileToUrl,
@@ -170,6 +171,7 @@ const renderSession = (
     'HistoryStatusBadge',
     'formatBytes',
     'cleanIpAddress',
+    'shownGameName',
     'translateStageKeyMessage',
     'RowActionsMenu',
     'ActionMenuItem',
@@ -210,6 +212,7 @@ const renderSession = (
     HistoryStatusBadge,
     String,
     String,
+    shownGameName,
     String,
     Symbol('row-actions'),
     Symbol('action'),
@@ -918,4 +921,65 @@ test('expanded history row renders Running in English and Chinese and treats com
     assert.equal(historyBadges[1].props.variant, 'success');
     assert.equal(historyBadges[1].children[0], expectedByLang[lang].completed);
   }
+});
+
+test('a game without a name shows its app number in the session history and in the running row', () => {
+  const session = {
+    id: 'unnamed-games',
+    platform: 'Steam',
+    username: 'steamuser',
+    status: 'Active',
+    authState: 'Authenticated',
+    createdAt: '2026-12-08T10:00:00Z',
+    activeRunCount: 1
+  };
+  const text = (node) =>
+    typeof node === 'object' && node !== null ? node.children.flatMap(text) : [String(node)];
+  const names = ['', '  ', null, undefined, 'Portal 2'];
+  const shown = ['App 30', 'App 30', 'App 30', 'App 30', 'Portal 2'];
+  const t = appTranslator.getFixedT('en');
+
+  const tree = renderSession(
+    { ...session, runs: [] },
+    {
+      t,
+      isHistoryExpanded: true,
+      history: names.map((appName, index) => ({
+        id: index + 1,
+        appId: '30',
+        appName,
+        status: 'Completed',
+        bytesDownloaded: 1024,
+        totalBytes: 1024,
+        startedAtUtc: '2026-12-08T10:00:00Z',
+        completedAtUtc: '2026-12-08T10:04:00Z'
+      }))
+    }
+  );
+  assert.deepEqual(
+    walk(walk(tree, region)[0], 'span')
+      .filter((node) => node.props.className?.includes('mgmt-row__title'))
+      .map((node) => text(node).join('')),
+    shown
+  );
+
+  const runningRow = (run) =>
+    text(
+      walk(renderSession({ ...session, runs: [run] }, { t }), 'div').find(
+        (node) => node.props.className === 'mgmt-row__meta session-row__meta'
+      ).children[0]
+    ).join('');
+  const running = (currentItem, patch = {}) =>
+    prefillRun('run', 'downloading', { snapshot: { currentItem, bytesTransferred: 12 }, ...patch });
+  assert.deepEqual(
+    names.map((name) => runningRow(running({ appId: '30', name }))),
+    shown.map((name) => `${name} · 12`)
+  );
+  // Without a game, and after the run ended, the row says that it is loading.
+  const loading = `${t('management.prefillSessions.labels.loading')} · 12`;
+  assert.equal(runningRow(running(null)), loading);
+  assert.equal(
+    runningRow(running({ appId: '30', name: '' }, { completedAtUtc: '2026-12-08T10:05:00Z' })),
+    loading
+  );
 });

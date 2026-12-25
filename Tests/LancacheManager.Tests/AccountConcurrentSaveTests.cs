@@ -92,6 +92,90 @@ public sealed class AccountConcurrentSaveTests
             new EditAccountRequest { Username = "renamed", Password = OtherPassword, ExpectedUpdatedAtUtc = opened.CreatedAtUtc }));
     }
 
+    /// <summary>
+    /// The name or the password changed and the time did not. A form opened before is refused with the
+    /// newer account, and saving again from there works.
+    /// </summary>
+    [Theory]
+    [InlineData("name")]
+    [InlineData("password")]
+    public async Task ASaveFromBeforeAChangeWithoutANewTimeIsRefusedAsync(string changed)
+    {
+        await using Installed at = await Installed.CreateAsync();
+        AccountResponse opened = await at.ReadAsync();
+        await at.ChangeKeepingTheTimeAsync(changed);
+
+        IActionResult refused = await at.EditAsync(new EditAccountRequest
+        {
+            Username = "edited",
+            ExpectedUpdatedAtUtc = opened.CreatedAtUtc,
+            ExpectedFingerprint = opened.Fingerprint
+        });
+
+        AccountResponse current = Editor.CurrentOf<AccountResponse>(refused);
+        Assert.Equal(changed == "name" ? "renamed" : "member", current.Username);
+        Assert.Equal((opened.CreatedAtUtc, opened.UpdatedAtUtc), (current.CreatedAtUtc, current.UpdatedAtUtc));
+        Assert.NotEqual(opened.Fingerprint, current.Fingerprint);
+        AccountResponse saved = await at.SavedAsync(new EditAccountRequest
+        {
+            Username = "edited",
+            ExpectedUpdatedAtUtc = current.CreatedAtUtc,
+            ExpectedFingerprint = current.Fingerprint
+        });
+        Assert.Equal("edited", saved.Username);
+        Assert.Equal((await at.ReadAsync()).Fingerprint, saved.Fingerprint);
+        Assert.True(await at.HasPasswordAsync(changed == "password" ? OtherPassword : OldPassword));
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("password")]
+    public async Task ASaveWithoutAFingerprintIsCheckedByTheTimeAloneAsync(string changed)
+    {
+        await using Installed at = await Installed.CreateAsync();
+        AccountResponse opened = await at.ReadAsync();
+        await at.ChangeKeepingTheTimeAsync(changed);
+
+        AccountResponse saved = await at.SavedAsync(new EditAccountRequest { Username = "edited", ExpectedUpdatedAtUtc = opened.CreatedAtUtc });
+
+        Assert.Equal("edited", saved.Username);
+    }
+
+    [Fact]
+    public async Task ALostAnswerSentAgainWithTheOldFingerprintGoesOnAsync()
+    {
+        await using Installed at = await Installed.CreateAsync();
+        AccountResponse opened = await at.ReadAsync();
+        var request = new EditAccountRequest
+        {
+            Username = "renamed",
+            Password = OwnerPassword,
+            ExpectedUpdatedAtUtc = opened.CreatedAtUtc,
+            ExpectedFingerprint = opened.Fingerprint
+        };
+
+        await at.SavedAsync(request);
+        await at.SavedAsync(request);
+
+        Assert.True(await at.HasPasswordAsync(OwnerPassword));
+    }
+
+    [Fact]
+    public async Task TheFingerprintNamesOneAccountAndTheAnswerHoldsNoHashAsync()
+    {
+        await using Installed at = await Installed.CreateAsync();
+        AccountResponse member = await at.ReadAsync();
+        ActionResult<AccountResponse> read = await at.Scene.Controller<AccountsController>(at.Owner).GetAccountAsync(at.Owner.AccountId!.Value);
+        AccountResponse owner = Assert.IsType<AccountResponse>(Assert.IsType<OkObjectResult>(read.Result).Value);
+
+        Assert.Matches("^[0-9a-f]{64}$", member.Fingerprint);
+        Assert.NotEqual(owner.Fingerprint, member.Fingerprint);
+        string hash = await AccountLoginTests.StoredHashAsync(at.Scene.Database, at.MemberId);
+        Assert.DoesNotContain(
+            typeof(AccountResponse).GetProperties(),
+            property => Equals(property.GetValue(member), hash));
+    }
+
     [Fact]
     public async Task ASaveWithoutExpectedTimeOverwritesAsync()
     {
@@ -229,6 +313,18 @@ public sealed class AccountConcurrentSaveTests
 
         public async Task<AccountResponse> SavedAsync(EditAccountRequest request)
             => Assert.IsType<AccountResponse>(Assert.IsType<OkObjectResult>(await EditAsync(request)).Value);
+
+        /// <summary>Changes the member's name or password in the database and leaves its times.</summary>
+        public async Task ChangeKeepingTheTimeAsync(string changed)
+        {
+            await using AppDbContext context = await Scene.Database.Factory.CreateDbContextAsync();
+            UserAccount stored = await context.UserAccounts.SingleAsync(account => account.Id == MemberId);
+            if (changed == "name")
+                stored.Username = "renamed";
+            else
+                stored.PasswordHash = new PasswordHasher<UserAccount>().HashPassword(stored, OtherPassword);
+            await context.SaveChangesAsync();
+        }
 
         public async Task<bool> HasPasswordAsync(string password)
         {

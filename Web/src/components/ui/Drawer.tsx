@@ -1,7 +1,8 @@
-import React, { useEffect, useCallback, useRef } from 'react';
+import React, { useEffect, useCallback, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
-import { holdScrollLock } from '@utils/appRoot';
+import { useDialogFocus } from '@hooks/useDialogFocus';
+import { useDialogHold } from '@hooks/useDialogHold';
 
 /** Share of the panel's own width a swipe has to clear to dismiss it; below that it springs back. */
 const SWIPE_CLOSE_FRACTION = 0.3;
@@ -39,6 +40,7 @@ const Drawer: React.FC<DrawerProps> = ({
 }) => {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
   const swipeStart = useRef<SwipeStart | null>(null);
   const swipeTravel = useRef<number>(0);
   const swipeClaimed = useRef<boolean>(false);
@@ -54,13 +56,14 @@ const Drawer: React.FC<DrawerProps> = ({
     [onClose]
   );
 
+  useDialogHold(panelRef, opened);
+  useDialogFocus(panelRef, opened, opened, 200);
+
   useEffect(() => {
     if (!opened) return;
     document.addEventListener('keydown', handleKeyDown);
-    const releaseScrollLock = holdScrollLock();
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      releaseScrollLock();
     };
   }, [opened, handleKeyDown]);
 
@@ -141,13 +144,17 @@ const Drawer: React.FC<DrawerProps> = ({
         className={`custom-drawer-panel custom-drawer-${position} ${classNames?.content ?? ''}`}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchCancel}
       >
         <div className={`custom-drawer-header ${classNames?.header ?? ''}`}>
-          <h2 className={`custom-drawer-title ${classNames?.title ?? ''}`}>{title}</h2>
+          <h2 id={titleId} className={`custom-drawer-title ${classNames?.title ?? ''}`}>
+            {title}
+          </h2>
           <button
             className="btn-icon-square btn-icon-square--sm custom-drawer-close"
             onClick={onClose}

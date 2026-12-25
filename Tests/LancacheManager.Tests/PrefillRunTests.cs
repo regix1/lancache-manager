@@ -1268,6 +1268,48 @@ public sealed class PrefillRunTests
         Assert.Equal("outcome-unknown", ended.Snapshot.Reason);
     }
 
+    [Theory]
+    [InlineData(null, "canceled")]
+    [InlineData("stalled", "failed")]
+    public async Task ACancelWhoseSaveFailedWhileDisconnectedIsSavedByTheNextPassAndSurvivesARestartAsync(
+        string? reason, string expected)
+    {
+        await using RunFixture fixture = await RunFixture.CreateAsync(persistent: true);
+        DaemonRun run = await fixture.StartAsync("10");
+        var switchable = new SwitchableDbContextFactory();
+        switchable.Recover(new TestDbContextFactory(fixture.Options));
+        SetField(fixture.Daemon, "_sessionService", new PrefillSessionService(switchable, NullLogger<PrefillSessionService>.Instance));
+        fixture.Client.StatusRead = () => Task.FromResult<DaemonStatus?>(null);
+        await fixture.RefreshAsync();
+        Assert.True(fixture.Session.Recovering);
+
+        switchable.Fail();
+        Assert.False(await fixture.Daemon.CancelPrefillRunAsync(fixture.Session.Id, run.PrefillRunId, true, reason));
+        switchable.Recover(new TestDbContextFactory(fixture.Options));
+        Assert.False((await PrefillContainerOrchestrationTests.GetRunRowAsync(fixture.Options, run.PrefillRunId)).CancelRequested);
+
+        // The container still does not answer, so this pass reads no run from it.
+        await fixture.RefreshAsync();
+        PrefillRun saved = await PrefillContainerOrchestrationTests.GetRunRowAsync(fixture.Options, run.PrefillRunId);
+        Assert.True(saved.CancelRequested);
+        Assert.Equal(reason, saved.Reason);
+        await fixture.RefreshAsync();
+        Assert.Equal(
+            saved.Revision,
+            (await PrefillContainerOrchestrationTests.GetRunRowAsync(fixture.Options, run.PrefillRunId)).Revision);
+        Assert.Empty(fixture.Client.Canceled);
+
+        // A restart keeps only the saved row, and the container answers again.
+        Assert.True(fixture.Session.Runs.TryRemove(run.PrefillRunId, out _));
+        fixture.Client.StatusRead = null;
+        await fixture.RefreshAsync();
+        DaemonRun restored = Assert.IsType<DaemonRun>(fixture.Daemon.GetRun(fixture.Session.Id, run.PrefillRunId));
+        Assert.NotSame(run, restored);
+        Assert.Contains(run.PrefillRunId, fixture.Client.Canceled);
+        await fixture.RefreshAsync();
+        Assert.Equal(expected, (await restored.Completion.Task.WaitAsync(Bound)).Snapshot.State);
+    }
+
     [Fact]
     public async Task ARefusedStartWhoseSaveFailsStillAnswersWithTheRefusalAsync()
     {
@@ -3247,10 +3289,13 @@ public sealed class PrefillRunTests
             PrefillAddresses = addresses
         };
         Advertise(session, client, features);
-        ((ConcurrentDictionary<string, DaemonSession>)typeof(PrefillDaemonServiceBase)
-            .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(daemon)!)[session.Id] = session;
+        InjectSession(daemon, session);
         return (session, client);
     }
+
+    internal static void InjectSession(PrefillDaemonServiceBase daemon, DaemonSession session) =>
+        ((ConcurrentDictionary<string, DaemonSession>)typeof(PrefillDaemonServiceBase)
+            .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(daemon)!)[session.Id] = session;
 
     internal static PrefillDaemonServiceBase NewDaemon(RunFixture fixture, PrefillPlatform platform, IServiceProvider? services)
     {
@@ -3478,9 +3523,11 @@ internal sealed class RunFixture : IAsyncDisposable
         return fixture;
     }
 
-    public async Task<DaemonRun> StartAsync(string appId, Guid? schedule = null)
+    public Task<DaemonRun> StartAsync(string appId, Guid? schedule = null) => StartAsync([appId], schedule);
+
+    public async Task<DaemonRun> StartAsync(string[] appIds, Guid? schedule = null)
     {
-        var response = await Daemon.PrefillAsync(Session.Id, appIds: [appId], scheduleId: schedule,
+        PrefillResult response = await Daemon.PrefillAsync(Session.Id, appIds: [.. appIds], scheduleId: schedule,
             scheduleName: schedule.HasValue ? "Named schedule" : null, notificationMode: "silent");
         await RefreshAsync();
         return Assert.IsType<DaemonRun>(Daemon.GetRun(Session.Id, response.RunId!.Value));
@@ -3527,6 +3574,7 @@ internal class RunClient : NullReturningProxy
     public int StartCount { get; private set; }
     public int StartLoginCalls { get; private set; }
     public int MaxConcurrentRequests { get; set; } = 8;
+    public int MaxConcurrentRuns { get; set; } = 3;
     public string[] ExtraFeatures { get; set; } = [];
     /// <summary>Each request count the daemon accepted, in order.</summary>
     public ConcurrentQueue<(Guid RunId, int MaxConcurrency)> ConcurrencyChanges { get; } = new();
@@ -3534,6 +3582,7 @@ internal class RunClient : NullReturningProxy
     public int FailingConcurrencyChanges { get; set; }
     public List<CachedAppInput>? StatusCachedApps { get; private set; }
     public List<CachedDepotInput>? StatusCachedDepots { get; private set; }
+    public IReadOnlyList<string>? StatusLanguages { get; private set; }
 
     /// <summary>When set, a status read runs this instead of answering.</summary>
     public Func<Task<DaemonStatus?>>? StatusRead { get; set; }
@@ -3562,10 +3611,11 @@ internal class RunClient : NullReturningProxy
         RecentOperations = []
     };
 
-    /// <summary>The capabilities this daemon reports, with the request ceiling and extra features the test set.</summary>
+    /// <summary>The capabilities this daemon reports, with the run slots, request ceiling and extra features the test set.</summary>
     public DaemonStatus Advertised()
     {
         var status = Capabilities(InstanceId);
+        status.MaxConcurrentRuns = MaxConcurrentRuns;
         status.MaxConcurrentRequests = MaxConcurrentRequests;
         status.Features!.AddRange(ExtraFeatures);
         return status;
@@ -3691,6 +3741,7 @@ internal class RunClient : NullReturningProxy
         {
             StatusCachedApps = (List<CachedAppInput>)args![1]!;
             StatusCachedDepots = (List<CachedDepotInput>)args[2]!;
+            StatusLanguages = (IReadOnlyList<string>?)args[3];
             return Task.FromResult(new SelectedAppsStatus());
         }
         return base.Invoke(targetMethod, args);

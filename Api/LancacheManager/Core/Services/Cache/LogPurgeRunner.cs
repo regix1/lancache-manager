@@ -237,6 +237,7 @@ internal sealed class LogPurgeRunner
             var report = await _rustProcessHelper.ReadAndCleanupOutputJsonAsync<PurgeLogEntriesReport>(
                 outputJsonPath,
                 $"cache_purge_log_entries/{datasource.Name}");
+            report.RefusedLogs = affectedLogPaths.Except(openedLogPaths).Select(path => Path.GetFileName(path)).ToList();
             _stateService.ReduceLogPositionsAfterPurge(
                 datasource.Name,
                 report.LogLinesRemovedBeforePositionBySource,

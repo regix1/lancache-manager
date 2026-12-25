@@ -34,6 +34,8 @@ The flow is the same on every platform:
 3. Click **Select Apps**, choose the games to cache, and click **Save selection**
 4. Click **Prefill Selected**, then **Start Download**
 
+**Riot Games: languages.** An admin picks the languages under **Languages** on the Riot page. The choice counts for all Riot games and also for schedules. Prefill downloads the game files, plus the voices and texts of the picked languages that each game has. A newly added language downloads the games again on the next run. League of Legends needs about 51 GB in English. Languages need the current Riot prefill image; an older container downloads English only.
+
 During sign-in on the **Prefill** page:
 
 | Situation | What happens |

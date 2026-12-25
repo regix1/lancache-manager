@@ -301,37 +301,48 @@ test('only a server operation whose cancel was already requested force stops', a
 
 test('a repairing card sends no cancel and no force kill', async () => {
   const { cancel, api } = await loadCancel('repairing');
-  for (const cancelRequested of [false, true]) {
-    const notifications = [
-      {
-        ...runningCard(),
-        status: 'repairing',
-        details: { operationId: 'op-1', operationIds: ['op-1'], cancelRequested }
-      }
-    ];
-    const removed = await driveCancel(cancel, notifications, notifications[0]);
-    assert.deepEqual(removed, []);
-    assert.equal(notifications[0].details.cancelPending, undefined);
-  }
+  // A canceled scan reads "canceling" while its repair runs, and its job has ended all the same.
+  for (const status of ['repairing', 'canceling'])
+    for (const cancelRequested of [false, true]) {
+      const notifications = [
+        {
+          ...runningCard(),
+          status,
+          details: {
+            operationId: 'op-1',
+            operationIds: ['op-1'],
+            cancelRequested,
+            repairing: true
+          }
+        }
+      ];
+      const removed = await driveCancel(cancel, notifications, notifications[0]);
+      assert.deepEqual(removed, []);
+      assert.equal(notifications[0].status, status);
+      assert.equal(notifications[0].details.cancelPending, undefined);
+    }
   assert.deepEqual(api.sent, []);
 });
 
 test('an "already finished" answer leaves the card when its repair row arrived first', async () => {
   const { cancel, api, toasts } = await loadCancel('repair-before-answer');
-  const notifications = [runningCard()];
-  api.setCancel(
-    () =>
-      new Promise((resolve) => {
-        // The job's terminal row says its repair still runs, before the cancel is answered.
-        queueMicrotask(() => {
-          notifications[0] = { ...notifications[0], status: 'repairing' };
-          resolve({ alreadyFinished: true });
-        });
-      })
-  );
-  const removed = await driveCancel(cancel, notifications, notifications[0]);
-  assert.deepEqual(removed, [], 'the teal card stays while the repair runs');
-  assert.equal(notifications[0].status, 'repairing');
+  for (const status of ['repairing', 'canceling']) {
+    const notifications = [runningCard()];
+    api.setCancel(
+      () =>
+        new Promise((resolve) => {
+          // The job's terminal row says its repair still runs, before the cancel is answered.
+          queueMicrotask(() => {
+            const card = notifications[0];
+            notifications[0] = { ...card, status, details: { ...card.details, repairing: true } };
+            resolve({ alreadyFinished: true });
+          });
+        })
+    );
+    const removed = await driveCancel(cancel, notifications, notifications[0]);
+    assert.deepEqual(removed, [], 'the card stays while the repair runs');
+    assert.equal(notifications[0].status, status);
+  }
   assert.deepEqual(toasts, []);
 });
 

@@ -326,4 +326,143 @@ public sealed class PersistentLoginStateTests
 
         Assert.True(broken.Count == 0, string.Join(Environment.NewLine, broken));
     }
+
+    // The app can hold a session as signed in while its container is not. A Log in then sends one login command, and the
+    // question the container answers it with is the question of this sign-in, also when the container's status could not be read.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALogInOnASessionWronglyHeldAsSignedInAsksOneQuestionAsync(bool statusReadable)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        CredentialChallenge question = PersistentLoginSessionPinningTests.NewChallenge("chal-name", "username");
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: question)
+        {
+            StatusHandler = _ => Task.FromResult<DaemonStatus?>(
+                statusReadable ? new DaemonStatus { Status = "awaiting-login" } : null)
+        };
+        (TestableSteamDaemonService daemon, DaemonSession session) =
+            TestableSteamDaemonService.CreateSessionWithClient(client, operationTracker: tracker);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        int questions = 0;
+        client.OnCredentialChallenge += asked =>
+        {
+            questions++;
+            return daemon.InvokeOnCredentialChallengeAsync(session, asked);
+        };
+        session.AuthState = DaemonAuthState.Authenticated;
+
+        CredentialChallenge? answer = await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid())
+            .WaitAsync(Bound);
+
+        Assert.Same(question, answer);
+        Assert.Equal(1, client.StartLoginCallCount);
+        Assert.Equal(1, questions);
+        Assert.Same(question, session.PendingLoginChallenge);
+        Assert.Equal(DaemonAuthState.UsernameRequired, session.AuthState);
+        Assert.Equal(OperationStatus.Running, tracker.GetOperation(session.LoginOperationId!.Value)!.Status);
+    }
+
+    // Only a status read that says logged in means signed in. A container that asks no question and reads signed out leaves
+    // the Log in unanswered.
+    [Fact]
+    public async Task ALogInOnASessionWronglyHeldAsSignedInWithNoQuestionTimesOutAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        var client = new ScriptedLoginDaemonClient { NeverAuthenticates = true };
+        (TestableSteamDaemonService daemon, DaemonSession session) =
+            TestableSteamDaemonService.CreateSessionWithClient(client, operationTracker: tracker);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        session.AuthState = DaemonAuthState.Authenticated;
+
+        CredentialChallenge? answer = await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid())
+            .WaitAsync(Bound);
+
+        Assert.Null(answer);
+        Assert.Equal(1, client.StartLoginCallCount);
+        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+        Assert.Equal(OperationStatus.Failed, session.LastLoginEnding?.Status);
+        Assert.Equal("prefill.persistent.loginTimedOut", session.LastLoginEnding?.StageKey);
+    }
+
+    // A login command that never reached the container signed nobody in, so the stored sign-in date and the date of the next
+    // one stay. A container that refused its account meanwhile leaves the session signed out.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALogInWhoseCommandCannotBeSentLeavesTheSignInDatesAsync(bool accountRefusedMeanwhile)
+    {
+        DbContextOptions<AppDbContext> dbOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"unsent_login_{Guid.NewGuid():N}")
+            .Options;
+        var contexts = new TestDbContextFactory(dbOptions);
+        var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        var client = new ScriptedLoginDaemonClient
+        {
+            HoldStartLogin = true,
+            LoginSendFailure = new IOException("The daemon socket is down.")
+        };
+        (TestableSteamDaemonService daemon, DaemonSession session) =
+            TestableSteamDaemonService.CreateSessionWithClient(client, contexts: contexts, operationTracker: tracker);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+        DateTime signedInAt = DateTime.UtcNow.AddDays(-25);
+        DateTime nextSignIn = signedInAt.AddDays(30);
+        await sessions.CreateSessionAsync(
+            session.Id, session.UserId, "container-1", "steam-prefill", nextSignIn, signedInAt, "Steam");
+        session.LastLoginAt = signedInAt;
+        session.ExpiresAt = nextSignIn;
+        session.NeedsRelogin = true;
+        session.AuthState = DaemonAuthState.Authenticated;
+
+        Task<CredentialChallenge?> start = daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid());
+        await client.StartLoginEntered.Task.WaitAsync(Bound);
+        Guid run = Assert.IsType<Guid>(session.LoginOperationId);
+        if (accountRefusedMeanwhile)
+        {
+            await client.RaiseStatusAsync(DaemonTestMethods.AccountRefusedPush());
+        }
+        client.ReleaseStartLogin.SetResult();
+        await Assert.ThrowsAsync<DaemonCommandException>(() => start.WaitAsync(Bound));
+
+        PrefillSession? stored = await sessions.GetSessionAsync(session.Id);
+        Assert.Equal(signedInAt, session.LastLoginAt);
+        Assert.Equal(nextSignIn, session.ExpiresAt);
+        Assert.Equal(signedInAt, stored!.LastLoginAtUtc);
+        Assert.Equal(nextSignIn, stored.ExpiresAtUtc);
+        Assert.True(session.NeedsRelogin);
+        Assert.Null(session.LoginOperationId);
+        Assert.NotEqual(OperationStatus.Running, tracker.GetOperation(run)?.Status);
+        Assert.Equal(
+            accountRefusedMeanwhile ? DaemonAuthState.NotAuthenticated : DaemonAuthState.Authenticated,
+            session.AuthState);
+    }
+
+    // A person who cancels while the login command cannot be sent keeps the container signed out, also when the session was
+    // held as signed in before.
+    [Fact]
+    public async Task ACancelBeforeTheCommandCouldBeSentLeavesTheSessionSignedOutAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        var client = new ScriptedLoginDaemonClient
+        {
+            HoldStartLogin = true,
+            LoginSendFailure = new IOException("The daemon socket is down.")
+        };
+        (TestableSteamDaemonService daemon, DaemonSession session) =
+            TestableSteamDaemonService.CreateSessionWithClient(client, operationTracker: tracker);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        session.AuthState = DaemonAuthState.Authenticated;
+
+        Task<CredentialChallenge?> start = daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid());
+        await client.StartLoginEntered.Task.WaitAsync(Bound);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id, session.LoginAttempt);
+        client.ReleaseStartLogin.SetResult();
+        await Record.ExceptionAsync(() => start.WaitAsync(Bound));
+
+        Assert.True(await cancel.WaitAsync(Bound));
+        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+        Assert.Equal(OperationStatus.Canceled, session.LastLoginEnding?.Status);
+    }
 }

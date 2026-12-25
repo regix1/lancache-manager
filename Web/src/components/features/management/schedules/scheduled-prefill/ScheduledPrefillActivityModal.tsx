@@ -29,6 +29,7 @@ import { ApiError } from '@services/apiError';
 import { getErrorMessage } from '@utils/error';
 import { formatTimestamp } from '@utils/dateTimeFormat';
 import { formatBytes, formatSpeed } from '@utils/formatters';
+import { shownGameName } from '@utils/shownGameName';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { SCHEDULED_PREFILL_SERVICE_RUN_ORDER } from './constants';
 import {
@@ -256,7 +257,7 @@ function ScheduledPrefillRecentRun({ run, serviceKey }: ScheduledPrefillRecentRu
                     {failedGames.map((game) => (
                       <li key={game.appId} className="py-2">
                         <p className="text-themed-primary break-words">
-                          {game.name ? game.name : t('prefill.progress.appId', { id: game.appId })}
+                          {shownGameName(game.name, game.appId, t)}
                         </p>
                         <p className="scheduled-prefill-activity-runs__meta">{t(game.reasonKey)}</p>
                       </li>
@@ -476,9 +477,7 @@ export function ScheduledPrefillActivityModal({
                               )}
                               {progress.currentAppId && progress.currentAppId !== '0' && (
                                 <p className="text-sm text-themed-primary break-words">
-                                  {progress.currentAppName
-                                    ? progress.currentAppName
-                                    : t('prefill.progress.appId', { id: progress.currentAppId })}
+                                  {shownGameName(progress.currentAppName, progress.currentAppId, t)}
                                   {snapshot.totalApps > 1 && (
                                     <span className="text-themed-muted tabular-nums">
                                       {' · '}

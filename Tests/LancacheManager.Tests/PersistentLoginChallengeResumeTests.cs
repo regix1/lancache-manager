@@ -2,8 +2,12 @@ using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
+using LancacheManager.Infrastructure.Data;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using static LancacheManager.Tests.TestableSteamDaemonService;
 
 namespace LancacheManager.Tests;
@@ -375,8 +379,8 @@ public class PersistentLoginChallengeResumeTests
         var (daemon, session) = CreateSessionWithClient(client);
 
         Assert.True(session.LoginSettled);
-        await Assert.ThrowsAsync<LancacheManager.Middleware.ConflictException>(
-            () => daemon.CancelLoginAsync(session.Id, cancellationToken: CancellationToken.None));
+        // Nobody signs in and no prompt is open, so there is nothing the unanswered cancel could have left running.
+        Assert.True(await daemon.CancelLoginAsync(session.Id, cancellationToken: CancellationToken.None));
 
         Assert.True(session.LoginSettled);
         Assert.False(session.LoginCanceling);
@@ -603,8 +607,8 @@ public class PersistentLoginChallengeResumeTests
     /// Edge case: the daemon reports the session authenticated (e.g. via a live status broadcast) in
     /// the window between two StartLoginAsync calls, while a (now stale) pending challenge from before
     /// that transition is still sitting on the session. The resume check must defer to AuthState and
-    /// NOT hand back the stale challenge - it must go through the "already authenticated" branch
-    /// instead, which asks the daemon and returns null (confirmed authenticated).
+    /// NOT hand back the stale challenge - it must send the daemon a new login command instead, which this
+    /// daemon answers with no question.
     /// </summary>
     [Fact]
     public async Task StartLoginAsync_PendingChallengeButNowAuthenticated_DoesNotResumeStaleChallenge()
@@ -625,6 +629,135 @@ public class PersistentLoginChallengeResumeTests
 
         Assert.Null(result);
         Assert.Equal(2, client.StartLoginCallCount);
+    }
+
+    // A question nobody answered in its own time is not handed out again. The next Log in, also another person's, ends the
+    // old sign-in at the container under its own card and starts a new one with its own card and end time.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ALogInAfterTheQuestionRanOutStartsANewSignInAsync(bool samePerson, bool reread)
+    {
+        TimeSpan bound = TimeSpan.FromSeconds(30);
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        var client = new NewQuestionDaemonClient(clock);
+        (TestableSteamDaemonService daemon, DaemonSession session) =
+            CreateSessionWithClient(client, cacheStatusClock: clock, operationTracker: tracker);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        client.Asked = question => daemon.InvokeOnCredentialChallengeAsync(session, question);
+        Guid firstPerson = Guid.NewGuid();
+        CredentialChallenge? first = await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, firstPerson);
+        Guid firstRun = Assert.IsType<Guid>(session.LoginOperationId);
+        clock.Advance(NewQuestionDaemonClient.QuestionLifetime + TimeSpan.FromSeconds(1));
+
+        if (reread)
+        {
+            (CredentialChallenge? shown, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null);
+            Assert.Null(shown);
+        }
+        client.HoldQuestion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<CredentialChallenge?> start = daemon.StartPersistentLoginAsync(
+            session.Id, null, () => { }, samePerson ? firstPerson : Guid.NewGuid());
+        Assert.Same(client.QuestionHeld.Task, await Task.WhenAny(client.QuestionHeld.Task, start).WaitAsync(bound));
+
+        // The minute check between the new login command and its first question.
+        Guid secondRun = Assert.IsType<Guid>(session.LoginOperationId);
+        await daemon.ProcessSessionExpiryAsync(clock.GetUtcNow().UtcDateTime).WaitAsync(bound);
+        Assert.NotEqual(firstRun, secondRun);
+        Assert.NotEqual(OperationStatus.Running, tracker.GetOperation(firstRun)!.Status);
+        Assert.Equal(OperationStatus.Running, tracker.GetOperation(secondRun)!.Status);
+        Assert.Equal(DaemonAuthState.LoggingIn, session.AuthState);
+
+        client.HoldQuestion.SetResult();
+        CredentialChallenge? second = await start.WaitAsync(bound);
+
+        Assert.Equal("question-1", first!.ChallengeId);
+        Assert.Equal("question-2", second!.ChallengeId);
+        Assert.Equal(["login", "cancel-login", "login"], client.Commands);
+        Assert.Equal(second.ExpiresAt, session.LoginExpiresAtUtc);
+        Assert.Equal(secondRun.ToString(), second.OperationId);
+        (CredentialChallenge? afterReload, _) = await daemon.ReadLoginChallengeAsync(session, second.LoginAttempt);
+        Assert.Equal("question-2", afterReload?.ChallengeId);
+    }
+
+    // A banned Steam name leaves the name question open at the container. The person who typed it can open that question
+    // again, but only until its own end time: after that a Log in from another person ends it and starts a new sign-in.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task AfterABannedNameTheOpenQuestionEndsAtItsOwnTimeForEveryoneAsync(bool openedAgain, bool reread)
+    {
+        const string bannedUsername = "banned-player";
+        TimeSpan bound = TimeSpan.FromSeconds(30);
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        var contexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"banned_name_question_{Guid.NewGuid():N}")
+            .Options);
+        await new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance)
+            .BanUserAsync(bannedUsername, "blocked account");
+        var client = new NewQuestionDaemonClient(clock);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(
+            client, contexts: contexts, cacheStatusClock: clock, operationTracker: tracker);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        client.Asked = question => daemon.InvokeOnCredentialChallengeAsync(session, question);
+        Guid firstPerson = Guid.NewGuid();
+        CredentialChallenge? first = await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, firstPerson);
+        await Assert.ThrowsAsync<ForbiddenException>(() => daemon.ProvideCredentialAsync(session.Id, first!, bannedUsername));
+        Assert.Null(session.LoginOperationId);
+        if (openedAgain)
+        {
+            CredentialChallenge? reopened = await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, firstPerson);
+            Assert.Same(first, reopened);
+            Assert.Equal(first!.ExpiresAt, session.LoginExpiresAtUtc);
+        }
+        clock.Advance(NewQuestionDaemonClient.QuestionLifetime + TimeSpan.FromSeconds(1));
+
+        if (reread)
+        {
+            (CredentialChallenge? shown, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null);
+            Assert.Null(shown);
+        }
+        CredentialChallenge? second = await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid())
+            .WaitAsync(bound);
+
+        Assert.Equal("question-2", second?.ChallengeId);
+        Assert.Equal(["login", "cancel-login", "login"], client.Commands);
+        Assert.Equal(second!.ExpiresAt, session.LoginExpiresAtUtc);
+        Assert.Equal(OperationStatus.Running, tracker.GetOperation(session.LoginOperationId!.Value)!.Status);
+    }
+
+    // A code asked for while Steam waits for the phone approval belongs to that wait and stays open as long as it does.
+    [Fact]
+    public async Task ACodeAskedDuringAPhoneApprovalStaysOpenAsLongAsTheApprovalAsync()
+    {
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        DateTime now = clock.GetUtcNow().UtcDateTime;
+        (TestableSteamDaemonService daemon, DaemonSession session) =
+            CreateSessionWithClient(new NewQuestionDaemonClient(clock), cacheStatusClock: clock);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        session.AuthState = DaemonAuthState.DeviceConfirmationRequired;
+        session.LoginExpiresAtUtc = now.AddMinutes(5);
+        session.PendingLoginChallenge = new CredentialChallenge
+        {
+            ChallengeId = "code-during-approval",
+            CredentialType = "2fa",
+            DuringPhoneApproval = true,
+            ExpiresAt = now.AddMinutes(1)
+        };
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        (CredentialChallenge? duringApproval, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null);
+        clock.Advance(TimeSpan.FromMinutes(4));
+        (CredentialChallenge? afterApproval, _) = await daemon.ReadLoginChallengeAsync(session, loginAttempt: null);
+
+        Assert.Equal("code-during-approval", duringApproval?.ChallengeId);
+        Assert.Null(afterApproval);
     }
 
     [Fact]
@@ -786,8 +919,8 @@ public class PersistentLoginChallengeResumeTests
                 return ReleaseSend.Task;
             }
 
-            if (targetMethod?.Name == nameof(ISignalRNotificationService.NotifyAdminAsync) &&
-                args?[0] is string adminEvent && adminEvent == "CredentialChallenge")
+            if (targetMethod?.Name == nameof(ISignalRNotificationService.NotifyGroupAsync) &&
+                args?[1] is string adminEvent && adminEvent == "CredentialChallenge")
             {
                 ChallengeAdminCalls++;
             }
@@ -832,8 +965,61 @@ public class PersistentLoginChallengeResumeTests
                 "StartLoginAsync should not be called again while a challenge is pending (resume expected).");
         }
 
+        // Without a question of its own the daemon has nothing to hand to a Log in that goes on waiting for one.
+        public override Task<CredentialChallenge?> WaitForChallengeAsync(TimeSpan? timeout = null,
+            CancellationToken cancellationToken = default) => Task.FromResult<CredentialChallenge?>(null);
+
         public override Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<DaemonStatus?>(new DaemonStatus { Status = "not-logged-in" });
+    }
+
+    /// <summary>
+    /// Asks a new name question with its own end time for each login command, over both ways a question arrives, and
+    /// records the sign-in commands in the order they came.
+    /// </summary>
+    private sealed class NewQuestionDaemonClient(TimeProvider clock) : LoginDaemonClientBase
+    {
+        public static readonly TimeSpan QuestionLifetime = TimeSpan.FromMinutes(5);
+
+        private int _questions;
+
+        public List<string> Commands { get; } = [];
+
+        /// <summary>Hands a question to the session, as the daemon's event does.</summary>
+        public Func<CredentialChallenge, Task> Asked { get; set; } = _ => Task.CompletedTask;
+
+        /// <summary>When set, a login command waits on this before its question goes out.</summary>
+        public TaskCompletionSource? HoldQuestion { get; set; }
+
+        public TaskCompletionSource QuestionHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task<CredentialChallenge?> StartLoginAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+        {
+            Commands.Add("login");
+            if (HoldQuestion is { } hold)
+            {
+                QuestionHeld.TrySetResult();
+                // TaskCompletionSource.Task takes no token
+                await hold.Task.WaitAsync(cancellationToken);
+            }
+            var question = new CredentialChallenge
+            {
+                ChallengeId = $"question-{++_questions}",
+                CredentialType = "username",
+                ExpiresAt = clock.GetUtcNow().UtcDateTime + QuestionLifetime
+            };
+            await Asked(question);
+            return question;
+        }
+
+        public override Task<DaemonStatus?> GetStatusAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<DaemonStatus?>(new DaemonStatus { Status = "awaiting-login" });
+
+        public override Task CancelLoginAsync(CancellationToken cancellationToken = default)
+        {
+            Commands.Add("cancel-login");
+            return Task.CompletedTask;
+        }
     }
 
     /// <summary>

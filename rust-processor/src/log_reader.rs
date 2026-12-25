@@ -56,13 +56,18 @@ impl LogFileReader {
         let identity = crate::log_purge::file_identity_of(&file)?;
         let len = file.metadata()?.len();
         let prefix_matched = mark.is_some_and(|mark| {
-            if identity != mark.identity
-                || len <= mark.len
-                || matches!(
-                    path.extension().and_then(|value| value.to_str()),
-                    Some("gz" | "zst")
-                )
-            {
+            if identity != mark.identity {
+                return false;
+            }
+            // The length on disk says nothing about the text of a compressed log. Its mark was
+            // chosen by reading that text, and nothing writes into a compressed log.
+            if matches!(
+                path.extension().and_then(|value| value.to_str()),
+                Some("gz" | "zst")
+            ) {
+                return true;
+            }
+            if len < mark.len {
                 return false;
             }
             let (Some(offset), Some(expected_crc)) = (mark.offset, mark.tail_crc) else {
@@ -178,6 +183,15 @@ pub fn open_file_shared_read(path: &Path) -> Result<File> {
         // On Unix, File::open already allows sharing
         File::open(path).with_context(|| format!("Failed to open file: {}", path.display()))
     }
+}
+
+/// True when a log would not open, or its status could not be read, because the app has no permission.
+pub fn is_permission_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+    })
 }
 
 #[cfg(test)]
@@ -303,6 +317,7 @@ mod tests {
             offset: Some(4),
             tail_crc: Some(crate::log_resume::tail_crc(&path, 4).expect("hash saved prefix")),
             unread: false,
+            may_hold_unread: false,
         };
         std::fs::write(&path, b"a\nb\nc\n").expect("append reader fixture");
         let counter = Arc::new(AtomicU64::new(0));
@@ -340,6 +355,7 @@ mod tests {
             offset: Some(4),
             tail_crc: Some(crate::log_resume::tail_crc(&path, 4).expect("hash saved prefix")),
             unread: false,
+            may_hold_unread: false,
         };
         std::fs::write(&path, b"x\ny\nz\n").expect("rewrite reader fixture");
 

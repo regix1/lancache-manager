@@ -331,17 +331,30 @@ test('a connection that comes up after the mount fetch refetches', async () => {
   component.unmount();
 });
 
-test('on a bounded range the in-progress events are ignored, as the other views ignore them', async () => {
+test('on a bounded range the in-progress event is ignored, as the other views ignore it', async () => {
   const component = mountRetro({ timeRange: '24h' });
 
   hub.emit('DownloadsRefresh');
-  hub.emit('LogProcessingComplete');
   await delay(DEBOUNCE_WAIT_MS);
 
   assert.equal(
     calls.length,
     1,
-    'answering these off Live leaves Retro listing rows the card and compact views do not show'
+    'answering this off Live leaves Retro listing rows the card and compact views do not show'
+  );
+  component.unmount();
+});
+
+test('on a bounded range LogProcessingComplete still lands', async () => {
+  const component = mountRetro({ timeRange: '24h' });
+
+  hub.emit('LogProcessingComplete');
+  await delay(DEBOUNCE_WAIT_MS);
+
+  assert.equal(
+    calls.length,
+    2,
+    'an import adds download rows to every time range, so 24h must refetch'
   );
   component.unmount();
 });

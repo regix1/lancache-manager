@@ -121,6 +121,29 @@ internal sealed class SignInModeScene : IAsyncDisposable
         });
 
     /// <summary>
+    /// An installation in <paramref name="mode"/> with a finished setup and a GitHub login, which
+    /// <paramref name="login"/> can change.
+    /// </summary>
+    internal static Task<SignInModeScene> GitHubInstallationAsync(AccountMode mode, Action<OidcSettings>? login = null)
+        => CreateAsync(
+            new Dictionary<string, string?>(),
+            access =>
+            {
+                var github = new OidcSettings
+                {
+                    Id = "github",
+                    Kind = LoginKind.GitHub,
+                    ClientId = "github-client",
+                    ClientSecret = "secret",
+                    DisplayName = "GitHub"
+                };
+                login?.Invoke(github);
+                access.Mode = mode;
+                access.SetupVersion = AccessSettings.RequiredSetupVersion;
+                access.Logins.Add(github);
+            });
+
+    /// <summary>
     /// The same installation after the container restarts with <paramref name="settings"/>: the process
     /// memory is new, the database, the state file and the login files are kept.
     /// </summary>

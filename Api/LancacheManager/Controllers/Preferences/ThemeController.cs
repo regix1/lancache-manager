@@ -96,27 +96,11 @@ public class ThemeController : ControllerBase
         if (!Regex.IsMatch(themeId, @"^[a-zA-Z0-9-_]+\z")) return false;
         try
         {
-            return ThemeFileExists(Path.Combine(themesPath, $"{themeId}.toml"));
+            return FilePresence.IsThere(Path.Combine(themesPath, $"{themeId}.toml"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return true;
-        }
-    }
-
-    // File.Exists answers no for a file in a folder the app may not enter, as it does for a missing one.
-    // This throws there, so a stored theme is not taken for a deleted one. No stored theme has a name that
-    // is too long for the disk.
-    private static bool ThemeFileExists(string path)
-    {
-        try
-        {
-            _ = System.IO.File.GetAttributes(path);
-            return true;
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or PathTooLongException)
-        {
-            return false;
         }
     }
 
@@ -433,7 +417,7 @@ public class ThemeController : ControllerBase
         {
             // Check for TOML file first
             var tomlPath = Path.Combine(_themesPath, $"{id}.toml");
-            if (ThemeFileExists(tomlPath))
+            if (FilePresence.IsThere(tomlPath))
             {
                 string tomlContent = await System.IO.File.ReadAllTextAsync(tomlPath, cancellationToken);
                 Response.Headers[ThemeVersionHeader] = StoredVersion.Of(tomlContent);
@@ -443,7 +427,7 @@ public class ThemeController : ControllerBase
 
             // Fallback to JSON file
             var jsonPath = Path.Combine(_themesPath, $"{id}.json");
-            if (!ThemeFileExists(jsonPath))
+            if (!FilePresence.IsThere(jsonPath))
             {
                 _logger.LogWarning($"Theme not found: {id}");
                 return NotFound(ApiResponse.Error("Theme not found"));
@@ -539,7 +523,7 @@ public class ThemeController : ControllerBase
 
                     if (expectedVersion is not null)
                     {
-                        if (!ThemeFileExists(filePath))
+                        if (!FilePresence.IsThere(filePath))
                         {
                             return ThemeNotFound(themeId);
                         }
@@ -690,7 +674,7 @@ public class ThemeController : ControllerBase
             // cannot reach the other theme of the ID
             string? extension = new[] { "toml", "json" }.FirstOrDefault(type =>
                 (format is null || format == type)
-                && ThemeFileExists(Path.Combine(_themesPath, $"{id}.{type}")));
+                && FilePresence.IsThere(Path.Combine(_themesPath, $"{id}.{type}")));
 
             // Prevent deletion of system themes. They are supplied by the frontend and have no file
             // here, so there is nothing to remove. A file carrying a system theme ID is a custom file

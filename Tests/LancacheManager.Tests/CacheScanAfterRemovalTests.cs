@@ -174,15 +174,7 @@ public sealed class CacheScanAfterRemovalTests
 
             if (kind == ClearRepair.FullRepair)
             {
-                // An unreadable repair file gives every datasource a full cache repair at startup.
-                var repairFile = OperationRepairTests.RepairFilePath(Path.Combine(root, "state"));
-                Directory.CreateDirectory(Path.GetDirectoryName(repairFile)!);
-                await File.WriteAllTextAsync(repairFile, "not-json");
-                await harness.Owner.StartAsync(CancellationToken.None);
-                foreach (var repair in harness.Owner.GetPendingRepairs())
-                {
-                    await harness.WaitForCompletedAsync(repair.Id);
-                }
+                await FirstStartSeedRepairTests.RunTheFullRepairAsync(harness);
             }
             else
             {

@@ -241,8 +241,9 @@ test('a failed or overtaken settings read never shows values nobody saved', asyn
     localPickRef: { current: null },
     localOsPickRef: { current: null },
     localModePickRef: { current: null },
+    localLanguagesPickRef: { current: null },
     setMode: () => undefined,
-    setSelectedOS: (value) => shownOS.push(value),
+    setSelectedOS: (next) => shownOS.push(next([])),
     setMaxThreadLimit: () => undefined,
     setAutoMaxConcurrency: () => undefined,
     setMaxConcurrency: () => undefined,
@@ -280,6 +281,7 @@ test('a settings read keeps an unsaved pick and caps every value at the thread l
     localPickRef,
     localOsPickRef: { current: null },
     localModePickRef: { current: null },
+    localLanguagesPickRef: { current: null },
     setMode: () => undefined,
     setSelectedOS: () => undefined,
     setMaxThreadLimit: () => undefined,
@@ -336,6 +338,7 @@ test('a reconnect reload clears a failed settings read and brings the controls b
     localPickRef: { current: null },
     localOsPickRef: { current: null },
     localModePickRef: { current: null },
+    localLanguagesPickRef: { current: null },
     setMode: () => undefined,
     setSelectedOS: () => undefined,
     setMaxThreadLimit: () => undefined,
@@ -362,7 +365,7 @@ test('a failed settings save raises one popup, and a guest sends no save', async
   const sent = [];
   const notified = [];
   const save = (isAdmin, sessionType = isAdmin ? 'admin' : 'guest') =>
-    bindLifted(liftHookCallback(panelPath, 'useCallback', 'body.operatingSystems'), {
+    bindLifted(liftHookCallback(panelPath, 'useCallback', 'ApiService.updatePrefillDefaults'), {
       isAdmin,
       sessionType,
       API_BASE: '/api',
@@ -382,12 +385,12 @@ test('a failed settings save raises one popup, and a guest sends no save', async
       t: (key) => key
     });
 
-  await save(false)(['linux']);
+  await save(false)({ operatingSystems: ['linux'] });
   assert.equal(sent.length, 0);
   // A user-role account passes isAdmin, but the stored defaults are everyone's, so it keeps its choice local.
-  await save(true, 'user')(['linux']);
+  await save(true, 'user')({ operatingSystems: ['linux'] });
   assert.equal(sent.length, 0);
-  await save(true)(['linux']);
+  await save(true)({ operatingSystems: ['linux'] });
   assert.deepEqual(notified, [['prefill.errors.saveSettingsFailed', failure]]);
 });
 
@@ -772,7 +775,10 @@ test('a Prefill wrapper whose content can be empty renders only with that conten
     /networkDiagnostics/
   );
   assert.match(
-    conditionOf('timer and End wrapper', withClass('flex items-center gap-3 w-full sm:w-auto')),
+    conditionOf(
+      'timer and End wrapper',
+      withClass('flex flex-wrap items-center gap-3 w-full sm:w-auto')
+    ),
     /!isSessionExpired/
   );
   assert.match(conditionOf('run list wrapper', withClass('space-y-3')), /shownRuns\.length/);

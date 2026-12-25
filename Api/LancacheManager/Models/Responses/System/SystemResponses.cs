@@ -404,6 +404,9 @@ public class PrefillDefaultsResponse
 
     /// <summary>The Steam download mode: <c>full</c> or <c>incremental</c>.</summary>
     public string Mode { get; set; } = string.Empty;
+
+    /// <summary>The languages every Riot prefill downloads; never empty.</summary>
+    public List<string> Languages { get; set; } = new();
 }
 
 /// <summary>

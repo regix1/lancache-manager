@@ -239,6 +239,7 @@ public abstract partial class PrefillDaemonServiceBase
         if (session.Client is not DaemonClientBase client)
             return CacheStatusResult.Unknown(requested, CacheReason.UnsupportedDaemon);
         client.CacheStatusClock = CacheStatusClock;
+        List<string>? languages = StoredLanguages();
         string? message = null;
         CacheReason? stopReason = null;
         foreach (var batch in requested.Chunk(16))
@@ -257,7 +258,7 @@ public abstract partial class PrefillDaemonServiceBase
             CacheStatusResult status;
             try
             {
-                status = await client.CheckCacheStatusAsync(batchApps, expiresAtUtc, cancellationToken);
+                status = await client.CheckCacheStatusAsync(batchApps, expiresAtUtc, languages, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -380,7 +381,10 @@ public abstract partial class PrefillDaemonServiceBase
         }
         if (session.Capabilities.SupportsConcurrentPrefill)
         {
-            List<CachedAppInput> cachedApps = force ? [] : await ReadCachedVersionsAsync(cancellationToken);
+            // The Riot daemon skips nothing on a forced run either way, and it needs the stored versions to keep the
+            // languages the cache already holds.
+            List<CachedAppInput> cachedApps = force && Platform != PrefillPlatform.Riot
+                ? [] : await ReadCachedVersionsAsync(cancellationToken);
             var selection = all ? "all" : recent ? "recent" : recentlyPurchased ? "recently_purchased"
                 : top.HasValue ? "top" : "selected";
             if ((all ? 1 : 0) + (recent ? 1 : 0) + (recentlyPurchased ? 1 : 0) + (top.HasValue ? 1 : 0) > 1
@@ -413,7 +417,8 @@ public abstract partial class PrefillDaemonServiceBase
                 CachedApps = cachedApps,
                 // Auto is counted when the run is added (StartRunAsync), so a Start that overlaps another counts it.
                 MaxConcurrency = maxConcurrency is int picked ? Math.Clamp(picked, 1, ceiling) : 0,
-                PieceBytes = Platform == PrefillPlatform.Riot ? RiotPieceBytes() : null
+                PieceBytes = Platform == PrefillPlatform.Riot ? RiotPieceBytes() : null,
+                Languages = StoredLanguages()
             };
             return await StartRunAsync(session, options, operationId ?? Guid.NewGuid(), scheduleId,
                 scheduleName, notificationMode, parentOperationId,
@@ -444,6 +449,10 @@ public abstract partial class PrefillDaemonServiceBase
             return null;
         }
     }
+
+    // Only the Riot daemon takes languages, so every other service sends none.
+    private List<string>? StoredLanguages()
+        => Platform == PrefillPlatform.Riot ? _stateService.GetDefaultPrefillLanguages() : null;
 
     // A blank stored version proves nothing about the current one, so the daemon must download that game.
     private async Task<List<CachedAppInput>> ReadCachedVersionsAsync(CancellationToken cancellationToken)
@@ -734,7 +743,7 @@ public abstract partial class PrefillDaemonServiceBase
             // turn that cancel into a failure.
             if (!run.CancelRequested)
             {
-                await RecordRunCancellationAsync(runId, reason);
+                await RecordRunCancellationAsync(run, reason);
                 run.CancelReason = reason;
                 run.CancelDeadlineUtc = CacheStatusClock.GetUtcNow().UtcDateTime + GetRunStallTimeout(run);
             }
@@ -784,16 +793,19 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     // A cancel whose record fails must still stop the run: the caller marks it in memory, which the overdue pass and
-    // the recovery pass both read, and sends it.
-    private async Task RecordRunCancellationAsync(Guid runId, string? reason)
+    // the recovery pass both read, and sends it. The next pass saves it again (RefreshRunsAsync), so a restart does
+    // not continue the run. Every caller holds the run's PrefillWork.
+    private async Task RecordRunCancellationAsync(DaemonRun run, string? reason)
     {
         try
         {
-            await _sessionService.SetRunCancellationAsync(runId, CancellationToken.None, reason);
+            await _sessionService.SetRunCancellationAsync(run.PrefillRunId, CancellationToken.None, reason);
+            run.CancelUnsaved = false;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not record the cancel of prefill {RunId}; canceling it anyway", runId);
+            run.CancelUnsaved = true;
+            _logger.LogWarning(ex, "Could not record the cancel of prefill {RunId}; canceling it anyway", run.PrefillRunId);
         }
     }
 
@@ -821,6 +833,29 @@ public abstract partial class PrefillDaemonServiceBase
         && (tracker.GetActiveOperations(null).Any(DeletesCachedRecords)
             || tracker.GetRuns().Runs.Any(listed => listed.Repairing
                 && tracker.GetOperation(listed.OperationId) is { } ended && DeletesCachedRecords(ended)));
+
+    /// <summary>
+    /// True while this platform's container is busy: an image change is pending, or its session is signing in or out,
+    /// reconnecting, closed to new runs, or out of run slots. A due schedule waits for it. False with no container, so
+    /// a run still ends by saying so.
+    /// </summary>
+    // The reasons that pass by themselves among those StartRunAsync refuses for.
+    internal bool CannotTakeRunNow
+    {
+        get
+        {
+            if (GetPendingImageChange() is { Canceled: false }) return true;
+            if (GetActivePersistentSession() is not { } session) return false;
+            lock (session.PrefillLock)
+            {
+                // Only a daemon that supports concurrent runs reports a slot count; an older one can report 0.
+                return session.LoggingOut || session.AdmissionClosed || session.Recovering
+                    || session.LoginOperationId.HasValue
+                    || session.Capabilities is { SupportsConcurrentPrefill: true } capabilities
+                        && session.Runs.Values.Count(active => active.IsActive) >= capabilities.MaxConcurrentRuns;
+            }
+        }
+    }
 
     // A Steam game removal names no service; its kind is the platform. A cache clear deletes every platform's files,
     // and its records in the repair that runs after its operation ended.
@@ -1109,11 +1144,11 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         // A run that is not forced gets these same lists, so the estimate decides from what the run
-        // decides from; a forced run sends none and shows no estimate.
+        // decides from; a forced run shows no estimate.
         var cachedApps = await ReadCachedVersionsAsync(cancellationToken);
         List<CachedDepotInput> cachedDepots = Platform == PrefillPlatform.Steam
             ? (await GetCachedDepotsAsync(false, cancellationToken))! : [];
-        return await session.Client.GetSelectedAppsStatusAsync(operatingSystems, cachedApps, cachedDepots, cancellationToken);
+        return await session.Client.GetSelectedAppsStatusAsync(operatingSystems, cachedApps, cachedDepots, StoredLanguages(), cancellationToken);
     }
 
     /// <summary>

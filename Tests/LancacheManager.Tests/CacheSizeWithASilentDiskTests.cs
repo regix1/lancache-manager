@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Text.Json;
 using LancacheManager.Core.Services;
@@ -13,7 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// With two cache disks of which one does not answer, the sizes of the other are not the cache's sizes: the read
+/// With two cache disks of which one is missing or does not answer, the sizes of the other are not the cache's sizes: the read
 /// names the missing datasource, the usage history stores no point and the exported metrics keep their last values.
 /// </summary>
 public sealed class CacheSizeWithASilentDiskTests
@@ -34,23 +33,9 @@ public sealed class CacheSizeWithASilentDiskTests
             await using ServiceProvider services = new ServiceCollection()
                 .AddScoped<AppDbContext>(_ => harness.Contexts.CreateDbContext())
                 .BuildServiceProvider();
-            IConfiguration configuration = new ConfigurationBuilder().Build();
-            using var snapshots = new CacheSnapshotService(
-                services,
-                services.GetRequiredService<IServiceScopeFactory>(),
-                harness.Service,
-                (StateService)harness.StateService,
-                NullLogger<CacheSnapshotService>.Instance,
-                configuration,
-                harness.Notifications,
-                harness.Tracker);
+            using CacheSnapshotService snapshots = NewSnapshots(harness, services);
             await using TestDatabase metricsDatabase = await TestDatabase.CreateAsync();
-            using var metrics = new LancacheMetricsService(
-                CacheScanGateHarness.MetricsServices(),
-                NullLogger<LancacheMetricsService>.Instance,
-                configuration,
-                Stopwatch.GetTimestamp,
-                () => new DownloadSpeedSnapshot { StreamId = "silent-disk-tests" });
+            using LancacheMetricsService metrics = CacheScanGateHarness.NewMetrics();
 
             CacheInfo complete = await harness.Service.GetCacheInfoAsync();
             await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
@@ -108,16 +93,149 @@ public sealed class CacheSizeWithASilentDiskTests
         }
     }
 
+    /// <summary>
+    /// A cache folder that does not exist, or whose mount point does not, is a disk the sizes leave out, like one that
+    /// does not answer. Once it is back, a point is stored as before.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMissingCacheFolderOrMountPointIsNamedAndNoPointIsStoredWithoutItAsync(bool mountPointMissing)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        await using CacheFileCountBackgroundTests.CountRunHarness harness =
+            await CacheFileCountBackgroundTests.CountRunHarness.CreateAsync(datasourceNames: ["alpha", "beta"]);
+        await using ServiceProvider services = new ServiceCollection()
+            .AddScoped<AppDbContext>(_ => harness.Contexts.CreateDbContext())
+            .BuildServiceProvider();
+        using CacheSnapshotService snapshots = NewSnapshots(harness, services);
+        ResolvedDatasource beta = harness.Datasources.GetDatasource("beta")!;
+        string betaFolder = beta.CachePath;
+        Assert.Empty((await harness.Service.GetCacheInfoAsync()).DatasourcesNotAnswering);
+        await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
+        Assert.Equal(1, await CountSnapshotsAsync(harness));
+
+        if (mountPointMissing)
+        {
+            // Docker mounts this file into every container. The path below names the folder /etc, and by its text it
+            // lies under the mount point /etc/hostname, which is no folder.
+            Assert.Contains(await File.ReadAllLinesAsync("/proc/mounts"), mount => mount.Split(' ')[1] == "/etc/hostname");
+            beta.CachePath = "/etc/hostname/..";
+            Assert.True(Directory.Exists(beta.CachePath));
+        }
+        else
+        {
+            Directory.Delete(betaFolder, recursive: true);
+        }
+
+        Assert.Equal(["beta"], (await harness.Service.GetCacheInfoAsync()).DatasourcesNotAnswering);
+        await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
+        Assert.Equal(1, await CountSnapshotsAsync(harness));
+        snapshots.SelectRunNotice(new RunNotice(NotificationMode.Manual, RunTrigger.Manual));
+        await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
+        Assert.Equal(1, await CountSnapshotsAsync(harness));
+        OperationInfo runNow = Assert.Single(
+            harness.Tracker.GetRuns().Runs.Select(row => harness.Tracker.GetOperation(row.OperationId)!),
+            operation => operation.Status == OperationStatus.Skipped);
+        Assert.Equal("signalr.scheduledRun.cacheSnapshot.diskNotAnswering", runNow.Message);
+
+        beta.CachePath = betaFolder;
+        Directory.CreateDirectory(betaFolder);
+        await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
+        Assert.Equal(2, await CountSnapshotsAsync(harness));
+    }
+
+    [Fact]
+    public async Task TheSizesStillLoadWhenNoCacheFolderExistsAsync()
+    {
+        await using CacheFileCountBackgroundTests.CountRunHarness harness =
+            await CacheFileCountBackgroundTests.CountRunHarness.CreateAsync(datasourceNames: ["alpha", "beta"]);
+        foreach (ResolvedDatasource datasource in harness.Datasources.GetDatasources())
+        {
+            Directory.Delete(datasource.CachePath, recursive: true);
+        }
+
+        Assert.Equal(["alpha", "beta"], (await harness.Service.GetCacheInfoAsync()).DatasourcesNotAnswering);
+    }
+
+    [Fact]
+    public async Task TheFourCacheSizeMetricsStartWithTheFirstCompleteReadingAsync()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        string[] gauges =
+        [
+            "lancache_cache_capacity_bytes",
+            "lancache_cache_used_bytes",
+            "lancache_cache_free_bytes",
+            "lancache_cache_usage_ratio"
+        ];
+        await using CacheFileCountBackgroundTests.CountRunHarness harness =
+            await CacheFileCountBackgroundTests.CountRunHarness.CreateAsync(datasourceNames: ["alpha", "beta"]);
+        await using TestDatabase metricsDatabase = await TestDatabase.CreateAsync();
+        using LancacheMetricsService metrics = CacheScanGateHarness.NewMetrics();
+        string betaFolder = harness.Datasources.GetDatasource("beta")!.CachePath;
+
+        await RefreshWhileSilentAsync();
+        Assert.All(gauges, gauge => Assert.Null(ScrapedValue(metrics, gauge)));
+
+        await MetricsPrefillSeparationTests.RefreshAsync(metrics, metricsDatabase, separate: false, harness.Service);
+        double?[] complete = gauges.Select(gauge => ScrapedValue(metrics, gauge)).ToArray();
+        Assert.All(complete, value => Assert.True(value > 0));
+
+        await RefreshWhileSilentAsync();
+        Assert.Equal(complete, gauges.Select(gauge => ScrapedValue(metrics, gauge)));
+
+        // No cache folder is read, so the reading is complete and every size is 0.
+        foreach (ResolvedDatasource datasource in harness.Datasources.GetDatasources())
+        {
+            datasource.Enabled = false;
+        }
+        using LancacheMetricsService empty = CacheScanGateHarness.NewMetrics();
+        await MetricsPrefillSeparationTests.RefreshAsync(empty, metricsDatabase, separate: false, harness.Service);
+        Assert.All(gauges, gauge => Assert.Equal(0, ScrapedValue(empty, gauge)));
+
+        async Task RefreshWhileSilentAsync()
+        {
+            TaskCompletionSource<bool> mount = await StalledCacheMountReasonTests.StallAsync(betaFolder);
+            try
+            {
+                await MetricsPrefillSeparationTests.RefreshAsync(metrics, metricsDatabase, separate: false, harness.Service);
+            }
+            finally
+            {
+                mount.TrySetResult(true);
+            }
+        }
+    }
+
+    internal static CacheSnapshotService NewSnapshots(
+        CacheFileCountBackgroundTests.CountRunHarness harness,
+        ServiceProvider services) => new(
+        services,
+        services.GetRequiredService<IServiceScopeFactory>(),
+        harness.Service,
+        (StateService)harness.StateService,
+        NullLogger<CacheSnapshotService>.Instance,
+        new ConfigurationBuilder().Build(),
+        harness.Notifications,
+        harness.Tracker);
+
     private static async Task<int> CountSnapshotsAsync(CacheFileCountBackgroundTests.CountRunHarness harness)
     {
         await using AppDbContext context = harness.Contexts.CreateDbContext();
         return await context.CacheSnapshots.CountAsync();
     }
 
-    internal static long ExportedCapacity(LancacheMetricsService metrics, string gauge = "lancache_cache_capacity_bytes")
+    internal static long ExportedCapacity(LancacheMetricsService metrics, string gauge = "lancache_cache_capacity_bytes") =>
+        (long)(ScrapedValue(metrics, gauge) ?? -1);
+
+    /// <summary>The value a scrape gives for the gauge, or null when the scrape holds no such metric.</summary>
+    private static double? ScrapedValue(LancacheMetricsService metrics, string gauge)
     {
         Meter meter = MetricsPrefillSeparationTests.Field<Meter>(metrics, "_meter");
-        long exported = -1;
+        double? exported = null;
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, current) =>
         {
@@ -127,6 +245,7 @@ public sealed class CacheSizeWithASilentDiskTests
             }
         };
         listener.SetMeasurementEventCallback<long>((_, value, _, _) => exported = value);
+        listener.SetMeasurementEventCallback<double>((_, value, _, _) => exported = value);
         listener.Start();
         listener.RecordObservableInstruments();
         return exported;

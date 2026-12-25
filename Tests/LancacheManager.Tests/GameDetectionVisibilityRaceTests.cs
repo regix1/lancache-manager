@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
@@ -80,7 +81,7 @@ public class GameDetectionVisibilityRaceTests
         var nextStart = ctx.Service.StartDetectionAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual));
         var nextId = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var finalize = typeof(GameCacheDetectionService).GetMethod("FinalizeDetectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        await (Task)finalize.Invoke(ctx.Service, [oldId, true, OperationStatus.Completed, "signalr.gameDetect.complete.full", false,
+        await (Task)finalize.Invoke(ctx.Service, [oldId, true, OperationStatus.Completed, "signalr.gameDetect.complete.full", false, false,
             new Dictionary<string, object?> { ["newGamesCount"] = 999 }, 999, 999])!;
         Assert.Equal(OperationStatus.Canceled, old.Status);
         Assert.Null(((GameDetectionMetrics)old.Metadata!).CompletionContext);
@@ -212,6 +213,94 @@ public class GameDetectionVisibilityRaceTests
         Assert.Equal(570, Assert.Single(await context.CachedGameDetections.ToListAsync()).SteamAppId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACanceledDetectionOwesARepairOnlyOnceItsSaveBeganAsync(bool saving)
+    {
+        await using DetectionRun run = await DetectionRun.CreateAsync();
+        run.CancelAtStage = saving ? "signalr.gameDetect.db.complete" : "signalr.gameDetect.writing";
+        run.CancelOnFirstSave = saving;
+        ConcurrentQueue<OperationRun> rows = RecordRowsAndHoldRepair(run);
+
+        Guid id = (await run.Detection.StartDetectionAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual), incremental: false))!.Value;
+
+        await AssertCanceledAsync(run, id, rows, repairs: saving);
+    }
+
+    // The mapping pre-check merges the two stored depots into one game before the cancel; only the disk summary
+    // still counted two.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQuickScanCanceledAfterItNamedStoredDepotsLeavesTheGamesOnDiskCountRightAsync(bool refreshFails)
+    {
+        await using DetectionRun run = await DetectionRun.CreateAsync();
+        await using (AppDbContext seed = run.CreateContext())
+        {
+            foreach (long depotId in new long[] { 9101, 9102 })
+            {
+                seed.CachedGameDetections.Add(new CachedGameDetection
+                {
+                    SteamAppId = depotId,
+                    GameName = $"Unknown Game (Depot {depotId})",
+                    IsUnresolvedDepot = true,
+                    Service = "steam",
+                    CacheFilesFound = 1,
+                    TotalSizeBytes = 100
+                });
+                seed.SteamDepotMappings.Add(new SteamDepotMapping { DepotId = depotId, AppId = 4100, AppName = "Portal", IsOwner = true });
+            }
+            await seed.SaveChangesAsync();
+        }
+        await new GameCacheDetectionDataService(run.Database.Factory, NullLogger<GameCacheDetectionDataService>.Instance)
+            .RefreshDiskSummaryAsync();
+        run.CancelAtStage = "signalr.gameDetect.rescanningWithMappings";
+        run.FailSummaryRefresh = refreshFails;
+        ConcurrentQueue<OperationRun> rows = RecordRowsAndHoldRepair(run);
+
+        Guid id = (await run.Detection.StartDetectionAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual), incremental: true))!.Value;
+
+        // A summary that could not be added up again is still wrong, so the repair is owed.
+        await AssertCanceledAsync(run, id, rows, repairs: refreshFails);
+        await using AppDbContext context = run.CreateContext();
+        Assert.Equal(4100, Assert.Single(await context.CachedGameDetections.ToListAsync()).SteamAppId);
+        Assert.Equal(refreshFails ? 2 : 1, (await context.CachedDetectionSummaries.SingleAsync()).GamesOnDiskCount);
+    }
+
+    // The tracker sends its rows from now on, and a repair the detection starts stays running, so its record and its
+    // row still show it when the run has ended.
+    private static ConcurrentQueue<OperationRun> RecordRowsAndHoldRepair(DetectionRun run)
+    {
+        typeof(UnifiedOperationTracker).GetField("_notifications", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(run.Repairs.Tracker, run.Notifications);
+        var rows = new ConcurrentQueue<OperationRun>();
+        Func<string, object?, Task> send = run.Notifications.OnSend!;
+        run.Notifications.OnSend = (eventName, value) =>
+        {
+            if (value is OperationRun row)
+            {
+                run.BlockedRepair = row.OperationId;
+                rows.Enqueue(row);
+            }
+            return send(eventName, value);
+        };
+        return rows;
+    }
+
+    private static async Task AssertCanceledAsync(DetectionRun run, Guid id, ConcurrentQueue<OperationRun> rows, bool repairs)
+    {
+        Assert.Equal(OperationStatus.Canceled, (await run.WaitForTerminalAsync(id).WaitAsync(TimeSpan.FromSeconds(10))).Status);
+        OperationRepair record = run.Repairs.StateService.LoadOperationRepairs().Single(repair => repair.Id == id);
+        Assert.Equal(repairs ? OperationRepairPhase.Repairing : OperationRepairPhase.Completed, record.Phase);
+        Assert.Equal(OperationStatus.Canceled, record.Outcome);
+
+        // The tracker sends a row just after it changes the run.
+        string canceled = OperationStatus.Canceled.ToWireString();
+        await OperationRepairTests.WaitForAsync(() => rows.Any(row => row.Status == canceled));
+        Assert.All(rows.Where(row => row.Status == canceled),row => Assert.Equal(repairs, row.Repairing));
+    }
+
     [Fact]
     public async Task ASuccessfulDetectionSendsItsCompletionStageKeyAsync()
     {
@@ -290,7 +379,7 @@ public class GameDetectionVisibilityRaceTests
             "FinalizeDetectionAsync",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
         await (Task)finalize.Invoke(run.Detection, [id, !canceled,
-            canceled ? OperationStatus.Canceled : OperationStatus.Completed, stageKey, canceled, null, 3, 1])!;
+            canceled ? OperationStatus.Canceled : OperationStatus.Completed, stageKey, canceled, false, null, 3, 1])!;
 
         Assert.Equal(
             canceled ? OperationStatus.Canceled : OperationStatus.Completed,
@@ -457,6 +546,7 @@ public class GameDetectionVisibilityRaceTests
         private readonly string _root;
         private readonly TaskCompletionSource _blockerRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Guid? _canceling;
+        private bool _canceled;
 
         private DetectionRun(string root, TestDatabase database)
         {
@@ -474,6 +564,8 @@ public class GameDetectionVisibilityRaceTests
         public RecordingNotificationsProxy Notifications { get; private set; } = null!;
         public string? CancelAtStage { get; set; }
         public bool CancelOnFirstSave { get; set; }
+        /// <summary>The first database read after a cancel, which is the disk summary's, fails.</summary>
+        public bool FailSummaryRefresh { get; set; }
         public int? UnreadableCacheItems { get; set; }
         /// <summary>What the scan reports, from the app ids it was told to leave out and whether it skips the services; null reports one game.</summary>
         public Func<IReadOnlyCollection<long>, bool, (List<GameCacheInfo> Games, List<ServiceCacheInfo> Services)>? Measure { get; set; }
@@ -523,6 +615,7 @@ public class GameDetectionVisibilityRaceTests
                     else
                     {
                         run.Repairs.Tracker.CancelOperation(operationId);
+                        run._canceled = true;
                     }
                 }
                 return Task.CompletedTask;
@@ -601,6 +694,11 @@ public class GameDetectionVisibilityRaceTests
                     run._canceling = null;
                     run.Repairs.Tracker.CancelOperation(operationId);
                     cancellationToken.ThrowIfCancellationRequested();
+                }
+                if (run.FailSummaryRefresh && run._canceled && !cancellationToken.IsCancellationRequested)
+                {
+                    run.FailSummaryRefresh = false;
+                    throw new InvalidOperationException("The database did not answer.");
                 }
                 return inner.CreateDbContextAsync(cancellationToken);
             }

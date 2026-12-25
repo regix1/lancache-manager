@@ -1,6 +1,8 @@
+mod purge_run;
+
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 /// Runs the purge binary with `--resume` at `resume` and returns its exit success and stderr.
 fn purge_with_resume(temp: &Path, resume: &Path) -> (bool, String) {
@@ -13,14 +15,13 @@ fn purge_with_resume(temp: &Path, resume: &Path) -> (bool, String) {
     .unwrap();
     let request = temp.join("request.json");
     fs::write(&request, r#"{"urls":[],"depot_ids":[1]}"#).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_cache_purge_log_entries"))
-        .arg(&logs)
-        .arg(&request)
-        .arg(temp.join("report.json"))
-        .arg("--resume")
-        .arg(resume)
-        .output()
-        .unwrap();
+    let output = purge_run::run_log_purge(
+        &logs,
+        &request,
+        &temp.join("report.json"),
+        &[OsStr::new("--resume"), resume.as_os_str()],
+        &[],
+    );
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stderr).into_owned(),

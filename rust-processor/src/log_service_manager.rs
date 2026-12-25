@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use lancache_processor::cancel;
 use lancache_processor::content_scan;
@@ -69,11 +69,17 @@ struct ProgressData {
     /// authoritative total. Omitted (and treated as zero) when every member read cleanly.
     #[serde(skip_serializing_if = "Option::is_none")]
     files_with_errors: Option<u64>,
-    /// Sources whose CURRENT file could not be opened or read (count-lines only), so their count is no
+    /// count-lines: the sources whose CURRENT file could not be opened or read, so their count is no
     /// position to start from. A damaged rotation is not listed: the importer reads it up to the same place.
-    /// Nor is the fallback log, whose lines are never imported.
+    /// count and a refused remove: the names of the logs, current or rotated, whose status or open is
+    /// refused. A series name would send the person to a file that is fine.
+    /// The fallback log is in neither: its lines are never imported and belong to no service.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unreadable_sources: Vec<String>,
+    /// The time of this file when the count began (count only). A log changed since then may hold lines the
+    /// saved counts miss.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count_started: Option<SystemTime>,
     /// Removed-line counts per stem for the REWRITTEN (monolithic) sources only; deleted
     /// per-service series report nothing here because the host clears those stems outright.
     /// The host subtracts the on-disk total-line count by this map.
@@ -124,6 +130,7 @@ impl ProgressData {
             fallback_lines: None,
             files_with_errors: None,
             unreadable_sources: Vec::new(),
+            count_started: None,
             datasource_name,
             stage_key: String::new(),
             timestamp: progress_utils::current_timestamp(),
@@ -178,6 +185,11 @@ impl ProgressData {
 
     fn with_unreadable_sources(mut self, sources: Vec<String>) -> Self {
         self.unreadable_sources = sources;
+        self
+    }
+
+    fn with_count_started(mut self, count_started: Option<SystemTime>) -> Self {
+        self.count_started = count_started;
         self
     }
 
@@ -365,6 +377,26 @@ fn resolve_sources(log_path: &str) -> Result<SourceSet> {
         sources,
         unreadable,
     })
+}
+
+/// The names of the logs whose status could not be read and that can hold lines of `service`, or of any
+/// service when it is None. The shared log holds lines of every service, the fallback log of none.
+fn refused_log_of_service(
+    unreadable: &BTreeMap<PathBuf, std::io::Error>,
+    service: Option<&str>,
+) -> Vec<String> {
+    unreadable
+        .keys()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(
+            |name| match kind_for_stem(&logical_stem(name).unwrap_or_default()) {
+                SourceKind::Monolithic => true,
+                SourceKind::Service(owner) => service.is_none_or(|service| service == owner),
+                SourceKind::Fallback => false,
+            },
+        )
+        .collect()
 }
 
 /// Count complete (newline-terminated) records in one file. The unterminated final record
@@ -588,11 +620,13 @@ where
         );
     }
 
+    let source_set = resolve_sources(log_path)?;
+    let refused = log_purge::refused_logs(&source_set);
     let SourceSet {
         sources,
         unreadable,
         ..
-    } = resolve_sources(log_path)?;
+    } = source_set;
     // The host saves this count as a position, and one that leaves a log out imports its old lines once the
     // log answers again. The fallback log is never imported, so it needs no position.
     if let Some((path, error)) = unreadable.into_iter().find(|(path, _)| {
@@ -657,16 +691,16 @@ where
         let resume = log_resume::load(resume_path);
         for source in &sources {
             if let Some(entry) = resume.stems.get(&source.stem) {
-                let paths: Vec<PathBuf> = source
-                    .files
-                    .iter()
-                    .map(|log_file| log_file.path.clone())
-                    .collect();
+                let paths: Vec<PathBuf> =
+                    log_purge::with_refused_logs(&source.files, &source.stem, &refused)
+                        .into_iter()
+                        .map(|log_file| log_file.path)
+                        .collect();
                 stale_read_records.insert(
                     source.stem.clone(),
                     StaleReadRecords {
                         position: entry.position,
-                        records: log_resume::deleted_prefix_records(entry, &paths),
+                        records: log_resume::deleted_prefix_records(entry, &paths, &refused),
                     },
                 );
             }
@@ -1040,9 +1074,25 @@ fn count_listed_services(
         eprintln!("Counting services in log files...");
     }
 
-    let sources = resolve_sources(log_path)?.sources;
+    // Taken from the file itself, so it is compared with the logs' times by the clock that sets both.
+    let count_started = fs::metadata(progress_path)
+        .and_then(|written| written.modified())
+        .ok();
+    let SourceSet {
+        sources,
+        unreadable,
+        ..
+    } = resolve_sources(log_path)?;
+    for (path, error) in &unreadable {
+        eprintln!(
+            "WARNING: The status of {} could not be read: {}",
+            path.display(),
+            error
+        );
+    }
+    let mut unread_logs = refused_log_of_service(&unreadable, None);
 
-    if sources.is_empty() {
+    if sources.is_empty() && unread_logs.is_empty() {
         eprintln!("No log files found in: {}", log_path);
 
         // Write progress with empty service counts so UI updates correctly
@@ -1096,8 +1146,10 @@ fn count_listed_services(
     let mut bytes_processed: u64 = 0;
     let mut files_done: usize = 0;
     let mut last_progress_update = Instant::now();
+    let mut counted_a_log = false;
+    let mut log_moved = false;
 
-    for source in &sources {
+    'sources: for source in &sources {
         for log_file in &source.files {
             files_done += 1;
             eprintln!(
@@ -1107,11 +1159,37 @@ fn count_listed_services(
                 log_file.path.display()
             );
 
+            let opened = LogFileReader::open(&log_file.path);
+            if let Err(error) = &opened {
+                let gone = error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound);
+                // logrotate moved the log after the listing; its lines are in the next one.
+                if gone && recounts_left > 0 {
+                    log_moved = true;
+                    break 'sources;
+                }
+                if !gone && source.kind != SourceKind::Fallback {
+                    eprintln!(
+                        "WARNING: Log file {} is not counted: {:#}",
+                        log_file.path.display(),
+                        error
+                    );
+                    unread_logs.extend(
+                        log_file
+                            .path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned()),
+                    );
+                    continue;
+                }
+            }
+
             let file_result = (|| -> Result<()> {
+                let mut log_reader = opened?;
                 match &source.kind {
                     SourceKind::Monolithic => {
                         // Lines self-identify with a [service] tag; parse each one.
-                        let mut log_reader = LogFileReader::open(&log_file.path)?;
                         let mut line: Vec<u8> = Vec::new();
 
                         loop {
@@ -1192,12 +1270,12 @@ fn count_listed_services(
                         };
                         let count = member_count(
                             log_file.rotation_number.is_some(),
-                            count_complete_records_in_file(
-                                &log_file.path,
+                            count_complete_records(
                                 &mut bytes_processed,
                                 &|| false,
                                 &mut tick,
                                 None,
+                                |line| log_reader.read_until_newline(line),
                             ),
                         );
                         lines_processed += count.lines;
@@ -1233,12 +1311,15 @@ fn count_listed_services(
                     e
                 );
                 eprintln!("  Continuing with remaining files...");
+            } else if source.kind != SourceKind::Fallback {
+                counted_a_log = true;
             }
         }
     }
 
     if recounts_left > 0
-        && log_layout::log_identities(&resolve_sources(log_path)?.sources) != identities
+        && (log_moved
+            || log_layout::log_identities(&resolve_sources(log_path)?.sources) != identities)
     {
         return count_listed_services(
             log_path,
@@ -1246,6 +1327,16 @@ fn count_listed_services(
             reporter,
             datasource_name,
             recounts_left - 1,
+        );
+    }
+
+    // With nothing counted, an answer without services would read as logs without entries. A damaged
+    // archive may still have given some lines.
+    if !unread_logs.is_empty() && !counted_a_log && service_counts.values().all(|lines| *lines == 0)
+    {
+        anyhow::bail!(
+            "No log could be counted, because {} could not be read",
+            unread_logs.join(", ")
         );
     }
 
@@ -1280,7 +1371,9 @@ fn count_listed_services(
         Some(service_counts.clone()),
         ds_name,
     )
-    .with_fallback_lines(fallback_lines);
+    .with_fallback_lines(fallback_lines)
+    .with_unreadable_sources(unread_logs)
+    .with_count_started(count_started);
     write_progress(progress_path, reporter, &progress)?;
 
     Ok(service_counts)
@@ -1296,8 +1389,6 @@ fn remove_service_from_logs(
     resume_path: Option<&Path>,
 ) -> Result<()> {
     let start_time = Instant::now();
-    // Names the logs logrotate deleted since the last pass, which the saved positions still count.
-    let resume = resume_path.map(log_resume::load);
     let ds_name = datasource_name.map(|s| s.to_string());
     if let Some(ds) = &ds_name {
         eprintln!(
@@ -1308,7 +1399,48 @@ fn remove_service_from_logs(
         eprintln!("Removing {} entries from log files...", service_to_remove);
     }
 
-    let sources = resolve_sources(log_path)?.sources;
+    let SourceSet {
+        sources,
+        unreadable,
+        ..
+    } = resolve_sources(log_path)?;
+    let service_lower = service_utils::normalize_service_name(service_to_remove);
+
+    // Before anything is deleted or rewritten: a removal without this log would end as done while the
+    // log still holds the service.
+    let unread_logs = refused_log_of_service(&unreadable, Some(&service_lower));
+    if !unread_logs.is_empty() {
+        for (path, error) in &unreadable {
+            eprintln!(
+                "ERROR: The status of {} could not be read: {}",
+                path.display(),
+                error
+            );
+        }
+        let error_msg = format!(
+            "FAILED: No {} entries were removed, because {} could not be read.",
+            service_to_remove,
+            unread_logs.join(", ")
+        );
+        eprintln!("\n{}", error_msg);
+
+        let progress = ProgressData::new(
+            false,
+            0.0,
+            "failed".to_string(),
+            error_msg.clone(),
+            0,
+            0,
+            0,
+            None,
+            ds_name,
+        )
+        .with_unreadable_sources(unread_logs)
+        .with_stage_key("signalr.logRemoval.error.logUnread");
+        write_progress(progress_path, reporter, &progress)?;
+
+        anyhow::bail!("{}", error_msg);
+    }
 
     if sources.is_empty() {
         eprintln!("No log files found in: {}", log_path);
@@ -1329,8 +1461,6 @@ fn remove_service_from_logs(
 
         return Ok(());
     }
-
-    let service_lower = service_utils::normalize_service_name(service_to_remove);
 
     // Per-service sources owned by this service are removed as whole file series (the
     // filename IS the service scope) — strictly simpler and safer than rewriting.
@@ -1543,7 +1673,7 @@ fn remove_service_from_logs(
             Path::new(log_path),
             &service_lower,
             stem_positions,
-            resume.as_ref(),
+            resume_path,
         )?;
         total_lines_removed += outcome.lines_removed;
         permission_errors += outcome.permission_errors;
@@ -1581,7 +1711,8 @@ fn remove_service_from_logs(
             tagged_files + deleted_files,
             None,
             ds_name,
-        );
+        )
+        .with_lines_removed_by_stem(removed_by_stem, removed_before_by_stem);
         write_progress(progress_path, reporter, &progress)?;
 
         anyhow::bail!("{}", error_msg);
@@ -1620,7 +1751,8 @@ fn remove_service_from_logs(
             tagged_files + deleted_files,
             None,
             ds_name,
-        );
+        )
+        .with_lines_removed_by_stem(removed_by_stem, removed_before_by_stem);
         write_progress(progress_path, reporter, &progress)?;
 
         anyhow::bail!("{}", error_msg);
@@ -1665,7 +1797,8 @@ fn remove_service_from_logs(
     Ok(())
 }
 
-/// Check if cached progress file is still valid (newer than all log files)
+/// Check if the cached progress file is still valid: it holds a count of every log, and no log changed
+/// since that count began
 /// Returns Ok with counts if cache is valid, Err if cache should be regenerated
 fn check_cache_validity(log_path: &str, progress_path: &Path) -> Result<HashMap<String, u64>> {
     // Check if progress file exists
@@ -1673,23 +1806,41 @@ fn check_cache_validity(log_path: &str, progress_path: &Path) -> Result<HashMap<
         return Err(anyhow::anyhow!("Progress file doesn't exist"));
     }
 
-    // Get progress file modification time
-    let progress_metadata = fs::metadata(progress_path)?;
-    let progress_modified = progress_metadata.modified()?;
+    #[derive(serde::Deserialize)]
+    struct CachedProgress {
+        service_counts: Option<HashMap<String, u64>>,
+        #[serde(default)]
+        unreadable_sources: Vec<String>,
+        count_started: Option<SystemTime>,
+    }
+
+    let cached: CachedProgress = serde_json::from_str(&fs::read_to_string(progress_path)?)?;
+    let (Some(counts), Some(count_started)) = (cached.service_counts, cached.count_started) else {
+        return Err(anyhow::anyhow!("Progress file doesn't contain a count"));
+    };
+    // Corrected rights leave a log's modified time as it was, so nothing below would show the change.
+    if !cached.unreadable_sources.is_empty() {
+        return Err(anyhow::anyhow!("The saved count left out a log"));
+    }
 
     // Discover every source's files (per-service series included) so a growing
     // bare-metal file invalidates the cache exactly like a growing access.log.
-    let log_files: Vec<LogFile> = resolve_sources(log_path)?
-        .sources
-        .into_iter()
-        .flat_map(|s| s.files)
-        .collect();
+    let SourceSet {
+        sources,
+        unreadable,
+        ..
+    } = resolve_sources(log_path)?;
+    if !refused_log_of_service(&unreadable, None).is_empty() {
+        return Err(anyhow::anyhow!("The time of a log cannot be read"));
+    }
+    let log_files: Vec<LogFile> = sources.into_iter().flat_map(|s| s.files).collect();
 
     if log_files.is_empty() {
         return Err(anyhow::anyhow!("No log files found"));
     }
 
-    // Check if any log file is newer than progress file
+    // Check if any log file changed since the count began. The same time counts as changed: a file
+    // system's clock moves in steps, so a line written just after the count began can carry it.
     for log_file in &log_files {
         // A log whose timestamp cannot be read is no proof the cache is still fresh,
         // so treat it like a newer log and regenerate instead of serving stale counts.
@@ -1705,31 +1856,15 @@ fn check_cache_validity(log_path: &str, progress_path: &Path) -> Result<HashMap<
                 log_file.path.display()
             )
         })?;
-        if log_modified > progress_modified {
+        if log_modified >= count_started {
             return Err(anyhow::anyhow!(
-                "Log file {} is newer than progress file",
+                "Log file {} changed since the count began",
                 log_file.path.display()
             ));
         }
     }
 
-    // Cache is valid, read and return the service counts
-    let json = fs::read_to_string(progress_path)?;
-
-    #[derive(serde::Deserialize)]
-    struct CachedProgress {
-        service_counts: Option<HashMap<String, u64>>,
-    }
-
-    let cached: CachedProgress = serde_json::from_str(&json)?;
-
-    if let Some(counts) = cached.service_counts {
-        Ok(counts)
-    } else {
-        Err(anyhow::anyhow!(
-            "Progress file doesn't contain service counts"
-        ))
-    }
+    Ok(counts)
 }
 
 fn write_error_progress(progress_path: &Path, message: String, datasource_name: Option<&str>) {
@@ -1802,7 +1937,7 @@ fn run(
 
             if check_cache_validity(log_path, progress_path).is_ok() {
                 eprintln!(
-                    "Using cached service counts (progress file is newer than all log files)"
+                    "Using cached service counts (no log file changed since the count began)"
                 );
                 return Ok(());
             }
@@ -1924,7 +2059,14 @@ fn run(
                 resume_path,
             ) {
                 let error = error.context("Service removal failed");
-                write_error_progress(progress_path, format!("{error:#}"), datasource_name);
+                // A removal that wrote its own failed ending named the logs and the removed lines there.
+                let already_failed = fs::read(progress_path)
+                    .ok()
+                    .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok())
+                    .is_some_and(|written| written["status"] == "failed");
+                if !already_failed {
+                    write_error_progress(progress_path, format!("{error:#}"), datasource_name);
+                }
                 return Err(error);
             }
 
@@ -2675,6 +2817,7 @@ mod tests {
             offset: None,
             tail_crc: None,
             unread: false,
+            may_hold_unread: false,
         };
         let current_length = fs::metadata(&current).expect("read length").len();
         let mut resume = log_resume::ResumeFile::default();

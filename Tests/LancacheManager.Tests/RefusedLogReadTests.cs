@@ -54,12 +54,6 @@ public sealed class RefusedLogReadTests
         // The refused folder is a Linux kernel path.
         if (!OperatingSystem.IsLinux()) return;
 
-        // Following a map_files link needs a capability containers do not give, so the kernel refuses the folder to
-        // root too, where a closed folder mode would not.
-        string mappedRange = File.ReadLines("/proc/self/maps")
-            .First(line => line.EndsWith("libcoreclr.so", StringComparison.Ordinal))
-            .Split(' ')[0];
-
         var wrong = new List<string>();
         foreach ((string name, string child, string logName) in new[]
                  {
@@ -77,7 +71,7 @@ public sealed class RefusedLogReadTests
             {
                 Directory.Delete(refused, recursive: true);
             }
-            File.CreateSymbolicLink(refused, $"/proc/self/map_files/{mappedRange}");
+            RefusedFileLink.Create(refused);
             try
             {
                 Assert.False(Directory.Exists(refused));

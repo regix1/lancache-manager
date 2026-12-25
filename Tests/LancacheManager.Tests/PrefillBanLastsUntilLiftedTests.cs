@@ -21,6 +21,7 @@ namespace LancacheManager.Tests;
 public sealed class PrefillBanLastsUntilLiftedTests
 {
     private const string MigrationBeforeTheRemoval = "20261223130000_SetPrefillSessionLastLoginAtDefault";
+    private const string FirstLiftOfExpiredBans = "20261223220000_LiftExpiredPrefillBans";
 
     private static readonly string[] EndDateNames = ["expiresAt", "expiresAtUtc"];
 
@@ -69,6 +70,46 @@ public sealed class PrefillBanLastsUntilLiftedTests
                 .ToListAsync();
             Assert.Contains("BannedAtUtc", columns);
             Assert.Contains("ExpiresAtUtc", columns);
+        }
+        finally
+        {
+            await context.Database.EnsureDeletedAsync();
+        }
+    }
+
+    /// <summary>
+    /// A ban whose end date still lay ahead when the first update lifted the others can have run out since. The next
+    /// start finds nothing left to change.
+    /// </summary>
+    [Fact]
+    public async Task TheNextUpgrade_LiftsABanThatRanOutSinceTheFirstOneAndASecondStartChangesNothingAsync()
+    {
+        await using TestDatabase fixture = await TestDatabase.CreateAsync();
+        DbContextOptions<AppDbContext> options = fixture.ScratchOptions();
+        await using var context = new AppDbContext(options);
+        try
+        {
+            await context.GetService<IMigrator>().MigrateAsync(FirstLiftOfExpiredBans);
+            await context.Database.ExecuteSqlRawAsync(
+                "INSERT INTO \"BannedPrefillUsers\" (\"Username\", \"BanReason\", \"BannedAtUtc\", \"ExpiresAtUtc\", \"IsLifted\") VALUES " +
+                "('past-end', 'past end', '2020-01-01T08:00:00Z', '2020-02-01T08:00:00Z', false), " +
+                "('end-to-come', 'end to come', '2020-01-01T08:00:00Z', now() + interval '1 day', false), " +
+                "('no-end', 'no end', '2020-01-01T08:00:00Z', NULL, false)");
+
+            await context.Database.MigrateAsync();
+
+            var sessions = new PrefillSessionService(new TestDbContextFactory(options), NullLogger<PrefillSessionService>.Instance);
+            List<BannedPrefillUser> bans = await sessions.GetAllBansAsync();
+            BannedPrefillUser lifted = Assert.Single(bans, ban => ban.IsLifted);
+            Assert.Equal("past-end", lifted.Username);
+            Assert.Equal(new DateTime(2020, 2, 1, 8, 0, 0, DateTimeKind.Utc), lifted.LiftedAtUtc);
+            Assert.Equal("system", lifted.LiftedBy);
+
+            await context.Database.MigrateAsync();
+
+            Assert.Equal(
+                JsonSerializer.Serialize(bans.OrderBy(ban => ban.Id)),
+                JsonSerializer.Serialize((await sessions.GetAllBansAsync()).OrderBy(ban => ban.Id)));
         }
         finally
         {

@@ -175,3 +175,44 @@ test('a guest never asks for nicknames, and a later account sign-in shows the li
     console.error = consoleError;
   }
 });
+
+test('signing out or enabling mock mode clears the loaded state of client hostnames', async () => {
+  await quietConsole(async () => {
+    const mock = { mockMode: false };
+    const page = mountContext(HOSTNAMES, 'ClientHostnameProvider', (_hooks, heldRead) => ({
+      useMockMode: () => mock,
+      ApiService: { getClientHostnames: heldRead },
+      ClientHostnameContext: { Provider: stub('ClientHostnameContext') }
+    }));
+    page.shown();
+    await page.settle();
+
+    assert.equal(page.shown().loaded, false, 'not loaded before the first read answers');
+    page.reads.shift().resolve({ enabled: true, hostnames: {}, reason: 'none', settings: null });
+    await page.settle();
+    assert.equal(page.shown().loaded, true, 'loaded after a good read');
+
+    await page.signIn('unauthenticated');
+    assert.equal(page.shown().loaded, false, 'sign-out clears loaded');
+    await page.signIn('authenticated');
+    page.reads.shift().reject(new Error(MESSAGE));
+    await page.settle();
+    assert.equal(page.shown().loaded, false, 'failed read after sign-out stays unloaded');
+
+    void page.shown().refreshHostnames();
+    await page.settle();
+    page.reads.shift().resolve({ enabled: true, hostnames: {}, reason: 'none', settings: null });
+    await page.settle();
+    assert.equal(page.shown().loaded, true, 'loaded again after a good read');
+
+    mock.mockMode = true;
+    await page.settle();
+    assert.equal(page.shown().loaded, false, 'mock mode clears loaded');
+
+    mock.mockMode = false;
+    await page.settle();
+    page.reads.shift().reject(new Error(MESSAGE));
+    await page.settle();
+    assert.equal(page.shown().loaded, false, 'failed read after leaving mock mode stays unloaded');
+  });
+});

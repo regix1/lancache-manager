@@ -29,6 +29,7 @@ public sealed class FailedStateSaveKeepsCachedStateTests
         new("SetLogSourcePositions", Nothing,
             state => state.SetLogSourcePositions(Datasource, new Dictionary<string, long> { ["access"] = 5 })),
         new("StartLogSeed", Nothing, state => state.StartLogSeed([Datasource])),
+        new("StoreFirstStartTime", Nothing, state => state.StoreFirstStartTime()),
         new("RemoveLogSeedPending", state => state.StartLogSeed([Datasource]),
             state => state.RemoveLogSeedPending(Datasource)),
         new("ClearLogSourcePositions",

@@ -70,14 +70,6 @@ public abstract class CrudControllerBase<TEntity, TDto, TCreateRequest, TUpdateR
     /// <summary>Called after entity is deleted. Override to send SignalR notifications.</summary>
     protected virtual Task OnDeletedAsync(TKey id) => Task.CompletedTask;
 
-    /// <summary>
-    /// Post-process newly created entity (e.g., add related data).
-    /// Override to perform additional operations after creation.
-    /// Returns the entity (possibly refreshed from DB).
-    /// </summary>
-    protected virtual Task<TEntity> PostCreateAsync(TEntity entity, TCreateRequest request)
-        => Task.FromResult(entity);
-
     // ===== Standard CRUD Operations =====
 
     /// <summary>Get all entities</summary>
@@ -105,9 +97,6 @@ public abstract class CrudControllerBase<TEntity, TDto, TCreateRequest, TUpdateR
 
         var entity = FromCreateRequest(request);
         TEntity created = await _repository.CreateAsync(entity);
-
-        // Allow subclasses to perform post-creation operations
-        created = await PostCreateAsync(created, request);
 
         var dto = ToDto(created);
         await OnCreatedAsync(created, dto);

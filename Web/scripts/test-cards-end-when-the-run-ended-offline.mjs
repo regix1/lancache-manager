@@ -91,6 +91,10 @@ const openPage = async (browser, { path, reply, listed, answers, shown }) => {
     tab: 'management',
     shown
   });
+  // The page ends a request at its own real-time limit, which can pass while `ANSWER` is held.
+  await page.evaluate(() => {
+    globalThis.AbortSignal.timeout = () => new globalThis.AbortController().signal;
+  });
   await hub.handshakesReach(1);
   const gate = Promise.withResolvers();
   let connected = true;

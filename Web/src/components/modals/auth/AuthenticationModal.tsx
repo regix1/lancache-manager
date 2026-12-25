@@ -12,6 +12,7 @@ import { loginErrorKey, signInServices, type LoginService } from '@utils/loginSe
 import { useAuth } from '@contexts/useAuth';
 import { useGuestConfig } from '@contexts/useGuestConfig';
 import { useSetupStatus } from '@contexts/useSetupStatus';
+import { useKeptPageShown } from '@hooks/useKeptPageShown';
 import { useTranslation } from 'react-i18next';
 import { getErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
@@ -160,6 +161,7 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
   // One button per active connection. An installation still on the legacy single custom OpenID
   // Connect entry advertises no services and keeps the compatibility button below.
   const services = signInServices(loginServices, accountMode);
+  useKeptPageShown(() => setStartingService(null));
   const startService = async (service: LoginService) => {
     if (startingService !== null) return;
     if (requiresApiKey(accountMode) && !apiKey.trim()) {

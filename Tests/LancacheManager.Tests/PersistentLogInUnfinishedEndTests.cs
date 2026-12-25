@@ -91,10 +91,10 @@ public sealed class PersistentLogInUnfinishedEndTests
         Assert.True(broken.Count == 0, string.Join(Environment.NewLine, broken));
     }
 
-    // A signed-in session whose daemon asks for the sign-in again, and whose next login command then fails before it
-    // reaches the daemon, ends signed out with no sign-in running. It was settled before the Log in, so it ends settled.
+    // A signed-in session whose daemon asks for the sign-in again sends one login command. Its question is the answer of the
+    // Log in, so a socket that goes down right after it fails nothing.
     [Fact]
-    public async Task ASignedInLogInWhoseSecondLoginFailsToSendEndsSettledAsync()
+    public async Task ASignedInLogInSendsOneLoginAndAnswersWithItsQuestionAsync()
     {
         var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
         var (daemon, session) = PrefillLoginRunTests.CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
@@ -108,12 +108,11 @@ public sealed class PersistentLogInUnfinishedEndTests
         await client.ChallengeDispatchReached.Task.WaitAsync(Bound);
         client.LoginSendFailure = new IOException("The daemon socket is down.");
         client.ReleaseChallengeDispatch.SetResult();
-        var ended = await Record.ExceptionAsync(() => start.WaitAsync(Bound));
+        CredentialChallenge? question = await start.WaitAsync(Bound);
 
-        Assert.IsType<DaemonCommandException>(ended);
-        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
-        Assert.False(tracker.GetActiveOperations(OperationType.PrefillLogin).Any());
-        Assert.True(session.LoginSettled,
-            "a Log in whose second login never reached the daemon left the session unsettled, so a pending image update waits for an auth change that never comes");
+        Assert.Equal("username-challenge", question?.ChallengeId);
+        Assert.Equal(1, client.StartLoginCallCount);
+        Assert.Same(question, session.PendingLoginChallenge);
+        Assert.Single(tracker.GetActiveOperations(OperationType.PrefillLogin));
     }
 }

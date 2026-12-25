@@ -208,7 +208,7 @@ public partial class CacheManagementService
                                 // The read keeps going after the run stops waiting on it, so a
                                 // later fault is logged here rather than lost.
                                 _ = read.ContinueWith(
-                                    (Task<bool> abandoned) => _logger.LogWarning(
+                                    (Task<LogReadOutcome> abandoned) => _logger.LogWarning(
                                         abandoned.Exception,
                                         "[UnmappedRemoval] Log import failed after a download stopped the run"),
                                     token,
@@ -217,7 +217,9 @@ public partial class CacheManagementService
                                 throw await download;
                             }
 
-                            if (!await read)
+                            // This removal deletes every file no download names, so a log the app may not open
+                            // refuses it too: its lines can name files.
+                            if (await read != LogReadOutcome.EveryLogRead)
                             {
                                 // A missing log is named apart from an unread one: resetting the
                                 // position forgets the missing series and does not bring it back.

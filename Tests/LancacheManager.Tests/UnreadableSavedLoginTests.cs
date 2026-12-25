@@ -115,6 +115,45 @@ public sealed class UnreadableSavedLoginTests
             + string.Join(", ", stuck));
     }
 
+    /// <summary>
+    /// The Xbox refresh says that the saved login could not be read, and still names a download from the stored titles.
+    /// Without a login file nobody is signed in.
+    /// </summary>
+    [Theory]
+    [InlineData("refused", OperationStatus.Failed)]
+    [InlineData("damaged", OperationStatus.Failed)]
+    [InlineData("read error", OperationStatus.Failed)]
+    [InlineData("missing", OperationStatus.Completed)]
+    public async Task AnXboxRefreshNamesTheUnreadableLoginAndStillNamesDownloadsAsync(string fault, OperationStatus expected)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await XboxScheduledRefreshProgressTests.SeedUnnamedHaloDownloadAsync(database.Options);
+        using var catalog = new StubHttpMessageHandler((_, _) => Task.FromResult(
+            StubHttpMessageHandler.JsonResponse(XboxScheduledRefreshProgressTests.HaloBannerCatalog)));
+        using var harness = new XboxScheduledRefreshProgressTests.Harness(catalog, database: database.Options,
+            createStorage: fault == "read error" ? (paths, encryption) => new FailingXboxStorage(paths, encryption) : null);
+        string login = harness.AuthStorage.GetCredentialsFilePath();
+        if (fault == "read error") File.WriteAllText(login, "{}");
+        Faults.FirstOrDefault(entry => entry.Name == fault).Spoil?.Invoke(login);
+
+        await harness.Service.RefreshNowAsync();
+        await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        XboxScheduledRefreshProgressTests.ProgressSnapshot terminal =
+            Assert.Single(harness.Notifications.XboxLifecycleEvents(), e => e.IsTerminal);
+        Assert.Equal(expected, terminal.Status);
+        Assert.Equal(expected == OperationStatus.Failed, terminal.StageKey == "errors.integration.loginFileUnreadable");
+        await using AppDbContext read = new(database.Options);
+        Assert.Equal("Halo Infinite", (await read.Downloads.SingleAsync()).GameName);
+    }
+
+    // A disk that fails during the read throws a plain IOException, which carries no key.
+    private sealed class FailingXboxStorage(IPathResolver paths, SecureStateEncryptionService encryption)
+        : XboxAuthStorageService(NullLogger<XboxAuthStorageService>.Instance, paths, encryption)
+    {
+        protected override XboxAuthData? DecryptPersisted(PersistedXboxAuthData persisted) => throw new IOException("Injected read failure");
+    }
+
     private static Task RefreshAsync(EpicSignInMappingTests.Rig rig, CancellationToken cancellationToken)
         => (Task)DepotImportTests.Invoke(rig.Service, "ExecuteWorkAsync", cancellationToken)!;
 

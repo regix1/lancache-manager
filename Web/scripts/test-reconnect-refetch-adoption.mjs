@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import {
+  hubServer,
+  leavePage,
+  mountPage,
+  runningSession,
+  SESSION_ID,
+  sessionNamed
+} from './prefill-page.mjs';
 import { collectNodes, parseSource } from './transpile-module.mjs';
 
 /**
@@ -173,4 +181,96 @@ test('every file that imports the hook actually calls it', () => {
   });
 
   assert.deepEqual(dead, [], `imported but never called in: ${dead.join(', ')}`);
+});
+
+/** The held session of the Prefill page: one that runs several downloads, and one of an older container. */
+const HELD_SESSIONS = {
+  'a container for several runs': runningSession,
+  'an older container': () => sessionNamed(SESSION_ID, 'Active')
+};
+
+/** How the end of a sign-in reaches the page between the session list and the subscribe's answer. */
+const SIGN_IN_ENDS = {
+  'the subscribed session is signed in': { subscribed: 'Authenticated' },
+  'a sign-in state follows the subscribed session': {
+    subscribed: 'NotAuthenticated',
+    pushed: 'Authenticated'
+  }
+};
+
+/**
+ * The page mounted on a server that lists `session` signed out and, at subscribe number `at`, sends it
+ * as `subscribed` and then the sign-in state `pushed`.
+ */
+const mountDuringSignIn = async (t, session, { subscribed, pushed }, at = 1) => {
+  const listed = { ...session(), authState: 'NotAuthenticated', runs: undefined };
+  t.mock.method(globalThis, 'fetch', async () => []);
+  const server = hubServer({
+    listed: [listed],
+    subscribe: async (count) => {
+      if (count === at) server.listed = [{ ...listed, authState: subscribed }];
+    }
+  });
+  const { build } = server;
+  server.build = () => {
+    const connection = build();
+    const { invoke } = connection;
+    connection.invoke = async (method, ...values) => {
+      const answer = await invoke(method, ...values);
+      if (method === 'SubscribeToSessionAsync' && pushed && server.subscribed.length === at)
+        connection.deliver('AuthStateChanged', {
+          sessionId: listed.id,
+          authState: pushed,
+          loginAttempt: 1
+        });
+      return answer;
+    };
+    return connection;
+  };
+  const page = await mountPage(server);
+  t.after(() => leavePage(page));
+  return { page, server };
+};
+
+const asksForLogin = (page) =>
+  page.activityLog.some(({ message }) => message === 'prefill.log.loginPrompt');
+
+for (const [container, session] of Object.entries(HELD_SESSIONS))
+  for (const [order, end] of Object.entries(SIGN_IN_ENDS)) {
+    test(`a sign-in that ends while the Prefill page loads shows as signed in: ${order}, ${container}`, async (t) => {
+      const { page } = await mountDuringSignIn(t, session, end);
+      assert.equal(page.shown.isLoggedIn, true, 'the page reads signed out');
+      assert.equal(asksForLogin(page), false, 'the activity log asks for a login');
+    });
+
+    test(`a sign-in that ends while the connection is built again shows as signed in: ${order}, ${container}`, async (t) => {
+      const { page, server } = await mountDuringSignIn(t, session, end, 2);
+      assert.equal(page.shown.isLoggedIn, false);
+      page.activityLog.length = 0;
+      server.connections[0].closeFromServer();
+      await page.shown.retryConnection();
+      await page.settle();
+      assert.equal(server.subscribed.length, 2);
+      assert.equal(page.shown.isLoggedIn, true, 'the page reads signed out');
+      assert.equal(asksForLogin(page), false, 'the activity log asks for a login');
+    });
+  }
+
+for (const pushed of [undefined, 'LoggingIn', 'NotAuthenticated'])
+  test(`a session that is signed out still asks for a login when the Prefill page loads, state sent: ${pushed ?? 'none'}`, async (t) => {
+    const { page } = await mountDuringSignIn(t, HELD_SESSIONS['an older container'], {
+      subscribed: 'NotAuthenticated',
+      pushed
+    });
+    assert.equal(page.shown.isLoggedIn, false);
+    assert.equal(asksForLogin(page), true);
+  });
+
+test('a login that is lost while the Prefill page loads asks for a login again', async (t) => {
+  const { page } = await mountDuringSignIn(t, HELD_SESSIONS['an older container'], {
+    subscribed: 'Authenticated',
+    pushed: 'NotAuthenticated'
+  });
+  assert.equal(page.shown.isLoggedIn, false, 'the page reads signed in');
+  assert.equal(asksForLogin(page), true, 'the activity log reports a login that is gone');
 });

@@ -13,7 +13,6 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace LancacheManager.Tests;
 
@@ -547,8 +546,7 @@ public sealed class AccountHolderRouteAccessTests
         return account;
     }
 
-    private static readonly PasswordHasher<UserAccount> AccountHasher = new(Options.Create(
-        new PasswordHasherOptions { CompatibilityMode = PasswordHasherCompatibilityMode.IdentityV3, IterationCount = 1_000 }));
+    private static readonly PasswordHasher<UserAccount> AccountHasher = AccountLoginTests.NewHasher(1_000);
 
     private static async Task<ClaimsPrincipal> PrincipalForAsync(EndpointAuthorizationHost host, string rawToken)
     {

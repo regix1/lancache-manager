@@ -832,6 +832,54 @@ test('closing, resize without prior place, and unrecoverable scroll never keep s
   }
 });
 
+test('reopening during fade after anchor loss follows layout shifts and closes when lost again', () => {
+  const run = createHookRun();
+  const { useAnchorFollow } = loadFollow(run);
+  const anchor = makeAnchor(300, 400);
+  const anchorRef = { current: anchor };
+  const moves = [];
+  let closes = 0;
+  const props = {
+    enabled: true,
+    closing: false,
+    anchorRef,
+    onAnchorMove: (rect) => {
+      moves.push(rect);
+    },
+    onAnchorLost: () => {
+      closes += 1;
+    }
+  };
+  run.setHook((options) => useAnchorFollow(options));
+  run.render(props);
+  run.flushPassive();
+  run.runFrame();
+
+  run.window.scrollY = 400;
+  anchor.move(-100);
+  run.runFrame();
+  assert.equal(closes, 1, 'initial scroll away closes the panel');
+
+  run.render({ ...props, closing: true });
+  run.flushPassive();
+
+  run.window.scrollY = 0;
+  anchor.move(300);
+  run.render({ ...props, closing: false });
+  run.flushPassive();
+
+  moves.length = 0;
+  anchor.move(390);
+  run.runFrame();
+  assert.equal(moves.at(-1)?.top, 390, 'reopened panel follows layout shift without scrolling');
+
+  run.window.scrollY = 400;
+  anchor.move(-100);
+  run.runFrame();
+  assert.equal(closes, 2, 'scrolling away after reopening closes the panel again');
+  run.dispose();
+});
+
 test('closing keeps follow active, reopening cancels exit, and final close releases resources', () => {
   const run = createHookRun();
   const { useAnchoredPanel } = loadPanel(run);

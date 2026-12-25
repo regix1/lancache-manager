@@ -61,7 +61,13 @@ const logRemoval = {
       ...runs.bindings,
       ApiService: {
         getServiceLogCountsByDatasource: async () => [
-          { datasource: 'alpha', enabled: true, logsWritable: true, serviceCounts: { steam: 12 } }
+          {
+            datasource: 'alpha',
+            enabled: true,
+            logsWritable: true,
+            serviceCounts: { steam: 12 },
+            unreadableLogs: []
+          }
         ],
         removeServiceFromDatasourceLogs: request.send
       }

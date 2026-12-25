@@ -1,4 +1,5 @@
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
@@ -76,6 +77,66 @@ public sealed class PrefillCachedRevisionOverlapTests
         }
 
         Assert.True(broken.Count == 0, string.Join(Environment.NewLine, broken));
+    }
+
+    /// <summary>
+    /// Two Steam runs of one game overlap and the one that started earlier ends last. It read older manifests, so the
+    /// depots the later run recorded stay as they are and only a depot no row holds is added.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheEarlierStartedSteamRunEndsLast_TheLaterRunsManifestsStayAsync(bool relational)
+    {
+        await using RunFixture fixture = await RunFixture.CreateAsync(relational);
+        (DaemonSession laterSession, RunClient laterClient) =
+            await PrefillCacheRecordRetryTests.AddSessionAsync(fixture, fixture.Daemon);
+        DaemonRun earlier = await fixture.StartAsync("10");
+        DaemonRun later = await PrefillRunTests.StartRunAsync(fixture.Daemon, laterSession, "10");
+
+        await EndRunAsync(fixture.Daemon, laterSession, laterClient, later, 300, (11, 2), (12, 2));
+        await EndRunAsync(fixture.Daemon, fixture.Session, fixture.Client, earlier, 200, (11, 1), (13, 1));
+
+        await using var read = new AppDbContext(fixture.Options);
+        List<PrefillCachedDepot> depots = await read.PrefillCachedDepots.OrderBy(depot => depot.DepotId).ToListAsync();
+        Assert.Equal([(11L, 2UL), (12L, 2UL), (13L, 1UL)], depots.Select(depot => (depot.DepotId, depot.ManifestId)));
+        Assert.Equal(300, (await read.PrefillCachedApps.SingleAsync()).TotalBytes);
+    }
+
+    private static async Task EndRunAsync(PrefillDaemonServiceBase daemon, DaemonSession session, RunClient client,
+        DaemonRun run, long totalBytes, params (long DepotId, ulong ManifestId)[] depots)
+    {
+        DaemonOperationPage page = client.Pages[run.PrefillRunId];
+        long sequence = page.Operation.Sequence + 1;
+        client.Pages[run.PrefillRunId] = page with
+        {
+            Operation = page.Operation with
+            {
+                State = "completed",
+                Sequence = sequence,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                CompletedApps = 1
+            },
+            Items =
+            [
+                new DaemonRunItem
+                {
+                    AppId = "10",
+                    State = "completed",
+                    Result = "completed",
+                    TotalBytes = totalBytes,
+                    Sequence = sequence,
+                    Depots = depots.Select(depot => new DepotManifestProgressInfo
+                    {
+                        DepotId = depot.DepotId,
+                        ManifestId = depot.ManifestId,
+                        TotalBytes = 100
+                    }).ToList()
+                }
+            ]
+        };
+        await PrefillRunTests.RefreshAsync(daemon, session);
+        await run.Completion.Task.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     /// <summary>Every order of the two runs' read and write steps that keeps each run's read before its write.</summary>

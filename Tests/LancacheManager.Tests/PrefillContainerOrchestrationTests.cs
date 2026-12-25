@@ -2008,6 +2008,37 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         Assert.Equal(1, gateway.CountOf("Create:"));
     }
 
+    // A startup that finds no image to recreate the container from closes the last session's runs. When the database
+    // refuses that write, the next image check still creates the container and closes them.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartAsync_RecreateRunCloseRefused_NextImageCheckCreatesTheContainerAsync(bool lookupFails)
+    {
+        var refusal = new FirstRunEndRefused();
+        var (options, daemon, gateway, priorSessionId) = SetupRecreateScenario(
+            DateTime.UtcNow.AddDays(30), interceptors: [refusal]);
+        using TestSteamDaemon started = daemon;
+        Guid runId = await SeedOpenRunAsync(
+            new PrefillSessionService(new TestDbContextFactory(options), NullLogger<PrefillSessionService>.Instance), priorSessionId);
+        gateway.ImageExists = lookupFails;
+        gateway.OnImageInspect = lookupFails ? () => throw new InvalidOperationException("The image could not be read.") : null;
+        refusal.Armed = true;
+
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        Assert.Equal(runId, refusal.RefusedRunId);
+        Assert.Equal(0, gateway.CountOf("Create:"));
+
+        gateway.ImageExists = true;
+        gateway.OnImageInspect = null;
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        Assert.Equal(1, gateway.CountOf("Create:"));
+        Assert.NotNull(daemon.GetActivePersistentSession());
+        Assert.NotNull((await GetRunRowAsync(options, runId)).CompletedAtUtc);
+    }
+
     // A Start whose adopt inspect times out answers that Docker is unavailable and keeps the running,
     // signed-in container: nothing is removed, created or signed out.
     [Theory]
@@ -4206,7 +4237,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         return runId;
     }
 
-    private static async Task<PrefillRun> GetRunRowAsync(DbContextOptions<AppDbContext> options, Guid runId)
+    internal static async Task<PrefillRun> GetRunRowAsync(DbContextOptions<AppDbContext> options, Guid runId)
     {
         await using var context = new AppDbContext(options);
         return await context.PrefillRuns.AsNoTracking().SingleAsync(run => run.Id == runId);
