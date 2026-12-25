@@ -1479,7 +1479,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
               </SectionHeaderActions>
             }
           >
-            {loadingSessions && !hasLoadedSessions ? (
+            {loadingSessions && !hasLoadedSessions && !sessionsError ? (
               <div className="w-full">
                 <LoadingState
                   message={t('management.prefillSessions.loadingSessions')}
@@ -1495,6 +1495,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                     message={sessionsError}
                     retryLabel={t('common.retry')}
                     onRetry={loadSessions}
+                    retrying={loadingSessions}
                     className="mb-4 last:mb-0"
                   />
                 )}
@@ -1548,7 +1549,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
               persistentError !== null && !persistentExpanded ? <SectionErrorChip /> : undefined
             }
           >
-            {loadingPersistent && persistentContainers.length === 0 ? (
+            {loadingPersistent && persistentContainers.length === 0 && !persistentError ? (
               <div className="w-full">
                 <LoadingState
                   message={t('management.prefillSessions.persistentSessions.loading')}
@@ -1564,6 +1565,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                     message={persistentError}
                     retryLabel={t('common.retry')}
                     onRetry={loadPersistentContainers}
+                    retrying={loadingPersistent}
                     className="mb-4 last:mb-0"
                   />
                 )}
@@ -1677,7 +1679,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                 dropdownWidth="140px"
               />
             </div>
-            {loadingSessions && !hasLoadedSessions ? (
+            {loadingSessions && !hasLoadedSessions && !sessionsError ? (
               <div className="w-full">
                 <LoadingState
                   message={t('management.prefillSessions.loading')}
@@ -1695,6 +1697,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                     message={sessionsError}
                     retryLabel={t('common.retry')}
                     onRetry={loadSessions}
+                    retrying={loadingSessions}
                     className="mb-4 last:mb-0"
                   />
                 )}
@@ -1781,7 +1784,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
               </SectionHeaderActions>
             }
           >
-            {loadingBans && !hasVisibleBans ? (
+            {loadingBans && !hasVisibleBans && !bansError ? (
               <div className="w-full">
                 <LoadingState
                   message={t('management.prefillSessions.bannedUsers.loadingBans')}
@@ -1797,6 +1800,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                     message={bansError}
                     retryLabel={t('common.retry')}
                     onRetry={loadBans}
+                    retrying={loadingBans}
                     className="mb-4 last:mb-0"
                   />
                 )}

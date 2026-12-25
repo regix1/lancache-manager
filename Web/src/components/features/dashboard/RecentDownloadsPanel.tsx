@@ -518,12 +518,11 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
     clientOptions: clientAddresses,
     setDownloadFilters,
     failed,
-    error,
-    refreshDownloads
+    error
   } = useDownloads();
   const loadError = failed ? error : null;
   // A batch whose every section failed has one box at the top of the Dashboard instead.
-  const { batchFailed } = useStats();
+  const { batchFailed, batchRetrying, retryBatch } = useStats();
   // Set while the answer to the current selection is still on its way. The rows below narrow
   // themselves the moment a dropdown moves; the totals cannot, so they need a way to say so.
   const downloadFilterFetching = useContext(DownloadFilterFetchContext);
@@ -760,7 +759,8 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
         title={t('dashboard.downloadsPanel.loadFailed')}
         message={loadError}
         retryLabel={t('common.retry')}
-        onRetry={() => refreshDownloads()}
+        onRetry={retryBatch}
+        retrying={batchRetrying}
       />
     );
 

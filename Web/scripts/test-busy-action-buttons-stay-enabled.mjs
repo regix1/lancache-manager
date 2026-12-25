@@ -100,15 +100,10 @@ const BUSY_BUTTON_SITES = [
     match: 'onClick={handleSubmit}',
     state: {
       awaitingChallenge: false,
-      state: { canAuthenticate: true },
+      shown: { canAuthenticate: true },
       loading: true,
       isSubmitting: true,
-      needsTwoFactor: false,
-      needsEmailCode: false,
-      username: 'user',
-      password: 'secret',
-      useManualCode: false,
-      twoFactorCode: ''
+      inputMissing: false
     }
   },
   {

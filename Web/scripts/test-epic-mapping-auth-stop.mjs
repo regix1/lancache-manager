@@ -115,6 +115,10 @@ const hookAliases = {
 hookAliases['./useEpicMappingRun'] = moduleUrl(
   'const clear = () => {}; export const useEpicMappingRun = () => ({ run: { phase: "none", percent: 0, stageKey: null, context: null }, clear });'
 );
+hookAliases['./useEndedAttemptAccess'] = await compileToUrl(
+  '../src/hooks/useEndedAttemptAccess.ts',
+  { react: reactUrl }
+);
 hookAliases['./useSignInEndingWait'] = await compileToUrl(
   '../src/hooks/useSignInEndingWait.ts',
   hookAliases

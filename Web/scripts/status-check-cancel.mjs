@@ -1,6 +1,8 @@
+import assert from 'node:assert/strict';
 import { turns } from './component-hooks.mjs';
 import { ApiError, isTimeoutError } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
 import { bindLifted, liftHookCallback } from './transpile-module.mjs';
 
 /**
@@ -163,4 +165,16 @@ export const openPage = ({ getStatusCheck, getCacheDomains } = {}) => {
   })();
 
   return { page, replies, handlers, handleCancel, handleRun, loadAll };
+};
+
+/** Presses Cancel on the running sweep and lets that cancel run out of time. */
+export const cancelWithoutAnswer = async () => {
+  const opened = openPage();
+  void opened.handleCancel();
+  await flush();
+  opened.replies[0].reject(LOST_ANSWERS['the answer took too long']());
+  await flush();
+  assert.equal(opened.page.canceling, false, 'Cancel stayed busy after no answer');
+  assert.equal(opened.page.runError?.stageKey, 'common.errors.changeNoAnswer');
+  return opened;
 };

@@ -195,3 +195,22 @@ ${epilogue.join('\n')}
     rmSync(root, { recursive: true, force: true });
   }
 };
+
+/**
+ * A disk with `/data` and `/var/lib/postgresql`, and the two folders the database can be in;
+ * `start` runs the setup script on it with `pgCtl`. Moved from
+ * `test-postgres-setup-failing-second-folder.mjs`.
+ */
+export const withDisk = (pgCtl, check) => {
+  const disk = mkdtempSync(join(tmpdir(), 'lcm-pg-disk-'));
+  const first = join(disk, 'data/postgresql');
+  const second = join(disk, 'var/lib/postgresql/data');
+  mkdirSync(join(disk, 'data'));
+  mkdirSync(join(disk, 'var/lib/postgresql'), { recursive: true });
+  const start = () => runSetup({ pgCtl, disk }).run;
+  try {
+    check({ disk, first, second, start });
+  } finally {
+    rmSync(disk, { recursive: true, force: true });
+  }
+};

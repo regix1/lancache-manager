@@ -36,11 +36,12 @@ export const useStats = (): {
   serviceStats: ServiceStat[];
   dashboardStats: DashboardStats | null;
   loading: boolean;
-  isRefreshing: boolean;
   error: string | null;
   dataStale: boolean;
   failedSections: { cache: boolean; clients: boolean; services: boolean; dashboard: boolean };
   batchFailed: boolean;
+  batchRetrying: boolean;
+  retryBatch: () => Promise<void>;
   refreshStats: (forceRefresh?: boolean) => Promise<void>;
   updateStats: (updater: StatsUpdater) => void;
 } => {
@@ -67,11 +68,12 @@ export const useStats = (): {
     serviceStats: context.serviceStats,
     dashboardStats: context.dashboardStats,
     loading: context.loading,
-    isRefreshing: context.isRefreshing,
     error: context.error,
     dataStale: context.dataStale && !batchFailed,
     failedSections,
     batchFailed,
+    batchRetrying: context.batchRetrying,
+    retryBatch: context.retryBatch,
     refreshStats: context.refreshData,
     updateStats: (updater: StatsUpdater) => context.updateData(updater)
   };
@@ -131,14 +133,12 @@ export const useGameDetection = (): {
 export const useSparklines = (): {
   sparklines: SparklineDataResponse | null;
   loading: boolean;
-  isRefreshing: boolean;
   failed: boolean;
 } => {
   const context = useDashboardDataContext();
   return {
     sparklines: context.sparklines,
     loading: context.loading,
-    isRefreshing: context.isRefreshing,
     failed: context.failedSectionKeys.includes('sparklines')
   };
 };
@@ -146,37 +146,29 @@ export const useSparklines = (): {
 export const useHourlyActivity = (): {
   hourlyActivity: HourlyActivityResponse | null;
   loading: boolean;
-  isRefreshing: boolean;
   error: string | null;
   failed: boolean;
-  refetch: () => Promise<void>;
 } => {
   const context = useDashboardDataContext();
   return {
     hourlyActivity: context.hourlyActivity,
     loading: context.loading,
-    isRefreshing: context.isRefreshing,
     error: context.error,
-    failed: context.failedSectionKeys.includes('hourlyActivity'),
-    refetch: () => context.refreshData(true)
+    failed: context.failedSectionKeys.includes('hourlyActivity')
   };
 };
 
 export const useCacheSnapshot = (): {
   cacheSnapshot: CacheSnapshotResponse | null;
   loading: boolean;
-  isRefreshing: boolean;
   error: string | null;
   failed: boolean;
-  refetch: () => Promise<void>;
 } => {
   const context = useDashboardDataContext();
   return {
     cacheSnapshot: context.cacheSnapshot,
     loading: context.loading,
-    isRefreshing: context.isRefreshing,
     error: context.error,
-    failed: context.failedSectionKeys.includes('cacheSnapshot'),
-    refetch: () => context.refreshData(true)
+    failed: context.failedSectionKeys.includes('cacheSnapshot')
   };
 };

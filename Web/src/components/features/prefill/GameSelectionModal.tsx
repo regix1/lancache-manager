@@ -374,6 +374,9 @@ export function GameSelectionModal({
 
   const shownGamesCount = selectedGames.length + cachedGames.length + availableGames.length;
 
+  // Under an error box with a Retry, the busy button alone says that a read is out.
+  const showLoadingList = isLoading && games.length === 0 && !(error && onRescan);
+
   // Five reasons the list can come up empty, first match wins. The search-with-a-selection branch
   // comes before the plain search ones because a selection the search has hidden is the one case
   // where the header still counts games the reader can see no row for. The last one names the
@@ -591,6 +594,7 @@ export function GameSelectionModal({
               message={error}
               retryLabel={t('common.retry')}
               onRetry={handleRescan}
+              retrying={isLoading || isRescanning}
             />
           )}
           {error && !onRescan && (
@@ -763,7 +767,7 @@ export function GameSelectionModal({
                 {t('prefill.gameSelection.usingCached')}
               </span>
             )}
-            {isLoading && games.length === 0 ? (
+            {showLoadingList ? (
               <span className="inline-flex items-center gap-2" role="status">
                 <LoadingSpinner inline size="xs" />
                 {t('prefill.gameSelection.loadingLibrary')}
@@ -787,7 +791,7 @@ export function GameSelectionModal({
             ref={gameListRef}
             className="game-selection-modal__list relative min-h-40 sm:min-h-[15rem] flex-1 overflow-hidden"
           >
-            {isLoading && games.length === 0 ? (
+            {showLoadingList ? (
               <div
                 className="game-selection-modal__loading p-3 space-y-2 rounded-lg border border-[var(--theme-border-secondary)] bg-[var(--theme-bg-tertiary)]"
                 aria-busy="true"

@@ -91,7 +91,7 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
     const { t } = useTranslation();
     // The rows arrive as a prop; whether their section failed, and why, lives in the dashboard data.
     // A batch whose every section failed (`batchFailed`) has one box at the top of the Dashboard.
-    const { failedSections, batchFailed, error, refreshStats } = useStats();
+    const { failedSections, batchFailed, error, batchRetrying, retryBatch } = useStats();
     const loadError = failedSections.clients ? error : null;
     const [sortBy, setSortBy] = useState<SortOption>('total');
 
@@ -185,7 +185,8 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
             title={t('dashboard.topClients.loadFailed')}
             message={loadError}
             retryLabel={t('common.retry')}
-            onRetry={() => refreshStats(true)}
+            onRetry={retryBatch}
+            retrying={batchRetrying}
           />
         )}
 

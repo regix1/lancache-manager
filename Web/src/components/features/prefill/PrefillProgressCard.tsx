@@ -73,7 +73,7 @@ export function PrefillProgressCard({
   const appPercent = Math.min(100, Math.max(0, progress.percentComplete));
 
   // ---- Two-tier "overall" progress (Game X of N + aggregate %) ----
-  const expectedAppCount = progress.expectedAppCount ?? progress.totalApps ?? 0;
+  const expectedAppCount = progress.totalApps ?? 0;
   const failedApps = progress.failedApps ?? 0;
   // PROCESSED (not "completed"): includes failed apps so the position count ("Game X of N") and the
   // monotonic overall bar advance past every app the job has finished with — success OR failure.

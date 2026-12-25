@@ -33,9 +33,10 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
     setError(failedAttempt(message));
   };
 
-  const { state, actions, startLogin, authStatus, identity, refreshStatus } = useEpicMappingAuth({
-    onError: handleError
-  });
+  const { state, actions, startLogin, authStatus, statusLoading, identity, refreshStatus } =
+    useEpicMappingAuth({
+      onError: handleError
+    });
 
   // The step is done only when the mapping ended with its own done key. With no mapping operation known (after a
   // reload or a restart) a saved sign-in counts as done only when a mapping once finished: the server drops a null
@@ -60,8 +61,10 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
     ? mapping.phase === 'done'
     : savedSignInDecides && authStatus.lastCollectionUtc != null;
   const mappingFailed = !succeededForCaller && (mappingEnded || savedSignInDecides);
-  const reason =
-    state.canAuthenticate === false
+  // While the first read is out nothing is known yet, so nothing is said.
+  const reason = statusLoading
+    ? null
+    : state.canAuthenticate === false
       ? state.accessUnavailable
         ? t('errors.integration.statusUnavailable')
         : t(getIntegrationReasonKey(state.ownershipReason))
@@ -327,14 +330,14 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
       </Button>
 
       {/* Skip */}
-      <div className="text-center">
+      <div className="flex justify-center">
         <Button
           type="button"
           variant="transparent"
           size="sm"
           onClick={onSkip}
           disabled={state.loading}
-          className="text-sm text-themed-muted hover:text-themed-secondary smooth-transition"
+          className="text-sm text-themed-muted hover:text-themed-secondary smooth-transition !whitespace-normal"
         >
           {t('initialization.epicAuth.skipNote')}
         </Button>

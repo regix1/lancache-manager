@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { heldPage, hookStore, loadLifecycle, quietConsole } from './component-hooks.mjs';
-import { inert, withStubs } from './component-tree.mjs';
-import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
+import { quietConsole } from './component-hooks.mjs';
+import { mountNicknames } from './nickname-context.mjs';
+import { compileToUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
  * When a guest has client nicknames enabled and loaded, a transient reload failure (such as HTTP 503
@@ -11,7 +10,6 @@ import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
  * the server refuses the guest with 403 `ApiError` (`kind === 'forbidden'`).
  */
 
-const GROUPS = 'src/contexts/ClientGroupContext.tsx';
 const DRAWN_GROUPS = [{ id: 3, nickname: 'Living Room PC', memberIps: ['192.168.1.30'] }];
 
 const { ApiError } = await import(
@@ -22,41 +20,6 @@ const { ApiError } = await import(
     '@/i18n': moduleUrl(`export default { t: (key) => key };`)
   })
 );
-
-const mountGuestGroups = () => {
-  const { hooks, draw, unmount } = hookStore();
-  const reads = [];
-  let reconnect = null;
-  const Groups = make(
-    GROUPS,
-    'ClientGroupProvider',
-    withStubs(GROUPS, {
-      React: { ...React, ...hooks },
-      ...hooks,
-      ApiError,
-      useAuth: () => ({ authMode: 'guest', isLoading: false }),
-      useDefaultGuestPreferences: () => ({ prefs: { showClientNicknames: true } }),
-      useMockMode: () => ({ mockMode: false }),
-      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-      useReconnectRefetch: (_isConnected, refetch) => {
-        reconnect = refetch;
-      },
-      useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
-      useTimeoutCallback: () => () => undefined,
-      ApiService: {
-        getClientGroups: () =>
-          new Promise((resolve, reject) => {
-            reads.push({ resolve, reject });
-          })
-      },
-      ClientGroupContext: { Provider: inert('ClientGroupContext') },
-      useLoadLifecycle: loadLifecycle(hooks)
-    })
-  );
-  const shown = () => draw(() => Groups({ children: null })).props.value;
-  const { settle } = heldPage(shown, unmount);
-  return { shown, reads, settle, unmount, triggerReconnect: () => reconnect() };
-};
 
 test('a guest reload failure keeps drawn nicknames on 503 or network drop and clears them only on 403 forbidden', async () => {
   const wrong = [];
@@ -79,7 +42,7 @@ test('a guest reload failure keeps drawn nicknames on 503 or network drop and cl
         true
       ]
     ]) {
-      const guest = mountGuestGroups();
+      const guest = mountNicknames({ authMode: 'guest', isLoading: false }, { ApiError });
       try {
         guest.shown();
         await guest.settle();
@@ -88,7 +51,7 @@ test('a guest reload failure keeps drawn nicknames on 503 or network drop and cl
         await guest.settle();
         assert.deepEqual(guest.shown().clientGroups, DRAWN_GROUPS);
 
-        guest.triggerReconnect();
+        guest.reconnect();
         await guest.settle();
         assert.equal(guest.reads.length, 1, `${label}: reload started`);
         guest.reads.shift().reject(failure);

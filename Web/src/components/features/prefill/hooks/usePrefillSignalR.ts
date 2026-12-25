@@ -81,9 +81,6 @@ interface UsePrefillSignalRReturn {
   /** The last session-create or subscribe failure's reason on a live connection; null once a new attempt starts or the session is subscribed. Drawn for guests only; admins get the popup. */
   createSessionError: string | null;
 
-  // Refs for command execution
-  expectedAppCountRef: React.RefObject<number>;
-
   // Cancel orchestration
   cancelPrefill: (runId: string) => Promise<void>;
   endReconnectingRun: (runId: string) => Promise<void>;
@@ -114,9 +111,6 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   const acceptedConnectionRef = useRef<HubConnection | null>(null);
   const rebuildTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rebuildRef = useRef<() => void>(() => undefined);
-
-  // Completion tracking refs
-  const expectedAppCountRef = useRef(0);
 
   // Session ref for SignalR handlers
   const sessionRef = useRef<PrefillSessionDto | null>(null);
@@ -875,9 +869,6 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
 
     // Error
     createSessionError,
-
-    // Refs
-    expectedAppCountRef,
 
     // Cancel orchestration
     cancelPrefill,

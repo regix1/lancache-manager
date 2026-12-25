@@ -82,6 +82,14 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
     cancelPendingRequest
   } = actions;
 
+  // What this step sends is not typed yet. An app code step without the code box takes an empty code, which starts
+  // the phone approval.
+  const inputMissing = needsEmailCode
+    ? !shown.emailCode.trim()
+    : needsTwoFactor
+      ? useManualCode && !twoFactorCode.trim()
+      : !username.trim() || !password.trim();
+
   // Track if a submit is in progress to prevent spam clicks.
   const [isSubmitting, setIsSubmitting] = React.useState(false);
 
@@ -152,7 +160,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
 
   const handleSubmit = async () => {
     // Prevent multiple clicks - check immediately before any async work
-    if (isSubmitting || loading || state.canAuthenticate === false) return;
+    if (isSubmitting || loading || inputMissing || state.canAuthenticate === false) return;
     setIsSubmitting(true);
 
     try {
@@ -249,7 +257,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={onRetry}
-                loading={shown.loading}
+                aria-disabled={shown.loading}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('common.retry')}
@@ -260,15 +268,8 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                   variant="filled"
                   color="primary"
                   onClick={handleSubmit}
-                  loading={loading || isSubmitting}
-                  disabled={
-                    awaitingChallenge ||
-                    state.canAuthenticate === false ||
-                    (!needsTwoFactor &&
-                      !needsEmailCode &&
-                      (!username.trim() || !password.trim())) ||
-                    (useManualCode && !twoFactorCode.trim())
-                  }
+                  disabled={awaitingChallenge || shown.canAuthenticate === false || inputMissing}
+                  aria-disabled={loading || isSubmitting}
                   className="min-h-[44px] sm:min-h-10"
                 >
                   {shown.needsEmailCode
@@ -282,14 +283,14 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
           </div>
         }
       >
-        {state.recovering && (
+        {shown.recovering && (
           <p className="text-sm text-themed-secondary">{t('errors.integration.recovery')}</p>
         )}
-        {state.canAuthenticate === false && (
+        {shown.canAuthenticate === false && (
           <p className="text-sm text-themed-secondary" role="status">
-            {state.accessUnavailable
+            {shown.accessUnavailable
               ? t('errors.integration.statusUnavailable')
-              : t(getIntegrationReasonKey(state.ownershipReason))}
+              : t(getIntegrationReasonKey(shown.ownershipReason))}
           </p>
         )}
         <LoginSteps
@@ -377,7 +378,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                           placeholder={t('modals.steamAuth.placeholders.username')}
                           className="w-full px-3 py-2.5 themed-input"
                           disabled={
-                            state.canAuthenticate === false ||
+                            shown.canAuthenticate === false ||
                             shown.awaitingChallenge ||
                             shown.waitingForMobileConfirmation
                           }
@@ -399,7 +400,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                           placeholder={t('modals.steamAuth.placeholders.password')}
                           className="w-full px-3 py-2.5 themed-input"
                           disabled={
-                            state.canAuthenticate === false ||
+                            shown.canAuthenticate === false ||
                             shown.awaitingChallenge ||
                             shown.waitingForMobileConfirmation
                           }
@@ -428,7 +429,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                       onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
                       placeholder={t('modals.steamAuth.placeholders.guardCode')}
                       className="w-full px-3 py-3 themed-input text-center text-xl tracking-[0.5em] font-mono uppercase"
-                      disabled={state.canAuthenticate === false}
+                      disabled={shown.canAuthenticate === false}
                       autoFocus
                       maxLength={5}
                     />
@@ -450,7 +451,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                       onKeyPress={(e) => e.key === 'Enter' && handleSubmit()}
                       placeholder={t('modals.steamAuth.placeholders.guardCode')}
                       className="w-full px-3 py-3 themed-input text-center text-xl tracking-[0.5em] font-mono uppercase"
-                      disabled={state.canAuthenticate === false}
+                      disabled={shown.canAuthenticate === false}
                       autoFocus
                       maxLength={5}
                     />
@@ -465,7 +466,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
               <Button
                 variant="default"
                 onClick={handleSwitchToManualCode}
-                disabled={state.canAuthenticate === false}
+                disabled={shown.canAuthenticate === false}
                 className="w-full sm:w-56 min-h-[44px] sm:min-h-10"
               >
                 {t('modals.steamAuth.actions.enterCodeManually')}

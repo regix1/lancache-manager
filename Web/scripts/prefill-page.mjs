@@ -9,7 +9,7 @@ import {
   settle,
   translator
 } from './transpile-module.mjs';
-import { prefillServiceConfig } from './user-sessions-hook.mjs';
+import { prefillServiceConfig, prefillServiceConfigUrl } from './user-sessions-hook.mjs';
 
 const t = translator('en');
 
@@ -314,13 +314,7 @@ const aliases = {
     'export const useErrorHandler = () => ({ notifyError: () => undefined });'
   ),
   '../types': moduleUrl('export const formatTimeRemaining = (seconds) => `${seconds} s`;'),
-  './prefillServiceConfig': moduleUrl(`
-    const needsSignIn = ${JSON.stringify(NEEDS_SIGN_IN)};
-    export const prefillServiceConfig = (serviceId) => ({
-      serviceNameKey: 'steam',
-      requiresLogin: needsSignIn[serviceId]
-    });
-  `),
+  './prefillServiceConfig': prefillServiceConfigUrl,
   '@components/features/management/schedules/scheduled-prefill/usePersistentLoginChallengeSignalR':
     signInPushes,
   '@components/features/management/schedules/scheduled-prefill/persistentLoginStore': signInStore

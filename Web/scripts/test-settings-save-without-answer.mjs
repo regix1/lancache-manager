@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { quietConsole, stubTimeout, turns } from './component-hooks.mjs';
-import { DISPLAY, DISPLAY_EVENTS, SERVER_ROW } from './display-preferences-card.mjs';
+import { DISPLAY, SERVER_ROW, storedThemePage } from './display-preferences-card.mjs';
 import { english, handlerCalls, shippedUtils } from './lifted-handlers.mjs';
 import { reply } from './sign-out-auth-service.mjs';
-import { customTheme, themePage, withBrowserGlobals } from './theme-page.mjs';
+import { customTheme, withBrowserGlobals } from './theme-page.mjs';
 import {
   bindLifted,
   englishI18n,
@@ -191,14 +191,7 @@ const noticeAfter = async (t, deadlines, site, refused) => {
   const notices = [];
   deadlines.length = 0;
   return withBrowserGlobals(async () => {
-    const page = await themePage({
-      '@utils/constants': DISPLAY_EVENTS,
-      './preferences.service': preferencesUrl
-    });
-    globalThis.window = new EventTarget();
-    globalThis.document = { documentElement: { setAttribute: () => undefined } };
-    page.themeService.initializePreferences(SERVER_ROW);
-    page.themeService.currentTheme = customTheme('dark-default');
+    const page = await storedThemePage(preferencesUrl);
 
     globalThis.fetch = (url, options = {}) => {
       // A server that stopped answering answers no read either.

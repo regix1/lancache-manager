@@ -663,7 +663,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
           <>
             <ActionMenuItem
               icon={<RefreshCw className="w-3.5 h-3.5" />}
-              disabled={isRefreshing || isAnyRemovalRunning}
+              disabled={isLoading || isRefreshing || isAnyRemovalRunning}
               onClick={() => {
                 loadData(true);
                 close();
@@ -727,13 +727,14 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
               message={loadError}
               retryLabel={t('common.retry')}
               onRetry={() => loadData(true)}
+              retrying={isLoading || isRefreshing}
               className={hasAnyLogEntries ? 'mb-4' : undefined}
             />
           )}
 
           {/* Content */}
           <>
-            {isLoading ? (
+            {isLoading && !loadError ? (
               <LoadingState
                 variant="spinner"
                 message={t('management.logRemoval.loading.scanning')}
@@ -857,6 +858,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                             message={t('management.logRemoval.errors.countFailedForDatasource')}
                             retryLabel={t('common.retry')}
                             onRetry={() => loadData(true)}
+                            retrying={isRefreshing}
                           />
                         </div>
                       ) : hasEntries ? (

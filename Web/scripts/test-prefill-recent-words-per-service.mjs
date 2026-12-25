@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { textsIn } from './component-tree.mjs';
-import { markupOf, mountPanel } from './prefill-panel.mjs';
+import { commandCard, mountPanel } from './prefill-panel.mjs';
 import { appTranslator } from './transpile-module.mjs';
 
 /**
@@ -10,30 +10,22 @@ import { appTranslator } from './transpile-module.mjs';
  * page and no length of time on the Xbox page, in both languages.
  */
 
-const COMMANDS = 'src/components/features/prefill/PrefillCommandButtons.tsx';
-const icon = () => null;
-
 /** The words the page of `serviceId` shows for Recent Played: on its button and in the window it opens. */
 const recentPlayedWords = async (serviceId, language) => {
   const useTranslation = () => ({ t: appTranslator.getFixedT(language) });
   const page = await mountPanel({ serviceId, bindings: { useTranslation } });
   try {
-    const card = markupOf(
-      COMMANDS,
-      'PrefillCommandButtons',
-      {
-        PREFILL_COMMANDS: [
-          { id: 'prefill', icon },
-          { id: 'prefill-recent', icon }
-        ],
-        UTILITY_COMMANDS: [],
-        OS_OPTIONS: [],
-        getThreadOptions: () => [],
-        useTranslation
-      },
+    const card = commandCard(
       {
         ...page.propsOf('PrefillCommandButtons'),
         supportedCommands: ['prefill', 'prefill-recent']
+      },
+      {
+        useTranslation,
+        PREFILL_COMMANDS: [
+          { id: 'prefill', icon: 'svg' },
+          { id: 'prefill-recent', icon: 'svg' }
+        ]
       }
     );
     page.propsOf('PrefillCommandButtons').onCommandClick('prefill-recent');

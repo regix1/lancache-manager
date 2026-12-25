@@ -93,6 +93,7 @@ test('a sign-in that succeeded does not cancel itself', async () => {
     state: {},
     isSubmitting: false,
     loading: false,
+    inputMissing: false,
     setIsSubmitting: (value) => submitting.push(value),
     handleAuthenticate: async () => true,
     onClose: () => {

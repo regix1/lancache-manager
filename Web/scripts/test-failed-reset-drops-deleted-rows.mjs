@@ -509,7 +509,7 @@ const readersAfterCommit = () => {
           (typescript.isStringLiteral(node) || typescript.isIdentifier(node)) &&
           READ_AFTER_COMMIT.includes(node.text)
       );
-      return collectNodes(source, subscribes(source)).length > 0 && names.length > 0;
+      return collectNodes(source, subscribes).length > 0 && names.length > 0;
     });
 };
 

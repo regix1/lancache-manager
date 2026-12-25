@@ -457,7 +457,6 @@ export const itemBindings = (cancelConfig, extraBindings = {}) => ({
     t: (key, values) => (values ? `${key}:${JSON.stringify(values)}` : key)
   }),
   useAuth: () => ({ isAdmin: true, sessionType: 'admin' }),
-  useSteamWebApiStatus: () => ({ status: { hasApiKey: true } }),
   useActiveExpiry: (expiresAt, active = true) =>
     active && expiresAt && Date.parse(expiresAt) > Date.now() ? expiresAt : null,
   useFormattedDateTime: (value) => (value ? String(value) : ''),

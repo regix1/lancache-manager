@@ -458,7 +458,6 @@ export interface Config {
   logsPath: string;
   dataPath: string;
   cacheDeleteMode: string;
-  steamAuthMode: string;
   timeZone: string;
   cacheWritable: boolean;
   logsWritable: boolean;

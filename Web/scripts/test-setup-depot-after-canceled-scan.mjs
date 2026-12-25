@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  advanceSeconds,
-  eventHub,
-  heldPage,
-  mount,
-  reconnectHub,
-  turns
-} from './component-hooks.mjs';
+import { reconnectHub, turns } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn, ofType } from './component-tree.mjs';
-import { ApiError, failedAttempt } from './failure-attempt.mjs';
-import { mountCancelStep, running } from './pics-step.mjs';
-import { compileToUrl, ordersOf } from './transpile-module.mjs';
+import { ApiError } from './failure-attempt.mjs';
+import { mountCancelStep, openDepotStep, running, SCANNING } from './pics-step.mjs';
+import { ordersOf } from './transpile-module.mjs';
 
 /**
  * The setup wizard around a Steam scan the person canceled. The server answers the cancel at once and
@@ -20,13 +13,8 @@ import { compileToUrl, ordersOf } from './transpile-module.mjs';
  * its event arrived. A download that is started again does not show the progress of the last one.
  */
 
-const { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } = await import(
-  await compileToUrl('../src/utils/statusVariant.ts')
-);
-
 const TEXT = 'initialization.depotInit';
 const REFUSED = 'errors.conflict.duplicate';
-const SCANNING = { steamKit2: { isRebuildRunning: true }, database: { totalMappings: 42 } };
 const IDLE = { steamKit2: { isRebuildRunning: false }, database: { totalMappings: 42 } };
 const SCAN_CANCELED = {
   scanMode: 'full',
@@ -38,76 +26,11 @@ const SCAN_CANCELED = {
 /** How long the step may take to notice that the scan has ended. */
 const NOTICE_SECONDS = 10;
 
-/** The depot step on a server whose scan runs, with its first status read and each download held. */
-const openDepotStep = async (t, hideOptions) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
-  const hub = eventHub();
-  const translation = { t: (key) => key };
-  const server = { status: SCANNING, statusReads: 0, completed: 0 };
-  let page;
-  const { draw, unmount } = mount(
-    'src/components/initialization/steps/DepotInitStep.tsx',
-    'DepotInitStep',
-    {
-      STATUS_SURFACE_CLASSES,
-      VARIANT_BY_STATUS,
-      ApiError,
-      failedAttempt,
-      useTranslation: () => translation,
-      useSignalR: () => hub,
-      isAbortError: () => false,
-      getErrorMessage: String,
-      getChangeErrorMessage: String,
-      formatCount: String,
-      formatPercent: String,
-      ApiService: {
-        getPicsStatus: async () => {
-          server.statusReads += 1;
-          return server.statusReads === 1 ? page.held('status')() : server.status;
-        },
-        downloadPrecreatedDepotData: () => page.held('download')()
-      }
-    }
+/** Every text the step hands a control or draws, wherever it stands. */
+const shows = (step, text) =>
+  elementsIn(step.drawOnce()).some(({ props: given }) =>
+    Object.values(given).flat().includes(text)
   );
-  const nothing = () => undefined;
-  const onComplete = () => {
-    server.completed += 1;
-  };
-  const props = {
-    picsData: null,
-    hideOptions,
-    onGenerateOwn: nothing,
-    onContinue: nothing,
-    onComplete
-  };
-  page = heldPage(() => draw(props), unmount);
-  await page.settle();
-  const held = (name) => page.reads.filter(({ api }) => api === name);
-  const refuse = async () => {
-    const [download] = held('download');
-    page.reads.splice(page.reads.indexOf(download), 1);
-    const body = { stageKey: REFUSED };
-    download.reject(
-      new ApiError({ message: 'conflict', status: 409, kind: 'conflict', body, cause: body })
-    );
-    await page.settle();
-  };
-  const deliver = async (event, body) => {
-    hub.deliver(event, body);
-    await page.settle();
-  };
-  const wait = (seconds) => advanceSeconds(t, seconds, nothing, () => page.settle());
-  /** Every text the step hands a control or draws, wherever it stands. */
-  const shows = (text) =>
-    elementsIn(page.drawOnce()).some(({ props: given }) =>
-      Object.values(given).flat().includes(text)
-    );
-  const close = () => {
-    unmount();
-    t.mock.timers.reset();
-  };
-  return { ...page, hub, server, held, refuse, deliver, wait, shows, close };
-};
 
 /** The handler of the step's Retry, on a button or on a box that takes one; null when it is off. */
 const retryOf = (tree) => {
@@ -174,7 +97,7 @@ test('a GitHub download refused by the ending scan can be started again', async 
 
     const wrong = [];
     if (ofType(step.drawOnce(), 'LoadingSpinner').length > 0) wrong.push('the spinner stays');
-    if (!step.shows(REFUSED)) wrong.push('the refusal is not shown');
+    if (!shows(step, REFUSED)) wrong.push('the refusal is not shown');
     if (step.server.completed > 0) wrong.push('the step moved on without a download');
     const retry = retryOf(step.drawOnce());
     if (!retry) wrong.push('there is no Retry to press');
@@ -183,7 +106,7 @@ test('a GitHub download refused by the ending scan can be started again', async 
       retry();
       await step.settle();
       assert.equal(step.held('download').length, 1, 'Retry starts the download');
-      assert.ok(step.shows(REFUSED), 'the refusal stays until the new download answers');
+      assert.ok(shows(step, REFUSED), 'the refusal stays until the new download answers');
       await step.answer(step.held('download'), undefined);
       await step.wait(2);
       assert.equal(step.server.completed, 1, 'the finished download moves the wizard on');
@@ -218,7 +141,7 @@ test('the depot choices come back when the scan they waited for has ended', asyn
     const wrong = [];
     if (choices().some(({ props }) => props.disabled || props.loading))
       wrong.push('the choices are off');
-    if (step.shows(waiting)) wrong.push('the step says an operation is in progress');
+    if (shows(step, waiting)) wrong.push('the step says an operation is in progress');
     if (step.server.completed > 0) wrong.push('the step moved on without a download');
     if (wrong.length > 0) off.push(`${name}: ${wrong.join(' and ')}`);
     step.close();

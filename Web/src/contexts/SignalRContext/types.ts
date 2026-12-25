@@ -808,7 +808,6 @@ export interface MappingCompleteEvent {
 }
 
 export interface DepotMappingStartedEvent extends MappingStartedEvent {
-  isLoggedOn?: boolean;
   status: OperationStatus;
   scanMode?: 'incremental' | 'full' | 'github';
   totalApps?: number;
@@ -821,7 +820,6 @@ export interface DepotMappingStartedEvent extends MappingStartedEvent {
 
 export interface DepotMappingProgressEvent extends MappingProgressEvent {
   progressPercent?: number;
-  isLoggedOn?: boolean;
   scanMode?: 'incremental' | 'full' | 'github';
   processedBatches?: number;
   totalBatches?: number;
@@ -845,7 +843,6 @@ export interface DepotMappingCompleteEvent extends MappingCompleteEvent {
   totalApps?: number;
   totalBatches?: number;
   depotMappingsFound?: number;
-  isLoggedOn?: boolean;
   timestamp?: string;
 }
 

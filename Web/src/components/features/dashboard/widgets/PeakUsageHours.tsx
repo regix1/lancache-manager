@@ -112,10 +112,10 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
   const [metric, setMetric] = useState<PeakUsageMetric>('bytes');
 
   // Consume hourly activity data from batched context
-  const { hourlyActivity: displayData, loading, error, failed, refetch } = useHourlyActivity();
+  const { hourlyActivity: displayData, loading, error, failed } = useHourlyActivity();
   const loadError = failed ? error : null;
   // A batch whose every section failed has one box at the top of the Dashboard instead.
-  const { batchFailed } = useStats();
+  const { batchFailed, batchRetrying, retryBatch } = useStats();
 
   const viewerZone = getEffectiveTimezone();
 
@@ -314,7 +314,8 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
             title={t('widgets.peakUsageHours.loadFailed')}
             message={loadError}
             retryLabel={t('common.retry')}
-            onRetry={() => refetch()}
+            onRetry={retryBatch}
+            retrying={batchRetrying}
           />
         )}
         {badge ? <div className="dash-range-footer">{badge}</div> : null}
@@ -514,7 +515,8 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
           title={t('widgets.peakUsageHours.loadFailed')}
           message={loadError}
           retryLabel={t('common.retry')}
-          onRetry={() => refetch()}
+          onRetry={retryBatch}
+          retrying={batchRetrying}
         />
       )}
 

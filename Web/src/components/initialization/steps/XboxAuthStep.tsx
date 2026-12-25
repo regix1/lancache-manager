@@ -34,19 +34,29 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
     setError(failedAttempt(message));
   };
 
-  const { state, actions, startLogin, cancelLogin, authStatus, identity, refreshStatus } =
-    useXboxMappingAuth({
-      onSuccess: handleSuccess,
-      onError: handleError
-    });
+  const {
+    state,
+    actions,
+    startLogin,
+    cancelLogin,
+    authStatus,
+    statusLoading,
+    identity,
+    refreshStatus
+  } = useXboxMappingAuth({
+    onSuccess: handleSuccess,
+    onError: handleError
+  });
 
   const succeededForCaller =
     succeeded === identity || (authStatus?.canManage === true && authStatus.isAuthenticated);
   const signedInStatus =
     authStatus?.isAuthenticated === true &&
     (authStatus.canManage === true || authStatus.ownershipReason === 'login-in-progress');
-  const reason =
-    state.canAuthenticate === false
+  // While the first read is out nothing is known yet, so nothing is said.
+  const reason = statusLoading
+    ? null
+    : state.canAuthenticate === false
       ? state.accessUnavailable
         ? t('errors.integration.statusUnavailable')
         : t(getIntegrationReasonKey(state.ownershipReason))
@@ -232,14 +242,14 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
       </Button>
 
       {/* Skip */}
-      <div className="text-center">
+      <div className="flex justify-center">
         <Button
           type="button"
           variant="transparent"
           size="sm"
           onClick={onSkip}
           disabled={state.loading}
-          className="text-sm text-themed-muted hover:text-themed-secondary smooth-transition"
+          className="text-sm text-themed-muted hover:text-themed-secondary smooth-transition !whitespace-normal"
         >
           {t('initialization.xboxAuth.skipNote')}
         </Button>

@@ -437,10 +437,10 @@ test('the events page offers a user-role account, and an admin in demo mode, no 
     });
     const tree = draw(() => EventsTab({}));
     const one = (type) => elementsIn(tree).filter((element) => element.type === type)[0];
+    const newEvents = elementsIn(tree).filter((element) => element.type === Button);
     return {
-      newEvent: elementsIn(tree).filter(
-        (element) => element.type === Button && !element.props.disabled
-      ).length,
+      newEvents: newEvents.length,
+      newEvent: newEvents.filter((element) => !element.props.disabled).length,
       calendar: one(EventCalendar),
       list: one(EventList),
       modal: one(EventModal)
@@ -453,6 +453,8 @@ test('the events page offers a user-role account, and an admin in demo mode, no 
   ]) {
     const member = drawAs(sessionType, 'calendar', mockMode);
     assert.equal(member.newEvent, 0, `${who} got a live New event button`);
+    if (sessionType === 'user')
+      assert.equal(member.newEvents, 0, `${who} got a New event button that is off`);
     assert.equal(member.calendar.props.onDayClick, undefined, `${who} can add an event from a day`);
     assert.equal(member.modal.props.readOnly, true, `the event dialog of ${who} can be edited`);
     assert.equal(

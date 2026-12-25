@@ -26,9 +26,10 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
   const { t } = useTranslation();
   const {
     steamAuthMode,
-    access,
+    access: storedAccess,
     username: authenticatedUsername,
     error: loadError,
+    isLoading: statusLoading,
     refreshSteamAuth
   } = useSteamAuth();
   const { authenticationEnabled, accountId, sessionId, authMode } = useAuth();
@@ -43,7 +44,7 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
     setLoading(false);
   }, [identity]);
 
-  const { state, actions, loginDeadline } = useSteamAuthentication({
+  const { state, actions, loginDeadline, endedAccess } = useSteamAuthentication({
     autoStartPics,
     onSuccess: (message) => {
       setShowAuthModal(false);
@@ -51,6 +52,7 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
       onSuccess?.(message);
     }
   });
+  const access = endedAccess ?? storedAccess;
 
   useEffect(() => {
     const savedPref = storage.getItem('autoStartPics');
@@ -105,11 +107,14 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
 
   const canManage = !mockMode && access?.canManage === true;
   const canSignIn = !mockMode && (access?.canSignIn === true || access?.canRecover === true);
-  const reason = !access
-    ? t('errors.integration.statusUnavailable')
-    : access.ownershipReason
-      ? t(getIntegrationReasonKey(access.ownershipReason))
-      : null;
+  // While the first read is out nothing is known yet, so nothing is said.
+  const reason = statusLoading
+    ? null
+    : !access
+      ? t('errors.integration.statusUnavailable')
+      : access.ownershipReason
+        ? t(getIntegrationReasonKey(access.ownershipReason))
+        : null;
   const isAuthenticated = steamAuthMode === 'authenticated';
 
   return (

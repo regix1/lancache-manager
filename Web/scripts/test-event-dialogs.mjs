@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
 import { hookStore, quietConsole } from './component-hooks.mjs';
+import { eventFrom } from './event-form.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { mountEvents } from './reset-readers.mjs';
 import {
@@ -1286,13 +1287,7 @@ test('text typed while an event is being saved stays, and the next Save stores i
       const saves = [];
       const store = (id, request) => {
         const event = {
-          id,
-          name: request.name,
-          description: request.description,
-          startTimeUtc: new Date(request.startTime * 1000).toISOString(),
-          endTimeUtc: new Date(request.endTime * 1000).toISOString(),
-          colorIndex: request.colorIndex,
-          createdAtUtc: savedEvent.createdAtUtc,
+          ...eventFrom(id, request),
           updatedAtUtc: `2026-12-02T09:00:0${saves.length}Z`
         };
         stored.set(id, event);

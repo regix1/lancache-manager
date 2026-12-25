@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turns } from './component-hooks.mjs';
-import { buttonLabeled, elementsIn, featureTree, ofType } from './component-tree.mjs';
-import { ApiError } from './failure-attempt.mjs';
+import { turns } from './component-hooks.mjs';
+import { buttonLabeled, elementsIn, ofType } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { make, moduleUrl } from './transpile-module.mjs';
+import { mountDialog } from './schedule-dialog.mjs';
 
 const DIALOG =
   'src/components/features/management/schedules/custom-schedule/CustomScheduleModal.tsx';
 const BASE_KEY = 'management.schedules.customSchedule';
-const t = (key) => key;
 
 // Expressions the repeat controls cannot show; each has a run inside every window below.
 const EXPRESSIONS = ['0 3 1,15 * *', '0 3 * * 1-5', '*/30 * * * *'];
@@ -44,22 +41,7 @@ const WINDOW_CHANGES = {
   }
 };
 
-const mountDialog = async () => {
-  const { hooks, draw, unmount } = hookStore();
-  const { Root: Dialog, draw: drawFeatures } = await featureTree(
-    DIALOG,
-    'CustomScheduleModal',
-    {
-      React: { ...React, ...hooks },
-      ...hooks,
-      useTranslation: () => ({ t }),
-      // The time zone menu is not read here, and its few hundred rows take most of each draw.
-      listZoneRegions: () => [],
-      useReaderClock: () => ({ use24Hour: true, useLocalTimezone: false, useUtc: true }),
-      useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', { ...hooks, ApiError })
-    },
-    { '@/i18n': moduleUrl("export default { t: (key) => key, language: 'en' };") }
-  );
+const mountSchedule = async () => {
   const sent = [];
   const props = {
     opened: false,
@@ -71,7 +53,11 @@ const mountDialog = async () => {
       return { status: 'saved' };
     }
   };
-  const render = () => draw(() => drawFeatures(Dialog(props)));
+  const { render, unmount } = await mountDialog(DIALOG, 'CustomScheduleModal', props, {
+    // The time zone menu is not read here, and its few hundred rows take most of each draw.
+    listZoneRegions: () => [],
+    useReaderClock: () => ({ use24Hour: true, useLocalTimezone: false, useUtc: true })
+  });
   const boxes = () => elementsIn(render()).filter((element) => element.type === 'input');
   return {
     sent,
@@ -104,7 +90,7 @@ const mountDialog = async () => {
 
 test('a change of the time window keeps a hand-written cron expression', async (t) => {
   const wrong = [];
-  const dialog = await mountDialog();
+  const dialog = await mountSchedule();
   t.after(dialog.unmount);
   for (const expression of EXPRESSIONS) {
     for (const [name, { from, to, change }] of Object.entries(WINDOW_CHANGES)) {
@@ -133,7 +119,7 @@ test('a change of the time window keeps a hand-written cron expression', async (
 
 test('an expression typed while the schedule is being saved stays, and the next Save stores it', async (t) => {
   const opened = { expression: '0 3 * * *', timeZoneId: 'UTC', ...NO_WINDOW };
-  const dialog = await mountDialog();
+  const dialog = await mountSchedule();
   t.after(dialog.unmount);
   for (const typing of [true, false]) {
     // The server stores at once and answers when the test says so.

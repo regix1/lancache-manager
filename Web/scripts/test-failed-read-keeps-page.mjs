@@ -3,15 +3,15 @@ import test from 'node:test';
 import React from 'react';
 import typescript from 'typescript';
 import { group, mountClients } from './clients-page.mjs';
-import { heldPage, hookStore, loadLifecycle, mount, quietConsole } from './component-hooks.mjs';
-import { buttonLabeled, elementsIn, inert, ofType, withStubs } from './component-tree.mjs';
+import { mount, quietConsole } from './component-hooks.mjs';
+import { buttonLabeled, elementsIn, ofType } from './component-tree.mjs';
 import { answerAll, openGrafanaCard, POLLING_PICKS } from './grafana-card.mjs';
+import { mountNicknames } from './nickname-context.mjs';
 import { prefillAnswers, steamHubRoute } from './prefill-page.mjs';
 import { openTab } from './tab-page.mjs';
 import {
   bindLifted,
   liftConstArrow,
-  make,
   server,
   settle,
   translator,
@@ -78,41 +78,6 @@ test('a nickname created while its reload fails opens with its name once the lis
   assert.equal(page.saveBar().dirty, false, 'the stored nickname reads as unsaved');
 });
 
-const GROUPS = 'src/contexts/ClientGroupContext.tsx';
-
-/** The nickname context for `viewer`, its reads held. */
-const mountNicknames = (viewer) => {
-  const { hooks, draw, unmount } = hookStore();
-  const mock = { mockMode: false };
-  let reconnect;
-  let page;
-  class ApiError extends Error {}
-  const Groups = make(
-    GROUPS,
-    'ClientGroupProvider',
-    withStubs(GROUPS, {
-      React: { ...React, ...hooks },
-      ...hooks,
-      ApiError,
-      useAuth: () => viewer,
-      useDefaultGuestPreferences: () => ({ prefs: { showClientNicknames: true } }),
-      useMockMode: () => mock,
-      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-      useReconnectRefetch: (_connected, refetch) => {
-        reconnect = refetch;
-      },
-      useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
-      useLoadLifecycle: loadLifecycle(hooks),
-      useTimeoutCallback: () => () => undefined,
-      MockDataService: { generateMockClientGroups: () => [group(9, 'Made up', [ADDRESS])] },
-      ApiService: { getClientGroups: (...args) => page.held('nicknames')(...args) },
-      ClientGroupContext: { Provider: inert('ClientGroupContext') }
-    })
-  );
-  const shown = () => draw(() => Groups({ children: null })).props.value;
-  page = heldPage(shown, unmount);
-  return { ...page, shown, mock, reconnect: () => reconnect(), ApiError };
-};
 const failRead = async (page, error) => {
   page.reads.shift().reject(error);
   await page.settle();
@@ -120,7 +85,10 @@ const failRead = async (page, error) => {
 
 test('the nickname list counts as loaded from its first read until it is dropped', async () => {
   await quietConsole(async () => {
-    const page = mountNicknames({ authMode: 'authenticated', isLoading: false });
+    const page = mountNicknames(
+      { authMode: 'authenticated', isLoading: false },
+      { mockGroups: [group(9, 'Made up', [ADDRESS])] }
+    );
     await page.settle();
     assert.equal(page.shown().loaded, false);
     await page.answer([page.reads[0]], []);

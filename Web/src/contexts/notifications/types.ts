@@ -217,7 +217,6 @@ export interface UnifiedNotification {
     mappingsApplied?: number;
     percentComplete?: number;
     isProcessing?: boolean;
-    isLoggedOn?: boolean;
     downloadsUpdated?: number;
 
     // For game_detection

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DESK, DESK_ADDRESS, DESK_ID, group, mountClients } from './clients-page.mjs';
-import { ApiError } from './failure-attempt.mjs';
+import { DESK, DESK_ADDRESS, DESK_ID, group, mountClients, rulesChanged } from './clients-page.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -48,13 +47,7 @@ const ruleForm = (title) => async () => {
   };
   page.api.getStatsExclusions = async () => ({ ...stored, unmeasuredPrefillPlatforms: [] });
   page.api.updateStatsExclusionRules = async (rules, version) => {
-    if (version !== stored.version)
-      throw new ApiError({
-        status: 409,
-        kind: 'conflict',
-        body: { error: 'changed' },
-        message: 'The rules were changed'
-      });
+    if (version !== stored.version) throw rulesChanged();
     store(rules);
     return stored;
   };

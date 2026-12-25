@@ -638,9 +638,12 @@ const liftSteamSignIn = (fetch, open = {}) => {
     identityRef: { current: undefined },
     integration: {
       identity: undefined,
-      access: { canSignIn: true },
       refresh: async () => undefined
     },
+    access: { canSignIn: true },
+    attemptStarted: () => undefined,
+    attemptEnded: () => undefined,
+    attemptSaved: () => undefined,
     attemptRef,
     uncertainEndingRef: { current: false },
     errorAccessRef: { current: null },

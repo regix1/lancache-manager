@@ -220,7 +220,6 @@ const openWizard = async (t) => {
     API_BASE: '/api',
     getErrorMessage: (error) => error.message,
     isTimeoutError,
-    failedAttempt,
     SetupStatusContext: { Provider: 'Provider' },
     // The read's own limit never passes here; the wait before a repeated save is run by `passWaits`.
     setTimeout: (callback, delay) => (delay < 10000 ? waits.push(callback) : 0),
@@ -240,7 +239,8 @@ const openWizard = async (t) => {
     useAuth: () => ({ authenticationEnabled: true, accountMode: 'password' }),
     isAdminAccountRequired: () => false,
     ApiService: api,
-    isTimeoutError
+    isTimeoutError,
+    failedAttempt
   });
   let wizard;
   const page = heldPage(
@@ -266,7 +266,7 @@ const openWizard = async (t) => {
       for (const wait of waits.splice(0)) wait();
       await page.settle();
     },
-    message: () => setup.syncError?.text ?? null,
+    message: () => wizard.syncError?.text ?? null,
     shown: () => ({
       currentSetupStep: wizard.currentStep,
       dataSourceChoice: wizard.dataSourceChoice,
@@ -472,6 +472,351 @@ test('a lost save that never landed is sent once more', async (t) => {
   assert.equal(wizard.message(), null);
   wizard.unmount();
 });
+
+test('the failure shows once the resend failed too, and a read of the stored state leaves it there', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'permissions-check' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  server.loses = () => true;
+  await wizard.press('handlePermissionsCheckComplete');
+  server.lost[0].timeOut();
+  await wizard.settle();
+  assert.equal(server.lost.length, 2, 'the save is not sent once more');
+  assert.equal(wizard.message(), null, 'the failure shows while the resend is out');
+  server.lost[1].timeOut();
+  await wizard.settle();
+  assert.equal(wizard.message(), 'initialization.errors.syncProgressFailed');
+
+  await wizard.press('handleExternalDbFormComplete');
+  assert.equal(wizard.message(), 'initialization.errors.syncProgressFailed');
+  server.loses = () => false;
+  await wizard.press('handleImportComplete');
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+const FAILURE = 'initialization.errors.syncProgressFailed';
+
+test('fields that failed while the server was away are stored with the next save that works', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'epic-auth', dataSourceChoice: 'epic' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  server.away = true;
+  for (const press of [['handleEpicAuthComplete'], ['handleXboxAuthComplete']]) {
+    await wizard.press(...press);
+    for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
+  }
+  assert.equal(wizard.message(), FAILURE);
+
+  server.away = false;
+  await wizard.press('handlePlatformContinue');
+  const wanted = {
+    currentSetupStep: 'log-processing',
+    dataSourceChoice: null,
+    completedPlatforms: { ...NO_PLATFORM, epic: true, xbox: true }
+  };
+  assert.deepEqual(kept(server), wanted, 'the server misses a field that failed before');
+  assert.equal(wizard.message(), null, 'the message stays although every field is stored');
+  assert.deepEqual(
+    server.saves.map((save) => Object.keys(save)[0]).toSorted(),
+    FIELDS.toSorted(),
+    'each field is sent once, with its newest value'
+  );
+  wizard.unmount();
+
+  const again = await openWizard(t);
+  await again.settle();
+  assert.deepEqual(again.shown(), wanted);
+  again.unmount();
+});
+
+/** What the other browser window of the next tests stored while this one could not reach the server. */
+const OTHER_WINDOW = {
+  dataSourceChoice: 'steam',
+  completedPlatforms: platforms({ epic: true, xbox: true })
+};
+
+/** A wizard whose finished Epic step failed in an outage that is over: two fields and the step are unsaved. */
+const openAfterOutage = async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'epic-auth', dataSourceChoice: 'epic' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  server.away = true;
+  await wizard.press('handleEpicAuthComplete');
+  for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
+  assert.equal(wizard.message(), FAILURE);
+  server.away = false;
+  return { server, wizard };
+};
+
+test('what another window stored during an outage is shown and not written over', async (t) => {
+  const { server, wizard } = await openAfterOutage(t);
+  Object.assign(server.stored, OTHER_WINDOW);
+  await wizard.press('handlePlatformContinue');
+  const wanted = { currentSetupStep: 'log-processing', ...OTHER_WINDOW };
+  assert.deepEqual(server.stored, wanted, 'the server lost what the other window stored');
+  assert.deepEqual(wizard.shown(), kept(server), 'the page shows something else than the server');
+  assert.equal(wizard.message(), null);
+  assert.deepEqual(server.saves, [{ currentSetupStep: 'log-processing' }]);
+
+  // The source this page sent last, before the outage, is a change again.
+  await wizard.press('handleGoBack');
+  await wizard.press('handleEpicAuthSkip');
+  assert.equal(server.stored.dataSourceChoice, null);
+  assert.equal(server.stored.completedPlatforms, OTHER_WINDOW.completedPlatforms);
+  wizard.unmount();
+});
+
+for (const { name, stored, press, source, ends } of [
+  {
+    name: 'a step another window stored is shown on a page with no source, and not written over',
+    stored: { currentSetupStep: 'epic-auth', dataSourceChoice: 'epic' },
+    press: ['handleEpicAuthSkip'],
+    source: null,
+    ends: 'xbox-auth'
+  },
+  {
+    name: 'a step another window stored does not move a person who is in the steps of a source',
+    stored: { currentSetupStep: 'platform-setup' },
+    press: ['handleSelectPlatform', 'steam'],
+    source: 'steam',
+    ends: 'steam-api-key'
+  }
+]) {
+  test(name, async (t) => {
+    const server = setupServer(t, stored);
+    const wizard = await openWizard(t);
+    await wizard.settle();
+    const lostWith = (field) => server.lost.filter(({ save }) => field in save);
+    server.loses = (save) =>
+      'currentSetupStep' in save || lostWith('dataSourceChoice').length === 0;
+    await wizard.press(...press);
+    for (let tries = 0; tries < 2; tries += 1) {
+      lostWith('currentSetupStep').at(-1).timeOut();
+      await wizard.settle();
+    }
+    assert.equal(wizard.message(), FAILURE);
+
+    server.stored.currentSetupStep = 'xbox-auth';
+    server.loses = () => false;
+    lostWith('dataSourceChoice')[0].timeOut();
+    await wizard.settle();
+    assert.deepEqual(kept(server), {
+      currentSetupStep: ends,
+      dataSourceChoice: source,
+      completedPlatforms: NO_PLATFORM
+    });
+    assert.deepEqual(wizard.shown(), kept(server));
+    assert.equal(wizard.message(), null);
+    wizard.unmount();
+  });
+}
+
+test('platforms two windows finished during an outage are joined', async (t) => {
+  const { server, wizard } = await openAfterOutage(t);
+  server.stored.completedPlatforms = platforms({ steam: 'github', xbox: true });
+  server.loses = (save) => 'completedPlatforms' in save;
+  await wizard.press('handlePlatformContinue');
+  const joined = { steam: 'github', epic: true, xbox: true };
+  assert.deepEqual(wizard.shown().completedPlatforms, joined);
+  assert.equal(wizard.message(), FAILURE, 'the message is gone before the platforms are stored');
+  server.loses = () => false;
+  server.lost[0].timeOut();
+  await wizard.settle();
+  assert.deepEqual(kept(server).completedPlatforms, joined);
+  assert.equal(server.saves.filter((save) => 'completedPlatforms' in save).length, 2);
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+test('a lost save of the platforms is repeated with those another window finished meanwhile', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'epic-auth', dataSourceChoice: 'epic' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  server.loses = (save) => 'completedPlatforms' in save && server.lost.length === 0;
+  await wizard.press('handleEpicAuthComplete');
+  server.stored.completedPlatforms = platforms({ xbox: true });
+  server.lost[0].timeOut();
+  await wizard.settle();
+  assert.deepEqual(kept(server).completedPlatforms, { ...NO_PLATFORM, epic: true, xbox: true });
+  assert.deepEqual(wizard.shown(), kept(server));
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+test('a source picked during an outage stays when another window stored one too', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'platform-setup' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  server.away = true;
+  await wizard.press('handleSelectPlatform', 'steam');
+  for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
+  server.away = false;
+  server.stored.dataSourceChoice = 'github';
+  await wizard.press('handleSteamApiKeyComplete');
+  assert.equal(wizard.shown().dataSourceChoice, 'steam', 'the source changed under the person');
+  assert.equal(server.stored.dataSourceChoice, 'steam');
+  assert.equal(wizard.message(), null);
+
+  await wizard.press('handleSteamAuthComplete', true);
+  await wizard.press('handleDepotInitComplete');
+  assert.deepEqual(wizard.shown(), {
+    currentSetupStep: 'log-processing',
+    dataSourceChoice: 'steam',
+    completedPlatforms: { ...NO_PLATFORM, steam: 'steam' }
+  });
+  assert.deepEqual(kept(server), wizard.shown());
+  wizard.unmount();
+});
+
+test('the message goes when another window has completed the setup', async (t) => {
+  const { server, wizard } = await openAfterOutage(t);
+  server.isCompleted = true;
+  server.stored = { currentSetupStep: null, dataSourceChoice: null, completedPlatforms: null };
+  await wizard.press('handlePlatformContinue');
+  assert.equal(wizard.message(), null);
+  assert.deepEqual(server.saves, [{ currentSetupStep: 'log-processing' }]);
+  wizard.unmount();
+});
+
+test('a late save that is lost is not repeated over what another window stored meanwhile', async (t) => {
+  const { server, wizard } = await openAfterOutage(t);
+  server.loses = (save) => 'completedPlatforms' in save;
+  await wizard.press('handlePlatformContinue');
+  assert.equal(server.lost.length, 1, 'the platforms are not sent late');
+  server.stored.completedPlatforms = OTHER_WINDOW.completedPlatforms;
+  server.lost[0].timeOut();
+  await wizard.settle();
+  assert.equal(server.lost.length, 1, 'the platforms are sent again');
+  assert.equal(server.stored.completedPlatforms, OTHER_WINDOW.completedPlatforms);
+  assert.deepEqual(wizard.shown(), kept(server));
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+test('an older save of this page that landed during an outage does not count as another window', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'platform-setup' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  server.loses = (save) => save.dataSourceChoice === 'epic';
+  await wizard.press('handleSelectPlatform', 'epic');
+  server.away = true;
+  await wizard.press('handleSelectPlatform', 'xbox');
+  for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
+  server.lost[0].land();
+  server.away = false;
+  await wizard.press('handlePlatformContinue');
+  assert.equal(server.stored.dataSourceChoice, 'xbox');
+  assert.equal(wizard.shown().dataSourceChoice, 'xbox');
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+test('a failed read before a late save sends nothing and keeps the message', async (t) => {
+  const { server, wizard } = await openAfterOutage(t);
+  Object.assign(server.stored, OTHER_WINDOW);
+  server.holdReads = true;
+  await wizard.press('handlePlatformContinue');
+  assert.equal(server.heldReads.length, 2, 'the stored state is not read for both fields');
+  server.holdReads = false;
+  for (const read of server.heldReads.splice(0)) read.fail();
+  await wizard.settle();
+  const sent = server.requests;
+  for (let draw = 0; draw < 20; draw += 1) await wizard.passWaits();
+  assert.equal(server.requests, sent, 'the page keeps asking');
+  assert.deepEqual(server.saves, [{ currentSetupStep: 'log-processing' }]);
+  assert.equal(wizard.shown().dataSourceChoice, null, 'the page dropped what it could not check');
+  assert.equal(wizard.message(), FAILURE);
+
+  // The next save that works asks again.
+  await wizard.press('handleGoBack');
+  assert.deepEqual(kept(server), wizard.shown());
+  assert.equal(server.stored.dataSourceChoice, OTHER_WINDOW.dataSourceChoice);
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+test('the repeat of an older save that lands over a newer value does not stay', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'platform-setup' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  server.loses = (save) => save.dataSourceChoice === 'epic';
+  await wizard.press('handleSelectPlatform', 'epic');
+  server.lost[0].timeOut();
+  await wizard.settle();
+  assert.equal(server.lost.length, 2, 'the older save is not sent once more');
+  await wizard.press('handleSelectPlatform', 'xbox');
+  assert.equal(server.stored.dataSourceChoice, 'xbox');
+  server.lost[1].land();
+  server.lost[1].timeOut();
+  await wizard.settle();
+  assert.equal(server.stored.dataSourceChoice, 'xbox', 'the server ends with the older value');
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+test('a field that fails for good keeps its message while another field of the same press is stored', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'epic-auth', dataSourceChoice: 'epic' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  const lostWith = (field) => server.lost.filter(({ save }) => field in save);
+  server.loses = (save) =>
+    'completedPlatforms' in save ||
+    ('dataSourceChoice' in save && lostWith('dataSourceChoice').length === 0);
+  /** Ends every save of the platforms that is out, and the one resend each of them gets. */
+  const failPlatforms = async () => {
+    for (let tries = 0; tries < 2; tries += 1) {
+      lostWith('completedPlatforms').at(-1).timeOut();
+      await wizard.settle();
+    }
+  };
+  await wizard.press('handleEpicAuthComplete');
+  await failPlatforms();
+  assert.equal(wizard.message(), FAILURE);
+  assert.equal(lostWith('completedPlatforms').length, 2);
+
+  lostWith('dataSourceChoice')[0].timeOut();
+  await wizard.settle();
+  assert.equal(server.stored.dataSourceChoice, null, 'the resend of the source did not land');
+  assert.equal(wizard.message(), FAILURE, 'the stored source hides that the platforms failed');
+  await failPlatforms();
+  const sent = server.requests;
+  for (let draw = 0; draw < 20; draw += 1) await wizard.passWaits();
+  assert.equal(server.requests, sent, 'the page keeps sending the field the server never answers');
+  assert.equal(lostWith('completedPlatforms').length, 4);
+  assert.equal(wizard.message(), FAILURE);
+
+  server.loses = () => false;
+  await wizard.press('handlePlatformContinue');
+  assert.deepEqual(kept(server), wizard.shown());
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+for (const { name, newer, ends } of [
+  { name: 'another step', newer: ['handleImportComplete'], ends: 'platform-setup' },
+  {
+    name: 'the same step again',
+    newer: ['handleGoBack', 'handlePermissionsCheckComplete'],
+    ends: 'import-historical-data'
+  }
+]) {
+  test(`an older save that runs out of time after ${name} was stored shows no message`, async (t) => {
+    const server = setupServer(t, { currentSetupStep: 'permissions-check' });
+    const wizard = await openWizard(t);
+    await wizard.settle();
+    server.loses = () => server.lost.length === 0;
+    await wizard.press('handlePermissionsCheckComplete');
+    for (const press of newer) await wizard.press(press);
+    assert.equal(server.stored.currentSetupStep, ends);
+
+    server.away = true;
+    server.lost[0].timeOut();
+    await wizard.settle();
+    assert.equal(wizard.message(), null);
+    wizard.unmount();
+  });
+}
 
 test('a lost save is not repeated once the setup is completed', async (t) => {
   const server = setupServer(t, { currentSetupStep: 'platform-setup' });

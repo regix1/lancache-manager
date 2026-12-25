@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { deferred } from './login-hook-drivers.mjs';
-import { abortableHold, cachedOnCard, commandCard, mountPanel } from './prefill-panel.mjs';
+import { abortableHold, cachedOnCard, cardText, mountLibrary } from './prefill-panel.mjs';
 import { bindLifted, compileToUrl, liftHookCallback } from './transpile-module.mjs';
 
 /**
@@ -17,17 +17,9 @@ const { resolveCacheStatus } = await import(
 const GAMES = ['1', '2', '3'].map((appId) => ({ appId, name: `Game ${appId}` }));
 
 const mountGames = (invoke, api = {}) =>
-  mountPanel({
-    signalR: {
-      session: {
-        id: 'session-1',
-        status: 'Active',
-        expiresAt: '2999-01-01T00:00:00Z',
-        loginAttempt: null,
-        maxConcurrentRuns: 1
-      },
-      hubConnection: { current: { state: 'Connected', invoke } }
-    },
+  mountLibrary({
+    games: GAMES,
+    invoke,
     api: {
       getPrefillCachedApps: async () => GAMES.map(({ appId }) => ({ appId })),
       getPrefillCacheStatus: async () => ({
@@ -37,11 +29,7 @@ const mountGames = (invoke, api = {}) =>
         message: null
       }),
       ...api
-    },
-    fetch: async (url) => ({
-      ok: true,
-      json: async () => (String(url).endsWith('/games') ? GAMES : {})
-    })
+    }
   });
 
 test('a cache change keeps the size and Start download until the new size lands', async () => {
@@ -160,7 +148,7 @@ test('the card and the picker count the same cached games of a selection', async
     )();
     assert.equal(inPicker, 1);
     assert.deepEqual(picker.cachedAppIds, ['1', '2', '3'], 'the picker lost a cached record');
-    const card = commandCard(page.propsOf('PrefillCommandButtons')).replaceAll('&quot;', '"');
+    const card = cardText(page);
     assert.ok(
       card.includes(`prefill.commands.cachedSelectedLabel {"count":${inPicker}}`),
       `the picker counts ${inPicker} cached game, and the card reads: ${card}`

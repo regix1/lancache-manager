@@ -502,10 +502,7 @@
       "condensedStatus": {
         "skipped": "Skipped",
         "repairing": "Repairing"
-      },
-      "steamAnonymous": "Steam Anonymous",
-      "steamAuthenticated": "Steam Authenticated",
-      "webApiKey": "Web API Key"
+      }
     },
     "refreshRate": {
       "footerNote": "Controls how often the UI updates with new data",
@@ -5724,7 +5721,7 @@
         "allCustomThemes": "all custom themes"
       },
       "form": {
-        "themeInfo": "Theme Information",
+        "themeInfo": "Details",
         "themeName": "Theme Name *",
         "author": "Author",
         "description": "Description",

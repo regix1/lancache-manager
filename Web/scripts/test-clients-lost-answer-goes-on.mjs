@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { group, mountClients, rule } from './clients-page.mjs';
+import { group, mountClients, rule, rulesChanged } from './clients-page.mjs';
 import { ApiError } from './failure-attempt.mjs';
 
 /**
@@ -160,12 +160,7 @@ test('a value another person stored after a save of it was refused here is kept 
     rulePage.api.updateStatsExclusionRules = async (sent, version) => {
       if (version !== stored.version) {
         refused = sent;
-        throw new ApiError({
-          status: 409,
-          kind: 'conflict',
-          body: { error: 'changed' },
-          message: 'The rules were changed'
-        });
+        throw rulesChanged();
       }
       stored = { rules: sent, version: 'ours' };
       return stored;
@@ -233,13 +228,7 @@ test('a rule Retry sent before the list was read again passes its own stored sav
           };
           throw noAnswer();
         }
-        if (version !== stored.version)
-          throw new ApiError({
-            status: 409,
-            kind: 'conflict',
-            body: { error: 'changed' },
-            message: 'The rules were changed'
-          });
+        if (version !== stored.version) throw rulesChanged();
         stored = { rules, version: 'v3' };
         return stored;
       };

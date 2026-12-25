@@ -537,6 +537,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
           message={loadError}
           retryLabel={t('common.retry')}
           onRetry={() => loadCommunityThemes()}
+          retrying={loading}
           className="mb-4 last:mb-0"
         />
       )}
@@ -552,7 +553,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
       )}
 
       {/* Loading State */}
-      {loading && communityThemes.length === 0 && (
+      {loading && loadError === null && communityThemes.length === 0 && (
         <div className="flex items-center justify-center py-8 text-themed-muted">
           <LoadingSpinner inline size="md" className="mr-2" />
           <span className="text-sm">{t('management.themes.community.loading')}</span>

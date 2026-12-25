@@ -101,6 +101,8 @@ const runWithRealGit = (prepare) =>
 
     const init = spawnSync('git', ['init', repo], { encoding: 'utf8' });
     assert.equal(init.status, 0, init.stderr || init.stdout);
+    // Keeps git's file watcher out of this short-lived repository, whatever the computer has set.
+    git('config', 'core.fsmonitor', 'false');
     const { fromSha, toSha } = prepare({ repo, git });
     return {
       args: [

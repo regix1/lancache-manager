@@ -9,7 +9,6 @@ import ThemePreviewBanner from '../ui/ThemePreviewBanner';
 import { Tooltip } from '@components/ui/Tooltip';
 import Badge from '@components/ui/Badge';
 import LancacheIcon from '../ui/LancacheIcon';
-import LoadingSpinner from '../common/LoadingSpinner';
 import StatusDot from '../common/StatusDot';
 import { useMockMode } from '@contexts/useMockMode';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -201,7 +200,7 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
   const { t } = useTranslation();
   const { mockMode } = useMockMode();
   const { authMode, isAdmin, sessionExpiresAt } = useAuth();
-  const { isRefreshing, dataStale } = useStats();
+  const { dataStale } = useStats();
   const { connectionState } = useSignalR();
   // The badge reports the live socket. It used to follow the dashboard fetch, so a heavy operation
   // that pushed one batch read past its timeout showed "Disconnected" while every push still
@@ -386,7 +385,6 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
               <TimezoneSelector />
               <RefreshRateSelector disabled={mockMode} />
               <TimeFilter />
-              {isRefreshing && <LoadingSpinner inline size="xs" />}
             </div>
           </div>
 
@@ -439,7 +437,6 @@ const Header: React.FC<HeaderProps> = ({ title, subtitle }) => {
                 <TimezoneSelector iconOnly={true} />
                 <RefreshRateSelector disabled={mockMode} iconOnly={true} />
                 <TimeFilter iconOnly={true} />
-                {isRefreshing && <LoadingSpinner inline size="xs" />}
               </div>
             </div>
 

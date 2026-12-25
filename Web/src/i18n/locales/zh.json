@@ -502,10 +502,7 @@
       "condensedStatus": {
         "skipped": "已跳过",
         "repairing": "修复中"
-      },
-      "steamAnonymous": "Steam 匿名",
-      "steamAuthenticated": "Steam 已验证",
-      "webApiKey": "Web API 密钥"
+      }
     },
     "refreshRate": {
       "footerNote": "控制用户界面数据更新的频率",
@@ -5717,7 +5714,7 @@
         "allCustomThemes": "所有自定义主题"
       },
       "form": {
-        "themeInfo": "主题信息",
+        "themeInfo": "详情",
         "themeName": "主题名称 *",
         "author": "作者",
         "description": "描述",

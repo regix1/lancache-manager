@@ -24,7 +24,7 @@ type AuthMode = 'anonymous' | 'account';
 
 export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete }) => {
   const { t } = useTranslation();
-  const { access, refreshSteamAuth } = useSteamAuth();
+  const { access: storedAccess, isLoading: statusLoading, refreshSteamAuth } = useSteamAuth();
   const { authenticationEnabled, authMode, accountId, sessionId } = useAuth();
   const identity = JSON.stringify([authenticationEnabled, authMode, accountId, sessionId]);
   const identityRef = useRef(identity);
@@ -38,18 +38,19 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
     setError(null);
     setSaving(false);
   }, [identity]);
-  const canUseAnonymous = access?.canManage === true && access.canCancel !== true;
   // No onError handler on purpose. The modal keeps the reason and stays open, the same as every
   // other login surface: closing it here ran resetAuthForm, which nulls the error, so the sentence
   // explaining the refusal was thrown away before anyone could read it and the wizard dropped back
   // on the anonymous card saying nothing at all.
-  const { state, actions, loginDeadline } = useSteamAuthentication({
+  const { state, actions, loginDeadline, endedAccess } = useSteamAuthentication({
     autoStartPics: false,
     onSuccess: () => {
       setShowAuthModal(false);
       onComplete(true);
     }
   });
+  const access = endedAccess ?? storedAccess;
+  const canUseAnonymous = access?.canManage === true && access.canCancel !== true;
 
   const handleModeSelect = (mode: AuthMode) => {
     if (saving) return;
@@ -106,7 +107,8 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
   return (
     <>
       <div className="space-y-5">
-        {(!access || access.ownershipReason) && (
+        {/* While the first read is out nothing is known yet, so nothing is said. */}
+        {!statusLoading && (!access || access.ownershipReason) && (
           <SignInReason
             reason={
               access

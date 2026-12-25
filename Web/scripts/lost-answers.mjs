@@ -7,3 +7,7 @@ export const LOST_ANSWERS = {
   'a proxy answered an empty 502': () =>
     new ApiError({ status: 502, kind: 'http', body: null, message: 'HTTP 502' })
 };
+
+/** The server's refusal of a change: nothing was stored, so it leaves nothing open. */
+export const refusedChange = () =>
+  new ApiError({ status: 400, kind: 'http', body: { error: 'Refused' }, message: 'Refused' });

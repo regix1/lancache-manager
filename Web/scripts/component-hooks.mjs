@@ -4,6 +4,7 @@
  * through mount, answers and clicks and reads what it hands its children after each one.
  */
 
+import assert from 'node:assert/strict';
 import React from 'react';
 import { withStubs } from './component-tree.mjs';
 import { ApiError, isAbortError, isErrorWithoutReason } from './failure-attempt.mjs';
@@ -19,6 +20,9 @@ export const turn = () => new Promise((resolve) => setImmediate(resolve));
 export const turns = async (count) => {
   for (let step = 0; step < count; step += 1) await turn();
 };
+
+/** Lets the clock move on, so that the next change is later than every read so far. */
+export const later = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 /** Steps the fake clock one second at a time: `onTick` before each step, `onSecond` once its work has run. */
 export const advanceSeconds = async (t, seconds, onTick, onSecond) => {
@@ -41,6 +45,18 @@ export const stubTimeout = (t) => {
     return controller.signal;
   });
   return { timeouts, controllers };
+};
+
+/** Replaces `fetch` for one test: every request must ask for `path`, and the returned list holds each until the test answers it. */
+export const holdFetch = (t, path) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', (url) => {
+    assert.equal(url, path);
+    const request = Promise.withResolvers();
+    requests.push(request);
+    return request.promise;
+  });
+  return requests;
 };
 
 /** Runs `run` with the console's error and warning lines held back, and returns what it returns. */

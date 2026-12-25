@@ -157,14 +157,17 @@ interface DashboardDataContextType {
 
   // Loading & Error states
   loading: boolean;
-  isRefreshing: boolean;
   error: string | null;
   /** True while the latest batch had failed sections; cleared by the next fully successful refresh. */
   dataStale: boolean;
   /** Sections whose sub-query returned null, so a widget can tell a failed load from an empty one. */
   failedSectionKeys: (keyof DashboardBatchResponse)[];
+  /** True from a press on Retry until the read that settles the dashboard ends, well or not. */
+  batchRetrying: boolean;
 
   // Methods
+  /** Retry of an error box of the batch: a forced refresh that raises `batchRetrying`. */
+  retryBatch: () => Promise<void>;
   refreshData: (forceRefresh?: boolean) => Promise<void>;
   updateData: (updater: {
     cacheInfo?: (prev: CacheInfo | null) => CacheInfo | null;

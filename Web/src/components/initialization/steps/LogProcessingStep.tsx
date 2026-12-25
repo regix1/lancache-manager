@@ -40,7 +40,6 @@ interface LogProcessingStepProps {
 interface ProcessingProgress {
   isProcessing: boolean;
   progress: number;
-  status: string;
   linesProcessed?: number;
   totalLines?: number;
   entriesProcessed?: number;
@@ -127,16 +126,14 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       }
       setLastEventAt(Date.now());
       const currentProgress = progress.percentComplete || 0;
-      const status = progress.status || 'processing';
 
-      if (status.toLowerCase() === 'completed') {
+      if (progress.status === 'completed') {
         if (completionHandledRef.current) return;
         completionHandledRef.current = true;
         setNotice(null);
         setProgress({
           isProcessing: false,
           progress: 100,
-          status: 'completed',
           entriesProcessed: progress.entriesSaved,
           linesProcessed: progress.linesParsed || progress.totalLines,
           totalLines: progress.totalLines,
@@ -151,7 +148,6 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       setProgress({
         isProcessing: true,
         progress: Math.min(99.9, currentProgress),
-        status: status,
         mbProcessed: progress.mbProcessed,
         mbTotal: progress.mbTotal,
         entriesProcessed: progress.entriesSaved,
@@ -182,8 +178,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
         });
         setProgress({
           isProcessing: false,
-          progress: 0,
-          status: 'canceled'
+          progress: 0
         });
         setComplete(false);
         setProcessing(false);
@@ -204,8 +199,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
         });
         setProgress({
           isProcessing: false,
-          progress: 0,
-          status: 'error'
+          progress: 0
         });
         setComplete(false);
         setProcessing(false);
@@ -217,7 +211,6 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       setProgress({
         isProcessing: false,
         progress: 100,
-        status: 'completed',
         entriesProcessed: data.entriesProcessed,
         linesProcessed: data.linesProcessed,
         totalLines: data.linesProcessed
@@ -246,15 +239,13 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
           setProcessing(true);
           setProgress({
             ...status,
-            progress: status.progress ?? 0,
-            status: status.status ?? 'processing'
+            progress: status.progress ?? 0
           });
         } else if (status.status?.toLowerCase() === 'completed' && sessionStartedRef.current) {
           // Processing already finished before component mounted
           setProgress({
             isProcessing: false,
             progress: 100,
-            status: 'completed',
             entriesProcessed: status.entriesProcessed,
             linesProcessed: status.linesProcessed,
             totalLines: status.totalLines
@@ -327,8 +318,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
             setComplete(true);
             setProgress({
               isProcessing: false,
-              progress: 100,
-              status: 'completed'
+              progress: 100
             });
           } else if (run?.status === 'canceled') {
             setNotice({ tone: 'info', message: t('initialization.logProcessing.canceled') });
@@ -600,7 +590,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
               <p className="text-xs text-themed-muted">
                 {t('initialization.logProcessing.status')}
               </p>
-              <p className="text-sm font-medium text-themed-primary">{progress.status}</p>
+              <p className="text-sm font-medium text-themed-primary">{t('status.words.running')}</p>
             </div>
             {progress.linesProcessed !== undefined && (
               <div>

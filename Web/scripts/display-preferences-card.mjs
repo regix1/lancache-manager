@@ -1,3 +1,4 @@
+import { customTheme, themePage } from './theme-page.mjs';
 import { compileToUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -69,3 +70,16 @@ export const SWITCHES = [
     held: null
   }
 ];
+
+/** The theme page on the preferences service at `preferencesUrl`, with `SERVER_ROW` stored. */
+export const storedThemePage = async (preferencesUrl) => {
+  const page = await themePage({
+    '@utils/constants': DISPLAY_EVENTS,
+    './preferences.service': preferencesUrl
+  });
+  globalThis.window = new EventTarget();
+  globalThis.document = { documentElement: { setAttribute: () => undefined } };
+  page.themeService.initializePreferences(SERVER_ROW);
+  page.themeService.currentTheme = customTheme('dark-default');
+  return page;
+};

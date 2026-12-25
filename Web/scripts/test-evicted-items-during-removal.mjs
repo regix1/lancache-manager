@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { EDGE_HOOK, eventHub, heldPage, hookStore, turns } from './component-hooks.mjs';
+import {
+  EDGE_HOOK,
+  eventHub,
+  heldPage,
+  holdFetch,
+  hookStore,
+  later,
+  turns
+} from './component-hooks.mjs';
 import { ofType, withStubs } from './component-tree.mjs';
 import { detectorOn, heldTimers } from './removal-managers.mjs';
 import { loadApi, make } from './transpile-module.mjs';
@@ -120,13 +128,7 @@ test('Evicted Items is read and shown while a cache removal runs or waits', asyn
 
 /** The shipped shared read of the cached detection, every request of it held. */
 const heldDetectionReads = async (t, nonce) => {
-  const requests = [];
-  t.mock.method(globalThis, 'fetch', (url) => {
-    assert.equal(url, '/api/games/detect/cached');
-    const request = Promise.withResolvers();
-    requests.push(request);
-    return request.promise;
-  });
+  const requests = holdFetch(t, '/api/games/detect/cached');
   const ApiService = await loadApi(nonce);
   const loadCachedDetectionSnapshot = make(
     SNAPSHOT,
@@ -215,9 +217,6 @@ const openBothLists = async (t, nonce, left) => {
     }
   };
 };
-
-/** Lets the clock move on, so that the next change is later than every read so far. */
-const later = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 for (const [name, change] of [
   ['an eviction scan ends', (lists) => lists.hub.deliver('EvictionScanComplete', {})],

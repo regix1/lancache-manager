@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
-import { quietConsole } from './component-hooks.mjs';
+import { holdFetch, later, quietConsole } from './component-hooks.mjs';
 import {
   bindLifted,
   findSoleNode,
@@ -193,19 +193,11 @@ for (const [name, path] of [
       1,
       'a shared promise cannot honor one caller’s AbortSignal without canceling the others'
     );
-    const requests = [];
-    t.mock.method(globalThis, 'fetch', (url) => {
-      const request = Promise.withResolvers();
-      requests.push({ url, ...request });
-      return request.promise;
-    });
+    const requests = holdFetch(t, path);
     const answer = (index, value) => requests[index].resolve(Response.json({ value }));
-    /** Lets the clock move on, so that a later change is later than every read so far. */
-    const later = () => new Promise((resolve) => setTimeout(resolve, 5));
 
     const mounted = [api[name](), api[name]()];
     assert.equal(requests.length, 1, 'two parts that mount together send one request');
-    assert.equal(requests[0].url, path);
 
     await later();
     const heard = [api[name](performance.now()), api[name](performance.now())];

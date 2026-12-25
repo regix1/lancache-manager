@@ -33,10 +33,10 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
   ({ usedCacheSize, totalCacheSize, diskNote, glassmorphism = false, badge }) => {
     const { t } = useTranslation();
     const { timeRange } = useTimeFilter();
-    const { cacheSnapshot, loading, error, failed, refetch } = useCacheSnapshot();
+    const { cacheSnapshot, loading, error, failed } = useCacheSnapshot();
     const loadError = failed ? error : null;
     // A batch whose every section failed (`batchFailed`) has one box at the top of the Dashboard.
-    const { failedSections, batchFailed } = useStats();
+    const { failedSections, batchFailed, batchRetrying, retryBatch } = useStats();
     const connectionLost = useConnectionLost();
     const nextSnapshotTime = useFormattedDateTime(cacheSnapshot?.nextSnapshotUtc ?? null);
 
@@ -126,7 +126,8 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
             title={t('widgets.cacheGrowthTrend.loadFailed')}
             message={loadError}
             retryLabel={t('common.retry')}
-            onRetry={() => refetch()}
+            onRetry={retryBatch}
+            retrying={batchRetrying}
           />
         )}
 

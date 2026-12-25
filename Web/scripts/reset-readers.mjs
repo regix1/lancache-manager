@@ -3,6 +3,7 @@ import typescript from 'typescript';
 import { eventHub, heldPage, hookStore, loadLifecycle, turn } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
+import { calledName } from './source-contracts.mjs';
 import { bindLifted, collectNodes, compileTree, make, parseSource } from './transpile-module.mjs';
 
 /**
@@ -261,13 +262,8 @@ export const mountEvents = (bindings = () => ({})) => {
 /** The calls that add a handler to the socket, under the names the screens give them. */
 const SUBSCRIBE_CALLS = ['on', 'onSignalR'];
 
-export const subscribes = (source) => (node) => {
-  if (!typescript.isCallExpression(node)) return false;
-  const callee = typescript.isPropertyAccessExpression(node.expression)
-    ? node.expression.name.text
-    : node.expression.getText(source);
-  return SUBSCRIBE_CALLS.includes(callee);
-};
+export const subscribes = (node) =>
+  typescript.isCallExpression(node) && SUBSCRIBE_CALLS.includes(calledName(node));
 
 /** Source text of every `useEffect` arrow in `file` that adds a handler to the socket. */
 const subscribingEffects = (file) => {
@@ -281,7 +277,7 @@ const subscribingEffects = (file) => {
       typescript.isArrowFunction(node.arguments[0])
   )
     .map((node) => node.arguments[0])
-    .filter((effect) => collectNodes(effect, subscribes(source)).length > 0)
+    .filter((effect) => collectNodes(effect, subscribes).length > 0)
     .map((effect) => effect.getText(source));
 };
 

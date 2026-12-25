@@ -298,9 +298,9 @@ const icon = () => null;
 
 /**
  * The command card's markup for a signed-in Steam session with two games picked; `fields` override
- * its props.
+ * its props and `bindings` its stand-ins.
  */
-export const commandCard = (fields) =>
+export const commandCard = (fields, bindings = {}) =>
   markupOf(
     COMMANDS,
     'PrefillCommandButtons',
@@ -311,7 +311,8 @@ export const commandCard = (fields) =>
       ...riotLanguages,
       resolveDisplayLocale: () => 'en',
       getThreadOptions: () => [],
-      resolveCacheStatus
+      resolveCacheStatus,
+      ...bindings
     },
     {
       isLoggedIn: true,
@@ -479,7 +480,6 @@ export const mountPanel = async ({
     createSessionError: null,
     timeRemaining: 3600,
     hubConnection: { current: null },
-    expectedAppCountRef: { current: 0 },
     cancelPrefill: never,
     createSession: never,
     refreshRuns: never,
@@ -677,6 +677,34 @@ export const mountPanel = async ({
     }
   };
 };
+
+/** A session of one container that is signed in and runs. */
+export const SESSION = {
+  id: 'session-1',
+  status: 'Active',
+  expiresAt: '2999-01-01T00:00:00Z',
+  loginAttempt: null,
+  maxConcurrentRuns: 1
+};
+
+/**
+ * The page of a signed-in session whose library is `games`; `invoke` answers the hub calls, and
+ * every other field goes to `mountPanel`. Moved from
+ * `test-prefill-page-follows-session-and-cache.mjs`.
+ */
+export const mountLibrary = ({ games, invoke = async () => undefined, ...fields }) =>
+  mountPanel({
+    signalR: {
+      session: SESSION,
+      hubConnection: { current: { state: 'Connected', invoke } },
+      refreshRuns: async () => undefined
+    },
+    fetch: async (url) => ({
+      ok: true,
+      json: async () => (String(url).endsWith('/games') ? games : {})
+    }),
+    ...fields
+  });
 
 /**
  * The Prefill page with the games of `status` picked, its estimate read and the confirm dialog open.

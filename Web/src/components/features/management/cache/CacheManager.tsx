@@ -396,7 +396,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                 />
               )}
 
-              {cacheSizeLoading && !cacheSize ? (
+              {cacheSizeLoading && !cacheSize && !cacheSizeError ? (
                 <div className="flex items-center gap-2 text-xs text-themed-muted">
                   <LoadingSpinner inline size="xs" />
                   <span>{t('management.cache.calculatingSize')}</span>

@@ -1,65 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turns } from './component-hooks.mjs';
-import { buttonLabeled, featureTree, inert, modalTitled, ofType } from './component-tree.mjs';
-import { ApiError, isUnansweredError } from './failure-attempt.mjs';
+import { buttonLabeled, inert, modalTitled, ofType } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { LOST_ANSWERS } from './lost-answers.mjs';
-import { make, moduleUrl } from './transpile-module.mjs';
+import { LOST_ANSWERS, refusedChange } from './lost-answers.mjs';
+import { mountDialog } from './schedule-dialog.mjs';
 
 const SCHEDULES = 'src/components/features/management/schedules';
 const CONFIG_KEY = 'management.schedules.services.scheduledPrefill.config';
 const CUSTOM_KEY = 'management.schedules.customSchedule';
 const SERVICES = ['steam', 'epic', 'xbox', 'battleNet', 'riot'];
-const t = (key) => key;
 
-const refusal = () =>
-  new ApiError({ status: 400, kind: 'http', body: { error: 'Refused' }, message: 'Refused' });
 const FAILURES = {
   ...Object.fromEntries(
     Object.entries(LOST_ANSWERS).map(([reason, failure]) => [reason, { failure, open: true }])
   ),
-  'the server refused it': { failure: refusal, open: false }
-};
-
-/** The shipped dialog `name` of `file`, drawn again after each step with the `props` as they are. */
-const mountDialog = async (file, name, props, bindings) => {
-  const { hooks, draw, unmount } = hookStore();
-  const { Root: Dialog, draw: drawFeatures } = await featureTree(
-    file,
-    name,
-    {
-      React: { ...React, ...hooks },
-      ...hooks,
-      useTranslation: () => ({ t }),
-      SAVE_TIMEOUT_MS: 30_000,
-      // The shipped check on the ApiError class of this file's own failures.
-      isUnansweredError,
-      useConnectionLost: () => false,
-      useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', { ...hooks, ApiError }),
-      ...bindings
-    },
-    { '@/i18n': moduleUrl("export default { t: (key) => key, language: 'en' };") }
-  );
-  const render = () => draw(() => drawFeatures(Dialog(props)));
-  const settle = async () => {
-    for (let step = 0; step < 4; step += 1) {
-      await turns(3);
-      render();
-    }
-  };
-  render();
-  await settle();
-  return {
-    render,
-    settle,
-    unmount,
-    press: async (label) => {
-      buttonLabeled(render(), label).props.onClick();
-      await settle();
-    }
-  };
+  'the server refused it': { failure: refusedChange, open: false }
 };
 
 test('the old custom schedule can be saved again after a save without an answer', async () => {

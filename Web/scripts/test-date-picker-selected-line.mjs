@@ -5,8 +5,6 @@ import { mountDateTimePicker } from './event-form.mjs';
 // The start of the event, which the end picker takes as its earliest time.
 const FLOOR = new Date(2030, 0, 10, 20, 30);
 const onDay = (day, hour, minute) => new Date(2030, 0, day, hour, minute);
-const timeOf = (date) =>
-  `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 
 const pickDay = (picker) =>
   picker
@@ -99,7 +97,7 @@ test('the Selected line and the time boxes of the date picker show the time Appl
         applied[0] >= FLOOR,
         `${control}: Apply handed back ${applied[0]}, before ${FLOOR}`
       );
-      const stored = timeOf(applied[0]);
+      const stored = on24Hours(applied[0].getHours(), applied[0].getMinutes());
       if (line !== stored || boxes !== stored)
         wrong.push(
           `${control}, ${use24Hour ? 24 : 12}-hour clock: the line shows ${line}, the boxes ${boxes}, Apply hands back ${stored}`

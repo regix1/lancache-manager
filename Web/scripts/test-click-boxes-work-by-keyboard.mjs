@@ -3,7 +3,13 @@ import test from 'node:test';
 import React from 'react';
 import ts from 'typescript';
 import { markupOf } from './prefill-panel.mjs';
-import { collectNodes, location, parseSource, shippedTsx } from './source-contracts.mjs';
+import {
+  calledName,
+  collectNodes,
+  location,
+  parseSource,
+  shippedTsx
+} from './source-contracts.mjs';
 
 // Every plain box that does something on a click does it from the keyboard too: it takes the focus
 // (`tabIndex`) and answers a key (`onKeyDown`), by its own attributes or through
@@ -42,11 +48,6 @@ const POINTER_ONLY = [
   ]
 ];
 
-const nameCalled = (call) =>
-  ts.isPropertyAccessExpression(call.expression)
-    ? call.expression.name.text
-    : call.expression.getText();
-
 /** Whether the click handler `expression` only keeps the click from the boxes around it. */
 const onlyFencesClick = (source, expression) => {
   const handler = ts.isIdentifier(expression)
@@ -57,7 +58,7 @@ const onlyFencesClick = (source, expression) => {
     : expression;
   if (handler === undefined) return false;
   const calls = collectNodes(handler, ts.isCallExpression);
-  return calls.length > 0 && calls.every((call) => CLICK_FENCE_CALLS.has(nameCalled(call)));
+  return calls.length > 0 && calls.every((call) => CLICK_FENCE_CALLS.has(calledName(call)));
 };
 
 /** Each plain box of a shipped file that acts on a click, with whether the keyboard reaches it. */
@@ -80,7 +81,7 @@ const clickBoxes = ({ shown, text }) => {
       (attribute) =>
         ts.isJsxSpreadAttribute(attribute) &&
         collectNodes(attribute, ts.isCallExpression).some(
-          (call) => nameCalled(call) === 'rowToggleHandlers'
+          (call) => calledName(call) === 'rowToggleHandlers'
         )
     );
     if (sharesToggle) return [{ where, byKeyboard: true }];

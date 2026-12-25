@@ -1,5 +1,5 @@
 import React from 'react';
-import { eventHub, hookStore } from './component-hooks.mjs';
+import { advanceSeconds, eventHub, heldPage, hookStore, mount } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn, ERROR_COLORS, withStubs } from './component-tree.mjs';
 import { ApiError, failedAttempt } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
@@ -279,3 +279,80 @@ export const handlersOf = (element) =>
   Object.entries(element.props)
     .filter(([prop, value]) => /^on[A-Z]/.test(prop) && typeof value === 'function')
     .map(([, value]) => value);
+
+/** What the server answers about the depot data while a scan runs (`GET /api/depots/status`). */
+export const SCANNING = {
+  steamKit2: { isRebuildRunning: true },
+  database: { totalMappings: 42 }
+};
+
+/**
+ * The setup's depot step (`DepotInitStep`) on a server whose scan runs, with its first status read,
+ * each Generate request and each download held. Moved from
+ * `test-setup-depot-after-canceled-scan.mjs`.
+ */
+export const openDepotStep = async (t, hideOptions) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const hub = eventHub();
+  const translation = { t: (key) => key };
+  const server = { status: SCANNING, statusReads: 0, completed: 0 };
+  let page;
+  const { draw, unmount } = mount(
+    'src/components/initialization/steps/DepotInitStep.tsx',
+    'DepotInitStep',
+    {
+      STATUS_SURFACE_CLASSES,
+      VARIANT_BY_STATUS,
+      ApiError,
+      failedAttempt,
+      useTranslation: () => translation,
+      useSignalR: () => hub,
+      isAbortError: () => false,
+      getErrorMessage: String,
+      getChangeErrorMessage: String,
+      formatCount: String,
+      formatPercent: String,
+      ApiService: {
+        getPicsStatus: async () => {
+          server.statusReads += 1;
+          return server.statusReads === 1 ? page.held('status')() : server.status;
+        },
+        triggerSteamKitRebuild: () => page.held('generate')(),
+        downloadPrecreatedDepotData: () => page.held('download')()
+      }
+    }
+  );
+  const nothing = () => undefined;
+  const onComplete = () => {
+    server.completed += 1;
+  };
+  const props = {
+    picsData: null,
+    hideOptions,
+    onGenerateOwn: nothing,
+    onContinue: nothing,
+    onComplete
+  };
+  page = heldPage(() => draw(props), unmount);
+  await page.settle();
+  const held = (name) => page.reads.filter(({ api }) => api === name);
+  const refuse = async () => {
+    const [download] = held('download');
+    page.reads.splice(page.reads.indexOf(download), 1);
+    const body = { stageKey: 'errors.conflict.duplicate' };
+    download.reject(
+      new ApiError({ message: 'conflict', status: 409, kind: 'conflict', body, cause: body })
+    );
+    await page.settle();
+  };
+  const deliver = async (event, body) => {
+    hub.deliver(event, body);
+    await page.settle();
+  };
+  const wait = (seconds) => advanceSeconds(t, seconds, nothing, () => page.settle());
+  const close = () => {
+    unmount();
+    t.mock.timers.reset();
+  };
+  return { ...page, hub, server, held, refuse, deliver, wait, close };
+};

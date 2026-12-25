@@ -4,15 +4,15 @@ import { mount, quietConsole, stubTimeout, turns } from './component-hooks.mjs';
 import { ofType } from './component-tree.mjs';
 import {
   DISPLAY,
-  DISPLAY_EVENTS,
   pendingStore,
   SERVER_ROW,
+  storedThemePage,
   SWITCHES
 } from './display-preferences-card.mjs';
 import { loseSteamAnswer } from './integration-sign-in.mjs';
 import { ownPane } from './session-preferences-pane.mjs';
 import { reply } from './sign-out-auth-service.mjs';
-import { customTheme, themePage, withBrowserGlobals } from './theme-page.mjs';
+import { withBrowserGlobals } from './theme-page.mjs';
 import { declaredValue, preferencesServiceUrl } from './transpile-module.mjs';
 
 /**
@@ -48,16 +48,9 @@ const SAVES = [
 /** The shipped theme service on the shipped preferences service, over a server that goes silent. */
 const silentServer = async (answerSave) => {
   const preferencesUrl = await preferencesServiceUrl();
-  const page = await themePage({
-    '@utils/constants': DISPLAY_EVENTS,
-    './preferences.service': preferencesUrl
-  });
-  globalThis.window = new EventTarget();
-  globalThis.document = { documentElement: { setAttribute: () => undefined } };
+  const page = await storedThemePage(preferencesUrl);
   globalThis.fetch = (_url, options) =>
     options?.method === 'PATCH' ? answerSave(options) : unanswered(options);
-  page.themeService.initializePreferences(SERVER_ROW);
-  page.themeService.currentTheme = customTheme('dark-default');
   const { default: preferencesService } = await import(preferencesUrl);
   return { themeService: page.themeService, preferencesService };
 };

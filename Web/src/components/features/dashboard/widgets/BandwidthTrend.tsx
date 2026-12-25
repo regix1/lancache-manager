@@ -90,9 +90,9 @@ const BandwidthTrend: React.FC<BandwidthTrendProps> = memo(({ badge }) => {
   const clock = useReaderClock();
   const themeRevision = useThemeRevision();
   const { sparklines, loading, failed } = useSparklines();
-  // The sparklines hook carries no reason or refetch; both live with the rest of the batch.
+  // The sparklines hook carries no reason or Retry; both live with the rest of the batch.
   // A batch whose every section failed (`batchFailed`) has one box at the top of the Dashboard.
-  const { error, refreshStats, batchFailed } = useStats();
+  const { error, batchFailed, batchRetrying, retryBatch } = useStats();
   const loadError = failed ? error : null;
   const [chartTab, setChartTab] = useState<ChartTab>('bandwidth');
   const [zoomed, setZoomed] = useState(false);
@@ -420,7 +420,8 @@ const BandwidthTrend: React.FC<BandwidthTrendProps> = memo(({ badge }) => {
         title={t('widgets.bandwidthTrend.loadFailed')}
         message={loadError}
         retryLabel={t('common.retry')}
-        onRetry={() => refreshStats(true)}
+        onRetry={retryBatch}
+        retrying={batchRetrying}
       />
     );
 

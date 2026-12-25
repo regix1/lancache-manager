@@ -4,6 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import {
   beforeFirstWait,
+  calledName,
   collectNodes,
   failureSetters,
   isEmptyValue,
@@ -34,14 +35,6 @@ const SIGN_IN_HOOK = /^use\w*(Auth|Login)\w*\.ts$/;
 const FAILURE_FIELD = /(error|failure|refused)$/i;
 // A call that writes state: a setter, `updatePersistentLoginState`, a store's `states.set`.
 const STATE_UPDATE = /^(set|update)([A-Z]\w*)?$/;
-
-/** The name a call calls: `name()` or `<object>.name()`. */
-const calledName = (call) =>
-  ts.isIdentifier(call.expression)
-    ? call.expression.text
-    : ts.isPropertyAccessExpression(call.expression)
-      ? call.expression.name.text
-      : null;
 
 /** The name a hook gives a function: the variable it is assigned to, directly or through a hook. */
 const nameOf = (sourceFile, handler) =>

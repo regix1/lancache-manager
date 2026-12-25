@@ -148,13 +148,14 @@ test('the header stale dot lights only while a failed section still shows a conf
             'serviceOptions',
             'serviceStats',
             'sparklines',
+            'batchRetrying',
+            'retryBatch',
             'refreshData',
             'updateData',
             'setDownloadFilters'
           ].map((name) => [name, null])
         ),
         loading: false,
-        isRefreshing: false,
         error: 'The server could not complete the request.',
         connectionLost: false,
         dataStale: true,
@@ -286,8 +287,7 @@ test('Cache Growth shows one failure message: its box when only it failed, none 
           cacheSnapshot: null,
           loading: false,
           error: snapshotFailed ? 'The server could not complete the request.' : null,
-          failed: snapshotFailed,
-          refetch: async () => undefined
+          failed: snapshotFailed
         }),
         useStats: () => ({
           failedSections: {

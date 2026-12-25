@@ -58,8 +58,7 @@ const mountCard = (timeRange) => {
     useStats: () => ({
       failedSections: {},
       batchFailed: false,
-      error: null,
-      refreshStats: () => undefined
+      error: null
     }),
     useGameDetection: () => ({ gameDetectionData: null, failed: false }),
     getChartGames: () => [],

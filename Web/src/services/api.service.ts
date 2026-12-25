@@ -1455,23 +1455,6 @@ class ApiService {
     }
   }
 
-  static async applyDepotMappings(signal?: AbortSignal): Promise<OperationResponse> {
-    try {
-      const res = await fetch(
-        `${API_BASE}/depots`,
-        this.getFetchOptions({
-          method: 'PATCH',
-          signal,
-          headers: { 'Content-Type': 'application/json' }
-        })
-      );
-      return await this.handleResponse<OperationResponse>(res);
-    } catch (error: unknown) {
-      console.error('applyDepotMappings error:', error);
-      throw error;
-    }
-  }
-
   // Set cache clearing delete mode (requires auth)
   static async setCacheDeleteMode(
     deleteMode: string
@@ -3026,29 +3009,6 @@ class ApiService {
       return await this.handleResponse<{ message: string }>(res);
     } catch (error: unknown) {
       console.error('clearAllPrefillCache error:', error);
-      throw error;
-    }
-  }
-
-  // Drop one app's cached-depot records (database rows only, never cache files on disk)
-  static async deletePrefillCachedApp(
-    appId: string,
-    service: string
-  ): Promise<{ message: string; removedDepots: number; removedApps: number }> {
-    try {
-      const res = await fetch(
-        `${API_BASE}/prefill-admin/cache/${encodeURIComponent(appId)}?service=${encodeURIComponent(service)}`,
-        this.getFetchOptions({
-          method: 'DELETE'
-        })
-      );
-      return await this.handleResponse<{
-        message: string;
-        removedDepots: number;
-        removedApps: number;
-      }>(res);
-    } catch (error: unknown) {
-      console.error('deletePrefillCachedApp error:', error);
       throw error;
     }
   }

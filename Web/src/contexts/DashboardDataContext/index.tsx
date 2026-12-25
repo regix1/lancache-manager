@@ -130,7 +130,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
   const [cacheSnapshot, setCacheSnapshot] = useState<CacheSnapshotResponse | null>(null);
 
   const [loading, setLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [batchRetrying, setBatchRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // True while the latest batch had failed sections (kept or cleared slices);
   // cleared again by the next fully successful apply.
@@ -506,7 +506,6 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
             setLiveFollowUps((count) => count + 1);
           }
         }
-        setIsRefreshing(false);
         // Safety net: if we're the latest request but the try/catch returned early
         // without clearing loading (e.g., the requestId check at line 276 returned
         // AFTER a rapid re-entry where currentRequestIdRef already bumped past us),
@@ -520,10 +519,11 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     [applyDetectionFromBatch, applySlices]
   );
 
-  // Public refresh function for manual refreshes
+  // Public refresh function for manual refreshes. The figures and error boxes on screen stay until
+  // it answers, so a card's Retry does not turn every card into its placeholder and back.
   const refreshData = useCallback(
     async (forceRefresh = false) => {
-      await fetchAllData({ showLoading: true, forceRefresh });
+      await fetchAllData({ forceRefresh });
       // A forced fetch that replaced this one is the batch that settles the dashboard, so a Retry
       // stays busy until the newest request ends.
       if (fetchInProgress.current) {
@@ -532,6 +532,17 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     },
     [fetchAllData]
   );
+
+  // Retry of any error box of the batch. All of them stand on this one read, so all of them show
+  // busy until `refreshData` ends. A read nobody asked for goes around this and marks no box.
+  const retryBatch = useCallback(async () => {
+    setBatchRetrying(true);
+    try {
+      await refreshData(true);
+    } finally {
+      setBatchRetrying(false);
+    }
+  }, [refreshData]);
 
   // Subscribe to SignalR events for real-time updates - SINGLE subscription
   useEffect(() => {
@@ -849,14 +860,12 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       prevDownloadFiltersRef.current = downloadFilters;
       // Counted around the whole call, so a request that fails, times out or is aborted by the next
       // dropdown change still gives its count back and the panel cannot be left waiting forever.
+      // `refreshData` ends with the newest request, so a Retry or an event's refresh that aborts
+      // this one does not report the new selection answered while its figures are still out.
       setDownloadFilterFetches((pending) => pending + 1);
-      fetchAllData({
-        showLoading: false,
-        forceRefresh: true,
-        trigger: 'downloadFilterChange'
-      }).finally(() => setDownloadFilterFetches((pending) => pending - 1));
+      refreshData(true).finally(() => setDownloadFilterFetches((pending) => pending - 1));
     }
-  }, [downloadFilters, mockMode, hasAccess, fetchAllData]);
+  }, [downloadFilters, mockMode, hasAccess, refreshData]);
 
   // Event filter changes - refetch when event filter is changed
   useEffect(() => {
@@ -1013,7 +1022,6 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       hourlyActivity,
       cacheSnapshot,
       loading,
-      isRefreshing,
       error,
       // "Showing the last good values" holds only while a failed section still shows a confirmed
       // value. A failure that kept nothing confirmed (a range the batch never loaded, or a first
@@ -1025,6 +1033,8 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       failedSectionKeys: connectionLost
         ? failedSectionKeys.filter((key) => unconfirmedSectionKeys.includes(key))
         : failedSectionKeys,
+      batchRetrying,
+      retryBatch,
       refreshData,
       updateData,
       setDownloadFilters
@@ -1048,12 +1058,13 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       hourlyActivity,
       cacheSnapshot,
       loading,
-      isRefreshing,
       error,
       dataStale,
       failedSectionKeys,
       connectionLost,
       unconfirmedSectionKeys,
+      batchRetrying,
+      retryBatch,
       refreshData,
       updateData,
       setDownloadFilters

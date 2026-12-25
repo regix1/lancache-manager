@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turns } from './component-hooks.mjs';
-import { buttonLabeled, errorAlertsIn, featureTree, inert, ofType } from './component-tree.mjs';
-import { mountEventModal } from './event-form.mjs';
+import { errorAlertsIn, inert, ofType } from './component-tree.mjs';
+import { eventFrom, mountEventModal } from './event-form.mjs';
 import { ApiError } from './failure-attempt.mjs';
 import { LOST_ANSWERS } from './lost-answers.mjs';
-import { make, moduleUrl } from './transpile-module.mjs';
+import { mountDialog } from './schedule-dialog.mjs';
 
 const SCHEDULE_DIALOG =
   'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillConfigModal.tsx';
 const SAVE = 'management.schedules.services.scheduledPrefill.config.actions.save';
-const t = (key) => key;
 
 /** A server whose first create gets no answer, after it stored the record or before that. */
 const forgetfulServer = (lostAnswer, storesFirst) => {
@@ -27,17 +24,6 @@ const forgetfulServer = (lostAnswer, storesFirst) => {
     }
   };
 };
-
-/** The event the server stores from `request`. */
-const eventFrom = (id, request) => ({
-  id,
-  name: request.name,
-  description: request.description,
-  startTimeUtc: new Date(request.startTime * 1000).toISOString(),
-  endTimeUtc: new Date(request.endTime * 1000).toISOString(),
-  colorIndex: request.colorIndex,
-  createdAtUtc: '2026-12-01T09:00:00Z'
-});
 
 const createEventTwice = async (server) => {
   const dialog = mountEventModal({
@@ -61,40 +47,7 @@ const createEventTwice = async (server) => {
 };
 
 const createScheduleTwice = async (server) => {
-  const { hooks, draw, unmount } = hookStore();
   const answer = () => ({ steam: { schedules: [...server.stored] } });
-  const { Root: Dialog, draw: drawFeatures } = await featureTree(
-    SCHEDULE_DIALOG,
-    'ScheduledPrefillConfigModal',
-    {
-      React: { ...React, ...hooks },
-      ...hooks,
-      useTranslation: () => ({ t }),
-      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-      useReconnectRefetch: () => undefined,
-      useConnectionLost: () => false,
-      useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', { ...hooks, ApiError }),
-      getPersistentServiceId: () => 'Steam',
-      isScheduledPrefillAnonymousService: () => false,
-      SAVE_TIMEOUT_MS: 30_000,
-      ScheduledPrefillPlatformsPanel: inert('ScheduledPrefillPlatformsPanel'),
-      GameSelectionModal: inert('GameSelectionModal'),
-      ApiService: {
-        getScheduledPrefillConfig: async () => answer(),
-        createScheduledPrefillSchedule: async (_service, schedule) => {
-          // The server takes each schedule id once (ScheduledPrefillConfig.cs, ValidateAndNormalize).
-          if (server.stored.some((one) => one.id === schedule.id)) {
-            const error = `Schedule id '${schedule.id}' must be unique across all platforms.`;
-            throw new ApiError({ status: 400, kind: 'http', body: { error }, message: error });
-          }
-          server.create(schedule);
-          return answer();
-        },
-        updateScheduledPrefillSchedule: async () => ({ status: 'saved', saved: answer() })
-      }
-    },
-    { '@/i18n': moduleUrl('export default { t: (key) => key };') }
-  );
   const saved = [];
   const props = {
     target: {
@@ -124,24 +77,42 @@ const createScheduleTwice = async (server) => {
     onSaved: (_service, schedule) => saved.push(schedule),
     onLoaded: () => undefined
   };
-  const render = () => draw(() => drawFeatures(Dialog(props)));
-  const pressSave = async () => {
-    buttonLabeled(render(), SAVE).props.onClick();
-    await turns(8);
-    render();
-  };
+  const dialog = await mountDialog(SCHEDULE_DIALOG, 'ScheduledPrefillConfigModal', props, {
+    useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
+    useReconnectRefetch: () => undefined,
+    getPersistentServiceId: () => 'Steam',
+    isScheduledPrefillAnonymousService: () => false,
+    ScheduledPrefillPlatformsPanel: inert('ScheduledPrefillPlatformsPanel'),
+    GameSelectionModal: inert('GameSelectionModal'),
+    ApiService: {
+      getScheduledPrefillConfig: async () => answer(),
+      createScheduledPrefillSchedule: async (_service, schedule) => {
+        // The server takes each schedule id once (ScheduledPrefillConfig.cs, ValidateAndNormalize).
+        if (server.stored.some((one) => one.id === schedule.id)) {
+          const error = `Schedule id '${schedule.id}' must be unique across all platforms.`;
+          throw new ApiError({ status: 400, kind: 'http', body: { error }, message: error });
+        }
+        server.create(schedule);
+        return answer();
+      },
+      updateScheduledPrefillSchedule: async () => ({ status: 'saved', saved: answer() })
+    }
+  });
   try {
-    render();
-    assert.equal(ofType(render(), 'ScheduledPrefillPlatformsPanel').length, 1, 'no form drawn');
-    await pressSave();
-    assert.equal(errorAlertsIn(render()).length, 1, 'the lost answer was not reported');
-    await pressSave();
+    assert.equal(
+      ofType(dialog.render(), 'ScheduledPrefillPlatformsPanel').length,
+      1,
+      'no form drawn'
+    );
+    await dialog.press(SAVE);
+    assert.equal(errorAlertsIn(dialog.render()).length, 1, 'the lost answer was not reported');
+    await dialog.press(SAVE);
     return {
       saved: saved.length > 0,
-      errors: errorAlertsIn(render()).map((alert) => alert.props.children)
+      errors: errorAlertsIn(dialog.render()).map((alert) => alert.props.children)
     };
   } finally {
-    unmount();
+    dialog.unmount();
   }
 };
 

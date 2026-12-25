@@ -122,7 +122,7 @@ const getClientKey = (client: ClientStat): string =>
 
 const ClientsTab: React.FC = () => {
   const { t } = useTranslation();
-  const { clientStats, loading, failedSections, error, refreshStats } = useStats();
+  const { clientStats, loading, failedSections, error, batchRetrying, retryBatch } = useStats();
   const loadError = failedSections.clients ? error : null;
   const [sortBy, setSortBy] = useState<SortOption>('totalData');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
@@ -234,7 +234,8 @@ const ClientsTab: React.FC = () => {
             title={t('clients.loadFailed')}
             message={loadError}
             retryLabel={t('common.retry')}
-            onRetry={() => refreshStats(true)}
+            onRetry={retryBatch}
+            retrying={batchRetrying}
           />
         )}
 

@@ -6,12 +6,13 @@ import { elementsIn, inert, ofType, textsIn, withStubs } from './component-tree.
 import { createDialogHarness } from './count-dialog-harness.mjs';
 import { guestPane, guestProps } from './guest-pane.mjs';
 import { startWizard } from './log-processing-step.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
 import {
   PREFILL_SERVICES,
   mountSessionPreferencesPane,
   storedRow
 } from './session-preferences-pane.mjs';
-import { flush, openPage } from './status-check-cancel.mjs';
+import { cancelWithoutAnswer, flush, openPage } from './status-check-cancel.mjs';
 import {
   driveCancel,
   elements,
@@ -31,7 +32,7 @@ const CLOSE_FAILED = 'common.notifications.closeOperationFailed';
 const RETRY_REPAIR_FAILED = 'common.notifications.retryRepairFailed';
 const PREFS_SAVE_TITLE = 'activeSessions.errors.savePreferences';
 
-const timeoutError = () => new DOMException('The operation timed out.', 'TimeoutError');
+const timeoutError = LOST_ANSWERS['the answer took too long'];
 
 const i18nUrl = moduleUrl('export default { t: (key) => key };');
 const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
@@ -175,11 +176,7 @@ test('run card cancel and force stop keep canceling state and report no answer o
 
 // test-status-check-unanswered-cancel.mjs checks that the next press then sends the cancel again.
 test('status check cancel goes idle and reports no answer on timeout', async () => {
-  const { page, replies, handleCancel } = openPage();
-  void handleCancel();
-  await flush();
-  replies[0].reject(timeoutError());
-  await flush();
+  const { page } = await cancelWithoutAnswer();
 
   const afterTimeout = drawStatusCheck(page);
   assert.equal(afterTimeout.cancelBusy, false, 'Cancel stayed busy after a timed-out request');

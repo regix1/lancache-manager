@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deferred } from './login-hook-drivers.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
 import { flush, openPage } from './status-check-cancel.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
@@ -27,7 +28,7 @@ const finishedStatus = {
   resolverMode: 'auto'
 };
 
-const timeoutError = () => new DOMException('The operation timed out.', 'TimeoutError');
+const timeoutError = LOST_ANSWERS['the answer took too long'];
 
 const validOrders = () => {
   const steps = ['timeout', 'reconnect', 'statusAnswers', 'domainsAnswers'];

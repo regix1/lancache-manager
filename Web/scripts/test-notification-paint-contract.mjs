@@ -1533,7 +1533,7 @@ const slotsOf = (tree) => {
 test('every run type draws the same slots in the same places', () => {
   const cases = {
     game_removal: { gameName: 'Game', filesDeleted: 3, bytesFreed: 1024, logEntriesRemoved: 2 },
-    depot_mapping: { isLoggedOn: true },
+    depot_mapping: {},
     service_removal: { service: 'steam', filesDeleted: 3, bytesFreed: 1024 },
     cache_clearing: { filesDeleted: 3, bytesDeleted: 1024 },
     corruption_detection: {},
@@ -1570,13 +1570,8 @@ test('every run type draws the same slots in the same places', () => {
       assert.equal(textOf(slots[0].slot), `${type} message`, label);
       const detail = slots[1].slot;
       assert.equal(textOf(detail.props.children[0]), `${type} detail`, `${label}: detail first`);
-      const inDetail = new Set(elements(detail));
       const badges = elements(tree).filter((node) => node.type === 'Badge');
-      assert.equal(badges.length, type === 'depot_mapping' ? 2 : 0, label);
-      assert.ok(
-        badges.every((badge) => inDetail.has(badge)),
-        `${label}: badges sit in the detail slot`
-      );
+      assert.equal(badges.length, 0, label);
       const icons = elements(tree).filter((node) => STATUS_ICONS.has(node.type));
       assert.deepEqual(
         icons.map((icon) => icon.type),

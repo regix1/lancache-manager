@@ -68,6 +68,9 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
 
   const [isSubmitting, setIsSubmitting] = React.useState(false);
 
+  // The code this step sends is not typed yet.
+  const inputMissing = shown.needsAuthorizationCode && !shown.authorizationCode.trim();
+
   // The authorization URL has not come back from the daemon yet.
   const isConnecting = (shown.loading || isSubmitting) && !shown.needsAuthorizationCode;
 
@@ -105,7 +108,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
   const cancelHidden = () => cancelHiddenLogin({ setIsSubmitting, onCancelLogin, onClose });
 
   const handleSubmit = async () => {
-    if (isSubmitting || loading || state.canAuthenticate === false) return;
+    if (isSubmitting || loading || inputMissing || state.canAuthenticate === false) return;
     setIsSubmitting(true);
 
     try {
@@ -187,7 +190,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={handleSubmit}
-                disabled={state.canAuthenticate === false || !shown.authorizationCode.trim()}
+                disabled={shown.canAuthenticate === false || inputMissing}
                 aria-disabled={shown.loading || isSubmitting}
                 className="min-h-[44px] sm:min-h-10"
               >
@@ -198,7 +201,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={onRetry}
-                loading={shown.loading}
+                aria-disabled={shown.loading}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('common.retry')}
@@ -208,7 +211,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={handleSubmit}
-                disabled={state.canAuthenticate === false}
+                disabled={shown.canAuthenticate === false}
                 aria-disabled={shown.loading || isSubmitting}
                 className="min-h-[44px] sm:min-h-10"
               >
@@ -218,14 +221,14 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
           </div>
         }
       >
-        {state.recovering && (
+        {shown.recovering && (
           <p className="text-sm text-themed-secondary">{t('errors.integration.recovery')}</p>
         )}
-        {!accepted && state.canAuthenticate === false && (
+        {!accepted && shown.canAuthenticate === false && (
           <p className="text-sm text-themed-secondary">
-            {state.accessUnavailable
+            {shown.accessUnavailable
               ? t('errors.integration.statusUnavailable')
-              : t(getIntegrationReasonKey(state.ownershipReason))}
+              : t(getIntegrationReasonKey(shown.ownershipReason))}
           </p>
         )}
         <LoginSteps
@@ -305,7 +308,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                   <Button
                     variant="default"
                     onClick={handleOpenAuthUrl}
-                    disabled={state.canAuthenticate === false || shown.loading || isSubmitting}
+                    disabled={shown.canAuthenticate === false || shown.loading || isSubmitting}
                     className="w-full sm:w-56 min-h-[44px] sm:min-h-10"
                   >
                     {t('modals.epicAuth.openEpicLogin')}
@@ -329,7 +332,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                         }
                         placeholder={t('modals.epicAuth.authorizationCodePlaceholder')}
                         className="w-full px-3 py-2.5 themed-input font-mono text-sm"
-                        disabled={state.canAuthenticate === false}
+                        disabled={shown.canAuthenticate === false}
                         autoFocus
                       />
                     )}

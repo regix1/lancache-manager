@@ -14,6 +14,7 @@ import {
   h,
   hooks,
   mountContainers,
+  NO_LOGIN_STORE,
   order,
   refreshThrottleSource,
   steamContainer
@@ -4634,7 +4635,7 @@ test('a persistent session update from a validity save reloads the shown re-logi
     })),
     hasActivePersistentLogin: () => false,
     isPersistentLoginDismissed: () => true,
-    readPersistentLoginClock: () => null,
+    ...NO_LOGIN_STORE,
     restorePersistentLoginClock: () => false,
     persistentLoginMessages: () => ({}),
     resetPersistentLoginState: () => undefined,
@@ -4653,8 +4654,6 @@ test('a persistent session update from a validity save reloads the shown re-logi
       }
     ),
     usePersistentLoginChallengeSignalR: () => undefined,
-    getPersistentLoginState: () => ({ sessionId: null }),
-    getPersistentLoginStartRequest: () => undefined,
     isAbortError: () => false,
     getErrorMessage: (error) => error.message
   });

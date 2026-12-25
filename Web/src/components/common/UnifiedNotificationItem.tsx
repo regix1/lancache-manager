@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { CheckCircle, AlertCircle, X, XCircle, Info, Clock, MinusCircle } from 'lucide-react';
 import type { UnifiedNotification } from '@contexts/notifications';
 import { useAuth } from '@contexts/useAuth';
-import { useSteamWebApiStatus } from '@contexts/useSteamWebApiStatus';
 import { formatCount, formatBytes } from '@utils/formatters';
 import { Tooltip } from '@components/ui/Tooltip';
 import Badge from '@components/ui/Badge';
@@ -344,7 +343,6 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
 }) {
   const { t } = useTranslation();
   const { isAdmin, sessionType } = useAuth();
-  const { status: webApiStatus } = useSteamWebApiStatus();
   // A second press would reach a repair the first one already restarted, so Retry waits for the
   // answer. An accepted Retry stays off until the card stops showing the failure, which lets a
   // repair that fails out again be retried.
@@ -451,21 +449,6 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
       ? (notification.queuedLeft ?? 0)
       : 0;
   const isWaitingCard = notification.status === 'queued';
-  // Depot mapping says how it reached Steam: signed in or anonymous, and whether a Web API key
-  // is configured.
-  const authBadges =
-    notification.type === 'depot_mapping' && notification.details?.isLoggedOn !== undefined ? (
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="neutral">
-          {notification.details.isLoggedOn
-            ? t('common.notifications.steamAuthenticated')
-            : t('common.notifications.steamAnonymous')}
-        </Badge>
-        {webApiStatus?.hasApiKey && (
-          <Badge variant="info">{t('common.notifications.webApiKey')}</Badge>
-        )}
-      </div>
-    ) : null;
 
   return (
     <div
@@ -525,16 +508,15 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
               </p>
             )}
 
-          {/* Detail slot: the detail message, then a finished card's summary, kept-until expiry,
-              then depot mapping's sign-in badges. */}
-          {(notification.detailMessage || completionSummary || showKeptUntil || authBadges) && (
+          {/* Detail slot: the detail message, then a finished card's summary and kept-until
+              expiry. */}
+          {(notification.detailMessage || completionSummary || showKeptUntil) && (
             <div className="mt-0.5 min-w-0 space-y-0.5 text-xs text-themed-muted whitespace-normal break-words tabular-nums">
               {notification.detailMessage && <div>{notification.detailMessage}</div>}
               {completionSummary}
               {showKeptUntil && (
                 <div>{t('modals.cacheRemoval.keptUntil', { time: formattedExpiry })}</div>
               )}
-              {authBadges}
             </div>
           )}
 

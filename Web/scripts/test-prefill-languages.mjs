@@ -6,6 +6,7 @@ import { ofType, withStubs } from './component-tree.mjs';
 import {
   cachedOnCard,
   estimateText,
+  mountLibrary,
   mountPanel,
   riotLanguages,
   t as keyText
@@ -44,35 +45,17 @@ const mountPicked = async ({ older = false, serviceId = 'riot', ...options } = {
   const asked = { sizes: 0, marks: 0 };
   let page;
   const languages = () => (older || page === undefined ? ['en'] : page.server.stored.languages);
-  page = await mountPanel({
+  page = await mountLibrary({
     serviceId,
-    signalR: {
-      session: {
-        id: 'session-1',
-        status: 'Active',
-        expiresAt: '2999-01-01T00:00:00Z',
-        loginAttempt: null,
-        maxConcurrentRuns: 1
-      },
-      hubConnection: {
-        current: {
-          state: 'Connected',
-          invoke: async () => {
-            asked.sizes += 1;
-            const bytes = ENGLISH_SIZE + LANGUAGE_SIZE * (languages().length - 1);
-            return {
-              totalDownloadSize: bytes,
-              apps: [{ appId: '1', name: 'Game 1', downloadSize: bytes, isUpToDate: false }]
-            };
-          }
-        }
-      },
-      refreshRuns: async () => undefined
+    games: [{ appId: '1', name: 'Game 1' }],
+    invoke: async () => {
+      asked.sizes += 1;
+      const bytes = ENGLISH_SIZE + LANGUAGE_SIZE * (languages().length - 1);
+      return {
+        totalDownloadSize: bytes,
+        apps: [{ appId: '1', name: 'Game 1', downloadSize: bytes, isUpToDate: false }]
+      };
     },
-    fetch: async (url) => ({
-      ok: true,
-      json: async () => (String(url).endsWith('/games') ? [{ appId: '1', name: 'Game 1' }] : {})
-    }),
     ...options,
     api: {
       getPrefillCachedApps: async () => [{ appId: '1' }],

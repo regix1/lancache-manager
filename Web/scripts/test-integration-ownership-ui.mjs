@@ -220,15 +220,17 @@ for (const [platform, hook] of [
             [`use${platform}MappingAuth`]: () => value
           }
         );
-        assert.match(
-          renderToStaticMarkup(React.createElement(Step, { onComplete: noop, onSkip: noop })),
-          /errors.integration.statusUnavailable/
-        );
+        // While a first read is out the step does not know yet, so it says nothing.
+        const said = renderToStaticMarkup(
+          React.createElement(Step, { onComplete: noop, onSkip: noop })
+        ).includes('errors.integration.statusUnavailable');
+        assert.equal(said, !value.statusLoading);
+        return said;
       };
       try {
-        show(component.render(() => hook()));
+        assert.equal(show(component.render(() => hook())), false, 'before the first read ends');
         await settle();
-        show(component.render(() => hook()));
+        assert.equal(show(component.render(() => hook())), true, 'after the read failed');
         globalThis.fetch = async () =>
           new Response(
             JSON.stringify({
@@ -1396,6 +1398,7 @@ test('all integration modal submissions and provider links refuse disabled actio
       state: { canAuthenticate: false },
       isSubmitting: false,
       loading: false,
+      inputMissing: false,
       setIsSubmitting: () => mutations++,
       handleAuthenticate: async () => {
         mutations++;
@@ -1405,13 +1408,12 @@ test('all integration modal submissions and provider links refuse disabled actio
     })();
     assert.equal(mutations, 0);
     const source = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-    // The Xbox dialog draws from the values it holds while it fades out.
-    const drawn = platform === 'Xbox' ? 'shown' : 'state';
-    assert.match(source, new RegExp(`disabled=\\{[^}]*${drawn}\\.canAuthenticate === false`));
+    // Each dialog draws from the values it holds while it fades out.
+    assert.match(source, /disabled=\{[^}]*shown\.canAuthenticate === false/);
     assert.doesNotMatch(source, /handleSoftClose/);
     assert.match(source, /onClose=\{isKeepPending \? handleExplicitCancel : handleCloseModal\}/);
     assert.match(source, /dismissOnBackdrop=\{!isKeepPending\}/);
-    assert.match(source, new RegExp(`getIntegrationReasonKey\\(${drawn}\\.ownershipReason\\)`));
+    assert.match(source, /getIntegrationReasonKey\(shown\.ownershipReason\)/);
   }
   let opens = 0;
   for (const [platform, name] of [
@@ -1485,6 +1487,7 @@ test('primary recovery keeps every integration modal submission enabled', async 
         state: { canAuthenticate: true },
         isSubmitting: false,
         loading: false,
+        inputMissing: false,
         setIsSubmitting: (value) => events.push(value),
         handleAuthenticate: async () => true,
         onClose: () => events.push('closed')

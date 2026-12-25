@@ -8,6 +8,7 @@ import { createUuid } from '@utils/uuid';
 import { ApiError } from '@services/apiError';
 import { getIntegrationReasonKey, type EpicMappingAuthStatus } from '../types';
 import { useReconnectRefetch } from './useReconnectRefetch';
+import { attemptAfterRefusal, useEndedAttemptAccess } from './useEndedAttemptAccess';
 import {
   ENDING_STATUS_RETRIES,
   ENDING_STATUS_RETRY_MS,
@@ -84,7 +85,12 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       (authMode === 'authenticated' && Boolean(accountId && sessionId)));
   const formIdentityRef = useRef(identity);
   const formCurrent = formIdentityRef.current === identity && hasAccess;
-  const authStatus = statusIdentity === identity && hasAccess ? status : null;
+  // A saved sign-in is not reported as ended: the server maps its games next and calls that a sign-in in progress too.
+  const {
+    access: authStatus,
+    attemptStarted,
+    attemptEnded
+  } = useEndedAttemptAccess(statusIdentity === identity && hasAccess ? status : null);
   const accessUnavailable = !formCurrent || authStatus === null || statusError !== null;
   const canAuthenticate =
     formCurrent &&
@@ -173,6 +179,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   const cancelAttempt = useCallback(
     (canceled: string) => {
       void ApiService.cancelEpicMappingLogin(canceled)
+        .then(() => attemptEnded(canceled))
         .catch((error: unknown) => {
           console.warn('Epic sign-in cancellation was not acknowledged:', getErrorMessage(error));
         })
@@ -180,7 +187,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
           void refreshStatus();
         });
     },
-    [refreshStatus]
+    [refreshStatus, attemptEnded]
   );
 
   const cancelLogin = useCallback(() => {
@@ -223,6 +230,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     const submittedAttempt = createUuid();
     attemptRef.current = submittedAttempt;
     setAttemptId(submittedAttempt);
+    attemptStarted();
     busyRef.current = true;
     const request = ++requestRef.current;
     const current = () => identityRef.current === identity && requestRef.current === request;
@@ -254,7 +262,10 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         return false;
       }
       // The server may hold an attempt whose answer was lost, and a held attempt keeps every new sign-in off.
-      if (!(error instanceof ApiError && error.body?.stageKey)) cancelAttempt(submittedAttempt);
+      // A refusal the server sends before it looks at the sign-in never opened this one.
+      if (error instanceof ApiError && attemptAfterRefusal(error) !== 'unknown')
+        attemptEnded(submittedAttempt);
+      else cancelAttempt(submittedAttempt);
       const message = getChangeErrorMessage(error);
       setError(message);
       onError?.(message);
@@ -275,14 +286,21 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     identity,
     refreshStatus,
     cancelAttempt,
+    attemptStarted,
+    attemptEnded,
     formCurrent,
     accessUnavailable
   ]);
 
   // Reads once how the sign-in with this attempt id ended and acts on it: true when it saved, false when it ended
   // another way (or the form moved on to another attempt), null while the server still runs it with nothing to show.
+  // `unknownAttempt` is the failure shown when the server no longer knows the attempt.
   const readLoginEnding = useCallback(
-    async (askedAttempt: string, final: boolean): Promise<boolean | null> => {
+    async (
+      askedAttempt: string,
+      final: boolean,
+      unknownAttempt = t('errors.integration.attemptExpired')
+    ): Promise<boolean | null> => {
       const next = await ApiService.getEpicMappingAuthStatus(askedAttempt).catch(() => null);
       if (identityRef.current !== identity || attemptRef.current !== askedAttempt) return false;
       const endWithError = (message: string): false => {
@@ -299,6 +317,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       // A sign-in known to have ended without an account takes its mapping progress along. One whose ending could not
       // be read may have been saved, so its mapping stays followed.
       const endWithoutAccount = (message: string): false => {
+        attemptEnded(askedAttempt);
         setMappingArmed(false);
         clearMapping();
         return endWithError(message);
@@ -328,8 +347,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       }
       if (ending) return endWithoutAccount(t(ending.stageKey, ending.context ?? {}));
       // With no ending and another attempt (or none) running, the server no longer knows this one.
-      if (next.attemptId !== askedAttempt)
-        return endWithoutAccount(t('errors.integration.attemptExpired'));
+      if (next.attemptId !== askedAttempt) return endWithoutAccount(unknownAttempt);
       // Still this caller's pending sign-in. A final read (at the attempt's deadline, or after the server announced its
       // end) decides anyway: a browser clock that runs ahead or a host clock that stepped back must not leave the dialog
       // waiting with nothing left to come. A sign-in that still saves shows on the next status read.
@@ -341,7 +359,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       }
       return null;
     },
-    [identity, onSuccess, onError, t, clearMapping]
+    [identity, onSuccess, onError, t, clearMapping, attemptEnded]
   );
 
   // Epic announces an attempt only once it has ended, so the read after that announcement decides even when it fails.
@@ -435,14 +453,23 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
           setEndingWait({ attemptId: submittedAttempt, deadline: loginDeadline });
         return decided === true;
       }
-      attemptRef.current = null;
-      setAttemptId(null);
-      setNeedsAuthorizationCode(false);
-      setAuthorizationCode('');
-      setAuthorizationUrl('');
+      const message = getErrorMessage(error);
+      const attempt = attemptAfterRefusal(error);
+      if (attempt === 'unknown') {
+        const decided = await readLoginEnding(submittedAttempt, false, message);
+        if (decided !== null || !current()) return decided === true;
+      }
+      // A sign-in still open on the server stays at its code step, so the person can send the code again or cancel.
+      if (attempt === 'ended') {
+        attemptRef.current = null;
+        setAttemptId(null);
+        attemptEnded(submittedAttempt);
+        setNeedsAuthorizationCode(false);
+        setAuthorizationCode('');
+        setAuthorizationUrl('');
+      }
       setMappingArmed(false);
       clearMapping();
-      const message = getErrorMessage(error);
       setError(message);
       onError?.(message);
       return false;
@@ -466,7 +493,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     readLoginEnding,
     loginDeadline,
     endingWait,
-    clearMapping
+    clearMapping,
+    attemptEnded
   ]);
 
   // A retry waits for the status read that shows the sign-in free again, then starts the new sign-in.
@@ -489,7 +517,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     canAuthenticate,
     accessUnavailable,
     ownershipReason: authStatus?.ownershipReason,
-    recovering: authStatus?.canRecover === true,
+    // The open code step is the recovery. Until it opens the note stays, so the start's button does not move at the click.
+    recovering: !needsAuthorizationCode && authStatus?.canRecover === true,
     loading: formCurrent && (loading || endingWait !== null),
     awaitingEnding: formCurrent && endingWait !== null,
     needsAuthorizationCode: formCurrent && needsAuthorizationCode,

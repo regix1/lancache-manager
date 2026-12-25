@@ -60,7 +60,6 @@ const makeHarness = () => {
     getErrorMessage: (error) => error.message,
     FAILED_BATCH: {},
     i18n: { t: (key) => key },
-    setIsRefreshing: () => undefined,
     fetchIdleWaiters: { current: [] },
     liveRefetchPendingRef,
     liveFollowUpWantedRef,

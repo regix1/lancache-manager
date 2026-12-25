@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { eventHub, heldPage, mount } from './component-hooks.mjs';
+import { mount } from './component-hooks.mjs';
 import { buttonLabeled, ofType, textsIn } from './component-tree.mjs';
+import { openImportForm } from './database-import-form.mjs';
 import { ApiError, isUnansweredError } from './failure-attempt.mjs';
 import { make } from './transpile-module.mjs';
 
@@ -37,7 +38,7 @@ const answered = (stageKey) => (page) =>
   });
 
 /** Ends the import request with a proxy's 504; the server then announces `ending`, twice. */
-const lostThenAnnounced = (ending) => async (page, hub) => {
+const lostThenAnnounced = (ending) => async (page) => {
   const [request] = page.reads.splice(0);
   request.reject(
     new ApiError({ status: 504, kind: 'http', body: null, message: 'HTTP 504: Gateway Timeout' })
@@ -45,7 +46,7 @@ const lostThenAnnounced = (ending) => async (page, hub) => {
   await page.settle();
   await page.answer(page.reads.slice(0), { isProcessing: true, operationId: 'run' });
   for (let time = 0; time < 2; time += 1) {
-    hub.deliver('DataImportComplete', { operationId: 'run', ...ending });
+    page.hub.deliver('DataImportComplete', { operationId: 'run', ...ending });
     await page.settle();
   }
 };
@@ -62,40 +63,16 @@ const runImport = async (stageKey, end = answered(stageKey)) => {
     step.draw({ onComplete: () => (movedOn += 1), onSkip: () => undefined }),
     'DatabaseImportForm'
   );
-  const hub = eventHub();
-  let page;
-  const form = mount(
-    'src/components/features/management/data/DatabaseImportForm.tsx',
-    'DatabaseImportForm',
-    {
-      ...shared,
-      useSignalR: () => hub,
-      noAutofill: {},
-      formatCount: String,
-      isUnansweredError,
-      ApiError,
-      useTimeoutCallback: () => () => undefined,
-      ApiService: {
-        validateMigrationConnection: (...args) => page.held('check')(...args),
-        importFromLancacheManager: (...args) => page.held('import')(...args),
-        getDatabaseImportStatus: (...args) => page.held('status')(...args)
-      }
-    }
-  );
-  page = heldPage(() => form.draw(props), form.unmount);
-  const press = async (label) => {
-    buttonLabeled(page.drawOnce(), label).props.onClick();
-    await page.settle();
-  };
-  await press(BUTTONS[0]);
-  await page.answer([page.reads[0]], {
-    valid: true,
-    message: '',
-    stageKey: 'ok',
-    recordCount: 3
+  const page = await openImportForm(props, {
+    ...shared,
+    isUnansweredError,
+    ApiError,
+    useTimeoutCallback: () => () => undefined,
+    ApiService: { getDatabaseImportStatus: (...args) => page.held('status')(...args) }
   });
-  await press(BUTTONS[1]);
-  await end(page, hub);
+  await page.check();
+  await page.startImport();
+  await end(page);
   const tree = page.drawOnce();
   return {
     buttons: BUTTONS.filter((label) => buttonLabeled(tree, label) !== undefined),

@@ -3,18 +3,18 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore } from './component-hooks.mjs';
 import { elementsIn, featureTree } from './component-tree.mjs';
+import { eventRow } from './live-refetch-harness.mjs';
 
 const CALENDAR = 'src/components/features/events/EventCalendar.tsx';
 // Sunday to Saturday, January 6 to 12, 2030: one row of the calendar.
 const WEEK = [6, 7, 8, 9, 10, 11, 12];
-const eventOn = (id, day) => ({
-  id,
-  name: `LAN ${id}`,
-  startTimeUtc: new Date(Date.UTC(2030, 0, day, 10)).toISOString(),
-  endTimeUtc: new Date(Date.UTC(2030, 0, day, 14)).toISOString(),
-  colorIndex: 1,
-  createdAtUtc: '2026-12-01T09:00:00Z'
-});
+const eventOn = (id, day) =>
+  eventRow(
+    id,
+    `LAN ${id}`,
+    new Date(Date.UTC(2030, 0, day, 10)).toISOString(),
+    new Date(Date.UTC(2030, 0, day, 14)).toISOString()
+  );
 const FULL_WEEKS = {
   'one event on each day': WEEK.map((day, index) => eventOn(index + 1, day)),
   'seven events on one day': WEEK.map((_, index) => eventOn(index + 1, WEEK[3])),

@@ -60,7 +60,6 @@ export interface PicsProgress {
 
   // Connection status
   isConnected?: boolean;
-  isLoggedOn?: boolean;
 
   // Web API availability (for Full/Incremental scans)
   isWebApiAvailable?: boolean;

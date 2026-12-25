@@ -107,6 +107,12 @@ const integrationFlow = (answer) => {
       useTranslation: () => ({ t: (key) => key }),
       useNotifications: () => ({ addNotification: noop }),
       useSignInEndingWait: noop,
+      useEndedAttemptAccess: (access) => ({
+        access,
+        attemptStarted: noop,
+        attemptEnded: noop,
+        attemptSaved: noop
+      }),
       ApiService: {
         getFetchOptions: () => ({}),
         getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) }),

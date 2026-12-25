@@ -17,6 +17,9 @@ const detectionModule = await appModule('src/utils/gameDetection.ts');
 const signalRTypes = await appModule('src/contexts/SignalRContext/types.ts');
 const speedConstants = await appModule('src/contexts/SpeedContext/constants.ts');
 
+/** How long the provider lets one batch request run. */
+const REQUEST_LIMIT_MS = 15_000;
+
 /** The ranges the person can have on screen: live, and the last day chosen from the range picker. */
 export const RANGES = {
   live: { startTime: undefined, endTime: undefined },
@@ -65,15 +68,18 @@ const batchFor = ({
  * The shipped provider in `range`. `server` is what the next batch answers with. A batch sent while
  * `server.refused` is true fails, one sent while `server.held` is a promise answers once that
  * resolves, and `authMode` is the kind of viewer. `reconnect` runs the read after a reconnect; the returned
- * `cacheInfo` reads what the provider hands `useStats`, which both cards read, and `frames` holds
- * every value the provider handed its children, one per draw. The live refresh throttle runs its
- * callback on the next timer pass, as the refresh-rate interval would.
+ * `cacheInfo` reads what the provider hands `useStats`, which both cards read, `filterFetching` is
+ * its signal for an unanswered filter change, and `frames` holds every value the provider handed its
+ * children, one per draw. An aborted batch fails at once. `signOut` ends the session at the next
+ * draw, and `reachTimeLimit` ends each request that is still out by its time limit. The live refresh throttle runs its callback on the next timer pass, as the
+ * refresh-rate interval would.
  */
 export const mountDashboard = (range, server, authMode = 'authenticated') => {
   const signalR = eventHub();
   const timers = [];
-  const setTimeout = (run) => {
-    const timer = { run, done: false };
+  const auth = { hasSession: true, authMode, isLoading: false };
+  const setTimeout = (run, delay) => {
+    const timer = { run, delay, done: false };
     timers.push(timer);
     return timer;
   };
@@ -106,11 +112,14 @@ export const mountDashboard = (range, server, authMode = 'authenticated') => {
       clearTimeout,
       i18n: { t: (key) => key },
       ApiService: {
-        getDashboardBatch: async () => {
+        getDashboardBatch: async (signal) => {
           batches += 1;
           const batch = batchFor(server);
           const refused = server.refused === true;
-          await server.held;
+          const aborted = new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason));
+          });
+          await Promise.race([server.held, aborted]);
           if (refused) throw new Error('HTTP 503');
           return batch;
         },
@@ -128,7 +137,7 @@ export const mountDashboard = (range, server, authMode = 'authenticated') => {
       useRefreshRate: () => refreshRate,
       useRefreshThrottle: () => scheduleLiveRefresh,
       useSignalR: () => signalR,
-      useAuth: () => ({ hasSession: true, authMode, isLoading: false }),
+      useAuth: () => auth,
       useConnectionLost: () => false,
       useReconnectRefetch: (_connected, onReconnect) => {
         reconnect = onReconnect;
@@ -143,22 +152,27 @@ export const mountDashboard = (range, server, authMode = 'authenticated') => {
   );
 
   let value = null;
+  let filterFetching = false;
   const frames = [];
   const draw = () =>
     store.draw(() => {
-      value = DashboardState({ children: null }).props.value;
+      const { props } = DashboardState({ children: null });
+      value = props.value;
+      filterFetching = props.children.props.value;
       frames.push(value);
     });
-  /** Lets every answer land, and runs each timer the provider set, as the clock would. */
+  const runTimers = (chosen) => {
+    for (const timer of timers.filter((entry) => !entry.done && chosen(entry))) {
+      timer.done = true;
+      timer.run();
+    }
+  };
+  /** Lets every answer land, and runs each timer the provider set but a request's time limit. */
   const settle = async () => {
     for (let pass = 0; pass < 8; pass += 1) {
       await turn();
       draw();
-      const due = timers.filter((timer) => !timer.done);
-      for (const timer of due) {
-        timer.done = true;
-        timer.run();
-      }
+      runTimers((timer) => timer.delay !== REQUEST_LIMIT_MS);
     }
   };
   return {
@@ -167,9 +181,14 @@ export const mountDashboard = (range, server, authMode = 'authenticated') => {
     fire: signalR.deliver,
     events: signalR.events,
     reconnect: () => reconnect(),
+    signOut: () => {
+      auth.hasSession = false;
+    },
+    reachTimeLimit: () => runTimers((timer) => timer.delay === REQUEST_LIMIT_MS),
     cacheInfo: () => value.cacheInfo,
     clientStats: () => value.clientStats,
     value: () => value,
+    filterFetching: () => filterFetching,
     frames: () => frames,
     batches: () => batches
   };

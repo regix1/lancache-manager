@@ -4,7 +4,7 @@ import ApiService from '@services/api.service';
 import { useSetupStatus } from '@contexts/useSetupStatus';
 import { useAuth } from '@contexts/useAuth';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
-import type { FailureAttempt } from '@utils/failureAttempt';
+import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { storage } from '@utils/storage';
 import { isTimeoutError } from '@utils/error';
 import { useErrorHandler } from './useErrorHandler';
@@ -194,6 +194,15 @@ function parseCompletedPlatforms(raw: string | null): CompletedPlatforms {
   return { steam: null, epic: false, xbox: false };
 }
 
+/** The platforms finished on this page together with those another window finished. */
+function joinPlatforms(own: CompletedPlatforms, theirs: CompletedPlatforms): CompletedPlatforms {
+  return {
+    steam: own.steam ?? theirs.steam,
+    epic: own.epic || theirs.epic,
+    xbox: own.xbox || theirs.xbox
+  };
+}
+
 type SetupField = keyof WizardStateUpdate;
 type SetupValues = Required<WizardStateUpdate>;
 
@@ -292,7 +301,6 @@ export function useInitializationFlow({
   const {
     setupStatus,
     isLoading: setupStatusLoading,
-    syncError,
     refreshSetupStatus,
     markSetupCompleted: markSetupCompletedLocally,
     updateWizardState
@@ -319,6 +327,16 @@ export function useInitializationFlow({
   // again by a render.
   const sentRef = useRef<Partial<SetupValues>>({});
 
+  // Every value each field was sent with, so an older save knows that a newer one speaks for the field,
+  // and a save of this page that landed late is told apart from one of another window.
+  const sendsRef = useRef<Partial<Record<SetupField, (string | null)[]>>>({});
+
+  // What the server held when the page opened or after the last save that worked.
+  const storedRef = useRef<Partial<SetupValues>>(setupStatus ? storedSetupValues(setupStatus) : {});
+
+  // The fields whose newest value may not be stored, each with whether it is being sent again now.
+  const unsavedRef = useRef(new Map<SetupField, boolean>());
+
   // --- State ---
   const [currentStep, setCurrentStep] = useState<InitStep>(() =>
     resolveInitialStep(setupStatus, adminAccountRequired)
@@ -344,6 +362,8 @@ export function useInitializationFlow({
   const heldRef = useRef(heldValues);
   heldRef.current = heldValues;
 
+  // Set only once nothing more is sent for a save, and kept until no field is left unsaved.
+  const [syncError, setSyncError] = useState<FailureAttempt | null>(null);
   const [picsData, setPicsData] = useState<PicsStatus | null>(null);
   const [usingSteamAuth, setUsingSteamAuth] = useState(false);
   const [backButtonDisabled, setBackButtonDisabled] = useState(false);
@@ -418,13 +438,22 @@ export function useInitializationFlow({
     }
   }, [markSetupCompletedLocally, refreshSetupStatus, notifyError, t]);
 
+  const showSyncFailure = useCallback((): void => {
+    setSyncError(failedAttempt(t('initialization.errors.syncProgressFailed')));
+  }, [t]);
+
   const clearServerWizardState = useCallback(async (): Promise<boolean> => {
-    return await updateWizardState({
+    const cleared = await updateWizardState({
       currentSetupStep: null,
       dataSourceChoice: null,
       completedPlatforms: null
     });
-  }, [updateWizardState]);
+    if (cleared) {
+      unsavedRef.current.clear();
+      setSyncError(null);
+    } else showSyncFailure();
+    return cleared;
+  }, [updateWizardState, showSyncFailure]);
 
   const handleInitializationComplete = useCallback(async (): Promise<void> => {
     const cleared = await clearServerWizardState();
@@ -435,20 +464,44 @@ export function useInitializationFlow({
   }, [onInitialized, clearServerWizardState]);
 
   // --- Persist state changes to server ---
-  // Saves what the page holds in `field`, once per value. A save that got no answer may land after a
-  // newer one, so the stored state is read again then, and the page's value is sent once more when
-  // the server keeps another one.
-  const saveSetupField = useCallback(
-    async (field: SetupField): Promise<void> => {
-      if (!touchedRef.current.has(field) || sentRef.current[field] === heldRef.current[field]) {
-        return;
-      }
+  // Sends what the page holds in `field`. A save that got no answer may land after a newer one, so the
+  // stored state is read again then, and the page's value is sent once more when the server keeps
+  // another one. A field that is still not stored waits for the next save that works. By then another
+  // window may have stored its own value, so such a `late` save reads first. It leaves another window's
+  // step or source there, unless the person here is in the steps of a source.
+  const sendSetupField = useCallback(
+    async function send(field: SetupField, late = false): Promise<void> {
+      let readFirst = late;
       let sentOnceMore = false;
       for (;;) {
         const value = heldRef.current[field];
-        sentRef.current[field] = value;
-        if (await updateWizardState({ [field]: value })) {
-          if (heldRef.current[field] === value) return;
+        const sent = (sendsRef.current[field] ??= []);
+        if (!readFirst) {
+          sentRef.current[field] = value;
+          sent.push(value);
+        }
+        const count = sent.length;
+        if (unsavedRef.current.has(field)) unsavedRef.current.set(field, true);
+
+        const markSaved = (): void => {
+          unsavedRef.current.delete(field);
+          if (unsavedRef.current.size === 0) setSyncError(null);
+        };
+        const markStored = (): void => {
+          markSaved();
+          for (const [other, sending] of unsavedRef.current) if (!sending) void send(other, true);
+        };
+        const markUnsaved = (): void => {
+          unsavedRef.current.set(field, false);
+          if (sent.length === count) showSyncFailure();
+        };
+
+        if (!readFirst && (await updateWizardState({ [field]: value }))) {
+          storedRef.current[field] = value;
+          if (heldRef.current[field] === value) {
+            markStored();
+            return;
+          }
           // The person went on while this save was out, and it may have landed after the newer one.
           continue;
         }
@@ -457,33 +510,93 @@ export function useInitializationFlow({
         try {
           stored = await ApiService.getSetupStatus();
         } catch {
-          // The server is away. The failure stays on the screen, and the next change is sent as always.
+          // The server is away. The next change is sent as always.
+          markUnsaved();
           return;
         }
         // A completed setup keeps none of the fields.
-        if (stored.isCompleted) return;
-        if (storedSetupValues(stored)[field] === heldRef.current[field]) {
-          // The save landed after all, and this read takes its failure off the screen.
+        if (stored.isCompleted) {
+          markSaved();
+          return;
+        }
+        const storedValue = storedSetupValues(stored)[field];
+        if (field === 'completedPlatforms') {
+          // A finished platform is never taken back, so the page adds those another window finished.
+          const theirs = parseCompletedPlatforms(storedValue);
+          const own = parseCompletedPlatforms(heldRef.current.completedPlatforms);
+          const joined = JSON.stringify(joinPlatforms(own, theirs));
+          if (joined !== heldRef.current.completedPlatforms) {
+            setCompletedPlatforms((prev) => joinPlatforms(prev, theirs));
+            heldRef.current = { ...heldRef.current, completedPlatforms: joined };
+            sentRef.current.completedPlatforms = joined;
+          }
+        }
+        if (storedValue === heldRef.current[field]) {
+          // The save landed after all, so the provider reads what it missed.
+          storedRef.current[field] = storedValue;
+          markStored();
           await refreshSetupStatus();
           return;
         }
-        if (sentOnceMore) return;
+        // A person in the steps of a source keeps that source and the step, and both are sent.
+        if (
+          late &&
+          field !== 'completedPlatforms' &&
+          heldRef.current.dataSourceChoice === null &&
+          storedValue !== storedRef.current[field] &&
+          !sent.includes(storedValue)
+        ) {
+          // The person went on while the read was out, and that newer save speaks for the field.
+          if (sent.length !== count) return;
+          // Another window stored this. The page shows it as its own first read would.
+          touchedRef.current.delete(field);
+          sentRef.current[field] = storedValue;
+          storedRef.current[field] = storedValue;
+          if (field === 'currentSetupStep') {
+            setCurrentStep(transitionTo(normalizeServerStep(storedValue) ?? 'database-setup'));
+          } else {
+            setDataSourceChoice(storedValue as DataSourceChoice);
+          }
+          markSaved();
+          await refreshSetupStatus();
+          return;
+        }
+        if (readFirst) {
+          readFirst = false;
+          continue;
+        }
+        // A newer value the person picked meanwhile is still owed its own save.
+        if (sentOnceMore && heldRef.current[field] === value) {
+          markUnsaved();
+          return;
+        }
         sentOnceMore = true;
       }
     },
-    [updateWizardState, refreshSetupStatus]
+    [updateWizardState, refreshSetupStatus, showSyncFailure, transitionTo]
+  );
+
+  // Once per value: a render sends nothing again.
+  const saveSetupField = useCallback(
+    (field: SetupField): void => {
+      if (!touchedRef.current.has(field) || sentRef.current[field] === heldRef.current[field]) {
+        return;
+      }
+      void sendSetupField(field);
+    },
+    [sendSetupField]
   );
 
   useEffect(() => {
-    if (hydrated) void saveSetupField('currentSetupStep');
+    if (hydrated) saveSetupField('currentSetupStep');
   }, [hydrated, currentStep, saveSetupField]);
 
   useEffect(() => {
-    if (hydrated) void saveSetupField('dataSourceChoice');
+    if (hydrated) saveSetupField('dataSourceChoice');
   }, [hydrated, dataSourceChoice, saveSetupField]);
 
   useEffect(() => {
-    if (hydrated) void saveSetupField('completedPlatforms');
+    if (hydrated) saveSetupField('completedPlatforms');
   }, [hydrated, completedPlatforms, saveSetupField]);
 
   // --- Initial setup status check ---
@@ -519,6 +632,7 @@ export function useInitializationFlow({
         }
 
         sentRef.current = storedSetupValues(setupData);
+        storedRef.current = storedSetupValues(setupData);
         setHydrated(true);
 
         const serverStep = normalizeServerStep(setupData.currentSetupStep);

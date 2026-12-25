@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turns } from './component-hooks.mjs';
-import { buttonLabeled, featureTree, modalTitled, ofType } from './component-tree.mjs';
-import { ApiError } from './failure-attempt.mjs';
+import { buttonLabeled, modalTitled, ofType } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { LOST_ANSWERS } from './lost-answers.mjs';
-import { moduleUrl } from './transpile-module.mjs';
+import { LOST_ANSWERS, refusedChange } from './lost-answers.mjs';
+import { mountDialog } from './schedule-dialog.mjs';
 
 const DIALOG =
   'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillSharedSettingsModal.tsx';
 const SERVICES = ['steam', 'epic', 'xbox', 'battleNet', 'riot'];
-const t = (key) => key;
+const SAVE = 'management.schedules.services.scheduledPrefill.config.settings.save';
 
 // The days box stays editable while a save runs; the mode control is off until the save ends.
 const SETTINGS = {
@@ -29,12 +26,8 @@ const SETTINGS = {
   }
 };
 
-const refusal = () =>
-  new ApiError({ status: 400, kind: 'http', body: { error: 'Refused' }, message: 'Refused' });
-
 /** The settings dialog on a server that holds the old values; each write waits in `writes`. */
 const openSettings = async () => {
-  const { hooks, draw, unmount } = hookStore();
   const stored = { days: SETTINGS.days.before, mode: SETTINGS.mode.before };
   const writes = [];
   const closed = [];
@@ -43,15 +36,16 @@ const openSettings = async () => {
     writes.push({ store: () => (stored[setting] = value), gate });
     return gate.promise.then(() => answer);
   };
-  const { Root: Dialog, draw: drawFeatures } = await featureTree(
+  const dialog = await mountDialog(
     DIALOG,
     'ScheduledPrefillSharedSettingsModal',
     {
-      React: { ...React, ...hooks },
-      ...hooks,
-      useTranslation: () => ({ t }),
+      opened: true,
+      onClose: () => closed.push(true),
+      containers: { clearLogins: async () => [], loadPersistentContainers: async () => undefined }
+    },
+    {
       useErrorHandler: () => ({ notifyError: () => undefined }),
-      useConnectionLost: () => false,
       ApiService: {
         getPersistentPrefillValidity: async () => ({ days: stored.days }),
         getScheduledPrefillConfig: async () => ({
@@ -61,48 +55,22 @@ const openSettings = async () => {
         updatePersistentPrefillValidity: ({ days }) => write('days', days, { days }),
         setScheduledPrefillPersistence: (mode) => write('mode', mode, { persistenceMode: mode })
       }
-    },
-    { '@/i18n': moduleUrl('export default { t: (key) => key };') }
-  );
-  const props = {
-    opened: true,
-    onClose: () => closed.push(true),
-    containers: { clearLogins: async () => [], loadPersistentContainers: async () => undefined }
-  };
-  let tree;
-  const render = () => {
-    tree = draw(() => drawFeatures(Dialog(props)));
-  };
-  const settle = async () => {
-    for (let step = 0; step < 4; step += 1) {
-      await turns(3);
-      render();
     }
-  };
-  render();
-  await settle();
-  const button = (label) => buttonLabeled(tree, label);
+  );
   return {
     stored,
     writes,
     closed,
-    settle,
-    unmount,
+    settle: dialog.settle,
+    unmount: dialog.unmount,
     pick: async (setting, value) => {
-      SETTINGS[setting].control(tree).props.onChange(value);
-      await settle();
+      SETTINGS[setting].control(dialog.render()).props.onChange(value);
+      await dialog.settle();
     },
-    saveOn: () =>
-      !button('management.schedules.services.scheduledPrefill.config.settings.save').props.disabled,
-    pressSave: async () => {
-      button('management.schedules.services.scheduledPrefill.config.settings.save').props.onClick();
-      await settle();
-    },
-    pressCancel: async () => {
-      button('common.cancel').props.onClick();
-      await settle();
-    },
-    asksToDiscard: () => modalTitled(tree, 'discardChanges').props.opened
+    saveOn: () => !buttonLabeled(dialog.render(), SAVE).props.disabled,
+    pressSave: () => dialog.press(SAVE),
+    pressCancel: () => dialog.press('common.cancel'),
+    asksToDiscard: () => modalTitled(dialog.render(), 'discardChanges').props.opened
   };
 };
 
@@ -152,7 +120,7 @@ test('the old shared prefill setting can be saved again after a save without an 
         }
       }
       // A refused save stored nothing, so the old value needs no save.
-      const refused = await goBackAfterFailedSave(setting, order, refusal, false);
+      const refused = await goBackAfterFailedSave(setting, order, refusedChange, false);
       try {
         assert.equal(refused.saveOn(), false, `${setting}: Save is on for the stored value`);
       } finally {

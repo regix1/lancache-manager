@@ -1,37 +1,13 @@
 import assert from 'node:assert/strict';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { runSetup } from './shell-script.mjs';
+import { withDisk } from './shell-script.mjs';
 
 // Says which database the server opens: only the one the user already has holds the downloads file.
 const pgCtl = `#!/bin/bash
 if [ -f "$2/downloads" ]; then echo "opens the user's database"; else echo "opens an empty database"; fi
 `;
-
-const withDisk = (check) => {
-  const disk = mkdtempSync(join(tmpdir(), 'lcm-pg-disk-'));
-  const first = join(disk, 'data/postgresql');
-  const second = join(disk, 'var/lib/postgresql/data');
-  mkdirSync(join(disk, 'data'));
-  mkdirSync(join(disk, 'var/lib/postgresql'), { recursive: true });
-  const start = () => runSetup({ pgCtl, disk }).run;
-  try {
-    check({ first, second, start });
-  } finally {
-    rmSync(disk, { recursive: true, force: true });
-  }
-};
 
 const createDatabase = (folder) => {
   mkdirSync(folder);
@@ -57,7 +33,7 @@ for (const { name, failing } of [
   { name: 'the version file in the folder', failing: 'PG_VERSION' }
 ]) {
   test(`a database in /var/lib/postgresql/data is still the one in use after a start at which ${name} answered with an error`, () => {
-    withDisk(({ first, second, start }) => {
+    withDisk(pgCtl, ({ first, second, start }) => {
       createDatabase(second);
       const before = start();
       assert.equal(before.status, 0, before.stderr);
@@ -84,7 +60,7 @@ for (const { name, failing } of [
 
 test('a new install still gets a database in /data, and a database there opens whatever the other folder answers', () => {
   for (const secondIsThere of [false, true]) {
-    withDisk(({ first, second, start }) => {
+    withDisk(pgCtl, ({ first, second, start }) => {
       if (secondIsThere) mkdirSync(second);
       const run = start();
       assert.equal(run.status, 0, run.stderr);
@@ -93,7 +69,7 @@ test('a new install still gets a database in /data, and a database there opens w
     });
   }
 
-  withDisk(({ first, second, start }) => {
+  withDisk(pgCtl, ({ first, second, start }) => {
     createDatabase(first);
     mkdirSync(second);
     const run = whileAnsweringWithAnError(second, start);

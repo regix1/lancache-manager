@@ -18,7 +18,7 @@ import { useSessionPreferences } from '@contexts/useSessionPreferences';
 import { useMockMode } from '@contexts/useMockMode';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import ApiService from '@services/api.service';
-import { assertOk, assertOkOrGone } from '@services/apiError';
+import { ApiError, assertOk, assertOkOrGone } from '@services/apiError';
 import { getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
@@ -59,6 +59,12 @@ import { uploadBody } from './uploadBody';
 import { toTheme } from '@components/modals/theme/constants';
 import type { SaveResult } from '@/types';
 import { useNotifications } from '@contexts/notifications';
+
+/** What the server answers to a stored theme file. */
+interface StoredTheme {
+  themeId: string;
+  version: string;
+}
 
 // How light a theme's page canvas actually is, used to order the slider's stops. Relative
 // luminance is the sRGB weighting every contrast check already uses, and it ranks identically to
@@ -177,11 +183,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   const openedThemeIdRef = useRef<string | null>(null);
   const [savedForm, setSavedForm] = useState<EditableTheme | null>(null);
   const [saveUnanswered, setSaveUnanswered] = useState(false);
-  // The fields stay editable while a create runs, so its end compares them with what was sent.
-  const newThemeRef = useRef(newTheme);
-  newThemeRef.current = newTheme;
-  // The theme a create stored while newer text kept its dialog open: the next Save edits it.
-  const createdThemeRef = useRef<{ themeId: string; version: string } | null>(null);
+  // The new theme, or the copy of a community theme, that the open dialog stored: the next Save edits it.
+  const createdThemeRef = useRef<StoredTheme | null>(null);
 
   // Get theme preference from SessionPreferencesContext
   const { currentPreferences, setOptimisticPreference, resyncPreferences } =
@@ -433,6 +436,53 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     });
   };
 
+  // Sends a theme's file. With `expectedVersion` it replaces the stored theme of that version, and with
+  // `createOnly` it never replaces one.
+  const uploadTheme = async (
+    theme: Theme,
+    fields: { expectedVersion?: string; createOnly?: boolean; keepId?: boolean }
+  ): Promise<SaveResult<StoredTheme, ThemeFile>> => {
+    const body = uploadBody(themeService.exportTheme(theme), `${theme.meta.id}.toml`);
+    if (fields.expectedVersion) body.append('expectedVersion', fields.expectedVersion);
+    if (fields.createOnly) body.append('createOnly', 'true');
+    if (fields.keepId) body.append('keepId', 'true');
+    const response = await fetch(
+      `${API_BASE}/themes/upload`,
+      ApiService.getFetchOptions({
+        method: 'POST',
+        body,
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
+      })
+    );
+    if (response.status === 409) {
+      const current = await ApiService.readRefusedSave<ThemeFile>(response);
+      if (current) return { status: 'stale', current };
+    }
+    await assertOk(response);
+    return { status: 'saved', saved: (await response.json()) as StoredTheme };
+  };
+
+  // The new theme whose save got no answer, so nobody knows whether it was stored.
+  const unansweredThemeRef = useRef<Theme | null>(null);
+
+  // A new theme that was stored without an answer has the name `next` asks for, so `next` would be
+  // refused. Sent again as it was, the server answers with the theme it kept, and `next` edits that one.
+  const findUnansweredTheme = async (next: Theme, keepId: boolean): Promise<void> => {
+    const unanswered = unansweredThemeRef.current;
+    if (!unanswered || themeService.exportTheme(unanswered) === themeService.exportTheme(next)) {
+      return;
+    }
+    try {
+      const answer = await uploadTheme(unanswered, { createOnly: true, keepId });
+      if (answer.status === 'saved') createdThemeRef.current = answer.saved;
+    } catch (error) {
+      // Refused: another theme has that name, or somebody changed the stored one. `next` is then sent
+      // as a new theme and gets the server's own answer.
+      if (!(error instanceof ApiError && error.status >= 400 && error.status < 500)) throw error;
+    }
+    unansweredThemeRef.current = null;
+  };
+
   const { save, latest, refusal, putBack, startOver } = useRefusedSave<
     EditableTheme,
     string,
@@ -441,41 +491,28 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     values: editedTheme,
     send: async (values, from) => {
       const target = editingTheme!;
-      const written = themeFromEdit(target, values);
-      const body = uploadBody(themeService.exportTheme(written), `${written.meta.id}.toml`);
-      if (target.meta.isCommunityTheme) {
-        body.append('createOnly', 'true');
+      const answer = await uploadTheme(
+        themeFromEdit(target, values),
         // One copy per community theme: a second one is refused, whatever its name
-        body.append('keepId', 'true');
-      } else if (from.version) {
-        body.append('expectedVersion', from.version);
-      }
-      const response = await fetch(
-        `${API_BASE}/themes/upload`,
-        ApiService.getFetchOptions({
-          method: 'POST',
-          body,
-          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
-        })
+        target.meta.isCommunityTheme && !from.version
+          ? { createOnly: true, keepId: true }
+          : { expectedVersion: from.version }
       );
-      if (response.status === 409) {
-        const current = await ApiService.readRefusedSave<ThemeFile>(response);
-        if (current) {
-          if (!themeService.parseTomlTheme(current.content)) {
-            setEditingTheme((prev) => (prev ? { ...prev, fileVersion: current.version } : prev));
-            throw new Error(t('management.themes.errors.unreadable'));
-          }
-          return { status: 'stale', current };
-        }
+      if (answer.status === 'saved') return { status: 'saved', saved: answer.saved.version };
+      const { current } = answer;
+      if (!themeService.parseTomlTheme(current.content)) {
+        setEditingTheme((prev) => (prev ? { ...prev, fileVersion: current.version } : prev));
+        throw new Error(t('management.themes.errors.unreadable'));
       }
-      await assertOk(response);
-      const saved: { version: string } = await response.json();
-      return { status: 'saved', saved: saved.version };
+      return answer;
     },
     landed: (current, sent) =>
       current.content === themeService.exportTheme(themeFromEdit(editingTheme!, sent)),
     show: (current) => {
-      const theme = themeService.parseStoredTheme(current.content, editingTheme!.meta.id);
+      const theme = themeService.parseStoredTheme(
+        current.content,
+        createdThemeRef.current?.themeId ?? editingTheme!.meta.id
+      );
       if (theme) {
         fillEditForm({ ...theme, fileVersion: current.version });
         setEditSaveError(null);
@@ -485,8 +522,14 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     giveBack: setEditedTheme
   });
 
+  const forgetNewTheme = () => {
+    createdThemeRef.current = null;
+    unansweredThemeRef.current = null;
+  };
+
   const handleEditTheme = (theme: Theme) => {
     startOver();
+    forgetNewTheme();
     setEditSaveError(null);
     setSavedForm(null);
     setSaveUnanswered(false);
@@ -542,17 +585,22 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
     const savedFromTheme = editingTheme;
     const written = themeFromEdit(savedFromTheme, editedTheme);
+    const copies = savedFromTheme.meta.isCommunityTheme === true;
 
     editSavingRef.current = true;
     setEditSaving(true);
     let answer: SaveResult<string, ThemeFile>;
     try {
+      if (copies) await findUnansweredTheme(written, true);
       answer = await save({
-        version: savedFromTheme.fileVersion,
+        version: copies ? createdThemeRef.current?.version : savedFromTheme.fileVersion,
         content: themeService.exportTheme(savedFromTheme)
       });
     } catch (error) {
-      if (isUnansweredError(error)) setSaveUnanswered(true);
+      if (isUnansweredError(error)) {
+        setSaveUnanswered(true);
+        if (copies && !createdThemeRef.current) unansweredThemeRef.current ??= written;
+      }
       setEditSaveError(failedAttempt(saveFailureText(error)));
       notifyError(t('management.themes.notifications.updateFailed'), error, {
         silent: true,
@@ -566,6 +614,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
     if (answer.status === 'stale') return;
 
+    forgetNewTheme();
     const savedTheme: Theme = { ...written, fileVersion: answer.saved };
     setThemes((listed) => putTheme(listed, savedTheme));
     setEditSaveError(null);
@@ -598,51 +647,55 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     if (storedCopy) await reloadOnSavedTheme(editingTheme.meta.id);
   };
 
+  const themeFromCreate = (values: EditableTheme): Theme => {
+    const name = values.name.trim();
+    // Generate a safe ID from the theme name; a theme this dialog stored already keeps its own
+    const themeId =
+      createdThemeRef.current?.themeId ??
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]/g, '-')
+        .slice(0, MAX_THEME_ID_LENGTH);
+    return toTheme(themeId, { ...values, name });
+  };
+
+  const {
+    save: saveNewTheme,
+    latest: latestNewTheme,
+    startOver: startNewTheme
+  } = useRefusedSave<EditableTheme, StoredTheme, ThemeFile, StoredTheme | null>({
+    values: newTheme,
+    send: (values, from) =>
+      uploadTheme(
+        themeFromCreate(values),
+        from ? { expectedVersion: from.version } : { createOnly: true }
+      ),
+    landed: (current, sent) => current.content === themeService.exportTheme(themeFromCreate(sent)),
+    // This dialog keeps the typed text and names the refusal in its message
+    show: () => undefined,
+    giveBack: () => undefined
+  });
+
   const handleCreateTheme = async () => {
     if (createSavingRef.current) return;
+    if (!newTheme.name.trim()) {
+      setCreateSaveError(failedAttempt(t('management.themes.notifications.nameRequired')));
+      return;
+    }
 
-    let theme: Theme;
-    let saved: { themeId: string; version: string };
+    createSavingRef.current = true;
+    setCreateSaving(true);
+    let saved: StoredTheme;
     try {
-      const trimmedName = newTheme.name.trim();
-      if (!trimmedName) {
-        setCreateSaveError(failedAttempt(t('management.themes.notifications.nameRequired')));
-        return;
-      }
-
-      const stored = createdThemeRef.current;
-      // Generate a safe ID from the theme name; a theme this dialog stored already keeps its own
-      const themeId =
-        stored?.themeId ??
-        trimmedName
-          .toLowerCase()
-          .replace(/[^a-z0-9-_]/g, '-')
-          .slice(0, MAX_THEME_ID_LENGTH);
-
-      theme = toTheme(themeId, { ...newTheme, name: trimmedName });
-      const body = uploadBody(themeService.exportTheme(theme), `${themeId}.toml`);
-      if (stored) body.append('expectedVersion', stored.version);
-      else body.append('createOnly', 'true');
-
-      createSavingRef.current = true;
-      setCreateSaving(true);
-
-      const response = await fetch(
-        `${API_BASE}/themes/upload`,
-        ApiService.getFetchOptions({
-          method: 'POST',
-          body,
-          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS)
-        })
-      );
-
+      await findUnansweredTheme(themeFromCreate(newTheme), false);
+      const answer = await saveNewTheme(createdThemeRef.current);
       // Another admin edited the theme this dialog stored, and that edit is not written over
-      if (stored && (await ApiService.readRefusedSave<ThemeFile>(response))) {
-        throw new Error(t('common.changedElsewhere.title'));
-      }
-      await assertOk(response);
-      saved = (await response.json()) as { themeId: string; version: string };
+      if (answer.status === 'stale') throw new Error(t('common.changedElsewhere.title'));
+      saved = answer.saved;
     } catch (error) {
+      if (isUnansweredError(error) && !createdThemeRef.current) {
+        unansweredThemeRef.current ??= themeFromCreate(newTheme);
+      }
       setCreateSaveError(failedAttempt(saveFailureText(error)));
       notifyError(t('management.themes.notifications.createFailed'), error, {
         silent: true,
@@ -654,6 +707,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       setCreateSaving(false);
     }
 
+    const theme = themeFromCreate(newTheme);
     // The server numbers an id that a theme of another name already has
     const created: Theme = {
       ...theme,
@@ -664,10 +718,10 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     setCreateSaveError(null);
 
     // The fields stay editable while the save runs; an edit made meanwhile stays on screen, unsaved
-    const { current: typed } = newThemeRef;
-    const typedTheme = toTheme(theme.meta.id, { ...typed, name: typed.name.trim() });
+    const typedTheme = themeFromCreate(latestNewTheme.current);
     if (themeService.exportTheme(typedTheme) !== themeService.exportTheme(theme)) {
       createdThemeRef.current = saved;
+      unansweredThemeRef.current = null;
       await loadThemes();
       return;
     }
@@ -905,7 +959,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         customCSS: ''
       });
     }
-    createdThemeRef.current = null;
+    startNewTheme();
+    forgetNewTheme();
     setCreateSaveError(null);
     setCreateModalOpen(true);
   };

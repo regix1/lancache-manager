@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { heldPage, hookStore, loadLifecycle } from './component-hooks.mjs';
-import { inert, withStubs } from './component-tree.mjs';
-import { make } from './transpile-module.mjs';
+import { mountNicknames } from './nickname-context.mjs';
 
 /**
  * Signing out to a guest without nicknames clears the client nicknames. Signing in again on the
@@ -12,44 +9,18 @@ import { make } from './transpile-module.mjs';
  * nicknames that changes when they arrive.
  */
 
-const GROUPS = 'src/contexts/ClientGroupContext.tsx';
 const LOUNGE = { id: 3, nickname: 'Lounge', memberIps: ['10.0.0.5'] };
 
 test('client nicknames read after signing in again report loading until they land', async () => {
   const auth = { authMode: 'authenticated', isLoading: false };
-  const { hooks, draw, unmount } = hookStore();
-  const reads = [];
-  const Groups = make(
-    GROUPS,
-    'ClientGroupProvider',
-    withStubs(GROUPS, {
-      React: { ...React, ...hooks },
-      ...hooks,
-      useAuth: () => auth,
-      useDefaultGuestPreferences: () => ({ prefs: { showClientNicknames: false } }),
-      useMockMode: () => ({ mockMode: false }),
-      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-      useReconnectRefetch: () => undefined,
-      useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
-      useTimeoutCallback: () => () => undefined,
-      ApiService: {
-        getClientGroups: () =>
-          new Promise((resolve) => {
-            reads.push(resolve);
-          })
-      },
-      ClientGroupContext: { Provider: inert('ClientGroupContext') },
-      useLoadLifecycle: loadLifecycle(hooks)
-    })
-  );
-  const shown = () => draw(() => Groups({ children: null })).props.value;
-  const { settle } = heldPage(shown, unmount);
+  const { reads, shown, settle, answer, unmount } = mountNicknames(auth, {
+    prefs: { showClientNicknames: false }
+  });
 
   shown();
   await settle();
   assert.equal(reads.length, 1, 'the signed-in page did not read the nicknames');
-  reads.shift()([LOUNGE]);
-  await settle();
+  await answer([reads[0]], [LOUNGE]);
   assert.deepEqual(
     shown().clientGroups.map((group) => group.nickname),
     ['Lounge']
@@ -72,8 +43,7 @@ test('client nicknames read after signing in again report loading until they lan
     'after signing in again the cleared nickname list reported loaded while its read was out'
   );
 
-  reads.shift()([LOUNGE]);
-  await settle();
+  await answer([reads[0]], [LOUNGE]);
   assert.equal(shown().loading, false);
   assert.deepEqual(
     shown().clientGroups.map((group) => group.nickname),

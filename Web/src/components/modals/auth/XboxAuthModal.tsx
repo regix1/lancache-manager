@@ -200,7 +200,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
                   variant="filled"
                   color="primary"
                   onClick={onRetry}
-                  loading={shown.loading}
+                  aria-disabled={shown.loading}
                   className="min-h-[44px] sm:min-h-10"
                 >
                   {t('common.retry')}
@@ -210,8 +210,8 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
                   variant="filled"
                   color="primary"
                   onClick={handleSubmit}
-                  loading={shown.loading || isSubmitting}
                   disabled={shown.canAuthenticate === false}
+                  aria-disabled={shown.loading || isSubmitting}
                   className="min-h-[44px] sm:min-h-10"
                 >
                   {t('modals.xboxAuth.actions.continue')}

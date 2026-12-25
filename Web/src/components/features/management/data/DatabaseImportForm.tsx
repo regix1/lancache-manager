@@ -471,18 +471,13 @@ export function DatabaseImportForm({
 
       {/* Import in Progress */}
       {importing && (
-        <Alert color="info">
-          <div className="flex items-center gap-2">
-            <LoadingSpinner inline size="sm" />
-            <span>
-              {progress && progress.total > 0
-                ? `${t('signalr.dataImport.progress', {
-                    processed: formatCount(progress.processed),
-                    total: formatCount(progress.total)
-                  })} (${Math.round(progress.percent)}%)`
-                : `${t('initialization.importHistorical.importing')} - ${t('initialization.importHistorical.checkNotifications')}`}
-            </span>
-          </div>
+        <Alert color="info" icon={<LoadingSpinner inline size="sm" />}>
+          {progress && progress.total > 0
+            ? `${t('signalr.dataImport.progress', {
+                processed: formatCount(progress.processed),
+                total: formatCount(progress.total)
+              })} (${Math.round(progress.percent)}%)`
+            : `${t('initialization.importHistorical.importing')} - ${t('initialization.importHistorical.checkNotifications')}`}
         </Alert>
       )}
 

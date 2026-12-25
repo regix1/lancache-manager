@@ -138,13 +138,21 @@ test('an import started again waits for its own progress, not the ending of the 
               status: 'processing',
               percentComplete: 12
             });
-            assert.equal(step.box(), 'processing at 12 %', 'the new import shows its progress');
+            assert.equal(
+              step.box(),
+              'status.words.running at 12 %',
+              'the new import shows its progress'
+            );
           } else {
             await step.answer('start', { operationId: 'second' });
             if (steps[0] === next) look('once the start is answered');
           }
         }
-        assert.equal(step.box(), 'processing at 12 %', 'the new import keeps its progress');
+        assert.equal(
+          step.box(),
+          'status.words.running at 12 %',
+          'the new import keeps its progress'
+        );
         step.unmount();
       }
     }

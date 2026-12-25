@@ -198,7 +198,8 @@ const Dashboard: React.FC = () => {
     failedSections,
     batchFailed,
     error,
-    refreshStats
+    batchRetrying,
+    retryBatch
   } = useStats();
   const { latestDownloads, downloadGroups } = useDownloads();
   const {
@@ -1141,7 +1142,8 @@ const Dashboard: React.FC = () => {
           title={t('dashboard.errors.loadFailed')}
           message={error}
           retryLabel={t('common.retry')}
-          onRetry={() => refreshStats(true)}
+          onRetry={retryBatch}
+          retrying={batchRetrying}
         />
       )}
 

@@ -107,6 +107,15 @@ const useSelectionSet = make(
   bindingsFor(SELECTION_SET, sharedReal)
 );
 
+/** The server's refusal of a rule list built from an older version. */
+export const rulesChanged = () =>
+  new ApiError({
+    status: 409,
+    kind: 'conflict',
+    body: { error: 'changed' },
+    message: 'The rules were changed'
+  });
+
 export const textOf = (node) => {
   if (Array.isArray(node)) return node.map(textOf).join('');
   if (typeof node === 'string' || typeof node === 'number') return String(node);

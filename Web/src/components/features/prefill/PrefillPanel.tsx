@@ -1164,7 +1164,6 @@ function ServicePrefillPanel({
               addLog('warning', t('prefill.log.noGamesSelected'));
               break;
             }
-            signalR.expectedAppCountRef.current = selectedAppIds.length;
             addLog(
               'download',
               t('prefill.log.startingPrefillSelected', { count: selectedAppIds.length })
@@ -1173,31 +1172,26 @@ function ServicePrefillPanel({
             break;
           }
           case 'prefill-all': {
-            signalR.expectedAppCountRef.current = 0;
             addLog('download', t('prefill.log.startingPrefillAll'));
             await callPrefillApi(signalR.session.id, { all: true });
             break;
           }
           case 'prefill-recent': {
-            signalR.expectedAppCountRef.current = 0;
             addLog('download', t('prefill.log.startingPrefillRecent'));
             await callPrefillApi(signalR.session.id, { recent: true });
             break;
           }
           case 'prefill-recent-purchased': {
-            signalR.expectedAppCountRef.current = 0;
             addLog('download', t('prefill.log.startingPrefillRecentPurchased'));
             await callPrefillApi(signalR.session.id, { recentlyPurchased: true });
             break;
           }
           case 'prefill-top': {
-            signalR.expectedAppCountRef.current = 50;
             addLog('download', t('prefill.log.startingPrefillTop'));
             await callPrefillApi(signalR.session.id, { top: 50 });
             break;
           }
           case 'prefill-force': {
-            signalR.expectedAppCountRef.current = selectedAppIds.length || 0;
             addLog('download', t('prefill.log.startingPrefillForce'));
             await callPrefillApi(signalR.session.id, { force: true });
             break;
@@ -1249,7 +1243,6 @@ function ServicePrefillPanel({
     [
       signalR.session,
       signalR.hubConnection,
-      signalR.expectedAppCountRef,
       signalR.timeRemaining,
       signalR.isPrefillActive,
       signalR.canStart,

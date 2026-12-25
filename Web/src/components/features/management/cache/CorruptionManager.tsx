@@ -775,7 +775,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const scanActiveReason = t('management.corruption.removalActive', {
     operation: t('common.notifications.titles.corruptionDetection')
   });
-  // Load is disabled only while a scan, a removal or a load runs, and these are its reasons.
+  // Load is disabled only while a scan, a removal or a load runs, and these are its reasons. The
+  // first load is not among them, because it does not hold up a scan, which shows the same reasons.
   const loadReason = isScanBusy
     ? scanActiveReason
     : corruptionRemovalBusy
@@ -1479,8 +1480,18 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
               )}
             </DiskObjectActionGate>
             <DisabledActionGate
-              disabled={isRefreshing || isScanBusy || isAnyRemovalRunning || corruptionRemovalBusy}
-              reason={loadReason}
+              disabled={
+                isLoading ||
+                isRefreshing ||
+                isScanBusy ||
+                isAnyRemovalRunning ||
+                corruptionRemovalBusy
+              }
+              reason={
+                isLoading && loadReason === ''
+                  ? t('management.corruption.loadingCachedData')
+                  : loadReason
+              }
               label={t('common.load')}
               position="left"
               className="block w-full"
@@ -1488,7 +1499,11 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
               <ActionMenuItem
                 icon={<RefreshCw className="w-3.5 h-3.5" />}
                 disabled={
-                  isRefreshing || isScanBusy || isAnyRemovalRunning || corruptionRemovalBusy
+                  isLoading ||
+                  isRefreshing ||
+                  isScanBusy ||
+                  isAnyRemovalRunning ||
+                  corruptionRemovalBusy
                 }
                 onClick={() => {
                   void loadCachedData(true);
@@ -1654,11 +1669,11 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
               message={cachedLoadError}
               retryLabel={t('common.retry')}
               onRetry={() => loadCachedData()}
-              retrying={isLoading}
+              retrying={isLoading || isRefreshing}
             />
           )}
 
-          {isLoading && !isScanning ? (
+          {isLoading && !isScanning && !cachedLoadError ? (
             <div role="status" aria-live="polite" aria-busy="true">
               <span className="sr-only">{t('management.corruption.loadingCachedData')}</span>
               <div className="space-y-3" aria-hidden="true">

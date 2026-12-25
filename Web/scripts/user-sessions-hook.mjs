@@ -9,17 +9,17 @@ import { compileTree, make, moduleUrl } from './transpile-module.mjs';
 
 const HOOK = 'src/components/features/user/useUserSessions.ts';
 
-export const { prefillServiceConfig } = await import(
-  await compileTree(
-    '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
-    Object.fromEntries(
-      ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
-        `@components/ui/${name}`,
-        moduleUrl(`export const ${name} = () => null;`)
-      ])
-    )
+/** The compiled shipped service table, for a module that imports it. */
+export const prefillServiceConfigUrl = await compileTree(
+  '../src/components/features/prefill/hooks/prefillServiceConfig.ts',
+  Object.fromEntries(
+    ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
+      `@components/ui/${name}`,
+      moduleUrl(`export const ${name} = () => null;`)
+    ])
   )
 );
+export const { prefillServiceConfig } = await import(prefillServiceConfigUrl);
 
 /**
  * The hook on its own store, each list read held until the test answers it. `useAuth` is the

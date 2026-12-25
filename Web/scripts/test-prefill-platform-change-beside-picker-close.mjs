@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { turns } from './component-hooks.mjs';
-import { abortableHold, cachedOnCard, mountPanel } from './prefill-panel.mjs';
+import { abortableHold, cachedOnCard, mountLibrary } from './prefill-panel.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -18,17 +18,9 @@ const BOTH = ['windows', 'linux'];
  */
 const mountPicked = async (answerTurns = 0) => {
   const reads = { slow: false, held: [], library: 0 };
-  const page = await mountPanel({
-    signalR: {
-      session: {
-        id: 'session-1',
-        status: 'Active',
-        expiresAt: '2999-01-01T00:00:00Z',
-        loginAttempt: null,
-        maxConcurrentRuns: 1
-      },
-      hubConnection: { current: { state: 'Connected', invoke: async () => undefined } }
-    },
+  const games = [{ appId: '1', name: 'Game 1' }];
+  const page = await mountLibrary({
+    games,
     api: {
       getPrefillCachedApps: async () => {
         await turns(answerTurns);
@@ -53,7 +45,7 @@ const mountPicked = async (answerTurns = 0) => {
       const library = String(url).endsWith('/games');
       if (library) reads.library += 1;
       await turns(answerTurns);
-      return { ok: true, json: async () => (library ? [{ appId: '1', name: 'Game 1' }] : {}) };
+      return { ok: true, json: async () => (library ? games : {}) };
     }
   });
   return { page, reads };

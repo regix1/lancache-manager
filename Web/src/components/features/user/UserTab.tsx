@@ -621,6 +621,7 @@ const UserTab: React.FC = () => {
         message={loadError}
         retryLabel={t('common.retry')}
         onRetry={() => (list === 'accounts' ? accountsState.reload() : sessionsState.reload(true))}
+        retrying={list === 'accounts' ? accountsState.loading : sessionsState.loading}
       />
     );
   };
@@ -632,7 +633,7 @@ const UserTab: React.FC = () => {
     // The loaders start loading, so the placeholder row is up from the first paint and no empty
     // message shows before the first load ends. One row: the Signed in list always holds your own
     // session, which then takes the placeholder's place.
-    if (owner.loading && total === 0) {
+    if (owner.loading && owner.loadError === null && total === 0) {
       return <ListRowSkeleton />;
     }
     const errorBlock =
@@ -764,7 +765,7 @@ const UserTab: React.FC = () => {
   const waitingPane = (list: 'sessions' | 'accounts'): React.ReactNode => {
     const owner = list === 'accounts' ? accountsState : sessionsState;
     // A session or account pane's header shows two lines under the name.
-    return owner.loadError !== null && !owner.loading ? (
+    return owner.loadError !== null ? (
       <div className="pane-body">{loadErrorBlock(list)}</div>
     ) : (
       <PaneSkeleton lines={2} />

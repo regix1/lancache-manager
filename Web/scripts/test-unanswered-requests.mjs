@@ -6,6 +6,7 @@ import { quietConsole, stubTimeout, turns } from './component-hooks.mjs';
 import { ApiError, isAbortError, isTimeoutError } from './failure-attempt.mjs';
 import { saveHarness, shippedUtils } from './lifted-handlers.mjs';
 import { deferred } from './login-hook-drivers.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
 import { loadAuthService, reply } from './sign-out-auth-service.mjs';
 import {
   appTranslator,
@@ -31,7 +32,7 @@ const TIMEOUT_KEY = 'errors.http.timeout';
 const SAVE_TIMEOUT_MS = declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS');
 const keyI18nUrl = moduleUrl('export default { t: (key) => key };');
 const t = (key, options) => appTranslator.t(key, options);
-const timeoutError = () => new DOMException('The operation timed out.', 'TimeoutError');
+const timeoutError = LOST_ANSWERS['the answer took too long'];
 
 const withUnansweredFetch = (run) => {
   const previousFetch = globalThis.fetch;

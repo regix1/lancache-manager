@@ -527,7 +527,8 @@ test('corruption results: both boxes stay through Retry, with Retry busy', async
     }),
     true
   );
-  assert.equal(retryingText(cached.file, cached.node), 'isLoading');
+  // The menu's Load reads a loaded card again under `isRefreshing`.
+  assert.equal(retryingText(cached.file, cached.node), 'isLoading || isRefreshing');
   const detail = errorBlock(path, 'loadDetails(service)');
   assert.equal(
     drawnWith(detail.file, detail.node, 'loadingDetailsServices', {

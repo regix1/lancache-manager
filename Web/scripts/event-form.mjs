@@ -41,6 +41,17 @@ const { getDaysInMonth, getFirstDayOfMonth } = await import(
   await compileToUrl('../src/utils/calendar.ts')
 );
 
+/** The event the server stores from `request`. */
+export const eventFrom = (id, request) => ({
+  id,
+  name: request.name,
+  description: request.description,
+  startTimeUtc: new Date(request.startTime * 1000).toISOString(),
+  endTimeUtc: new Date(request.endTime * 1000).toISOString(),
+  colorIndex: request.colorIndex,
+  createdAtUtc: '2026-12-01T09:00:00Z'
+});
+
 export const mountEventModal = ({
   event,
   createEvent,

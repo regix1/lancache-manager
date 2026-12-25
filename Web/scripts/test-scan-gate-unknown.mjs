@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import typescript from 'typescript';
-import { createComponent, eventHub, hookStore, reactUrl, turn, turns } from './component-hooks.mjs';
+import {
+  createComponent,
+  eventHub,
+  holdFetch,
+  hookStore,
+  later,
+  reactUrl,
+  turn,
+  turns
+} from './component-hooks.mjs';
 import {
   bindLifted,
   collectNodes,
@@ -174,13 +183,7 @@ test('the mount, an announcement and a reconnect ask for a read from no earlier 
 });
 
 test('sections that mount together share one read, and a page opened again sends its own', async (t) => {
-  const requests = [];
-  t.mock.method(globalThis, 'fetch', (url) => {
-    assert.equal(url, '/api/speeds/scan-blocked');
-    const request = Promise.withResolvers();
-    requests.push(request);
-    return request.promise;
-  });
+  const requests = holdFetch(t, '/api/speeds/scan-blocked');
   const ApiService = await loadApi('gate reopened');
   /** The four sections of the Storage page, each with the shipped gate over the shipped read. */
   const openPage = () => {
@@ -205,7 +208,7 @@ test('sections that mount together share one read, and a page opened again sends
   openPage().leave();
   assert.equal(requests.length, 1, 'the four sections open with one request');
 
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await later();
   const page = openPage();
   try {
     requests[1]?.resolve(Response.json({ blocked: true, reason: DOWNLOADING }));

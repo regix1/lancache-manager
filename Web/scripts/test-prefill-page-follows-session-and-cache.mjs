@@ -3,7 +3,14 @@ import { mock, test } from 'node:test';
 import { ofType, textsIn } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { runningRun } from './prefill-page.mjs';
-import { cachedOnCard, cardText, countOf, mountPanel } from './prefill-panel.mjs';
+import {
+  cachedOnCard,
+  cardText,
+  countOf,
+  mountLibrary,
+  mountPanel,
+  SESSION
+} from './prefill-panel.mjs';
 
 /**
  * The Prefill page follows what happened after it last asked: a joined session uses up the start
@@ -12,34 +19,11 @@ import { cachedOnCard, cardText, countOf, mountPanel } from './prefill-panel.mjs
  * it was computed from has changed. The translator returns keys, and bytes print as "<n> B".
  */
 
-const SESSION = {
-  id: 'session-1',
-  status: 'Active',
-  expiresAt: '2999-01-01T00:00:00Z',
-  loginAttempt: null,
-  maxConcurrentRuns: 1
-};
 const GAMES = ['1', '2', '3', '4'].map((appId) => ({ appId, name: `Game ${appId}` }));
 /** The page waits 400 ms after a change before it reads the size. */
 const ESTIMATE_WAIT_MS = 500;
 
-/** The page of a signed-in session whose library is `GAMES`, with games 1 to 3 on record as cached. */
-const mountLibrary = ({ api, invoke = async () => undefined }) =>
-  mountPanel({
-    signalR: {
-      session: SESSION,
-      hubConnection: { current: { state: 'Connected', invoke } },
-      refreshRuns: async () => undefined
-    },
-    api: {
-      getPrefillCachedApps: async () => [{ appId: '1' }, { appId: '2' }, { appId: '3' }],
-      ...api
-    },
-    fetch: async (url) => ({
-      ok: true,
-      json: async () => (String(url).endsWith('/games') ? GAMES : {})
-    })
-  });
+const readCached = async () => [{ appId: '1' }, { appId: '2' }, { appId: '3' }];
 
 const openPicker = async (page) => {
   page.propsOf('PrefillCommandButtons').onCommandClick('select-apps');
@@ -127,7 +111,10 @@ test('the card and the Activity Log count only games whose cached copy is curren
     }
   };
   for (const [name, { read, cached }] of Object.entries(answers)) {
-    const page = await mountLibrary({ api: { getPrefillCacheStatus: read } });
+    const page = await mountLibrary({
+      games: GAMES,
+      api: { getPrefillCachedApps: readCached, getPrefillCacheStatus: read }
+    });
     try {
       await openPicker(page);
       await pick(page, ['1', '2', '3', '4']);
@@ -149,7 +136,9 @@ test('after a change of platforms the picker and the card show the marks of the 
   const mountPlatforms = async () => {
     const gate = { hold: null };
     const page = await mountLibrary({
+      games: GAMES,
       api: {
+        getPrefillCachedApps: readCached,
         getPrefillCacheStatus: async (_session, _appIds, _service, platforms) => {
           await gate.hold?.promise;
           return {
@@ -291,7 +280,9 @@ test('the size beside Prefill and in the confirm dialog follows every change of 
     for (const [name, { before, steps }] of Object.entries(changes)) {
       let bytes = before;
       const page = await mountLibrary({
+        games: GAMES,
         api: {
+          getPrefillCachedApps: readCached,
           getPrefillCacheStatus: async () => ({
             upToDateAppIds: ['1', '2', '3'],
             outdatedAppIds: [],

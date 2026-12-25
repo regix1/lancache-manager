@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { eventHub, heldPage, mount, quietConsole, reconnectHub } from './component-hooks.mjs';
 import { buttonLabeled, ofType, textsIn } from './component-tree.mjs';
+import { openImportForm } from './database-import-form.mjs';
 import { ApiError, isUnansweredError } from './failure-attempt.mjs';
 import { english } from './transpile-module.mjs';
 
@@ -15,49 +16,16 @@ const FOLDER = 'src/components/features/management/data';
 const VALIDATE = 'initialization.importHistorical.validate';
 const IMPORT = 'management.dataImporter.buttons.importRecords';
 
-const useTranslation = () => ({ t: (key) => key });
-
-/** The form with the props the Data page gives it; `reads` holds each check and import it sends. */
-const openForm = async () => {
-  const card = mount(`${FOLDER}/DataImporter.tsx`, 'DataImporter', { useTranslation });
+/** The form with the props the Data page gives it. */
+const openForm = () => {
+  const card = mount(`${FOLDER}/DataImporter.tsx`, 'DataImporter', {
+    useTranslation: () => ({ t: (key) => key })
+  });
   const [{ props }] = ofType(
     card.draw({ isAdmin: true, mockMode: false, onDataRefresh: () => undefined }),
     'DatabaseImportForm'
   );
-  const hub = eventHub();
-  let page;
-  const form = mount(`${FOLDER}/DatabaseImportForm.tsx`, 'DatabaseImportForm', {
-    useTranslation,
-    useSignalR: () => hub,
-    noAutofill: {},
-    formatCount: String,
-    getErrorMessage: (error) => error.message,
-    ApiService: {
-      validateMigrationConnection: (...args) => page.held('check')(...args),
-      importFromLancacheManager: (...args) => page.held('import')(...args)
-    }
-  });
-  page = heldPage(() => form.draw(props), form.unmount);
-  const fields = () => ofType(page.drawOnce(), 'PostgresConnectionFields')[0].props;
-  const button = (label) => buttonLabeled(page.drawOnce(), label);
-  /** Clicks `label` and answers the request it sends; returns the connection string sent. */
-  const send = async (label, answer) => {
-    assert.ok(button(label), `the form draws no ${label} button`);
-    assert.ok(!button(label).props.disabled, `the ${label} button is off`);
-    button(label).props.onClick();
-    await page.settle();
-    const [request] = page.reads;
-    await page.answer([request], answer);
-    return request.args[0];
-  };
-  await page.settle();
-  return {
-    ...page,
-    fields,
-    button,
-    check: () => send(VALIDATE, { valid: true, message: '', stageKey: 'ok', recordCount: 3 }),
-    runImport: (answer) => send(IMPORT, answer)
-  };
+  return openImportForm(props);
 };
 
 /**

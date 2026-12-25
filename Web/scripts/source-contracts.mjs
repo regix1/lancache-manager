@@ -219,6 +219,14 @@ export const isEmptyValue = (value) =>
 /** The function `node` runs in (`node` itself left out). */
 const functionOf = (node) => ts.findAncestor(node.parent, ts.isFunctionLike);
 
+/** The name a call calls: `name()` or `<object>.name()`. */
+export const calledName = (call) =>
+  ts.isIdentifier(call.expression)
+    ? call.expression.text
+    : ts.isPropertyAccessExpression(call.expression)
+      ? call.expression.name.text
+      : null;
+
 /** A `<receiver>.<name>(...)` call. */
 export const isMethodCall = (node, names) =>
   ts.isCallExpression(node) &&

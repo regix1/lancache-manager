@@ -356,7 +356,7 @@ const EventCompareChart: React.FC<{ tabControl: React.ReactNode }> = memo(({ tab
               variant="panel"
             />
           </div>
-        ) : loading && !hasSeries ? (
+        ) : loading && !hasSeries && loadError === null ? (
           <div className="dash-line-chart-placeholder">
             <LoadingSpinner size="sm" inline />
             <span>{t('common.loading')}</span>
