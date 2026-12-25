@@ -2,25 +2,26 @@ import { useRef, useState } from 'react';
 import { ApiError } from '@services/apiError';
 import type { SaveResult } from '@/types';
 
-interface RefusedSaveForm<TValues, TSaved, TCurrent> {
+interface RefusedSaveForm<TValues, TSaved, TCurrent, TFrom> {
   /** What the form shows now. The fields stay editable while a save runs. */
   values: TValues;
-  send: (values: TValues, from: TCurrent) => Promise<SaveResult<TSaved, TCurrent>>;
+  send: (values: TValues, from: TCurrent | TFrom) => Promise<SaveResult<TSaved, TCurrent>>;
   /** Whether `current` holds the values a save of this form sent. */
   landed: (current: TCurrent, sent: TValues) => boolean;
   show: (current: TCurrent) => void;
   giveBack: (typed: TValues) => void;
 }
 
-export function useRefusedSave<TValues, TSaved, TCurrent>(
-  form: RefusedSaveForm<TValues, TSaved, TCurrent>
+/** `TFrom` is what a save starts from, when that can be something else than a stored version. */
+export function useRefusedSave<TValues, TSaved, TCurrent, TFrom = TCurrent>(
+  form: RefusedSaveForm<TValues, TSaved, TCurrent, TFrom>
 ) {
   const latest = useRef(form.values);
   latest.current = form.values;
   const sent = useRef<TValues[]>([]);
   const [refusal, setRefusal] = useState<{ typed: TValues; attempt: number } | null>(null);
 
-  const save = async (from: TCurrent): Promise<SaveResult<TSaved, TCurrent>> => {
+  const save = async (from: TFrom): Promise<SaveResult<TSaved, TCurrent>> => {
     const values = form.values;
     sent.current.push(values);
     let answer: SaveResult<TSaved, TCurrent>;
@@ -60,5 +61,5 @@ export function useRefusedSave<TValues, TSaved, TCurrent>(
     sent.current = [];
     setRefusal(null);
   };
-  return { save, refusal, putBack, startOver };
+  return { save, latest, refusal, putBack, startOver };
 }

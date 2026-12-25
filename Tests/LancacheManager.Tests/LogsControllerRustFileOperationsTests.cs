@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
@@ -213,7 +214,10 @@ public sealed class LogsControllerRustFileOperationsTests
                 break;
             case "refused":
                 SetRunFlag(fixture.Processor, true);
-                Assert.IsType<ConflictObjectResult>(await fixture.Controller.ResetDatasourceLogPositionAsync("alpha", toEnd));
+                await using (await LogFileLockTests.LockAsync(fixture.RepairOwner, LogFileLockKind.Ingest))
+                {
+                    Assert.IsType<ConflictObjectResult>(await fixture.Controller.ResetDatasourceLogPositionAsync("alpha", toEnd));
+                }
                 SetRunFlag(fixture.Processor, false);
                 break;
             case "failed":
@@ -482,6 +486,7 @@ public sealed class LogsControllerRustFileOperationsTests
             OperationType.LogProcessing,
             "Existing log processing",
             new CancellationTokenSource());
+        await using LogFileLock import = await LogFileLockTests.LockAsync(fixture.RepairOwner, LogFileLockKind.Ingest);
 
         var result = await fixture.Controller.ResetDatasourceLogPositionAsync(
             "alpha",
@@ -544,34 +549,29 @@ public sealed class LogsControllerRustFileOperationsTests
     }
 
     [Theory]
-    [InlineData(0L)]
-    [InlineData(1L)]
-    public async Task Reset_WaitsForAStepBeforeRefusingForThePassBehindItAsync(long position)
+    [InlineData(0L, 0L)]
+    [InlineData(1L, 9L)]
+    public async Task Reset_GoesBeforeTheImportThatWaitsBehindTheSameStepAsync(long requested, long stored)
     {
         using var fixture = new ControllerFixture();
         fixture.State.SetLogPosition("alpha", 7);
+        fixture.RustHelper.CountHandler = (_, _) => Task.FromResult(
+            new LogLineCountResult(9, 1, new Dictionary<string, long> { ["access.log"] = 9 }));
         var step = await HoldStepAsync(fixture);
-        // A live pass that started during the step has set IsProcessing and waits at the lock.
+        // A manual import that started during the step has set IsProcessing and waits at the lock.
         SetRunFlag(fixture.Processor, true);
-        var pass = fixture.RepairOwner.LockLogFilesAsync(
-            null,
-            OperationType.LogProcessing,
-            LogFileLockKind.Ingest,
-            CancellationToken.None);
+        Task<LogFileLock> pass = LogFileLockTests.LockAsync(fixture.RepairOwner, LogFileLockKind.Ingest);
 
         var reset = fixture.Controller.ResetDatasourceLogPositionAsync(
             "alpha",
-            new UpdateLogPositionRequest { Position = position });
+            new UpdateLogPositionRequest { Position = requested });
         Assert.False(reset.IsCompleted);
 
         await step.DisposeAsync();
         await using var passLock = await pass.WaitAsync(_wait);
-        var result = await reset.WaitAsync(_wait);
-
-        var refusal = Assert.IsType<ErrorResponse>(Assert.IsType<ConflictObjectResult>(result).Value);
-        Assert.Equal("errors.logs.processingActive", refusal.StageKey);
-        Assert.Equal(7, fixture.State.GetLogPosition("alpha"));
-        Assert.Empty(fixture.RustHelper.CountRequests);
+        // The import reads its start position once it holds the logs, so this is the one it starts from.
+        Assert.Equal(stored, fixture.State.GetLogPosition("alpha"));
+        Assert.IsType<OkObjectResult>(await reset.WaitAsync(_wait));
         SetRunFlag(fixture.Processor, false);
     }
 
@@ -798,12 +798,175 @@ public sealed class LogsControllerRustFileOperationsTests
         fixture.RustHelper.DeleteHandler = (_, _) =>
             throw new RustProcessException("log_service_manager", 1, "fixture failure", "delete-file");
 
-        await Assert.ThrowsAsync<RustProcessException>(() =>
+        ServiceUnavailableException failed = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
             fixture.Controller.DeleteLogFileAsync("alpha"));
 
+        Assert.Equal("signalr.logService.delete.failed", failed.StageKey);
+        Assert.IsType<RustProcessException>(failed.InnerException);
         Assert.True(File.Exists(logPath));
         Assert.Equal(7, fixture.State.GetLogPosition("alpha"));
         Assert.Equal(8, fixture.State.GetLogTotalLines("alpha"));
+    }
+
+    [Fact]
+    public async Task DeleteLogFile_AFailedDeleteAndAFailedReopenAnswerWithTheDeleteAsync()
+    {
+        ReopenWaitingNginx? nginx = null;
+        CapturingLogger<LogsController> log = new();
+        using var fixture = new ControllerFixture(
+            paths => nginx = new ReopenWaitingNginx(paths),
+            controllerLogger: log);
+        await File.WriteAllTextAsync(Path.Combine(fixture.AlphaLogPath, "access.log"), "keep");
+        var unlinkFailure = new IOException("Injected unlink failure.");
+        fixture.RustHelper.DeleteHandler = (_, _) => throw unlinkFailure;
+        nginx!.ReopenExitCode = 1;
+        nginx.ReleaseReopen.SetResult();
+
+        ServiceUnavailableException failed = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
+            fixture.Controller.DeleteLogFileAsync("alpha"));
+
+        Assert.Equal("signalr.logService.delete.failed", failed.StageKey);
+        Assert.Same(unlinkFailure, failed.InnerException);
+        Assert.Contains(log.Entries, entry => entry.Exception == unlinkFailure);
+        Assert.Contains(log.Entries, entry => entry.Message.Contains("exit code 1", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DeleteLogFile_AFailureWithItsOwnKeyKeepsItWhenTheReopenFailsTooAsync()
+    {
+        ReopenWaitingNginx? nginx = null;
+        using var fixture = new ControllerFixture(paths => nginx = new ReopenWaitingNginx(paths));
+        await File.WriteAllTextAsync(Path.Combine(fixture.AlphaLogPath, "access.log"), "keep");
+        var refusal = new ConflictException("Injected refusal.") { StageKey = "errors.logs.fileUnreadable" };
+        fixture.RustHelper.DeleteHandler = (_, _) => throw refusal;
+        nginx!.ReopenExitCode = 1;
+        nginx.ReleaseReopen.SetResult();
+
+        Assert.Same(refusal, await Assert.ThrowsAsync<ConflictException>(() =>
+            fixture.Controller.DeleteLogFileAsync("alpha")));
+    }
+
+    [SupportedOSPlatform("linux")]
+    [LinuxFact]
+    public async Task DeleteLogFile_ADeleteThatGivesNoAnswerFailsAlthoughTheFileIsGoneAsync()
+    {
+        using var fixture = new ControllerFixture();
+        string logPath = Path.Combine(fixture.AlphaLogPath, "access.log");
+        await File.WriteAllTextAsync(logPath, "x\n");
+        fixture.State.SetLogPosition("alpha", 1);
+        RustProcessHelper deleting = WithLogManager(fixture, "rm \"$2\"\n");
+        fixture.RustHelper.DeleteHandler = deleting.DeleteLogFileAsync;
+
+        ServiceUnavailableException failed = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
+            fixture.Controller.DeleteLogFileAsync("alpha"));
+
+        Assert.Equal("signalr.logService.delete.failed", failed.StageKey);
+        Assert.IsType<InvalidDataException>(failed.InnerException);
+        Assert.False(File.Exists(logPath));
+        Assert.Equal(0, fixture.State.GetLogPosition("alpha"));
+    }
+
+    /// <summary>The last line of a count that the log program printed.</summary>
+    private const string PrintedCount =
+        "{\"event\":\"complete\",\"operationId\":\"87cadfcd-6299-4829-a0e9-0969785dc89a\",\"success\":true,\"status\":\"completed\",\"stageKey\":\"signalr.logService.complete\",\"context\":{\"bytesDeleted\":0,\"datasourceName\":null,\"fileLineCounts\":{\"access.log\":2,\"access.log.1\":1,\"steam-access.log\":0},\"filesProcessed\":3,\"filesWithErrors\":1,\"linesProcessed\":3,\"linesRemoved\":0,\"message\":\"Line counting completed. 3 lines across 3 files.\",\"serviceCounts\":null,\"sourceLineCounts\":{\"access.log\":3,\"steam-access.log\":0},\"sourceLinesSince\":{\"access.log\":1,\"steam-access.log\":0},\"staleReadRecords\":{\"access.log\":{\"position\":6,\"records\":5}},\"unreadableSources\":[\"steam-access.log\"]},\"canceled\":false,\"errorDetail\":null}";
+
+    private const string CanceledEvent =
+        "{\"event\":\"complete\",\"operationId\":\"1\",\"success\":false,\"status\":\"canceled\",\"stageKey\":\"signalr.logService.canceled\",\"context\":{\"bytesDeleted\":0,\"filesProcessed\":1,\"linesProcessed\":5,\"sourceLineCounts\":{\"access.log\":5}},\"canceled\":true,\"errorDetail\":null}";
+
+    [SupportedOSPlatform("linux")]
+    [LinuxFact]
+    public async Task CountAndDelete_ReadTheLastPrintedEventAndPassNoFileForTheAnswerAsync()
+    {
+        using var fixture = new ControllerFixture(includeBeta: false);
+        string logPath = Path.Combine(fixture.AlphaLogPath, "access.log");
+        string launches = Path.Combine(fixture.OperationsPath, "launches.txt");
+        RustProcessHelper helper = WithLogManager(
+            fixture,
+            $"echo \"$*\" >> '{launches}'\n"
+            + "if [ \"$1\" = count-lines ]; then\n"
+            + $"  printf '%s\\n' 'not an event' '{PrintedCount}'\n"
+            + "else\n"
+            + $"  printf '%s\\n' '{CompletedEvent("\"bytesDeleted\":4,\"filesProcessed\":1,\"linesProcessed\":0")}' 'not an event'\n"
+            + "fi\n");
+
+        LogLineCountResult counted = await helper.CountLogLinesAsync(fixture.AlphaLogPath);
+        LogFileDeletionResult deleted = await helper.DeleteLogFileAsync(logPath);
+
+        Assert.Equal(3, counted.LinesProcessed);
+        Assert.Equal(3, counted.FilesProcessed);
+        Assert.Equal(new Dictionary<string, long> { ["access.log"] = 3, ["steam-access.log"] = 0 }, counted.SourceLineCounts);
+        Assert.Equal(
+            new Dictionary<string, long> { ["access.log"] = 2, ["access.log.1"] = 1, ["steam-access.log"] = 0 },
+            counted.FileLineCounts);
+        Assert.Equal(new Dictionary<string, long> { ["access.log"] = 1, ["steam-access.log"] = 0 }, counted.SourceLinesSince);
+        Assert.Equal(new StaleReadRecords(6, 5), Assert.Single(counted.StaleReadRecords).Value);
+        Assert.Equal(["steam-access.log"], counted.UnreadableSources);
+        Assert.Equal(4, deleted.BytesDeleted);
+        Assert.Equal(
+            [$"count-lines {fixture.AlphaLogPath} --progress", $"delete-file {logPath} --progress"],
+            await File.ReadAllLinesAsync(launches));
+    }
+
+    public static TheoryData<string, string, Type> BrokenAnswers => new()
+    {
+        { "count-lines", "", typeof(InvalidDataException) },
+        { "count-lines", PrintedCount[..^20], typeof(InvalidDataException) },
+        {
+            "count-lines",
+            "{\"event\":\"progress\",\"operationId\":\"1\",\"percentComplete\":50.0,\"status\":\"running\",\"stageKey\":\"signalr.logService.count.counting\",\"context\":{\"bytesDeleted\":0,\"filesProcessed\":1,\"linesProcessed\":5}}",
+            typeof(InvalidDataException)
+        },
+        { "count-lines", CompletedEvent("\"message\":\"no numbers\""), typeof(JsonException) },
+        {
+            "count-lines",
+            CompletedEvent("\"bytesDeleted\":0,\"filesProcessed\":1,\"linesProcessed\":5,\"fileLineCounts\":{\"access.log\":5}"),
+            typeof(InvalidDataException)
+        },
+        {
+            "count-lines",
+            CompletedEvent("\"bytesDeleted\":0,\"filesProcessed\":1,\"linesProcessed\":5,\"sourceLineCounts\":{\"access.log\":5}"),
+            typeof(InvalidDataException)
+        },
+        { "count-lines", CanceledEvent, typeof(OperationCanceledException) },
+        { "delete-file", "", typeof(InvalidDataException) },
+        { "delete-file", CompletedEvent("\"message\":\"no numbers\""), typeof(JsonException) },
+        { "delete-file", CanceledEvent, typeof(OperationCanceledException) }
+    };
+
+    [SupportedOSPlatform("linux")]
+    [LinuxTheory]
+    [MemberData(nameof(BrokenAnswers))]
+    public async Task CountAndDelete_AnAnswerThatIsMissingOrBrokenFailsAsync(string command, string answer, Type failure)
+    {
+        using var fixture = new ControllerFixture(includeBeta: false);
+        RustProcessHelper helper = WithLogManager(
+            fixture,
+            "printf '%s\\n' '{\"event\":\"started\",\"operationId\":\"1\",\"status\":\"running\",\"stageKey\":\"signalr.logService.count.starting\",\"context\":{}}'\n"
+            + $"printf '%s\\n' '{answer}'\n");
+
+        await Assert.ThrowsAsync(failure, () => command == "count-lines"
+            ? helper.CountLogLinesAsync(fixture.AlphaLogPath)
+            : helper.DeleteLogFileAsync(Path.Combine(fixture.AlphaLogPath, "access.log")));
+    }
+
+    /// <summary>The last event of a count or a delete that ended well, with <paramref name="context"/> as its numbers.</summary>
+    internal static string CompletedEvent(string context) =>
+        "{\"event\":\"complete\",\"operationId\":\"1\",\"success\":true,\"status\":\"completed\",\"stageKey\":\"signalr.logService.complete\",\"context\":{"
+        + context + "},\"canceled\":false,\"errorDetail\":null}";
+
+    /// <summary>A process helper whose log program is the shell script <paramref name="body"/>.</summary>
+    [SupportedOSPlatform("linux")]
+    internal static RustProcessHelper WithLogManager(ControllerFixture fixture, string body)
+    {
+        UnreadLogCountAnswerTests.WriteChild(fixture.PathResolver.GetRustLogManagerPath(), body);
+        return new RustProcessHelper(
+            NullLogger<RustProcessHelper>.Instance,
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            fixture.PathResolver,
+            operationTracker: null!)
+        {
+            OomGroupPath = Path.Combine(fixture.OperationsPath, "memory.oom.group")
+        };
     }
 
     public sealed record LogDeleteCase(
@@ -2026,18 +2189,7 @@ public sealed class LogsControllerRustFileOperationsTests
                 return new ProcessExecutionResult { ExitCode = 0 };
             };
 
-            var mount = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var priorRequest = new CancellationTokenSource();
-            Task<int> stalledAsk = LogMount.AwaitAsync(() =>
-            {
-                blocked.TrySetResult();
-                return mount.Task;
-            }, fixture.AlphaLogPath, priorRequest.Token);
-            await blocked.Task.WaitAsync(_wait);
-            await priorRequest.CancelAsync();
-            await Record.ExceptionAsync(() => stalledAsk.WaitAsync(_wait));
-
+            LogMountCanceledAskTests.HeldRead stalled = await LogMountCanceledAskTests.CanceledReadAsync(fixture.AlphaLogPath);
             try
             {
                 List<DatasourceServiceCountsResponse> rows = Assert.IsType<List<DatasourceServiceCountsResponse>>(
@@ -2051,7 +2203,7 @@ public sealed class LogsControllerRustFileOperationsTests
             }
             finally
             {
-                mount.TrySetResult(1);
+                stalled.Answer(1);
             }
         }
     }
@@ -2553,7 +2705,6 @@ public sealed class LogsControllerRustFileOperationsTests
                 Datasources,
                 State,
                 nginxRotation,
-                Checker,
                 operationQueue: operationQueue!,
                 _repairOwner,
                 CacheManagement,

@@ -95,10 +95,11 @@ public class EpicGameMappingController : ControllerBase
     [HttpPost("auth/login")]
     [ProducesResponseType(typeof(EpicLoginUrlResponse), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
-    public async Task<ActionResult<EpicLoginUrlResponse>> StartLogin([FromBody] IntegrationLoginRequest? request = null)
+    public async Task<ActionResult<EpicLoginUrlResponse>> StartLogin(
+        [FromBody] IntegrationLoginRequest? request = null, CancellationToken cancellationToken = default)
     {
-        var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
-        return Ok(await _epicMappingService.GetAuthorizationUrl(caller, request?.AttemptId, request?.Recover ?? false));
+        IntegrationCaller caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
+        return Ok(await _epicMappingService.GetAuthorizationUrl(caller, request?.AttemptId, request?.Recover ?? false, cancellationToken));
     }
 
     /// <summary>

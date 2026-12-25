@@ -1790,6 +1790,11 @@ public abstract partial class PrefillDaemonServiceBase
             if (!await session.Client.CancelLoginWithOutcomeAsync(cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                // Canceled meanwhile, so it ends as canceled; the next Log in meets the unanswered cancel again.
+                lock (session.PrefillLock)
+                {
+                    ThrowIfLoginRevoked(session, loginId);
+                }
                 // A second cancel in a row the daemon leaves unanswered means the earlier sign-in still holds it, so
                 // the session is marked for replacement, as a typed Log in does; the first one is retried next time.
                 if (session.LoginCancelUnconfirmed)
@@ -1855,7 +1860,9 @@ public abstract partial class PrefillDaemonServiceBase
         var authenticated = false;
         Task OnLoginStatus(DaemonStatus status)
         {
-            if (status.Status == "logged-in" || TryGetLoginFailureMessage(status, out _))
+            // The Steam daemon sends the reason beside auth-lost too, which alone does not end this wait.
+            if (status.Status == "logged-in" || status.ReasonCode == "login-file-unreadable"
+                || TryGetLoginFailureMessage(status, out _))
             {
                 completion.TrySetResult(status);
             }
@@ -2364,9 +2371,14 @@ public abstract partial class PrefillDaemonServiceBase
                 return LoginAttemptResult.Authenticated;
             }
 
-            // A failure pushed while either status read above was out is still the daemon's answer to this login.
+            // A failure pushed while either status read above was out is still the daemon's answer to this login, unless
+            // a cancel owns its ending.
             if (loginFailureTcs.Task.IsCompleted)
             {
+                lock (session.PrefillLock)
+                {
+                    ThrowIfLoginRevoked(session, loginId);
+                }
                 await FailLoginFastAsync(session, sessionId, loginFailureTcs.Task.Result);
                 return LoginAttemptResult.LoginFailed;
             }
@@ -2595,7 +2607,9 @@ public abstract partial class PrefillDaemonServiceBase
         EnsureCurrentSession(session);
         lock (session.PrefillLock)
         {
-            session.LastLoginFailureMessage = failureMessage;
+            // A cancel owns its Canceled ending, so a failure that meets one leaves no reason, the caller's key included.
+            if (session.LoginCanceling) session.LastLoginFailure = null;
+            session.LastLoginFailureMessage = session.LoginCanceling ? null : failureMessage;
             session.AuthState = DaemonAuthState.NotAuthenticated;
             session.LoginSettled = true;
             // A stale pending challenge must never be handed to a resume after the daemon has reported a
@@ -3162,6 +3176,11 @@ public abstract partial class PrefillDaemonServiceBase
                 }
                 throw;
             }
+            // The session ended while the cancel was out and took the sign-in with it, as canceled.
+            if (!IsSessionLive(session) && GetLoginEnding(session, attempt)?.Status == OperationStatus.Canceled)
+            {
+                return true;
+            }
             // A refused or timed-out cancel of a container login is a failed cancel, not a successful one;
             // the scheduled prefill dialog reports it. Guest sessions keep their best-effort cancel. A person's
             // cancel that met a sign-in the daemon already finished is done: the mark holds the container signed
@@ -3179,8 +3198,15 @@ public abstract partial class PrefillDaemonServiceBase
                     && session.AuthState is not (DaemonAuthState.Authenticated or DaemonAuthState.NotAuthenticated);
                 alreadyOver = !stillSigningIn
                     && !session.SigningInAutomatically
-                    && capturedPendingChallenge is null
-                    && !session.LoginLeftRunning;
+                    && ((capturedPendingChallenge is null && !session.LoginLeftRunning)
+                        // The kept ending says canceled, so the answer says so too, whatever the daemon still runs.
+                        || GetLoginEnding(session, attempt)?.Status == OperationStatus.Canceled);
+            }
+            if (!acknowledged && alreadyOver)
+            {
+                _logger.LogWarning(
+                    "Daemon did not acknowledge cancel-login for session {SessionId}; the sign-in has ended, but the daemon may still work on that login",
+                    sessionId);
             }
             // A sign-in still running behind an unanswered cancel holds the daemon, which then refuses or never
             // answers the next one, so a new sign-in could not start. A person's cancel is tried again first; an

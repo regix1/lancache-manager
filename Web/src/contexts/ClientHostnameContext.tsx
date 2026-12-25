@@ -44,6 +44,12 @@ export const ClientHostnameProvider: React.FC<ClientHostnameProviderProps> = ({ 
   // still out when mock mode turns on would read the old flag; the read checks the current one.
   const mockModeRef = useRef(mockMode);
   mockModeRef.current = mockMode;
+  // The handler outlives each render, and authMode changes while it is subscribed, so it reads the
+  // mode from a ref rather than closing over the value it was created with.
+  const authModeRef = useRef(authMode);
+  useEffect(() => {
+    authModeRef.current = authMode;
+  }, [authMode]);
 
   // Fetch the whole address-to-name map in one request. Rows read it from memory, so no row ever
   // waits on a lookup and a missing entry simply leaves the raw address showing.
@@ -75,6 +81,15 @@ export const ClientHostnameProvider: React.FC<ClientHostnameProviderProps> = ({ 
       setError(null);
     } catch (err: unknown) {
       if (attempt !== attemptRef.current) return;
+      // A guest may have lost the right to see the names, and this read was to say so.
+      if (authModeRef.current === 'guest') {
+        setHostnameLookup((previous) => ({
+          ...previous,
+          enabled: false,
+          hostnames: {},
+          reason: 'none'
+        }));
+      }
       setError(getErrorMessage(err));
       console.error('Failed to fetch client hostnames:', err);
     } finally {
@@ -159,12 +174,6 @@ export const ClientHostnameProvider: React.FC<ClientHostnameProviderProps> = ({ 
     },
     [hostnameLookup]
   );
-  // The handler outlives each render, and authMode changes while it is subscribed, so it reads the
-  // mode from a ref rather than closing over the value it was created with.
-  const authModeRef = useRef(authMode);
-  useEffect(() => {
-    authModeRef.current = authMode;
-  }, [authMode]);
 
   // A ClientHostnamesChanged raised while the socket was down is never delivered, so the labels stay
   // as they were until something else refreshes them. Same signed-in check as the handler below.

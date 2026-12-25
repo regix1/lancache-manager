@@ -61,17 +61,7 @@ public sealed class StalledCacheMountRemovalTests
             string cachePath = Assert.Single(harness.Datasources.GetDatasources()).CachePath;
 
             // An earlier read of the cache folder that never answered marks its mount as stalled.
-            var mount = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var priorRequest = new CancellationTokenSource();
-            Task<bool> stalledAsk = LogMount.AwaitAsync(() =>
-            {
-                blocked.TrySetResult();
-                return mount.Task;
-            }, cachePath, priorRequest.Token);
-            await blocked.Task.WaitAsync(AnswerWindow);
-            await priorRequest.CancelAsync();
-            await Record.ExceptionAsync(() => stalledAsk.WaitAsync(AnswerWindow));
+            TaskCompletionSource<bool> mount = await StalledCacheMountReasonTests.StallAsync(cachePath);
 
             try
             {

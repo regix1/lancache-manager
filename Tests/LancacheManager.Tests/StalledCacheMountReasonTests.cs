@@ -202,22 +202,14 @@ public sealed class StalledCacheMountReasonTests
     }
 
     /// <summary>
-    /// Leaves a read of <paramref name="path"/> that never answered, so the mount refuses every later read of that
-    /// path at once, as it does after a read that ran past its limit, until the returned source is set.
+    /// Leaves a read of <paramref name="path"/> that ran past its limit without an answer, so the mount refuses every
+    /// later read of that path at once until the returned source is set. Takes <see cref="LogMount.AnswerLimit"/>.
     /// </summary>
     internal static async Task<TaskCompletionSource<bool>> StallAsync(string path)
     {
         var mount = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var priorRequest = new CancellationTokenSource();
-        Task<bool> stalled = LogMount.AwaitAsync(() =>
-        {
-            blocked.TrySetResult();
-            return mount.Task;
-        }, path, priorRequest.Token);
-        await blocked.Task.WaitAsync(AnswerWindow);
-        await priorRequest.CancelAsync();
-        await Record.ExceptionAsync(() => stalled.WaitAsync(AnswerWindow));
+        await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => LogMount.AwaitAsync(() => mount.Task, path, CancellationToken.None));
         return mount;
     }
 

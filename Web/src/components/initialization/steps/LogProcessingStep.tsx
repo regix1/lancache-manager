@@ -25,7 +25,7 @@ import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { useConfig } from '@contexts/useConfig';
 import { useSelectionSet } from '@hooks/useSelectionSet';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isUnansweredError } from '@utils/error';
 import { formatCount } from '@utils/formatters';
 import { rowToggleHandlers } from '@utils/rowToggle';
 import { datasourceFailureValues, translateRecoveryStage } from '@utils/stageKeyMessage';
@@ -132,6 +132,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       if (status.toLowerCase() === 'completed') {
         if (completionHandledRef.current) return;
         completionHandledRef.current = true;
+        setNotice(null);
         setProgress({
           isProcessing: false,
           progress: 100,
@@ -322,6 +323,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
           }
           setProcessing(false);
           if (run?.status === 'completed') {
+            setNotice(null);
             setComplete(true);
             setProgress({
               isProcessing: false,
@@ -507,9 +509,15 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       try {
         await ApiService.forceKillOperation(operationId);
       } catch (err: unknown) {
-        // The run already ended and was dropped, or the stop got no answer in time and may be under way; the
-        // watchdog reads how the step ends.
-        if (!isTimeoutError(err) && !(err instanceof ApiError && err.status === 404)) throw err;
+        const status = err instanceof ApiError ? err.status : null;
+        // A 404: the run already ended and was dropped. The watchdog reads how the step ends.
+        if (status !== 404) {
+          // The server answered with a refusal, even when its body names no reason.
+          const answered = status !== null && ![502, 503, 504].includes(status);
+          if (answered || !isUnansweredError(err)) throw err;
+          // The stop may be under way or may never have arrived, so Cancel can be pressed again.
+          setNotice({ tone: 'error', message: t('common.errors.changeNoAnswer') });
+        }
       }
       endingPendingRef.current = true;
       setLastEventAt(Date.now());

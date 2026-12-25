@@ -1,6 +1,7 @@
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamKit2;
+using LancacheManager.Middleware;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -78,6 +79,56 @@ public sealed class PicsDataServiceCacheTests : IDisposable
         Assert.Null(typeof(PicsDataService)
             .GetField("_cachedPicsData", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(service));
+    }
+
+    [Fact]
+    public async Task AFileDeletedRightAfterItWasRead_MeansNoneAndDropsTheKeptCopyAsync()
+    {
+        PicsDataService service = CreateService(TimeProvider.System);
+        Assert.NotNull(await service.LoadFromJsonAsync());
+
+        File.Delete(_mappingFile);
+
+        Assert.Null(await service.LoadFromJsonAsync());
+        Assert.Null(typeof(PicsDataService)
+            .GetField("_cachedPicsData", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(service));
+    }
+
+    [Fact]
+    public async Task ADamagedFile_MeansNoneAndIsRemovedAsync()
+    {
+        PicsDataService service = CreateService(TimeProvider.System);
+        File.WriteAllText(_mappingFile, "{\"metadata\":{\"lastChange");
+
+        Assert.Null(await service.LoadFromJsonAsync());
+        Assert.False(File.Exists(_mappingFile));
+    }
+
+    // A folder in place of the file refuses the read on every system.
+    [Fact]
+    public async Task AFileThatMayNotBeRead_IsAnErrorAndNoSaveReplacesItAsync()
+    {
+        int replaced = 0;
+        PicsDataService service = CreateService(TimeProvider.System, (_, _, _) => replaced++);
+        File.Delete(_mappingFile);
+        Directory.CreateDirectory(_mappingFile);
+
+        ServiceUnavailableException read = await Assert.ThrowsAsync<ServiceUnavailableException>(service.LoadFromJsonAsync);
+        ServiceUnavailableException merge = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
+            service.MergeToJsonAsync(new() { [10] = [1] }, new() { [1] = "New game" }, [], []));
+        ServiceUnavailableException pending = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
+            service.SavePendingAsync([], [], CancellationToken.None));
+        ServiceUnavailableException import = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
+            service.ImportToDatabaseAsync());
+
+        Assert.All([read, merge, pending, import], error =>
+        {
+            Assert.Equal("errors.depot.fileUnreadable", error.StageKey);
+            Assert.NotNull(error.InnerException);
+        });
+        Assert.Equal(0, replaced);
+        Assert.True(Directory.Exists(_mappingFile));
     }
 
     private PicsDataService CreateService(TimeProvider timeProvider, Action<string, string, bool>? moveFile = null)

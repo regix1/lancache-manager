@@ -333,6 +333,7 @@ public partial class XboxCatalogMappingService
                 catch (ConflictException)
                 {
                     _logger.LogInformation("Xbox sign-in was released during its mapping; the stored count was not written");
+                    throw new OperationCanceledException();
                 }
             }
 
@@ -389,6 +390,8 @@ public partial class XboxCatalogMappingService
                     new Dictionary<string, object?> { ["count"] = failedSteps }));
             }
 
+            // An account that was signed out or deleted since the count was stored has no games to count here.
+            if (_authStorage.IntegrationReleaseVersion != releaseVersion) throw new OperationCanceledException();
             var done = CreateXboxMappingContext(resolved: resolved);
             done["count"] = _gamesDiscovered;
             await reporter.CompleteAsync(success: true, stageKey: "signalr.xboxMapping.mappingDone", context: done);
@@ -506,18 +509,11 @@ public partial class XboxCatalogMappingService
                         login.AttemptId, recorded.Status, recorded.StageKey, recorded.Context));
                 }
                 _authStorage.FinishIntegrationLogin(login);
-                await _authSessionLock.WaitAsync(CancellationToken.None);
-                try
+                // Without the session lock, which a token renewal holds until Microsoft answers: the sign-in is over now.
+                if (ReferenceEquals(_loginReporter, reporter))
                 {
-                    if (ReferenceEquals(_loginReporter, reporter))
-                    {
-                        _loginReporter = null;
-                        if (_loginAttempt == login) _loginAttempt = null;
-                    }
-                }
-                finally
-                {
-                    _authSessionLock.Release();
+                    _loginReporter = null;
+                    if (_loginAttempt == login) _loginAttempt = null;
                 }
             }
         }
@@ -604,109 +600,163 @@ public partial class XboxCatalogMappingService
     /// </summary>
     private async Task TryAutoReconnectAsync()
     {
-        var ct = _shutdownCts.Token;
-        await _authSessionLock.WaitAsync(ct);
+        CancellationToken cancellationToken = _shutdownCts.Token;
+        (long Version, XboxAuthData Auth) snapshot = _authStorage.GetIntegrationSnapshot();
+        if (string.IsNullOrEmpty(snapshot.Auth.RefreshToken) || !_authStorage.IsIntegrationCurrent(snapshot.Version)) return;
         bool statusChanged = false;
         try
         {
-            (long Version, XboxAuthData Auth) snapshot = _authStorage.GetIntegrationSnapshot();
-            if (string.IsNullOrEmpty(snapshot.Auth.RefreshToken) || !_authStorage.IsIntegrationCurrent(snapshot.Version)) return;
-            try
+            await using IntegrationLease lease = await _authStorage.WaitForIntegrationLoginAsync(waits =>
             {
-                var msaToken = await _authClient.RefreshAccessTokenAsync(snapshot.Auth.RefreshToken, ct);
-                ct.ThrowIfCancellationRequested();
-                statusChanged = _authStorage.TryUpdateAuth(snapshot.Version, auth =>
-                {
-                    if (!string.IsNullOrEmpty(msaToken.RefreshToken)) auth.RefreshToken = msaToken.RefreshToken;
-                    auth.LastAuthenticated = DateTime.UtcNow;
-                }, () =>
-                {
-                    _isAuthenticated = true;
-                    _displayName = snapshot.Auth.DisplayName;
-                    _xuid = snapshot.Auth.Xuid;
-                    _gamesDiscovered = snapshot.Auth.GamesDiscovered;
-                    _lastCollectionUtc = snapshot.Auth.LastAuthenticated;
-                }) is not null;
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (ValidationException ex)
+                if (waits) _logger.LogInformation("The Xbox reconnect waits for another process that uses the saved login");
+                return Task.CompletedTask;
+            }, cancellationToken);
+            snapshot = _authStorage.GetIntegrationSnapshot();
+            // A sign-in that is pending brings its own token.
+            if (!_authStorage.IsIntegrationCurrent(snapshot.Version)) return;
+            await RenewTokenAsync(lease, () =>
             {
-                _logger.LogWarning(ex, "Xbox refresh token was rejected");
-                statusChanged = _authStorage.TryInvalidateAuth(snapshot.Version, DropSignIn);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to refresh Xbox mapping session");
-                statusChanged = _authStorage.RunIfCurrent(snapshot.Version, () => _isAuthenticated = false);
-            }
+                statusChanged = true;
+                _isAuthenticated = true;
+                _displayName = snapshot.Auth.DisplayName;
+                _xuid = snapshot.Auth.Xuid;
+                // Read again: a sign-in that just finished can have stored its count while Microsoft answered.
+                _gamesDiscovered = _authStorage.GetAuthData().GamesDiscovered;
+                _lastCollectionUtc = snapshot.Auth.LastAuthenticated;
+            }, cancellationToken);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (ValidationException)
+        {
+            // RenewTokenAsync logged the refusal and ended the saved login.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to refresh Xbox mapping session");
+            // A kept token whose save failed moved the version, so it stays in force here.
+            statusChanged |= _authStorage.RunIfCurrent(snapshot.Version, () => _isAuthenticated = false);
         }
         finally
         {
-            _authSessionLock.Release();
             if (statusChanged) PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.XboxAuthStatusChanged));
         }
     }
 
     /// <summary>
-    /// Reads the saved login's owned titles and stores their CDN patterns. Returns how many patterns were new and how
-    /// many titles could not be read. Throws when Microsoft refuses the saved login, so the run names that reason.
+    /// Sends the saved login for a new token and keeps the answer. The caller holds the login; the session lock is taken
+    /// here, after it, as a sign-out takes them. <paramref name="signedIn"/> runs with the new token, also when its save
+    /// fails. Null when a sign-out or another account replaced the login. A refused token ends the saved login.
     /// </summary>
-    private async Task<WorkCount> HarvestManagerCatalogAsync(Func<int, int, Task> onProgress, CancellationToken cancellationToken)
+    private async Task<XboxMsaTokenResponse?> RenewTokenAsync(
+        IntegrationLease lease, Action? signedIn, CancellationToken cancellationToken)
     {
-        var snapshot = _authStorage.GetIntegrationSnapshot();
-        var version = snapshot.Version;
-        var credentials = snapshot.Auth;
-        if (string.IsNullOrEmpty(credentials.RefreshToken) || string.IsNullOrEmpty(credentials.DeviceKeyPkcs8)
-            || !_authStorage.IsIntegrationCurrent(version)) return new WorkCount(0, 0);
-        XblRequestSigner? signer = null;
+        await _authSessionLock.WaitAsync(cancellationToken);
         try
         {
-            XboxMsaTokenResponse msaToken = await _authClient.RefreshAccessTokenAsync(credentials.RefreshToken, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            var updated = _authStorage.TryUpdateAuth(version, auth =>
+            using IServiceScope scope = _scopeFactory.CreateScope();
+            long version = _authStorage.IntegrationVersion;
+            try
             {
-                if (!string.IsNullOrEmpty(msaToken.RefreshToken)) auth.RefreshToken = msaToken.RefreshToken;
-            });
-            if (updated is null) return new WorkCount(0, 0);
-            version = updated.Value;
-            signer = XblRequestSigner.FromPkcs8Base64(credentials.DeviceKeyPkcs8);
-            XboxAccountTokens account = await _authClient.AuthenticateAccountAsync(msaToken.AccessToken!, signer, cancellationToken);
-            (List<CdnInfo> mappedTitles, int failedTitles) = await _authClient.HarvestTitlesAsync(account, signer, onProgress, cancellationToken);
+                return await _authStorage.RenewIntegrationLoginAsync(
+                    lease,
+                    scope.ServiceProvider.GetService<IHostApplicationLifetime>(),
+                    auth => auth.Xuid,
+                    (auth, cancellationToken) => _authClient.RefreshAccessTokenAsync(auth.RefreshToken!, cancellationToken),
+                    (stored, msaToken) =>
+                    {
+                        if (!string.IsNullOrEmpty(msaToken.RefreshToken)) stored.RefreshToken = msaToken.RefreshToken;
+                        // The refresh stamps this time itself, once its games are stored.
+                        if (signedIn is not null) stored.LastAuthenticated = DateTime.UtcNow;
+                    },
+                    _ => signedIn?.Invoke(),
+                    cancellationToken);
+            }
+            catch (ValidationException ex)
+            {
+                _logger.LogWarning(ex, "Xbox refresh token was rejected");
+                if (_authStorage.TryInvalidateAuth(version, DropSignIn, lease))
+                    PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.XboxAuthStatusChanged));
+                throw;
+            }
+        }
+        finally { _authSessionLock.Release(); }
+    }
+
+    /// <summary>
+    /// Reads the saved login's owned titles and stores their CDN patterns. Returns how many patterns were new and how
+    /// many titles could not be read. Throws when Microsoft refuses the saved login, so the run names that reason, and
+    /// ends as canceled when the login is signed out or replaced meanwhile. It takes the login only to renew the token and
+    /// to store the count; <paramref name="onLoginWait"/> is told true while it waits for that, and false after it.
+    /// </summary>
+    private async Task<WorkCount> HarvestManagerCatalogAsync(
+        Func<int, int, Task> onProgress, Func<bool, Task> onLoginWait, CancellationToken cancellationToken)
+    {
+        long releaseVersion = _authStorage.IntegrationReleaseVersion;
+        (long version, XboxAuthData credentials) = _authStorage.GetIntegrationSnapshot();
+        if (string.IsNullOrEmpty(credentials.RefreshToken) || string.IsNullOrEmpty(credentials.DeviceKeyPkcs8)
+            || !_authStorage.IsIntegrationCurrent(version)) return new WorkCount(0, 0);
+        void EnsureCurrent()
+        {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!_authStorage.IsIntegrationCurrent(version)) return new WorkCount(0, 0);
-            var newPatterns = mappedTitles.Count > 0
-                ? await _mappingService.MergeDaemonCatalogAsync(mappedTitles, cancellationToken)
-                : 0;
-            // When every title failed there is no new count, so the stored one stays.
-            int gamesDiscovered = mappedTitles.Count > 0 || failedTitles == 0 ? mappedTitles.Count : credentials.GamesDiscovered;
+            if (_authStorage.IsIntegrationCurrent(version)) return;
+            // Every saved-login write moves the version, so a new token or a count of this same login keeps the run going;
+            // a logout, a pending sign-in or a different account still stops it.
+            (long Version, XboxAuthData Auth) current = _authStorage.GetIntegrationSnapshot();
+            if (_authStorage.IntegrationReleaseVersion != releaseVersion
+                || current.Auth.Xuid != credentials.Xuid
+                || !_authStorage.IsIntegrationCurrent(current.Version))
+            {
+                throw new OperationCanceledException();
+            }
+            version = current.Version;
+        }
+
+        XboxMsaTokenResponse msaToken;
+        await using (IntegrationLease lease = await _authStorage.WaitForIntegrationLoginAsync(onLoginWait, cancellationToken))
+        {
+            EnsureCurrent();
+            msaToken = await RenewTokenAsync(lease, null, cancellationToken) ?? throw new OperationCanceledException();
+        }
+        using XblRequestSigner signer = XblRequestSigner.FromPkcs8Base64(credentials.DeviceKeyPkcs8);
+        XboxAccountTokens account = await _authClient.AuthenticateAccountAsync(msaToken.AccessToken!, signer, cancellationToken);
+        (List<CdnInfo> mappedTitles, int failedTitles) = await _authClient.HarvestTitlesAsync(account, signer, onProgress, cancellationToken);
+        EnsureCurrent();
+        int newPatterns = mappedTitles.Count > 0
+            ? await _mappingService.MergeDaemonCatalogAsync(mappedTitles, cancellationToken)
+            : 0;
+        // When every title failed there is no new count, so the stored one stays.
+        int gamesDiscovered = mappedTitles.Count > 0 || failedTitles == 0 ? mappedTitles.Count : credentials.GamesDiscovered;
+        await using (IntegrationLease lease = await _authStorage.WaitForIntegrationLoginAsync(onLoginWait, cancellationToken))
+        {
+            EnsureCurrent();
             await _authSessionLock.WaitAsync(cancellationToken);
             try
             {
-                _authStorage.TryUpdateAuth(version, auth =>
+                long? stored;
+                do
                 {
-                    auth.LastAuthenticated = DateTime.UtcNow;
-                    auth.GamesDiscovered = gamesDiscovered;
-                    if (!string.IsNullOrEmpty(account.DisplayName)) auth.DisplayName = account.DisplayName;
-                    if (!string.IsNullOrEmpty(account.Xuid)) auth.Xuid = account.Xuid;
-                }, () =>
-                {
-                    _isAuthenticated = true;
-                    if (!string.IsNullOrEmpty(account.DisplayName)) _displayName = account.DisplayName;
-                    if (!string.IsNullOrEmpty(account.Xuid)) _xuid = account.Xuid;
-                    _gamesDiscovered = gamesDiscovered;
-                    _lastCollectionUtc = DateTime.UtcNow;
-                });
+                    // A finished sign-in can write its own count between the two calls, which only moves the version.
+                    EnsureCurrent();
+                    stored = _authStorage.TryUpdateAuth(version, auth =>
+                    {
+                        auth.LastAuthenticated = DateTime.UtcNow;
+                        auth.GamesDiscovered = gamesDiscovered;
+                        if (!string.IsNullOrEmpty(account.DisplayName)) auth.DisplayName = account.DisplayName;
+                        if (!string.IsNullOrEmpty(account.Xuid)) auth.Xuid = account.Xuid;
+                    }, () =>
+                    {
+                        _isAuthenticated = true;
+                        if (!string.IsNullOrEmpty(account.DisplayName)) _displayName = account.DisplayName;
+                        if (!string.IsNullOrEmpty(account.Xuid)) _xuid = account.Xuid;
+                        _gamesDiscovered = gamesDiscovered;
+                        _lastCollectionUtc = DateTime.UtcNow;
+                    }, lease);
+                }
+                while (stored is null);
             }
             finally { _authSessionLock.Release(); }
-            return new WorkCount(newPatterns, failedTitles);
         }
-        catch (ValidationException ex)
-        {
-            _logger.LogWarning(ex, "Xbox refresh token was rejected");
-            _authStorage.TryInvalidateAuth(version, () => _isAuthenticated = false);
-            throw;
-        }
-        finally { signer?.Dispose(); }
+        return new WorkCount(newPatterns, failedTitles);
     }
 
     private async Task EmitAuthStateAsync(

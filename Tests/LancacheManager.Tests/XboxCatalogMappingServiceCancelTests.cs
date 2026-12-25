@@ -75,15 +75,45 @@ public sealed class XboxCatalogMappingServiceCancelTests
             Assert.False(completed.Success);
             Assert.Equal(OperationStatus.Canceled, completed.Status);
             Assert.False(service.IsAuthenticated);
+
+            // A renewal that gets no answer holds this lock for up to 100 seconds; the sign-in is over without it.
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            bool CanceledSent() => notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged)
+                .OfType<SignalRNotifications.XboxMappingAuthStateChanged>().Any(state => state.Status == OperationStatus.Canceled);
+            while (!CanceledSent() && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(25);
+            }
+            Assert.True(CanceledSent(), "the event of the canceled sign-in waited for the lock");
+            Assert.False(service.GetAuthStatus().LoginInProgress);
         }
         finally
         {
             authSessionLock.Release();
-            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
-            while (service.GetAuthStatus().LoginInProgress && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(25);
-            }
         }
+    }
+
+    [Theory]
+    [InlineData("sign-in")]
+    [InlineData("refresh")]
+    public async Task AnAccountDeletedWhileItsGamesAreReadEndsTheCardAsCanceledWithoutANumberAsync(string run)
+    {
+        using XboxScheduledRefreshProgressTests.RenewalRig rig = new();
+        rig.Handler.OnTitles = () =>
+            rig.Storage.ClearAccountLoginsAsync(new HashSet<Guid> { rig.Owner.AccountId!.Value }, CancellationToken.None);
+
+        if (run == "sign-in") await rig.Service.StartLoginAsync(null, caller: rig.Owner);
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rig.Service.RefreshNowAsync());
+        await rig.Harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        ScheduledRunCompleteEvent ending = Assert.Single(rig.Harness.Notifications
+            .EventsFor(SignalREvents.XboxMappingComplete).OfType<ScheduledRunCompleteEvent>());
+        Assert.Equal(OperationStatus.Canceled, ending.Status);
+        Assert.Null(ending.Error);
+        Assert.DoesNotContain("count", ending.Context?.Keys ?? Enumerable.Empty<string>());
+        Assert.False(rig.Service.IsAuthenticated);
+        Assert.Equal(0, rig.Service.GamesDiscovered);
+        Assert.Null(rig.StoredToken());
+        await rig.AssertLoginIsFreeAsync();
     }
 }

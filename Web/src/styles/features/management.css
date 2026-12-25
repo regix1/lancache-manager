@@ -153,14 +153,6 @@
   margin-top: 2rem;
 }
 
-/* Library section embedded in the merged Epic Games card, set apart like .integration-subsection */
-.epic-library-section {
-  margin-top: 2rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
 /* Mobile layout: reduce horizontal padding and section gaps on small phones */
 @media (max-width: 639.98px) {
   .management-section .themed-card {

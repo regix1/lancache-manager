@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { hookStore, mount, turns } from './component-hooks.mjs';
 import { elementsIn, passThrough, withStubs } from './component-tree.mjs';
-import { ApiError, assertOk, assertOkOrGone, failedAttempt } from './failure-attempt.mjs';
+import {
+  ApiError,
+  assertOk,
+  assertOkOrGone,
+  failedAttempt,
+  isUnansweredError
+} from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { heldTimers } from './removal-managers.mjs';
 import { bareAnswer, reply } from './sign-out-auth-service.mjs';
@@ -71,8 +77,10 @@ export const themePage = async (aliases = {}) => {
         SHOW_TOAST: 'show-toast',
         PREFERENCE_CHANGED: 'preference-changed',
         THEME_CHANGE: 'themechange',
-        THEME_PREVIEW_CHANGE: 'themepreviewchange'
-      };`
+        THEME_PREVIEW_CHANGE: 'themepreviewchange',
+        THEMES_CHANGED: 'themes-changed'
+      };
+      export const PREVIEW_THEME_ID = 'theme-draft-preview';`
     ),
     toml: moduleUrl('export const parse = (text) => JSON.parse(text);'),
     ...aliases
@@ -127,6 +135,7 @@ export const themeManagerOn = (hooks, bindings) =>
       useAccordionGroupItem: () => undefined,
       getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
       isTimeoutError,
+      isUnansweredError,
       assertOkOrGone,
       SAVE_TIMEOUT_MS,
       ...bindings
@@ -208,7 +217,8 @@ const BANNER = 'src/components/ui/ThemePreviewBanner.tsx';
 const CREATE_MODAL = 'src/components/modals/theme/CreateThemeModal.tsx';
 const EDIT_MODAL = 'src/components/modals/theme/EditThemeModal.tsx';
 
-const { PREVIEW_THEME_ID, toPreviewTheme, toTheme } = await import(
+const PREVIEW_THEME_ID = declaredValue('src/utils/constants.ts', 'PREVIEW_THEME_ID');
+const { toPreviewTheme, toTheme } = await import(
   await compileTree('../src/components/modals/theme/constants.ts')
 );
 const { isTimeoutError } = await import(
@@ -397,6 +407,29 @@ export const EDITORS = [
   }
 ];
 
+/** A theme editor on `themeService`, drawn from its shipped file; `bindings` replace any stand-in. */
+export const mountEditorView = (file, name, { themeService }, bindings = {}) =>
+  mount(file, name, {
+    THEME_MODAL_CONTROL_SIZE: 'md',
+    THEME_PREVIEW_SETTLE_MS: 0,
+    PREVIEW_THEME_ID,
+    toPreviewTheme,
+    themeService,
+    useTranslation: () => ({ t: (key) => key }),
+    useColorHistory: () => ({
+      commitColor: () => undefined,
+      restoreColor: () => undefined,
+      hasHistory: () => false
+    }),
+    useScrollAreaHeight: () => [() => undefined, 400],
+    useErrorHandler: () => ({ notifyError: () => undefined }),
+    ...bindings
+  });
+
+/** The props of the dialog `name` in the drawn theme manager. */
+export const dialogIn = (manager, name) =>
+  manager.drawn().find((el) => el.type?.name === name).props;
+
 /**
  * A theme editor opened on the custom theme `custom-saved`, its draft previewed, with the theme
  * service listening for other windows' theme choices. `close` closes it, which sends the restore.
@@ -407,20 +440,7 @@ export const openEditorOnDraft = async (editor) => {
   page.themeService.setupPreferenceListeners();
   page.themeService.currentTheme = customTheme('custom-saved');
   const timers = heldTimers();
-  const { draw, unmount } = mount(editor.file, editor.label, {
-    THEME_MODAL_CONTROL_SIZE: 'md',
-    THEME_PREVIEW_SETTLE_MS: 0,
-    PREVIEW_THEME_ID,
-    toPreviewTheme,
-    themeService: page.themeService,
-    useTranslation: () => ({ t: (key) => key }),
-    useColorHistory: () => ({
-      commitColor: () => undefined,
-      restoreColor: () => undefined,
-      hasHistory: () => false
-    }),
-    useScrollAreaHeight: () => [() => undefined, 400],
-    useErrorHandler: () => ({ notifyError: () => undefined }),
+  const { draw, unmount } = mountEditorView(editor.file, editor.label, page, {
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout
   });

@@ -1,8 +1,8 @@
 /**
  * Shared classification for game-removal notifications (Steam / Epic / named
  * [Blizzard/Riot/Xbox]). Extracted because the epic/steam/named decision, its associated
- * i18n stage-key naming (epicRemove.* / gameRemove.* / namedRemove.* for the starting|complete
- * phases), and the conditional identity-field spread (`{gameName, ...(steam && {steamAppId}),
+ * i18n stage-key naming (epicRemove.* / gameRemove.* / namedRemove.* for the starting
+ * phase), and the conditional identity-field spread (`{gameName, ...(steam && {steamAppId}),
  * ...(epic && {epicAppId})}`) were duplicated across detailMessageFormatters.ts,
  * notificationRegistry.ts, and recovery.ts and had to be kept in lockstep by hand.
  */
@@ -32,10 +32,10 @@ export function classifyRemovalKind(entity: RemovalKindEntity): RemovalKind {
   return 'named';
 }
 
-/** i18n stage key for a removal kind at a given lifecycle phase. */
-export function removalStageKey(kind: RemovalKind, phase: 'starting' | 'complete'): string {
+/** i18n stage key for a removal kind at its start. */
+export function removalStageKey(kind: RemovalKind): string {
   const family = kind === 'epic' ? 'epicRemove' : kind === 'steam' ? 'gameRemove' : 'namedRemove';
-  return `signalr.${family}.${phase}`;
+  return `signalr.${family}.starting`;
 }
 
 /**

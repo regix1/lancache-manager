@@ -37,4 +37,26 @@ public sealed class SteamSignOutKeepsPrefillTests
         Assert.True(session.Status == DaemonSessionStatus.Canceled && !daemon.GetAllSessions().Contains(session),
             $"The reset that signs everyone out of Steam left a prefill session running (status {session.Status})");
     }
+
+    /// <summary>A page reads the status when the event arrives, so the sign-out has to be over by then.</summary>
+    [Fact]
+    public async Task LogOutOnTheSteamCard_IsOverWhenItsStatusEventArrivesAsync()
+    {
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var recorder = (RecordingNotificationProxy)(object)notifications;
+        CacheScanGateHarness.SetField(fixture.Service, "_notifications", notifications);
+        var owner = new IntegrationCaller(fixture.Owner, Guid.NewGuid(), true);
+        IntegrationAccess? atSend = null;
+        recorder.OnInvoked = (_, args) =>
+        {
+            if ((string?)args[0] == "SteamAuthStatusChanged") atSend = fixture.Storage.GetIntegrationAccess(owner);
+        };
+
+        await fixture.Service.LogoutAsync(owner).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.NotNull(atSend);
+        Assert.Null(atSend.OwnershipReason);
+        Assert.True(atSend.CanSignIn);
+    }
 }

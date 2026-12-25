@@ -274,8 +274,9 @@ public class CacheDomainsRefreshOutcome
 {
     public bool Success { get; init; }
 
-    /// <summary>Set when <see cref="Success"/> is false because NOFETCH is enabled - the controller
-    /// surfaces this as a 409 with this message.</summary>
+    /// <summary>Set when <see cref="Success"/> is false because NOFETCH is enabled, or because Docker
+    /// could not be read while a list is saved - the controller surfaces this as a 409 with this
+    /// message.</summary>
     public string? BlockedReason { get; init; }
 
     /// <summary>i18n key naming the block, sent to the browser beside <see cref="BlockedReason"/>

@@ -246,7 +246,10 @@ export const loadThemeService = (aliases = {}) =>
   compileToUrl('../src/services/theme.service.ts', {
     '@/i18n': moduleUrl(`export default { t: (k) => k };`),
     '../utils/constants': moduleUrl(`export const API_BASE = '/api';`),
-    '@utils/constants': moduleUrl(`export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`),
+    '@utils/constants': moduleUrl(
+      `export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };
+       export const PREVIEW_THEME_ID = 'theme-draft-preview';`
+    ),
     '@utils/error': moduleUrl(`export const getErrorMessage = (error) => error.message;`),
     '@utils/saveQueue': moduleUrl(`export const SAVE_TIMEOUT_MS = 30000;`),
     '@utils/storage': moduleUrl(

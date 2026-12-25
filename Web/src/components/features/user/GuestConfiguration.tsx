@@ -15,7 +15,12 @@ import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
+import {
+  getChangeErrorMessage,
+  getErrorMessage,
+  isTimeoutError,
+  isUnansweredError
+} from '@utils/error';
 import { failedWith } from '@utils/failureAttempt';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useSaveFailure } from '@hooks/useSaveFailure';
@@ -211,6 +216,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       reason: getChangeErrorMessage(failed.reason)
     })
   );
+  // The allowed formats of a save that got no answer, until the pane sees them stored.
+  const unansweredFormatsRef = useRef<string[] | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [showBulkResetConfirm, setShowBulkResetConfirm] = useState(false);
@@ -320,7 +327,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     showClientNicknames: t('user.guest.preferences.clientNicknames.label')
   };
 
-  const loadDefaultGuestPreferences = async () => {
+  // Resolves the stored defaults it read, or null when the read failed or a newer one replaced it.
+  const loadDefaultGuestPreferences = async (): Promise<DefaultGuestPreferences | null> => {
     // Mount, reconnect and Retry can overlap; only the newest request writes values or the error.
     const request = ++defaultPrefsRequestRef.current;
     defaultPrefsChangedRef.current.clear();
@@ -332,7 +340,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       );
       await assertOk(response);
       const preferences = (await response.json()) as DefaultGuestPreferencesResponse;
-      if (request !== defaultPrefsRequestRef.current) return;
+      if (request !== defaultPrefsRequestRef.current) return null;
       const loaded: DefaultGuestPreferences = {
         useLocalTimezone: preferences.useLocalTimezone,
         useUtcTimezone: preferences.useUtcTimezone ?? false,
@@ -350,8 +358,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       });
       defaultPrefsLoadedRef.current = true;
       setDefaultPrefsError(null);
+      return loaded;
     } catch (err) {
-      if (request !== defaultPrefsRequestRef.current) return;
+      if (request !== defaultPrefsRequestRef.current) return null;
       if (!defaultPrefsLoadedRef.current) {
         setDefaultPrefsError(getErrorMessage(err));
       } else {
@@ -361,6 +370,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
           getErrorMessage(err)
         );
       }
+      return null;
     } finally {
       if (request === defaultPrefsRequestRef.current) {
         setLoadingDefaultPrefs(false);
@@ -437,11 +447,20 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       await assertOk(response);
       applyDefaultPrefsReply({ allowedTimeFormats: formats }, pushesBefore, requestBefore);
     });
-    if (listFailure !== null) return listFailure;
+    let currentDefault = getCurrentDefaultFormat();
+    if (listFailure !== null) {
+      if (!isUnansweredError(listFailure.reason)) return listFailure;
+      // The list may have been stored although no answer came, so the stored one decides.
+      const stored = await loadDefaultGuestPreferences();
+      if (stored === null || !sameStoredValue(formats, stored.allowedTimeFormats)) {
+        unansweredFormatsRef.current = formats;
+        return listFailure;
+      }
+      currentDefault = timeSettingFromClock(stored);
+    }
 
     // If current default is no longer in allowed list, update to first allowed format.
     // The allowed list is already saved, so a failure here names the default clock save.
-    const currentDefault = getCurrentDefaultFormat();
     if (formats.includes(currentDefault) || formats.length === 0) return null;
     const defaultFormat = formats[0] as TimeSettingValue;
     const clockFailure = await attempt(t('user.guest.errors.updateDefaultTimeFormat'), () =>
@@ -449,6 +468,23 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     );
     return clockFailure === null ? null : { ...clockFailure, defaultFormat };
   };
+
+  // A later read or push can be the first to show the unanswered list as stored. The failure text
+  // leaves then, so the default clock is moved then too. Runs after every draw, since the end of the
+  // save, the read and the push each draw the pane.
+  useEffect(() => {
+    const formats = unansweredFormatsRef.current;
+    if (formats === null || !sameStoredValue(formats, defaultGuestPreferences.allowedTimeFormats))
+      return;
+    unansweredFormatsRef.current = null;
+    if (formats.includes(getCurrentDefaultFormat())) return;
+    const defaultFormat = formats[0] as TimeSettingValue;
+    void attempt(t('user.guest.errors.updateDefaultTimeFormat'), () =>
+      updateDefaultTimeFormat(defaultFormat)
+    ).then((failure: GuestSaveFailure | null) => {
+      if (failure !== null) setSaveFailure(failedWith({ ...failure, defaultFormat }));
+    });
+  });
 
   // Guest prefill config load/update, driven by PREFILL_SERVICES. Only services that
   // support a thread cap send or read maxThreadCount; the anonymous ones never carry the
@@ -538,6 +574,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
 
   // The saved host settings, which the host's loads and pushes keep current.
   const durationHours = guestDuration?.durationHours ?? null;
+  const durationSource = guestDuration?.source;
   const savedHost: GuestAccessSettings = {
     guestModeLocked,
     durationHours,
@@ -557,7 +594,10 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     setDraftHost((previous: Partial<GuestAccessSettings>) => {
       const keys = Object.keys(previous) as (keyof GuestAccessSettings)[];
       const matched = keys.filter(
-        (key: keyof GuestAccessSettings) => previous[key] === currentHost[key]
+        (key: keyof GuestAccessSettings) =>
+          previous[key] === currentHost[key] ||
+          // A reset is stored once the length no longer comes from this page.
+          (key === 'durationHours' && previous[key] === null && durationSource !== 'ui')
       );
       if (matched.length === 0) return previous;
       const rest = { ...previous };
@@ -567,6 +607,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   }, [
     guestModeLocked,
     durationHours,
+    durationSource,
     defaultGuestTheme,
     defaultGuestRefreshRate,
     guestRefreshRateLocked
@@ -703,7 +744,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   // The server's push showed the change as stored, so the failure has nothing left to say.
   if (
     saveFailure !== null &&
-    isTimeoutError(saveFailure.reason) &&
+    isUnansweredError(saveFailure.reason) &&
     !hasChanges &&
     (saveFailure.defaultFormat === undefined ||
       saveFailure.defaultFormat === getCurrentDefaultFormat())
@@ -720,6 +761,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     const sentHost = draftHost;
     const sentPrefs = draftPrefs;
     const sentPrefill = draftPrefill;
+    unansweredFormatsRef.current = null;
 
     let failures: (GuestSaveFailure | null)[];
     try {

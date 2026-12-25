@@ -295,6 +295,46 @@ public sealed class StatusCheckContentPathTests
         Assert.Equal("noPublicEdges", result.FailureReason);
     }
 
+    // Each value is JSON that parses but holds another kind of value than the DNS format has there.
+    [Theory]
+    [InlineData("{\"Status\":0,\"Question\":[{\"name\":7,\"type\":1}]}")]
+    [InlineData("{\"Status\":0,\"Question\":[{\"name\":\"cdn.example.com.\",\"type\":1}],\"Answer\":[{\"name\":7,\"type\":1,\"data\":\"93.184.216.35\"}]}")]
+    [InlineData("{\"Status\":0,\"Question\":[7]}")]
+    [InlineData("[]")]
+    [InlineData("{\"Status\":0.5,\"Question\":[{\"name\":\"cdn.example.com.\",\"type\":1}]}")]
+    public async Task ResolvePublicEdges_AnAnswerWithAWrongValueKindCountsAsBrokenAsync(string brokenAnswer)
+    {
+        var requests = new List<Uri>();
+        bool googleAnswersWell = true;
+        using var client = new HttpClient(new StubHttpMessageHandler((request, _) =>
+        {
+            Uri uri = request.RequestUri!;
+            requests.Add(uri);
+            if (!googleAnswersWell || uri.Host.Contains("cloudflare", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(JsonResponse(brokenAnswer));
+            }
+
+            return Task.FromResult(JsonResponse(GetQueryValue(uri, "type") == "A"
+                ? "{\"Status\":0,\"Question\":[{\"name\":\"cdn.example.com.\",\"type\":1}],\"Answer\":[{\"name\":\"cdn.example.com.\",\"type\":1,\"data\":\"93.184.216.34\"}]}"
+                : "{\"Status\":0,\"Question\":[{\"name\":\"cdn.example.com.\",\"type\":28}]}"));
+        }));
+        var resolver = new PublicDohResolver(client, TimeSpan.FromSeconds(2));
+
+        DohResolutionResult oneBroken = await resolver.ResolveAsync("cdn.example.com", CancellationToken.None);
+
+        Assert.Equal(4, requests.Count);
+        Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(oneBroken.Addresses));
+        Assert.Null(oneBroken.FailureReason);
+
+        googleAnswersWell = false;
+        DohResolutionResult allBroken = await resolver.ResolveAsync("cdn.example.com", CancellationToken.None);
+
+        Assert.Equal(8, requests.Count);
+        Assert.Empty(allBroken.Addresses);
+        Assert.Equal("dohUnavailable", allBroken.FailureReason);
+    }
+
     [Fact]
     public async Task ResolvePublicEdges_PrivateOnlyAnswersNeverEscapeSafetyFilter()
     {

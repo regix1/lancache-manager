@@ -10,12 +10,8 @@ import { ConfirmationModal } from '../../common/ConfirmationModal';
 import { CustomScrollbar } from '../../ui/CustomScrollbar';
 import ThemeEditorForm from '../../features/management/theme/ThemeEditorForm';
 import { ThemeFields } from './ThemeFields';
-import {
-  PREVIEW_THEME_ID,
-  THEME_MODAL_CONTROL_SIZE,
-  THEME_PREVIEW_SETTLE_MS,
-  toPreviewTheme
-} from './constants';
+import { THEME_MODAL_CONTROL_SIZE, THEME_PREVIEW_SETTLE_MS, toPreviewTheme } from './constants';
+import { PREVIEW_THEME_ID } from '@utils/constants';
 import { useColorHistory } from '@hooks/useColorHistory';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useScrollAreaHeight } from '@hooks/useScrollAreaHeight';

@@ -371,7 +371,9 @@ test('schedule and status check failures report before a hung follow-up read fin
             // The failed run must wait on this read so a 409 or active sweep is not misreported,
             // so the shipped getStatusCheck call supplies the SAVE_TIMEOUT_MS deadline.
             getStatusCheck: () => api.getStatusCheck()
-          }
+          },
+          keepPickedMode: (current) => current,
+          readCurrentStatus: () => api.getStatusCheck()
         },
         {},
         statusUtils

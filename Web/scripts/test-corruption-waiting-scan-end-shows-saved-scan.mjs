@@ -12,8 +12,11 @@ import { operationBusyFor, ordersOf } from './transpile-module.mjs';
  * When that waiting scan ends without running (the person cancels it, or a download starts and it
  * is declined), no scan end event comes. The card must still show the saved scan, in every order
  * the start's answer, the waiting card's listing, the first read's answer and the waiting card's
- * end arrive in.
+ * end arrive in. When the person picked another sensitivity before that click, the scan did not run
+ * with it, so the card keeps the pick and says that the saved scan is hidden.
  */
+
+const PICKED_SENSITIVITY = '10';
 
 const ENDINGS = {
   'the person cancels the waiting scan': { status: 'canceled', canceled: true },
@@ -32,7 +35,7 @@ const possible = (order) =>
   order.indexOf('the waiting scan ends') > order.indexOf('the waiting card is listed') &&
   order.indexOf('the waiting scan ends') > order.indexOf('the start answers that the scan waits');
 
-test('a scan that waited and ended without running leaves the saved scan on the card, in every order', async () => {
+const endWaitingScans = async (picks) => {
   const wrong = [];
   let cases = 0;
 
@@ -84,6 +87,13 @@ test('a scan that waited and ended without running leaves the saved scan on the 
         await page.settle();
         const [firstRead] = heldOf('cached');
         assert.ok(firstRead, 'the card sent no first saved-scan read');
+        const sensitivity = () =>
+          shown().find(
+            (element) =>
+              element.type?.name === 'EnhancedDropdown' &&
+              element.props.dropdownTitle === 'management.corruption.sensitivityTitle'
+          );
+        if (picks) sensitivity().props.onChange(PICKED_SENSITIVITY);
 
         // The person clicks Scan while the first read is still out.
         const scanAction = shown().find(
@@ -124,12 +134,14 @@ test('a scan that waited and ended without running leaves the saved scan on the 
             element.props?.['aria-label'] ===
             t('management.corruption.expandDetails', { service: 'steam' })
         );
-        const noSavedScan = tree.some(
-          (element) =>
-            element.type?.name === 'EmptyState' &&
-            element.props.title === 'management.corruption.emptyStates.noCachedData.title'
-        );
-        if (!steamRow || noSavedScan) {
+        const empty = tree.find((element) => element.type?.name === 'EmptyState')?.props.title;
+        const noSavedScan = empty === 'management.corruption.emptyStates.noCachedData.title';
+        if (picks) {
+          const hidden = empty === 'management.corruption.emptyStates.hiddenScan.title';
+          const { value } = sensitivity().props;
+          if (steamRow || !hidden || value !== PICKED_SENSITIVITY)
+            wrong.push(`${label}: sensitivity ${value}, empty card ${empty}`);
+        } else if (!steamRow || noSavedScan) {
           wrong.push(
             `${label}: the card showed ${noSavedScan ? '"no saved scan"' : 'no saved scan rows'} while the server holds a saved scan`
           );
@@ -141,9 +153,19 @@ test('a scan that waited and ended without running leaves the saved scan on the 
   }
 
   assert.ok(cases > 0, 'no order was run');
+  return wrong;
+};
+
+test('a scan that waited and ended without running leaves the saved scan on the card, in every order', async () => {
+  const wrong = await endWaitingScans(false);
   assert.deepEqual(
     wrong,
     [],
     `a scan that waited and ended without running hid the saved scan: ${wrong.join('; ')}`
   );
+});
+
+test('a sensitivity picked before a scan that never ran stays, in every order', async () => {
+  const wrong = await endWaitingScans(true);
+  assert.deepEqual(wrong, [], `the pick was lost: ${wrong.join('; ')}`);
 });

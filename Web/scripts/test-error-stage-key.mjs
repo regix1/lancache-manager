@@ -16,6 +16,7 @@ import {
   parseSource
 } from './transpile-module.mjs';
 import { failedAttempt, isTimeoutError, shownText } from './failure-attempt.mjs';
+import { statusRead } from './status-check-cancel.mjs';
 
 /**
  * The API names the reason it refused a request as an i18n key sent beside the English sentence.
@@ -824,7 +825,11 @@ test('a failed resolver choice save says the choice was not saved, not that the 
     {
       resolverMode: 'auto',
       isRunning: false,
-      savingModeRef: { current: false },
+      savingModeRef: { current: null },
+      savedModeRef: { current: { mode: 'auto' } },
+      mountedRef: { current: true },
+      saveInTurn: (_key, send) => send(),
+      readCurrentStatus: async () => ({ resolverMode: 'auto' }),
       statusVersionRef: { current: 0 },
       handleRun: () => assert.fail('a failed save starts no check'),
       setRunError: (value) => shown.push(drawnRunError(value).text),
@@ -832,8 +837,7 @@ test('a failed resolver choice save says the choice was not saved, not that the 
       ApiService: {
         setStatusCheckResolverMode: async () => {
           throw new Error('boom');
-        },
-        getStatusCheck: async () => ({ resolverMode: 'auto' })
+        }
       },
       getErrorMessage,
       isTimeoutError,
@@ -901,9 +905,10 @@ test('a Status Check failure box follows a language switch, reason included', as
       ApiService: {
         runStatusCheck: async () => {
           throw await limited();
-        },
-        getStatusCheck
+        }
       },
+      keepPickedMode: (current) => current,
+      readCurrentStatus: getStatusCheck,
       getErrorMessage,
       isTimeoutError,
       t,
@@ -917,7 +922,11 @@ test('a Status Check failure box follows a language switch, reason included', as
   await bindLifted(liftHookCallback(statusCheckPath, 'useCallback', 'setStatusCheckResolverMode'), {
     resolverMode: 'auto',
     isRunning: false,
-    savingModeRef: { current: false },
+    savingModeRef: { current: null },
+    savedModeRef: { current: { mode: 'auto' } },
+    mountedRef: { current: true },
+    saveInTurn: (_key, send) => send(),
+    readCurrentStatus: async () => ({ resolverMode: 'auto' }),
     statusVersionRef: { current: 0 },
     handleRun: () => assert.fail('a failed save starts no check'),
     setRunError,
@@ -925,8 +934,7 @@ test('a Status Check failure box follows a language switch, reason included', as
     ApiService: {
       setStatusCheckResolverMode: async () => {
         throw await limited();
-      },
-      getStatusCheck: async () => ({ resolverMode: 'auto' })
+      }
     },
     getErrorMessage,
     isTimeoutError,
@@ -971,7 +979,10 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
       finishedOperationIdsRef: { current: new Set() },
       statusVersionRef: { current: 0 },
       domainsRequestRef: { current: 0 },
-      domainsShownRef: { current: 0 }
+      domainsShownRef: { current: 0 },
+      savedModeRef: { current: { mode: 'auto' } },
+      savingModeRef: { current: null },
+      keepPickedMode: (current) => current
     };
     const setters = {
       setRunError: (value) => calls.runError.push(value),
@@ -993,6 +1004,7 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
       ...setters,
       ApiError,
       ApiService,
+      readCurrentStatus: statusRead({ ...refs, ApiService }),
       getErrorMessage,
       isTimeoutError,
       keys
@@ -1061,6 +1073,9 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
         statusVersionRef: { current: 0 },
         domainsRequestRef: { current: 0 },
         domainsShownRef: { current: 0 },
+        savedModeRef: { current: { mode: 'auto' } },
+        savingModeRef: { current: null },
+        keepPickedMode: (current) => current,
         isAbortError,
         getErrorMessage
       })();
@@ -1112,15 +1127,18 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
     const asked = new Promise((resolve) => {
       markAsked = resolve;
     });
+    const read = new Promise((resolve) => {
+      answer = resolve;
+    });
     const { calls, run, deliver } = section({
       runStatusCheck: async () => {
         throw await conflict();
       },
-      getStatusCheck: () =>
-        new Promise((resolve) => {
-          answer = resolve;
-          markAsked();
-        })
+      // The ended sweep makes the page ask again, and that read gets the same state.
+      getStatusCheck: () => {
+        markAsked();
+        return read;
+      }
     });
     const running = run();
     await asked;
@@ -1140,11 +1158,14 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
     const asked = new Promise((resolve) => {
       markAsked = resolve;
     });
-    const getStatusCheck = () =>
-      new Promise((resolve) => {
-        answer = resolve;
-        markAsked();
-      });
+    const read = new Promise((resolve) => {
+      answer = resolve;
+    });
+    // A read asked again after the answer gets the same state at once.
+    const getStatusCheck = () => {
+      markAsked();
+      return read;
+    };
     return { asked, getStatusCheck, answer: (value) => answer(value) };
   };
 

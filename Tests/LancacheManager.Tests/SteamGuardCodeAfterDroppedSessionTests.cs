@@ -1,5 +1,6 @@
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Models;
+using SteamKit2;
 
 namespace LancacheManager.Tests;
 
@@ -79,6 +80,63 @@ public sealed class SteamGuardCodeAfterDroppedSessionTests : IDisposable
         Assert.True(codeResult.RequiresTwoFactor && !string.IsNullOrEmpty(codeResult.StageKey),
             $"a code Steam never saw was answered {codeResult.Success}/{codeResult.StageKey}, not a request for the current " +
             "code with its own key");
+    }
+
+    /// <summary>
+    /// Steam asked for the code it sent by email. Before the person types it, the line drops, or a check of the depots
+    /// logs the same client on without an account. The code still goes to the session that asked, on a line that nobody
+    /// is logged on to.
+    /// </summary>
+    [Theory]
+    [InlineData("dropped")]
+    [InlineData("check")]
+    public async Task AnEmailCodeGoesToItsSessionOverANewLineAsync(string between)
+    {
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        await using var signIn = new SteamGuardCodeResubmitTests.KeptSignIn(fixture, EResult.OK);
+        SteamKit2Service.AuthenticationResult question = await signIn.SendPasswordAsync();
+        Assert.True(question.RequiresEmailCode, question.StageKey);
+
+        if (between == "dropped")
+        {
+            // The service fails an open wait for a connection when it learns of the drop, which shows that it has.
+            var open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DepotImportTests.Set(fixture.Service, "_connectedTcs", open);
+            signIn.First.HangUp();
+            await Assert.ThrowsAsync<SteamConnectionLostException>(() => open.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        else
+        {
+            await signIn.Steam.EnsureSessionAsync();
+            Assert.Equal(EAccountType.AnonUser, signIn.Steam.Client.SteamID?.AccountType);
+        }
+        SteamKit2Service.AuthenticationResult accepted = await signIn.SendCodeAsync("ABCDE");
+
+        Assert.True(accepted.Success, accepted.StageKey);
+        Assert.Equal(1, signIn.Auth.Sessions);
+        Assert.Equal([("ABCDE", 1ul, EMsg.ServiceMethodCallFromClientNonAuthed)], signIn.Auth.Codes);
+        Assert.Equal(2, signIn.First.Connections + signIn.Second.Connections);
+    }
+
+    /// <summary>A Steam session answers only through the client that began it, so a new client needs a new session.</summary>
+    [Fact]
+    public async Task AnEmailCodeAfterAReplacedClientBeginsANewSessionAsync()
+    {
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        await using var signIn = new SteamGuardCodeResubmitTests.KeptSignIn(fixture, EResult.OK);
+        await signIn.SendPasswordAsync();
+
+        SteamClient replacement = SteamSignInRefusalTests.AttachConnectedClient(fixture.Service);
+        SteamSignInRefusalTests.SteamAuthListener steam =
+            SteamGuardCodeResubmitTests.KeptSignIn.NewAuth(replacement, EResult.InvalidLoginAuthCode);
+        replacement.DebugNetworkListener = steam;
+        SteamKit2Service.AuthenticationResult refused = await signIn.SendCodeAsync("ABCDE");
+        replacement.Disconnect();
+
+        Assert.True(refused.RequiresEmailCode, refused.StageKey);
+        Assert.Empty(signIn.Auth.Codes);
+        Assert.Equal(1, steam.Sessions);
+        Assert.Equal([("ABCDE", 1ul)], steam.Codes.Select(code => (code.Code, code.Session)));
     }
 
     public void Dispose() => _lifetime.Dispose();

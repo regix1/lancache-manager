@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
 import { deferred } from './login-hook-drivers.mjs';
+import { statusRead } from './status-check-cancel.mjs';
 import { bindLifted, findSoleNode, liftHookCallback, parseSource } from './transpile-module.mjs';
 
 /**
@@ -43,6 +44,7 @@ const openPage = ({ cached, statusReads, runStatusCheck }) => {
   const lastFinishedOperationRef = { current: null };
   const finishedOperationIdsRef = { current: new Set() };
   const statusVersionRef = { current: 0 };
+  const savedModeRef = { current: { mode: cached.resolverMode } };
   const handlers = new Map();
   const setRunError = (value) => {
     page.runError = value;
@@ -87,6 +89,9 @@ const openPage = ({ cached, statusReads, runStatusCheck }) => {
     statusVersionRef,
     domainsRequestRef: { current: 0 },
     domainsShownRef: { current: 0 },
+    savedModeRef,
+    savingModeRef: { current: null },
+    keepPickedMode: (current) => current,
     loadAll: (signal) => loadAll(signal),
     setStatus,
     setIsRunning,
@@ -105,6 +110,8 @@ const openPage = ({ cached, statusReads, runStatusCheck }) => {
     finishedOperationIdsRef,
     currentOperationRef,
     statusVersionRef,
+    keepPickedMode: (current) => current,
+    readCurrentStatus: statusRead({ ApiService, statusVersionRef, savedModeRef }),
     setRunError,
     setIsRunning,
     setProgress: () => undefined,

@@ -442,9 +442,9 @@ public sealed class StalledLogMountBackgroundReadsTests
             }
         }
 
-        private static (Dictionary<string, HashSet<Task>> Records, object Gate) UnansweredState() =>
+        private static (Dictionary<string, Dictionary<Task, long>> Records, object Gate) UnansweredState() =>
             (
-                (Dictionary<string, HashSet<Task>>)typeof(LogMount)
+                (Dictionary<string, Dictionary<Task, long>>)typeof(LogMount)
                     .GetField("_unanswered", BindingFlags.NonPublic | BindingFlags.Static)!
                     .GetValue(null)!,
                 typeof(LogMount)
@@ -457,7 +457,7 @@ public sealed class StalledLogMountBackgroundReadsTests
         /// </summary>
         internal static bool IsUnanswered(string path)
         {
-            (Dictionary<string, HashSet<Task>> unanswered, object unansweredLock) = UnansweredState();
+            (Dictionary<string, Dictionary<Task, long>> unanswered, object unansweredLock) = UnansweredState();
             lock (unansweredLock)
             {
                 return unanswered.ContainsKey(path);
@@ -476,13 +476,13 @@ public sealed class StalledLogMountBackgroundReadsTests
         /// </summary>
         public static Task UnansweredReadsEndAsync(string root)
         {
-            (Dictionary<string, HashSet<Task>> unanswered, object unansweredLock) = UnansweredState();
+            (Dictionary<string, Dictionary<Task, long>> unanswered, object unansweredLock) = UnansweredState();
             List<Task> reads;
             lock (unansweredLock)
             {
                 reads = unanswered
                     .Where(record => record.Key.StartsWith(root, StringComparison.Ordinal))
-                    .SelectMany(record => record.Value)
+                    .SelectMany(record => record.Value.Keys)
                     .ToList();
             }
             // The mount drops a record in a synchronous continuation it adds right after recording the read.

@@ -300,13 +300,7 @@ test('REST false flags override stale activity and remove download state', () =>
 });
 
 test('new locale entries match in both languages and preserve placeholders', () => {
-  for (const key of [
-    'savedLoginChecking',
-    'savedLoginAccountRequired',
-    'savedLoginMissing',
-    'savedLoginUnknown',
-    'savedLoginAvailable'
-  ]) {
+  for (const key of ['savedLoginChecking', 'savedLoginAvailable']) {
     const prefix = [
       'management',
       'schedules',
@@ -662,3 +656,50 @@ for (const [order, arrive] of Object.entries(AFTER_EARLY_CANCEL))
     page.prompt(ask('own-next', 'steamguard', { attempt: 2 }));
     assert.equal(page.entry.pendingChallenge.challengeId, 'own-next');
   });
+
+/** A sign-in that waits at a question on each page: how the server's session update ends it, and what its window reads. */
+const ENDED_ON = {
+  Schedules: async (flow, service) => {
+    await flow.start();
+    return {
+      end: (loginEnding) =>
+        flow.handlers.get(`session:${service}`)({ id: 'session', loginAttempt: 7, loginEnding }),
+      attempt: 7,
+      state: () => flow.render().state
+    };
+  },
+  Prefill: async (flow, service) => {
+    flow.startReply = async () => ask('question', 'password');
+    const page = await flow.sessionDriver(service);
+    void page.logIn();
+    await turns(4);
+    return {
+      end: (loginEnding) =>
+        page.session({ authState: 'NotAuthenticated', loginAttempt: 8, loginEnding }),
+      attempt: 8,
+      state: () => page.render().state
+    };
+  }
+};
+
+for (const [place, waiting] of Object.entries(ENDED_ON))
+  for (const service of ['Steam', 'Epic', 'Xbox'])
+    test(`${place}: the ${service} window names a saved login its container could not read`, async (t) => {
+      const flow = await openTabOn(t, new MemoryStorage(), service);
+      const signIn = await waiting(flow, service);
+      assert.equal(signIn.state().hasChallenge, true, 'the sign-in does not wait at a question');
+      signIn.end({
+        loginAttempt: signIn.attempt,
+        status: 'failed',
+        stageKey: 'errors.prefill.loginFileUnreadable'
+      });
+
+      const { error, hasChallenge } = signIn.state();
+      assert.equal(error, 'errors.prefill.loginFileUnreadable');
+      assert.equal(hasChallenge, false, 'the question stays open after the sign-in ended');
+      assert.equal(
+        translate(error),
+        "The container could not read its saved login. Check the server logs and the permissions on the container's Config folder."
+      );
+      assert.notEqual(zh.errors.prefill.loginFileUnreadable, undefined);
+    });

@@ -6,7 +6,11 @@ import { assertOk } from '@services/apiError';
 import { API_BASE } from '@utils/constants';
 import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
-import { SetupStatusContext, type SetupStatus } from './SetupStatusContext.types';
+import {
+  SetupStatusContext,
+  type SetupStatus,
+  type WizardStateUpdate
+} from './SetupStatusContext.types';
 
 interface SetupStatusProviderProps {
   children: ReactNode;
@@ -117,18 +121,14 @@ export const SetupStatusProvider: React.FC<SetupStatusProviderProps> = ({ childr
     );
   };
 
-  const patchSetupState = async (body: Record<string, unknown>): Promise<Response> => {
+  const patchSetupState = async (body: WizardStateUpdate): Promise<Response> => {
     return fetch(
       `${API_BASE}/system/setup`,
       ApiService.getJsonFetchOptions(body, { method: 'PATCH' })
     );
   };
 
-  const updateWizardState = async (updates: {
-    currentSetupStep?: string | null;
-    dataSourceChoice?: string | null;
-    completedPlatforms?: string | null;
-  }): Promise<boolean> => {
+  const updateWizardState = async (updates: WizardStateUpdate): Promise<boolean> => {
     const maxAttempts = 3;
     const baseDelayMs = 250;
     const legacyStepMap: Record<string, string> = {

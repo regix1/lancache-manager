@@ -87,15 +87,15 @@ public class SteamAuthController : ControllerBase
     [HttpPost("login")]
     [EnableRateLimiting("steam-auth")]
     [ProducesResponseType(typeof(SteamLoginResponse), StatusCodes.Status200OK)]
-    public async Task<IActionResult> LoginAsync([FromBody] SteamLoginRequest? request)
+    public async Task<IActionResult> LoginAsync([FromBody] SteamLoginRequest? request, CancellationToken cancellationToken)
     {
         var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
         // If user provides credentials, they want to authenticate (regardless of current mode)
         if (request != null && !string.IsNullOrEmpty(request.Username) && !string.IsNullOrEmpty(request.Password))
         {
-            // User wants to switch to authenticated mode. No request-abort token is passed on: the
-            // sign-in runs under its own tracked operation, so a browser that goes away mid-poll no
-            // longer throws out a confirmation the user may already have approved on their phone.
+            // User wants to switch to authenticated mode. The request's token ends only the wait for the
+            // turn to sign in: once begun, the sign-in runs under its own cancel source, so a browser that
+            // goes away mid-poll does not throw out a confirmation already approved on the phone.
             var result = await _steamKit2Service.AuthenticateAsync(
                 request.Username,
                 request.Password,
@@ -104,7 +104,8 @@ public class SteamAuthController : ControllerBase
                 request.AllowMobileConfirmation,
                 caller: caller,
                 attemptId: request.AttemptId,
-                recover: request.Recover
+                recover: request.Recover,
+                cancellationToken: cancellationToken
             );
 
             if (result.Success)

@@ -246,7 +246,7 @@ public sealed class LivePassBookkeepingTests
             depotCount,
             StringComparison.Ordinal);
         Assert.InRange(depotCount - depotCondition, 1, 2_000);
-        Assert.Equal(1, Occurrences(source, "_stateService.RecordLogIngestPass("));
+        Assert.Equal(2, Occurrences(source, "_stateService.RecordLogIngestPass("));
         Assert.DoesNotContain("_stateService.SetHasProcessedLogs(true)", source);
         Assert.DoesNotContain("SetLogTotalLines(datasourceName!", source);
 

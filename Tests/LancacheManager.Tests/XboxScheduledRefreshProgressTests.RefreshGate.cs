@@ -135,13 +135,45 @@ public partial class XboxScheduledRefreshProgressTests
             auth.ReleaseFirstHarvest();
         }
 
-        await held.WaitAsync(TimeSpan.FromSeconds(30));
+        // The refresh read the games of the login that Logout removed, so it ends as canceled.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => held.WaitAsync(TimeSpan.FromSeconds(30)));
         // The gate is free and the token endpoint answers approved: a sign-in still alive would save now.
         await Task.Delay(TimeSpan.FromSeconds(2));
         Assert.False(harness.Service.IsAuthenticated, "the sign-in that Logout ended was saved after the gate freed");
         Assert.DoesNotContain(harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged)
                 .OfType<SignalRNotifications.XboxMappingAuthStateChanged>(),
             state => state.Status == OperationStatus.Completed);
+    }
+
+    /// <summary>The card ends as canceled, so the schedule must not count a failure and try again after a minute.</summary>
+    [Fact]
+    public async Task AScheduledXboxRefreshWhoseAccountIsDeletedIsNoFailureOfTheScheduleAsync()
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.OnTitles = () =>
+            rig.Storage.ClearAccountLoginsAsync(new HashSet<Guid> { rig.Owner.AccountId!.Value }, CancellationToken.None);
+        string? recorded = null;
+        rig.Service.RunCompleted = (_, _, error, _, _, _) => recorded = error;
+        Func<CancellationToken, Task> work = typeof(XboxCatalogMappingService)
+            .GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<CancellationToken, Task>>(rig.Service);
+        MethodInfo runScheduledWork = typeof(ScheduledServiceBase).GetMethod("RunScheduledWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Func<string, RunTrigger, Task<string?>>? scheduleGate = ScheduledServiceBase.ScheduleRunGate;
+        ScheduledServiceBase.ScheduleRunGate = null;
+        try
+        {
+            (bool shuttingDown, bool runFailed) = await ((Task<(bool, bool)>)runScheduledWork.Invoke(rig.Service,
+                [rig.Service.ScheduleServiceKey, RunTrigger.Scheduled, work, "{ServiceName} run failed", (Action)(() => { }), null, true, CancellationToken.None])!)
+                .WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.False(shuttingDown);
+            Assert.False(runFailed);
+        }
+        finally
+        {
+            ScheduledServiceBase.ScheduleRunGate = scheduleGate;
+        }
+        Assert.Null(recorded);
+        Assert.Equal("canceled", rig.LastRunStatus());
     }
 
     /// <summary>Starts a signed-in refresh and returns it once its read of the owned titles is stalled, holding the gate.</summary>

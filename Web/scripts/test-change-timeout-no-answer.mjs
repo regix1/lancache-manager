@@ -44,10 +44,10 @@ const errorHelpers = await import(
     '../services/apiError': apiErrorUrl
   })
 );
-const { getChangeErrorMessage, getErrorMessage, isTimeoutError } = errorHelpers;
+const { getChangeErrorMessage, getErrorMessage, isTimeoutError, isUnansweredError } = errorHelpers;
 // The harnesses below bind only what a handler imports today. A name they leave out reads the
 // shipped helper from the global scope, so a handler that starts to use one runs it for real.
-Object.assign(globalThis, { getChangeErrorMessage, isTimeoutError });
+Object.assign(globalThis, { getChangeErrorMessage, isTimeoutError, isUnansweredError });
 const { TIME_SETTING_VALUES } = await import(
   await compileTree('../src/contexts/TimezoneContext.types.ts')
 );

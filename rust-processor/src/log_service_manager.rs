@@ -221,9 +221,7 @@ fn default_stage_key_for_status(status: &str) -> &'static str {
 }
 
 /// Writes the backward-compatible, extended progress file, then emits the matching stdout event via
-/// `reporter` (file write always first). Reuses `progress.stage_key` when the "remove" path has
-/// already set one via `.with_stage_key(...)`; falls back to a status-derived default otherwise
-/// (the "count" path's ticks) so the stdout channel is always meaningful.
+/// `reporter` (file write always first).
 fn write_progress(
     progress_path: &Path,
     reporter: &ProgressReporter,
@@ -231,24 +229,40 @@ fn write_progress(
 ) -> Result<()> {
     // Use shared progress writing utility
     progress_utils::write_progress_json(progress_path, progress)?;
+    emit_progress_event(reporter, progress);
+    Ok(())
+}
 
-    let stage_key = if progress.stage_key.is_empty() {
-        default_stage_key_for_status(&progress.status)
-    } else {
-        progress.stage_key.as_str()
-    };
-
-    let context = serde_json::json!({
+/// The numbers of `progress` as its stdout event carries them. count-lines and delete-file write no file,
+/// so their last event is all the host learns.
+fn event_context(progress: &ProgressData) -> serde_json::Value {
+    serde_json::json!({
         "message": progress.message,
         "linesProcessed": progress.lines_processed,
         "linesRemoved": progress.lines_removed,
         "filesProcessed": progress.files_processed,
         "bytesDeleted": progress.bytes_deleted,
         "datasourceName": progress.datasource_name,
-        // Real data (never omitted on the terminal "completed" tick) - this is the count
-        // command's actual result, otherwise only available via the file.
         "serviceCounts": progress.service_counts,
-    });
+        "sourceLineCounts": progress.source_line_counts,
+        "sourceLinesSince": progress.source_lines_since,
+        "fileLineCounts": progress.file_line_counts,
+        "staleReadRecords": progress.stale_read_records,
+        "filesWithErrors": progress.files_with_errors,
+        "unreadableSources": progress.unreadable_sources,
+    })
+}
+
+/// Emits the stdout event of `progress`. Reuses `progress.stage_key` when the caller has
+/// already set one via `.with_stage_key(...)`; falls back to a status-derived default otherwise
+/// (the "count" path's ticks) so the stdout channel is always meaningful.
+fn emit_progress_event(reporter: &ProgressReporter, progress: &ProgressData) {
+    let stage_key = if progress.stage_key.is_empty() {
+        default_stage_key_for_status(&progress.status)
+    } else {
+        progress.stage_key.as_str()
+    };
+    let context = event_context(progress);
 
     match progress.status.as_str() {
         "completed" => reporter.emit_complete(stage_key, context),
@@ -258,26 +272,6 @@ fn write_progress(
         }
         _ => reporter.emit_progress(progress.percent_complete, stage_key, context),
     }
-
-    Ok(())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct LineCountOutcome {
-    lines_processed: u64,
-    files_processed: usize,
-    canceled: bool,
-    /// Count of members with a reportable problem; when greater than zero the returned complete
-    /// record count is the best available total rather than an authoritative total.
-    files_with_errors: u64,
-    /// Complete-record count per logical source stem.
-    source_line_counts: HashMap<String, u64>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct DeleteFileOutcome {
-    bytes_deleted: u64,
-    canceled: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -484,15 +478,13 @@ fn count_complete_records_in_file(
 }
 
 fn finish_canceled_line_count(
-    progress_path: &Path,
-    reporter: &ProgressReporter,
     datasource_name: Option<&str>,
     lines_processed: u64,
     files_processed: usize,
     files_with_errors: u64,
     source_line_counts: HashMap<String, u64>,
-) -> Result<LineCountOutcome> {
-    let progress = ProgressData::new(
+) -> ProgressData {
+    ProgressData::new(
         false,
         0.0,
         "canceled".to_string(),
@@ -503,18 +495,9 @@ fn finish_canceled_line_count(
         None,
         datasource_name.map(str::to_string),
     )
-    .with_source_line_counts(source_line_counts.clone())
+    .with_source_line_counts(source_line_counts)
     .with_files_with_errors(files_with_errors)
-    .with_stage_key("signalr.logService.canceled");
-    write_progress(progress_path, reporter, &progress)?;
-
-    Ok(LineCountOutcome {
-        lines_processed,
-        files_processed,
-        canceled: true,
-        files_with_errors,
-        source_line_counts,
-    })
+    .with_stage_key("signalr.logService.canceled")
 }
 
 fn source_counts_through_current(
@@ -530,17 +513,15 @@ fn source_counts_through_current(
 #[cfg(test)]
 fn count_log_lines<F>(
     log_path: &str,
-    progress_path: &Path,
     reporter: &ProgressReporter,
     datasource_name: Option<&str>,
     is_canceled: F,
-) -> Result<LineCountOutcome>
+) -> Result<ProgressData>
 where
     F: Fn() -> bool,
 {
     count_log_lines_with(
         log_path,
-        progress_path,
         reporter,
         datasource_name,
         is_canceled,
@@ -550,17 +531,15 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn count_log_lines_with<F, C>(
     log_path: &str,
-    progress_path: &Path,
     reporter: &ProgressReporter,
     datasource_name: Option<&str>,
     is_canceled: F,
     count_file: C,
     resume_path: Option<&Path>,
     since_utc: Option<NaiveDateTime>,
-) -> Result<LineCountOutcome>
+) -> Result<ProgressData>
 where
     F: Fn() -> bool,
     C: Fn(
@@ -573,7 +552,6 @@ where
 {
     count_listed_log_lines(
         log_path,
-        progress_path,
         reporter,
         datasource_name,
         is_canceled,
@@ -589,7 +567,6 @@ where
 #[allow(clippy::too_many_arguments)]
 fn count_listed_log_lines<F, C>(
     log_path: &str,
-    progress_path: &Path,
     reporter: &ProgressReporter,
     datasource_name: Option<&str>,
     is_canceled: F,
@@ -597,7 +574,7 @@ fn count_listed_log_lines<F, C>(
     resume_path: Option<&Path>,
     since_utc: Option<NaiveDateTime>,
     recounts_left: u8,
-) -> Result<LineCountOutcome>
+) -> Result<ProgressData>
 where
     F: Fn() -> bool,
     C: Fn(
@@ -609,15 +586,13 @@ where
     ) -> Result<CompleteRecordCount>,
 {
     if is_canceled() {
-        return finish_canceled_line_count(
-            progress_path,
-            reporter,
+        return Ok(finish_canceled_line_count(
             datasource_name,
             0,
             0,
             0,
             HashMap::new(),
-        );
+        ));
     }
 
     let source_set = resolve_sources(log_path)?;
@@ -658,15 +633,7 @@ where
         if since_utc.is_some() {
             progress = progress.with_source_lines_since(HashMap::new());
         }
-        write_progress(progress_path, reporter, &progress)?;
-
-        return Ok(LineCountOutcome {
-            lines_processed: 0,
-            files_processed: 0,
-            canceled: false,
-            files_with_errors: 0,
-            source_line_counts: HashMap::new(),
-        });
+        return Ok(progress);
     }
 
     let identities = log_layout::log_identities(&sources);
@@ -713,15 +680,13 @@ where
 
         for log_file in &source.files {
             if is_canceled() {
-                return finish_canceled_line_count(
-                    progress_path,
-                    reporter,
+                return Ok(finish_canceled_line_count(
                     datasource_name,
                     lines_processed + source_lines,
                     files_processed,
                     files_with_errors,
                     source_counts_through_current(&source_line_counts, &source.stem, source_lines),
-                );
+                ));
             }
 
             let mut tick = |file_lines: u64, bytes_so_far: u64| -> Result<()> {
@@ -746,7 +711,7 @@ where
                         None,
                         datasource_name.map(str::to_string),
                     );
-                    write_progress(progress_path, reporter, &progress)?;
+                    emit_progress_event(reporter, &progress);
                     last_progress_update = Instant::now();
                 }
                 Ok(())
@@ -772,9 +737,7 @@ where
                 .and_then(|outcome| outcome.first_since_line);
             let count = member_count(log_file.rotation_number.is_some(), raw_count);
             if count.canceled {
-                return finish_canceled_line_count(
-                    progress_path,
-                    reporter,
+                return Ok(finish_canceled_line_count(
                     datasource_name,
                     lines_processed + source_lines + count.lines,
                     files_processed,
@@ -784,7 +747,7 @@ where
                         &source.stem,
                         source_lines + count.lines,
                     ),
-                );
+                ));
             }
 
             files_processed += 1;
@@ -839,7 +802,6 @@ where
     {
         return count_listed_log_lines(
             log_path,
-            progress_path,
             reporter,
             datasource_name,
             is_canceled,
@@ -861,7 +823,7 @@ where
         None,
         datasource_name.map(str::to_string),
     )
-    .with_source_line_counts(source_line_counts.clone())
+    .with_source_line_counts(source_line_counts)
     .with_file_line_counts(file_line_counts)
     .with_stale_read_records(stale_read_records)
     .with_files_with_errors(files_with_errors)
@@ -870,29 +832,19 @@ where
     if since_utc.is_some() {
         progress = progress.with_source_lines_since(source_lines_since);
     }
-    write_progress(progress_path, reporter, &progress)?;
-
-    Ok(LineCountOutcome {
-        lines_processed,
-        files_processed,
-        canceled: false,
-        files_with_errors,
-        source_line_counts,
-    })
+    Ok(progress)
 }
 
 fn delete_log_file<F>(
     file_path: &Path,
-    progress_path: &Path,
-    reporter: &ProgressReporter,
     datasource_name: Option<&str>,
     is_canceled: F,
-) -> Result<DeleteFileOutcome>
+) -> Result<ProgressData>
 where
     F: Fn() -> bool,
 {
     if is_canceled() {
-        let progress = ProgressData::new(
+        return Ok(ProgressData::new(
             false,
             0.0,
             "canceled".to_string(),
@@ -903,12 +855,7 @@ where
             None,
             datasource_name.map(str::to_string),
         )
-        .with_stage_key("signalr.logService.canceled");
-        write_progress(progress_path, reporter, &progress)?;
-        return Ok(DeleteFileOutcome {
-            bytes_deleted: 0,
-            canceled: true,
-        });
+        .with_stage_key("signalr.logService.canceled"));
     }
 
     // A directory means "delete the whole log-file set": every source series (per-service
@@ -922,7 +869,7 @@ where
         // of a series, and the host can count the read lines still in them.
         for log_file in sources.iter().flat_map(|s| s.files.iter().rev()) {
             if is_canceled() {
-                let progress = ProgressData::new(
+                return Ok(ProgressData::new(
                     false,
                     0.0,
                     "canceled".to_string(),
@@ -937,12 +884,7 @@ where
                     datasource_name.map(str::to_string),
                 )
                 .with_bytes_deleted(bytes_deleted)
-                .with_stage_key("signalr.logService.canceled");
-                write_progress(progress_path, reporter, &progress)?;
-                return Ok(DeleteFileOutcome {
-                    bytes_deleted,
-                    canceled: true,
-                });
+                .with_stage_key("signalr.logService.canceled"));
             }
 
             let size = fs::metadata(&log_file.path).map(|m| m.len()).unwrap_or(0);
@@ -976,7 +918,7 @@ where
             }
         }
 
-        let progress = ProgressData::new(
+        return Ok(ProgressData::new(
             false,
             100.0,
             "completed".to_string(),
@@ -991,13 +933,7 @@ where
             datasource_name.map(str::to_string),
         )
         .with_bytes_deleted(bytes_deleted)
-        .with_stage_key("signalr.logService.complete");
-        write_progress(progress_path, reporter, &progress)?;
-
-        return Ok(DeleteFileOutcome {
-            bytes_deleted,
-            canceled: false,
-        });
+        .with_stage_key("signalr.logService.complete"));
     }
 
     let bytes_deleted = fs::metadata(file_path)
@@ -1005,7 +941,7 @@ where
         .len();
 
     if is_canceled() {
-        let progress = ProgressData::new(
+        return Ok(ProgressData::new(
             false,
             0.0,
             "canceled".to_string(),
@@ -1016,18 +952,13 @@ where
             None,
             datasource_name.map(str::to_string),
         )
-        .with_stage_key("signalr.logService.canceled");
-        write_progress(progress_path, reporter, &progress)?;
-        return Ok(DeleteFileOutcome {
-            bytes_deleted: 0,
-            canceled: true,
-        });
+        .with_stage_key("signalr.logService.canceled"));
     }
 
     fs::remove_file(file_path)
         .with_context(|| format!("Failed to delete log file: {}", file_path.display()))?;
 
-    let progress = ProgressData::new(
+    Ok(ProgressData::new(
         false,
         100.0,
         "completed".to_string(),
@@ -1039,13 +970,7 @@ where
         datasource_name.map(str::to_string),
     )
     .with_bytes_deleted(bytes_deleted)
-    .with_stage_key("signalr.logService.complete");
-    write_progress(progress_path, reporter, &progress)?;
-
-    Ok(DeleteFileOutcome {
-        bytes_deleted,
-        canceled: false,
-    })
+    .with_stage_key("signalr.logService.complete"))
 }
 
 fn count_services(
@@ -1896,23 +1821,23 @@ fn run(
     resume_path: Option<&Path>,
     since_utc: Option<NaiveDateTime>,
 ) -> Result<()> {
-    if args.len() < 4 {
+    if args.len() < 3 {
         eprintln!("Usage:");
         eprintln!(
             "  log_manager count <log_path_or_directory> <progress_json_path> [datasource_name]"
         );
         eprintln!(
-            "  log_manager count-lines <log_path_or_directory> <progress_json_path> [datasource_name] [--resume <resume_json_path>] [--since <rfc3339_utc>]"
+            "  log_manager count-lines <log_path_or_directory> [datasource_name] --progress [--resume <resume_json_path>] [--since <rfc3339_utc>]"
         );
         eprintln!(
             "  log_manager remove <log_path_or_directory> <service_name> <progress_json_path> [datasource_name]"
         );
-        eprintln!("  log_manager delete-file <file_path> <progress_json_path> [datasource_name]");
+        eprintln!("  log_manager delete-file <file_path> [datasource_name] --progress");
         eprintln!(
             "  log_manager scan-content <log_directory> <output_json_path> [max_tail_bytes] [max_samples]"
         );
         eprintln!(
-            "\nNote: count-lines counts complete records only and reports per-source counts."
+            "\nNote: count-lines counts complete records only and reports per-source counts. count-lines and delete-file answer with their last event on standard output, which --progress turns on."
         );
         anyhow::bail!("invalid arguments");
     }
@@ -1969,47 +1894,29 @@ fn run(
             Ok(())
         }
         "count-lines" => {
-            if args.len() < 4 || args.len() > 5 {
+            if args.len() > 4 {
                 eprintln!(
-                    "Usage: log_manager count-lines <log_path_or_directory> <progress_json_path> [datasource_name] [--resume <resume_json_path>] [--since <rfc3339_utc>]"
+                    "Usage: log_manager count-lines <log_path_or_directory> [datasource_name] --progress [--resume <resume_json_path>] [--since <rfc3339_utc>]"
                 );
                 anyhow::bail!("invalid arguments for count-lines");
             }
-            let progress_path = Path::new(&args[3]);
-            let datasource_name = args.get(4).map(String::as_str);
-            let starting = ProgressData::new(
-                true,
-                0.0,
-                "starting".to_string(),
-                "Starting line count".to_string(),
-                0,
-                0,
-                0,
-                None,
-                datasource_name.map(str::to_string),
-            )
-            .with_stage_key("signalr.logService.count.starting");
-            progress_utils::write_progress_json(progress_path, &starting)
-                .context("Failed to seed line-count progress file")?;
+            let datasource_name = args.get(3).map(String::as_str);
             reporter.emit_started(
                 "signalr.logService.count.starting",
                 serde_json::json!({ "datasourceName": datasource_name }),
             );
 
-            if let Err(error) = count_log_lines_with(
+            let counted = count_log_lines_with(
                 log_path,
-                progress_path,
                 reporter,
                 datasource_name,
                 cancel::is_canceled,
                 count_complete_records_in_file,
                 resume_path,
                 since_utc,
-            ) {
-                let error = error.context("Line counting failed");
-                write_error_progress(progress_path, format!("{error:#}"), datasource_name);
-                return Err(error);
-            }
+            )
+            .context("Line counting failed")?;
+            emit_progress_event(reporter, &counted);
 
             Ok(())
         }
@@ -2073,45 +1980,22 @@ fn run(
             Ok(())
         }
         "delete-file" => {
-            if args.len() < 4 || args.len() > 5 {
+            if args.len() > 4 {
                 eprintln!(
-                    "Usage: log_manager delete-file <file_path> <progress_json_path> [datasource_name]"
+                    "Usage: log_manager delete-file <file_path> [datasource_name] --progress"
                 );
                 anyhow::bail!("invalid arguments for delete-file");
             }
-            let file_path = Path::new(log_path);
-            let progress_path = Path::new(&args[3]);
-            let datasource_name = args.get(4).map(String::as_str);
-            let starting = ProgressData::new(
-                true,
-                0.0,
-                "deleting".to_string(),
-                "Starting log file deletion".to_string(),
-                0,
-                0,
-                0,
-                None,
-                datasource_name.map(str::to_string),
-            )
-            .with_stage_key("signalr.logService.delete.deleting");
-            progress_utils::write_progress_json(progress_path, &starting)
-                .context("Failed to seed delete-file progress file")?;
+            let datasource_name = args.get(3).map(String::as_str);
             reporter.emit_started(
                 "signalr.logService.delete.deleting",
                 serde_json::json!({ "datasourceName": datasource_name }),
             );
 
-            if let Err(error) = delete_log_file(
-                file_path,
-                progress_path,
-                reporter,
-                datasource_name,
-                cancel::is_canceled,
-            ) {
-                let error = error.context("Log file deletion failed");
-                write_error_progress(progress_path, format!("{error:#}"), datasource_name);
-                return Err(error);
-            }
+            let deleted =
+                delete_log_file(Path::new(log_path), datasource_name, cancel::is_canceled)
+                    .context("Log file deletion failed")?;
+            emit_progress_event(reporter, &deleted);
 
             Ok(())
         }
@@ -2438,12 +2322,10 @@ mod tests {
             ),
         )
         .expect("write current log");
-        let progress_path = directory.path().join("progress.json");
         let since = parse_since_utc("2026-12-21T22:02:45Z").expect("valid moment");
 
-        count_log_lines_with(
+        let counted = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2453,9 +2335,9 @@ mod tests {
         )
         .expect("count lines with since");
 
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["source_line_counts"]["access.log"], 10);
-        assert_eq!(progress["source_lines_since"]["access.log"], 5);
+        let progress = event_context(&counted);
+        assert_eq!(progress["sourceLineCounts"]["access.log"], 10);
+        assert_eq!(progress["sourceLinesSince"]["access.log"], 5);
     }
 
     #[test]
@@ -2481,12 +2363,10 @@ mod tests {
             ),
         )
         .expect("write steam-access.log");
-        let progress_path = directory.path().join("progress.json");
         let since = parse_since_utc("2026-12-21T22:02:45Z").expect("valid moment");
 
-        count_log_lines_with(
+        let counted = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2496,9 +2376,9 @@ mod tests {
         )
         .expect("count lines with since");
 
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["source_lines_since"]["access.log"], 2);
-        assert_eq!(progress["source_lines_since"]["steam-access.log"], 1);
+        let progress = event_context(&counted);
+        assert_eq!(progress["sourceLinesSince"]["access.log"], 2);
+        assert_eq!(progress["sourceLinesSince"]["steam-access.log"], 1);
     }
 
     #[test]
@@ -2514,12 +2394,10 @@ mod tests {
             ),
         )
         .expect("write offset log");
-        let progress_path = directory.path().join("progress.json");
         let since = parse_since_utc("2026-09-12T08:22:34Z").expect("valid moment");
 
-        count_log_lines_with(
+        let counted = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2529,8 +2407,8 @@ mod tests {
         )
         .expect("count lines with since");
 
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["source_lines_since"]["access.log"], 2);
+        let progress = event_context(&counted);
+        assert_eq!(progress["sourceLinesSince"]["access.log"], 2);
     }
 
     #[test]
@@ -2546,13 +2424,11 @@ mod tests {
             ),
         )
         .expect("write fractional test log");
-        let progress_path = directory.path().join("progress.json");
         let launch = parse_launch_args(
             [
                 "log_manager",
                 "count-lines",
                 "/logs",
-                "/progress.json",
                 "--since",
                 "2026-12-21T22:02:45.1234567Z",
             ]
@@ -2562,9 +2438,8 @@ mod tests {
         );
         let since = launch.since_utc.expect("parsed --since");
 
-        count_log_lines_with(
+        let counted = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2574,8 +2449,8 @@ mod tests {
         )
         .expect("count lines with since");
 
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["source_lines_since"]["access.log"], 2);
+        let progress = event_context(&counted);
+        assert_eq!(progress["sourceLinesSince"]["access.log"], 2);
     }
 
     #[test]
@@ -2595,12 +2470,10 @@ mod tests {
             "not a log line\nalso unreadable\n",
         )
         .expect("write unreadable log");
-        let progress_path = directory.path().join("progress.json");
         let since = parse_since_utc("2026-12-21T22:02:45Z").expect("valid moment");
 
-        count_log_lines_with(
+        let counted = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2610,11 +2483,11 @@ mod tests {
         )
         .expect("count lines with since");
 
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["source_line_counts"]["access.log"], 2);
-        assert_eq!(progress["source_line_counts"]["steam-access.log"], 2);
-        assert_eq!(progress["source_lines_since"]["access.log"], 0);
-        assert_eq!(progress["source_lines_since"]["steam-access.log"], 0);
+        let progress = event_context(&counted);
+        assert_eq!(progress["sourceLineCounts"]["access.log"], 2);
+        assert_eq!(progress["sourceLineCounts"]["steam-access.log"], 2);
+        assert_eq!(progress["sourceLinesSince"]["access.log"], 0);
+        assert_eq!(progress["sourceLinesSince"]["steam-access.log"], 0);
     }
 
     #[test]
@@ -2634,12 +2507,10 @@ mod tests {
             format!("{}\n", json_line_at("steam", "21/Dec/2026:22:02:46 +0000")),
         )
         .expect("write current log");
-        let progress_path = directory.path().join("progress.json");
         let since = parse_since_utc("2026-12-21T22:02:45Z").expect("valid moment");
 
-        count_log_lines_with(
+        let counted = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2648,9 +2519,9 @@ mod tests {
             Some(since),
         )
         .expect("count mixed log");
-        let mixed = read_progress(&progress_path);
-        assert_eq!(mixed["source_line_counts"]["access.log"], 5);
-        assert_eq!(mixed["source_lines_since"]["access.log"], 3);
+        let mixed = event_context(&counted);
+        assert_eq!(mixed["sourceLineCounts"]["access.log"], 5);
+        assert_eq!(mixed["sourceLinesSince"]["access.log"], 3);
 
         let failing_dir = tempfile::tempdir().expect("create failing fixture directory");
         let current = failing_dir.path().join("access.log");
@@ -2663,11 +2534,9 @@ mod tests {
             ),
         )
         .expect("write failing current log");
-        let failing_progress = failing_dir.path().join("progress.json");
 
-        count_log_lines_with(
+        let failing = count_log_lines_with(
             failing_dir.path().to_str().expect("UTF-8 fixture path"),
-            &failing_progress,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2682,17 +2551,16 @@ mod tests {
             Some(since),
         )
         .expect("count failing current log");
-        let failed = read_progress(&failing_progress);
-        assert_eq!(failed["source_line_counts"]["access.log"], 0);
-        assert_eq!(failed["source_lines_since"]["access.log"], 0);
+        let failed = event_context(&failing);
+        assert_eq!(failed["sourceLineCounts"]["access.log"], 0);
+        assert_eq!(failed["sourceLinesSince"]["access.log"], 0);
 
         for argv in [
-            vec!["log_manager", "count-lines", "/logs", "/p.json", "--since"],
+            vec!["log_manager", "count-lines", "/logs", "--since"],
             vec![
                 "log_manager",
                 "count-lines",
                 "/logs",
-                "/p.json",
                 "--since",
                 "not-a-time",
             ],
@@ -2751,29 +2619,24 @@ mod tests {
         write_zstd(&directory.path().join("access.log.3.zst"), b"zero\n");
         fs::write(directory.path().join("access.log.bak"), b"ignored\n")
             .expect("write ignored backup");
-        let progress_path = directory.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
 
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &reporter,
             Some("primary"),
             || false,
         )
         .expect("count lines");
 
-        assert_eq!(result.lines_processed, 5);
-        assert_eq!(result.files_processed, 4);
-        assert!(!result.canceled);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&5));
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["status"], "completed");
-        assert!(progress["unreadable_sources"].is_null());
-        assert_eq!(progress["lines_processed"], 5);
-        assert_eq!(progress["files_processed"], 4);
-        assert_eq!(progress["source_line_counts"]["access.log"], 5);
-        assert!(progress.get("service_counts").is_none());
+        assert_eq!(result.status, "completed");
+        let answer = event_context(&result);
+        assert_eq!(answer["unreadableSources"], serde_json::json!([]));
+        assert_eq!(answer["linesProcessed"], 5);
+        assert_eq!(answer["filesProcessed"], 4);
+        assert_eq!(answer["sourceLineCounts"]["access.log"], 5);
+        assert_eq!(answer["datasourceName"], "primary");
+        assert!(answer["serviceCounts"].is_null());
     }
 
     #[test]
@@ -2781,22 +2644,20 @@ mod tests {
         let directory = tempfile::tempdir().expect("create fixture directory");
         fs::write(directory.path().join("access.log.1"), b"a\nb\n").expect("write rotated log");
         fs::write(directory.path().join("access.log"), b"c\n").expect("write current log");
-        let progress_path = directory.path().join("progress.json");
 
-        count_log_lines(
+        let counted = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
         )
         .expect("count lines");
 
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["file_line_counts"]["access.log.1"], 2);
-        assert_eq!(progress["file_line_counts"]["access.log"], 1);
+        let progress = event_context(&counted);
+        assert_eq!(progress["fileLineCounts"]["access.log.1"], 2);
+        assert_eq!(progress["fileLineCounts"]["access.log"], 1);
         assert_eq!(
-            progress["file_line_counts"].as_object().map(|m| m.len()),
+            progress["fileLineCounts"].as_object().map(|m| m.len()),
             Some(2)
         );
     }
@@ -2835,11 +2696,9 @@ mod tests {
         let resume_path = directory.path().join("resume.json");
         log_resume::save(&resume_path, &resume).expect("save resume record");
         fs::remove_file(&oldest).expect("remove the oldest rotation");
-        let progress_path = directory.path().join("progress.json");
 
-        count_log_lines_with(
+        let counted = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2849,7 +2708,7 @@ mod tests {
         )
         .expect("count lines");
 
-        let stale = &read_progress(&progress_path)["stale_read_records"]["access.log"];
+        let stale = &event_context(&counted)["staleReadRecords"]["access.log"];
         assert_eq!(stale["position"], 6);
         assert_eq!(stale["records"], 3);
     }
@@ -2880,10 +2739,8 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["access.log.1", "access.log"]);
 
-        let progress_path = directory.path().join("progress.json");
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2892,8 +2749,8 @@ mod tests {
 
         assert_eq!(result.lines_processed, 5);
         assert_eq!(result.files_processed, 2);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&5));
-        assert_eq!(result.files_with_errors, 0);
+        assert_eq!(event_context(&result)["sourceLineCounts"]["access.log"], 5);
+        assert_eq!(result.files_with_errors, None);
     }
 
     #[test]
@@ -2980,11 +2837,9 @@ mod tests {
         )
         .expect("write unterminated rotation");
         fs::write(directory.path().join("access.log"), b"a3\na4\n").expect("write current log");
-        let progress_path = directory.path().join("progress.json");
 
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -2993,8 +2848,8 @@ mod tests {
 
         assert_eq!(result.lines_processed, 4);
         assert_eq!(result.files_processed, 2);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&4));
-        assert_eq!(result.files_with_errors, 1);
+        assert_eq!(event_context(&result)["sourceLineCounts"]["access.log"], 4);
+        assert_eq!(result.files_with_errors, Some(1));
 
         fs::write(directory.path().join("access.log.1"), b"a1\na2\na3\n")
             .expect("complete rotated tail");
@@ -3003,7 +2858,6 @@ mod tests {
 
         let completed = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -3012,8 +2866,11 @@ mod tests {
 
         assert_eq!(completed.lines_processed, 6);
         assert_eq!(completed.files_processed, 2);
-        assert_eq!(completed.source_line_counts.get("access.log"), Some(&6));
-        assert_eq!(completed.files_with_errors, 0);
+        assert_eq!(
+            event_context(&completed)["sourceLineCounts"]["access.log"],
+            6
+        );
+        assert_eq!(completed.files_with_errors, None);
     }
 
     #[test]
@@ -3027,7 +2884,6 @@ mod tests {
 
         let result = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &log("progress.json"),
             &ProgressReporter::new(false),
             None,
             || false,
@@ -3047,7 +2903,7 @@ mod tests {
         .expect("count during a rotation");
 
         assert_eq!(result.lines_processed, 4);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&4));
+        assert_eq!(event_context(&result)["sourceLineCounts"]["access.log"], 4);
     }
 
     #[test]
@@ -3059,7 +2915,6 @@ mod tests {
 
         let result = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &directory.path().join("progress.json"),
             &ProgressReporter::new(false),
             None,
             || false,
@@ -3088,11 +2943,9 @@ mod tests {
         fs::write(&rotated, b"old-one\nold-two\n").expect("write rotated log");
         fs::write(directory.path().join("access.log"), b"new-one\nnew-two\n")
             .expect("write current log");
-        let progress_path = directory.path().join("progress.json");
 
         let result = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -3110,9 +2963,12 @@ mod tests {
 
         assert_eq!(result.lines_processed, 2);
         assert_eq!(result.files_processed, 2);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&2));
-        assert_eq!(result.files_with_errors, 1);
-        assert!(read_progress(&progress_path)["unreadable_sources"].is_null());
+        assert_eq!(event_context(&result)["sourceLineCounts"]["access.log"], 2);
+        assert_eq!(result.files_with_errors, Some(1));
+        assert_eq!(
+            event_context(&result)["unreadableSources"],
+            serde_json::json!([])
+        );
     }
 
     #[test]
@@ -3120,11 +2976,9 @@ mod tests {
         let directory = tempfile::tempdir().expect("create fixture directory");
         let current = directory.path().join("access.log");
         fs::write(&current, b"one\ntwo\n").expect("write current log");
-        let progress_path = directory.path().join("progress.json");
 
         let result = count_log_lines_with(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -3142,10 +2996,10 @@ mod tests {
 
         assert_eq!(result.lines_processed, 0);
         assert_eq!(result.files_processed, 1);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&0));
-        assert_eq!(result.files_with_errors, 1);
+        assert_eq!(event_context(&result)["sourceLineCounts"]["access.log"], 0);
+        assert_eq!(result.files_with_errors, Some(1));
         assert_eq!(
-            read_progress(&progress_path)["unreadable_sources"],
+            event_context(&result)["unreadableSources"],
             serde_json::json!(["access.log"])
         );
     }
@@ -3189,10 +3043,8 @@ mod tests {
         }
         assert!(read_failed, "truncated gzip must report a read error");
 
-        let progress_path = directory.path().join("progress.json");
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &ProgressReporter::new(false),
             None,
             || false,
@@ -3201,10 +3053,10 @@ mod tests {
 
         assert_eq!(result.lines_processed, readable_records + 5);
         assert_eq!(
-            result.source_line_counts.get("access.log"),
-            Some(&(readable_records + 5))
+            event_context(&result)["sourceLineCounts"]["access.log"],
+            readable_records + 5
         );
-        assert_eq!(result.files_with_errors, 1);
+        assert_eq!(result.files_with_errors, Some(1));
     }
 
     #[test]
@@ -3214,12 +3066,10 @@ mod tests {
         fs::write(directory.path().join("steam-access.log"), b"a\nb\n").expect("write");
         fs::write(directory.path().join("steam-access.log.1"), b"c\n").expect("write");
         fs::write(directory.path().join("blizzard-access.log"), b"d\n").expect("write");
-        let progress_path = directory.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
 
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &reporter,
             None,
             || false,
@@ -3227,12 +3077,10 @@ mod tests {
         .expect("count lines");
 
         assert_eq!(result.lines_processed, 5);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&1));
-        assert_eq!(result.source_line_counts.get("steam-access.log"), Some(&3));
-        assert_eq!(
-            result.source_line_counts.get("blizzard-access.log"),
-            Some(&1)
-        );
+        let progress = event_context(&result);
+        assert_eq!(progress["sourceLineCounts"]["access.log"], 1);
+        assert_eq!(progress["sourceLineCounts"]["steam-access.log"], 3);
+        assert_eq!(progress["sourceLineCounts"]["blizzard-access.log"], 1);
     }
 
     #[test]
@@ -3952,19 +3800,16 @@ mod tests {
         fs::write(directory.path().join("steam-access.log"), b"4567\n").expect("write");
         fs::write(directory.path().join("steam-access.log.1"), b"8\n").expect("write");
         fs::write(directory.path().join("nginx-error.log"), b"keep me\n").expect("write");
-        let progress_path = directory.path().join("progress.json");
-        let reporter = ProgressReporter::new(false);
 
-        let result = delete_log_file(directory.path(), &progress_path, &reporter, None, || false)
-            .expect("delete all log files");
+        let result =
+            delete_log_file(directory.path(), None, || false).expect("delete all log files");
 
-        assert!(!result.canceled);
+        assert_eq!(result.status, "completed");
         assert_eq!(result.bytes_deleted, 4 + 5 + 2);
         assert!(!directory.path().join("access.log").exists());
         assert!(!directory.path().join("steam-access.log").exists());
         assert!(!directory.path().join("steam-access.log.1").exists());
         assert!(directory.path().join("nginx-error.log").exists());
-        assert_eq!(read_progress(&progress_path)["status"], "completed");
     }
 
     #[test]
@@ -3972,18 +3817,16 @@ mod tests {
         let directory = tempfile::tempdir().expect("create fixture directory");
         fs::write(directory.path().join("steam-access.log.1"), b"1\n").expect("write");
         fs::write(directory.path().join("steam-access.log"), b"2\n").expect("write");
-        let progress_path = directory.path().join("progress.json");
-        let reporter = ProgressReporter::new(false);
         // One check before the walk and one before each file, so the third stops it after one file.
         let checks = std::cell::Cell::new(0u32);
 
-        let result = delete_log_file(directory.path(), &progress_path, &reporter, None, || {
+        let result = delete_log_file(directory.path(), None, || {
             checks.set(checks.get() + 1);
             checks.get() == 3
         })
         .expect("stop after one file");
 
-        assert!(result.canceled);
+        assert_eq!(result.status, "canceled");
         assert!(!directory.path().join("steam-access.log").exists());
         assert!(directory.path().join("steam-access.log.1").exists());
     }
@@ -3998,13 +3841,11 @@ mod tests {
             b"half-written",
         )
         .expect("write");
-        let progress_path = directory.path().join("progress.json");
-        let reporter = ProgressReporter::new(false);
 
-        let result = delete_log_file(directory.path(), &progress_path, &reporter, None, || false)
-            .expect("delete all log files");
+        let result =
+            delete_log_file(directory.path(), None, || false).expect("delete all log files");
 
-        assert!(!result.canceled);
+        assert_eq!(result.status, "completed");
         assert!(!directory.path().join("steam-access.log").exists());
         assert!(!directory.path().join("steam-access.log.1").exists());
         assert!(!directory.path().join("steam-access.log.1.gz").exists());
@@ -4015,14 +3856,12 @@ mod tests {
         let directory = tempfile::tempdir().expect("create fixture directory");
         let reporter = ProgressReporter::new(false);
 
-        let missing_progress = directory.path().join("missing-progress.json");
         let missing = count_log_lines(
             directory
                 .path()
                 .join("not-created")
                 .to_str()
                 .expect("UTF-8 fixture path"),
-            &missing_progress,
             &reporter,
             None,
             || false,
@@ -4033,10 +3872,8 @@ mod tests {
 
         let empty_directory = directory.path().join("empty");
         fs::create_dir(&empty_directory).expect("create empty log directory");
-        let empty_progress = directory.path().join("empty-progress.json");
         let empty = count_log_lines(
             empty_directory.to_str().expect("UTF-8 fixture path"),
-            &empty_progress,
             &reporter,
             None,
             || false,
@@ -4050,7 +3887,6 @@ mod tests {
     fn explicit_missing_current_file_still_discovers_its_rotations() {
         let directory = tempfile::tempdir().expect("create fixture directory");
         fs::write(directory.path().join("access.log.1"), b"rotated\n").expect("write rotated log");
-        let progress_path = directory.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
 
         let result = count_log_lines(
@@ -4059,7 +3895,6 @@ mod tests {
                 .join("access.log")
                 .to_str()
                 .expect("UTF-8 fixture path"),
-            &progress_path,
             &reporter,
             None,
             || false,
@@ -4068,7 +3903,7 @@ mod tests {
 
         assert_eq!(result.lines_processed, 1);
         assert_eq!(result.files_processed, 1);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&1));
+        assert_eq!(event_context(&result)["sourceLineCounts"]["access.log"], 1);
     }
 
     #[test]
@@ -4082,12 +3917,10 @@ mod tests {
             b"not a gzip stream",
         )
         .expect("write corrupt gzip");
-        let progress_path = directory.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
 
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &reporter,
             None,
             || false,
@@ -4096,10 +3929,10 @@ mod tests {
 
         assert_eq!(result.lines_processed, 1);
         assert_eq!(result.files_processed, 2);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&1));
-        assert_eq!(result.files_with_errors, 1);
-        assert_eq!(read_progress(&progress_path)["status"], "completed");
-        assert_eq!(read_progress(&progress_path)["files_with_errors"], 1);
+        assert_eq!(event_context(&result)["sourceLineCounts"]["access.log"], 1);
+        assert_eq!(result.files_with_errors, Some(1));
+        assert_eq!(result.status, "completed");
+        assert_eq!(event_context(&result)["filesWithErrors"], 1);
     }
 
     #[test]
@@ -4115,12 +3948,10 @@ mod tests {
             b"not a gzip stream",
         )
         .expect("write corrupt rotation");
-        let progress_path = directory.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
 
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &reporter,
             None,
             || false,
@@ -4128,41 +3959,31 @@ mod tests {
         .expect("count with one unreadable source");
 
         // The readable source's count survives and the unreadable source's current file counts.
-        assert_eq!(result.source_line_counts.get("steam-access.log"), Some(&2));
-        assert_eq!(
-            result.source_line_counts.get("blizzard-access.log"),
-            Some(&1)
-        );
-        assert_eq!(result.lines_processed, 3);
+        let progress = event_context(&result);
+        assert_eq!(progress["sourceLineCounts"]["steam-access.log"], 2);
+        assert_eq!(progress["sourceLineCounts"]["blizzard-access.log"], 1);
         assert_eq!(result.files_processed, 3);
-        assert!(!result.canceled);
+        assert_eq!(result.status, "completed");
         // Exactly one source hit an unreadable member, so the total is partial.
-        assert_eq!(result.files_with_errors, 1);
-
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["status"], "completed");
-        assert_eq!(progress["lines_processed"], 3);
-        assert_eq!(progress["files_with_errors"], 1);
+        assert_eq!(progress["linesProcessed"], 3);
+        assert_eq!(progress["filesWithErrors"], 1);
     }
 
     #[test]
     fn count_log_lines_reports_cancellation_without_failure() {
         let directory = tempfile::tempdir().expect("create fixture directory");
         fs::write(directory.path().join("access.log"), b"one\n").expect("write current log");
-        let progress_path = directory.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
 
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &reporter,
             None,
             || true,
         )
         .expect("cancel line count");
 
-        assert!(result.canceled);
-        assert_eq!(read_progress(&progress_path)["status"], "canceled");
+        assert_eq!(result.status, "canceled");
     }
 
     #[test]
@@ -4171,13 +3992,11 @@ mod tests {
         std::fs::write(directory.path().join("access.log"), b"one\n").expect("write first source");
         std::fs::write(directory.path().join("steam-access.log"), b"two\n")
             .expect("write second source");
-        let progress_path = directory.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
         let cancellation_checks = Cell::new(0usize);
 
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &reporter,
             None,
             || {
@@ -4189,11 +4008,10 @@ mod tests {
         )
         .expect("cancel after first source");
 
-        assert!(result.canceled);
+        assert_eq!(result.status, "canceled");
         assert_eq!(result.lines_processed, 1);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&1));
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["source_line_counts"]["access.log"], 1);
+        let progress = event_context(&result);
+        assert_eq!(progress["sourceLineCounts"]["access.log"], 1);
     }
 
     #[test]
@@ -4201,13 +4019,11 @@ mod tests {
         let directory = tempfile::tempdir().expect("create fixture directory");
         fs::write(directory.path().join("access.log"), b"one\ntwo\nthree\n")
             .expect("write current log");
-        let progress_path = directory.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
         let cancellation_checks = Cell::new(0usize);
 
         let result = count_log_lines(
             directory.path().to_str().expect("UTF-8 fixture path"),
-            &progress_path,
             &reporter,
             None,
             || {
@@ -4219,14 +4035,11 @@ mod tests {
         )
         .expect("cancel line count after one record");
 
-        assert!(result.canceled);
+        assert_eq!(result.status, "canceled");
         assert_eq!(result.lines_processed, 1);
-        assert_eq!(result.source_line_counts.get("access.log"), Some(&1));
-        assert_eq!(read_progress(&progress_path)["lines_processed"], 1);
-        assert_eq!(
-            read_progress(&progress_path)["source_line_counts"]["access.log"],
-            1
-        );
+        let progress = event_context(&result);
+        assert_eq!(progress["linesProcessed"], 1);
+        assert_eq!(progress["sourceLineCounts"]["access.log"], 1);
     }
 
     #[test]
@@ -4234,45 +4047,29 @@ mod tests {
         let directory = tempfile::tempdir().expect("create fixture directory");
         let log_path = directory.path().join("access.log");
         fs::write(&log_path, b"123456").expect("write active log");
-        let progress_path = directory.path().join("progress.json");
-        let reporter = ProgressReporter::new(false);
 
-        let result = delete_log_file(&log_path, &progress_path, &reporter, None, || false)
-            .expect("delete active log");
+        let result = delete_log_file(&log_path, None, || false).expect("delete active log");
 
-        assert_eq!(
-            result,
-            DeleteFileOutcome {
-                bytes_deleted: 6,
-                canceled: false,
-            }
-        );
         assert!(!log_path.exists());
-        let progress = read_progress(&progress_path);
-        assert_eq!(progress["status"], "completed");
-        assert_eq!(progress["bytes_deleted"], 6);
+        assert_eq!(result.status, "completed");
+        assert_eq!(event_context(&result)["bytesDeleted"], 6);
     }
 
     #[test]
     fn delete_log_file_missing_or_canceled_never_claims_success() {
         let directory = tempfile::tempdir().expect("create fixture directory");
-        let reporter = ProgressReporter::new(false);
         let missing_path = directory.path().join("missing.log");
-        let missing_progress = directory.path().join("missing-progress.json");
 
-        let error = delete_log_file(&missing_path, &missing_progress, &reporter, None, || false)
-            .expect_err("missing file must fail");
+        let error = delete_log_file(&missing_path, None, || false)
+            .err()
+            .expect("missing file must fail");
         assert!(format!("{error:#}").contains("Failed to inspect log file"));
-        assert!(!missing_progress.exists());
 
         let active_path = directory.path().join("access.log");
         fs::write(&active_path, b"keep").expect("write active log");
-        let canceled_progress = directory.path().join("canceled-progress.json");
-        let canceled =
-            delete_log_file(&active_path, &canceled_progress, &reporter, None, || true)
-                .expect("cancel deletion");
-        assert!(canceled.canceled);
+        let canceled = delete_log_file(&active_path, None, || true).expect("cancel deletion");
+        assert_eq!(canceled.status, "canceled");
+        assert_eq!(event_context(&canceled)["bytesDeleted"], 0);
         assert!(active_path.exists());
-        assert_eq!(read_progress(&canceled_progress)["status"], "canceled");
     }
 }

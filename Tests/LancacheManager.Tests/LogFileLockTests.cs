@@ -228,7 +228,7 @@ public sealed class LogFileLockTests : IDisposable
         using var cancel = new CancellationTokenSource();
 
         var pass = await LockAsync(owner, LogFileLockKind.Ingest);
-        var step = LockAsync(owner, LogFileLockKind.Rows, cancel.Token);
+        var step = LockAsync(owner, LogFileLockKind.Rows, cancellationToken: cancel.Token);
         var nextPass = LockAsync(owner, LogFileLockKind.Ingest);
 
         await cancel.CancelAsync();
@@ -278,7 +278,7 @@ public sealed class LogFileLockTests : IDisposable
         using var cancel = new CancellationTokenSource();
 
         Assert.True(owner.TryBeginSpeedTrackerRun());
-        var step = LockAsync(owner, LogFileLockKind.Rewrite, cancel.Token);
+        var step = LockAsync(owner, LogFileLockKind.Rewrite, cancellationToken: cancel.Token);
         await owner.WaitForLogStepAsync(active: true, CancellationToken.None).WaitAsync(_wait);
         var pass = LockAsync(owner, LogFileLockKind.Ingest);
 
@@ -511,7 +511,7 @@ public sealed class LogFileLockTests : IDisposable
         // The first step's release owes the waiting import the next turn, so the second step
         // registers and waits with no holder at all.
         var first = await LockAsync(owner, LogFileLockKind.Rows);
-        var pass = passContext.Run(() => LockAsync(owner, LogFileLockKind.Ingest, cancel.Token));
+        var pass = passContext.Run(() => LockAsync(owner, LogFileLockKind.Ingest, cancellationToken: cancel.Token));
         await first.DisposeAsync();
         var second = stepContext.Run(() => LockAsync(owner, LogFileLockKind.Rewrite));
         var stepStarted = waiterContext.Run(() => owner.WaitForLogStepAsync(active: true, CancellationToken.None));
@@ -695,12 +695,13 @@ public sealed class LogFileLockTests : IDisposable
     private Task<OperationRepairTests.RepairHarness> CreateHarnessAsync() =>
         OperationRepairTests.RepairHarness.CreateAsync(_root, start: false);
 
-    private static Task<LogFileLock> LockAsync(
+    internal static Task<LogFileLock> LockAsync(
         OperationStateService owner,
         LogFileLockKind kind,
+        Guid? operationId = null,
         CancellationToken cancellationToken = default) =>
         owner.LockLogFilesAsync(
-            null,
+            operationId,
             kind == LogFileLockKind.Ingest ? OperationType.LogProcessing : OperationType.GameRemoval,
             kind,
             cancellationToken);

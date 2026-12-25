@@ -188,6 +188,129 @@ public sealed class CacheDomainsLoadTests : IDisposable
         Assert.Equal(new[] { "b.steamcontent.com" }, Assert.Single(restarted.Services).Domains);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ArchiveWithoutTheFileOfOneService_LeavesTheWholeOldListAsync(bool restarted)
+    {
+        CacheDomainsService service = await SaveSteamAndEpicAsync();
+        if (restarted)
+        {
+            service = NewService();
+        }
+
+        _handler.Archive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", SteamAndEpicManifest),
+            ("steam.txt", "new.steamcontent.com\n"));
+        (CacheDomainsList list, DomainsSource source) = await service.GetDomainsAsync(true, CancellationToken.None);
+
+        Assert.Equal(["old.steamcontent.com"], list.Services.Single(s => s.Name == "steam").Domains);
+        Assert.Equal(["old.epicgames.com"], list.Services.Single(s => s.Name == "epic").Domains);
+        Assert.Equal("errors.statusCheck.domainsDownloadFailed", source.StageKey);
+    }
+
+    [Fact]
+    public async Task ServiceNoLongerNamed_LeavesTheListAsync()
+    {
+        CacheDomainsService service = await SaveSteamAndEpicAsync();
+        _handler.Archive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]}]}"""),
+            ("steam.txt", "new.steamcontent.com\n"));
+
+        (CacheDomainsList list, DomainsSource source) = await service.GetDomainsAsync(true, CancellationToken.None);
+
+        Assert.Equal(["new.steamcontent.com"], Assert.Single(list.Services).Domains);
+        Assert.Null(source.StageKey);
+    }
+
+    [Fact]
+    public async Task FirstArchiveWithoutTheFileOfOneService_IsTakenAsync()
+    {
+        _handler.Archive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", SteamAndEpicManifest),
+            ("steam.txt", "new.steamcontent.com\n"));
+        _handler.Release();
+
+        (CacheDomainsList list, DomainsSource source) = await NewService().GetDomainsAsync(false, CancellationToken.None);
+
+        Assert.Equal(["new.steamcontent.com"], list.Services.Single(s => s.Name == "steam").Domains);
+        Assert.Empty(list.Services.Single(s => s.Name == "epic").Domains);
+        Assert.Null(source.StageKey);
+    }
+
+    [Theory]
+    [InlineData("""{"cache_domains":[{"name":5,"domain_files":["steam.txt"]}]}""")]
+    [InlineData("""{"cache_domains":[{"name":"steam","description":5,"domain_files":["steam.txt"]}]}""")]
+    [InlineData("""{"cache_domains":[{"name":"steam","domain_files":[5]}]}""")]
+    [InlineData("""{"cache_domains":[5]}""")]
+    [InlineData("""{"steam":{"description":5,"domain_files":["steam.txt"]}}""")]
+    [InlineData("""{"steam":[5]}""")]
+    public async Task ManifestWithANumberInPlaceOfAText_IsAFailedDownloadAsync(string manifest)
+    {
+        CacheDomainsService service = await SaveSteamAndEpicAsync();
+        _handler.Archive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", manifest),
+            ("steam.txt", "new.steamcontent.com\n"));
+
+        (CacheDomainsList list, DomainsSource source) = await service.GetDomainsAsync(true, CancellationToken.None);
+
+        Assert.Equal(["old.steamcontent.com"], list.Services.Single(s => s.Name == "steam").Domains);
+        Assert.Equal(["old.epicgames.com"], list.Services.Single(s => s.Name == "epic").Domains);
+        Assert.Equal("errors.statusCheck.domainsDownloadFailed", source.StageKey);
+    }
+
+    [Fact]
+    public async Task OldListsCannotBeListed_StoresAndServesTheNewListAsync()
+    {
+        CacheDomainsService service = await SaveSteamAndEpicAsync();
+        string domainsDirectory = Path.Combine(_rootDirectory, "cache-domains");
+        string movedDirectory = domainsDirectory + "-moved";
+        _handler.Archive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", SteamAndEpicManifest),
+            ("steam.txt", "new.steamcontent.com\n"),
+            ("epic.txt", "new.epicgames.com\n"));
+        // The fetched line is logged after the save and before the old lists are listed, so a folder moved away
+        // there cannot be listed.
+        _logger.OnLogged = entry =>
+        {
+            if (entry.Message.Contains("fetched cache-domains archive", StringComparison.Ordinal))
+            {
+                Directory.Move(domainsDirectory, movedDirectory);
+            }
+        };
+
+        (CacheDomainsList list, DomainsSource source) = await service.GetDomainsAsync(true, CancellationToken.None);
+
+        Assert.Equal(["new.steamcontent.com"], list.Services.Single(s => s.Name == "steam").Domains);
+        Assert.False(source.FromCache);
+        Assert.Null(source.Error);
+        Assert.Contains(_logger.Entries, entry =>
+            entry.Level == LogLevel.Warning && entry.Message.Contains("failed to list the old cache-domains entries", StringComparison.Ordinal));
+
+        _logger.OnLogged = null;
+        Directory.Move(movedDirectory, domainsDirectory);
+        _environment.NoFetch = "true";
+        CacheDomainsList restarted = (await NewService().GetDomainsAsync(false, CancellationToken.None)).List;
+        Assert.Equal(["new.steamcontent.com"], restarted.Services.Single(s => s.Name == "steam").Domains);
+    }
+
+    private const string SteamAndEpicManifest =
+        """{"cache_domains":[{"name":"steam","description":"Steam","domain_files":["steam.txt"]},{"name":"epic","description":"Epic","domain_files":["epic.txt"]}]}""";
+
+    /// <summary>Fetches a whole list with the services steam and epic, so it is held in memory and saved on disk.</summary>
+    private async Task<CacheDomainsService> SaveSteamAndEpicAsync()
+    {
+        _handler.Archive = CacheDomainsTestEnvironment.Archive(
+            ("cache_domains.json", SteamAndEpicManifest),
+            ("steam.txt", "old.steamcontent.com\n"),
+            ("epic.txt", "old.epicgames.com\n"));
+        _handler.Release();
+        CacheDomainsService service = NewService();
+        CacheDomainsList list = (await service.GetDomainsAsync(false, CancellationToken.None)).List;
+        Assert.Equal(2, list.Services.Count);
+        return service;
+    }
+
     /// <summary>The list folder that cache-domains/current.txt names.</summary>
     private string CurrentListDirectory()
     {

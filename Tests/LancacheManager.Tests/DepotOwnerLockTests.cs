@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
@@ -272,6 +273,62 @@ public sealed class DepotOwnerLockTests
         await service.RecordSteamCacheAsync(5, "Prefill game", 1, null, [new() { DepotId = 1000, ManifestId = 2, TotalBytes = 1 }]);
         await service.RecordSteamCacheAsync(5, "App 5", 1, null, [new() { DepotId = 1000, ManifestId = 3, TotalBytes = 1 }]);
         Assert.Equal("Prefill game", await CachedAppNameAsync(database, "5"));
+    }
+
+    // Apps 100 and 200 list the new depot, each with its type and the app it names as the owner (0 for none). App 300 is
+    // a game; 500 and 600 are tools.
+    [Theory]
+    [InlineData("game", 0u, "game", 0u, 100u)]
+    [InlineData("game", 600u, "game", 500u, 500u)]
+    [InlineData("game", 0u, "game", 300u, 300u)]
+    [InlineData("tool", 0u, "game", 0u, 200u)]
+    [InlineData("tool", 0u, "tool", 0u, 100u)]
+    public async Task ANewDepotGetsTheSameOwnerInBothOrdersAsync(
+        string lowerType, uint lowerNames, string higherType, uint higherNames, uint expected)
+    {
+        await using DepotImportTests.Fixture fixture = await DepotImportTests.Fixture.CreateAsync();
+
+        uint lowerFirst = await OwnerAfterAsync(fixture, storedOwner: null, (100, lowerType, lowerNames), (200, higherType, higherNames));
+        uint higherFirst = await OwnerAfterAsync(fixture, storedOwner: null, (200, higherType, higherNames), (100, lowerType, lowerNames));
+
+        Assert.Equal((expected, expected), (lowerFirst, higherFirst));
+    }
+
+    [Fact]
+    public async Task AStoredOwnerStaysInBothOrdersAsync()
+    {
+        await using DepotImportTests.Fixture fixture = await DepotImportTests.Fixture.CreateAsync();
+
+        uint lowerFirst = await OwnerAfterAsync(fixture, storedOwner: 700, (100, "game", 0), (200, "game", 300));
+        uint higherFirst = await OwnerAfterAsync(fixture, storedOwner: 700, (200, "game", 300), (100, "game", 0));
+
+        Assert.Equal((700u, 700u), (lowerFirst, higherFirst));
+    }
+
+    /// <summary>The owner of depot 101 after a scan read these apps in this order.</summary>
+    private static async Task<uint> OwnerAfterAsync(
+        DepotImportTests.Fixture fixture, uint? storedOwner, params (uint Id, string Type, uint Names)[] apps)
+    {
+        ConcurrentDictionary<uint, uint> owners = DepotImportTests.Get<ConcurrentDictionary<uint, uint>>(fixture.Service, "_depotOwners");
+        ConcurrentDictionary<uint, string> types = DepotImportTests.Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appTypes");
+        owners.Clear();
+        types.Clear();
+        DepotImportTests.Get<ConcurrentDictionary<uint, HashSet<uint>>>(fixture.Service, "_depotToAppMappings").Clear();
+        DepotImportTests.Get<System.Collections.IDictionary>(fixture.Service, "_scanDepotListings").Clear();
+        if (storedOwner is { } owner) owners[101] = owner;
+        types[300] = "game";
+        types[500] = "tool";
+        types[600] = "tool";
+
+        foreach ((uint id, string type, uint names) in apps)
+        {
+            string depot = names == 0 ? "\"101\" { }" : $"\"101\" {{ \"depotfromapp\" \"{names}\" }}";
+            DepotImportTests.Invoke(fixture.Service, "ProcessAppDepots",
+                DepotImportTests.PicsApp(id, DepotImportTests.AppText(id, $"App of {id}", type, depot)));
+        }
+
+        await (Task)DepotImportTests.Invoke(fixture.Service, "ApplyOwnerRuleAsync", new HashSet<uint>(), CancellationToken.None)!;
+        return owners[101];
     }
 
     private static async Task<string?> CachedAppNameAsync(TestDatabase database, string appId)

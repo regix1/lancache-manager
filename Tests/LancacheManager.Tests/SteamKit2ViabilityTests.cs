@@ -11,8 +11,70 @@ namespace LancacheManager.Tests;
 // database or the JSON snapshot and no saved PICS change number, an incremental crawl has nothing to
 // diff against, so viability must report a required full scan. That lets the scheduler take its
 // existing graceful skip branch instead of starting a crawl that throws on boot.
+[Collection(nameof(GameImageExecutionLockCollection))]
 public class SteamKit2ViabilityTests
 {
+    // The database holds mappings and the state a saved change number, so only the depot file is out of reach. A folder
+    // in its place refuses the read on every system.
+    [Fact]
+    public async Task ADepotFileThatMayNotBeRead_AsksForNoFullScanAndKeepsTheSteamSessionAsync()
+    {
+        await using DepotImportTests.Fixture fixture = await DepotImportTests.Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        (SteamKit2.SteamClient client, _) = DepotImportTests.AttachScriptedSteam(fixture);
+        File.Delete(fixture.MappingFile);
+        Directory.CreateDirectory(fixture.MappingFile);
+        fixture.Pics.ClearCache();
+
+        IncrementalViabilityCheck result = await fixture.Service.CheckViabilityAsync(CancellationToken.None);
+
+        Assert.Equal("errors.depot.fileUnreadable", result.StageKey);
+        Assert.Equal("errors.depot.fileUnreadable", result.Error);
+        Assert.False(result.IsViable);
+        Assert.False(result.WillTriggerFullScan);
+        Assert.False(result.IsLargeGap);
+        Assert.Equal((0u, 0), (result.ChangeGap, result.EstimatedAppsToScan));
+        Assert.True(DepotImportTests.Get<bool>(fixture.Service, "_isLoggedOn"));
+        Assert.True(client.IsConnected);
+        Assert.Equal(3, await fixture.Service.GetDepotMappingCountAsync());
+        Assert.Equal(100u, fixture.State.GetState().LastPicsChangeNumber);
+    }
+
+    // Another session step holds the turn here, so the check has not begun to connect when the person signs out.
+    [Fact]
+    public async Task ACheckThatWaitsForItsTurn_EndsWithTheSignOutAsync()
+    {
+        await using DepotImportTests.Fixture fixture = await DepotImportTests.Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        fixture.State.UpdateState(state => state.LastViabilityCheck = null);
+        _ = DepotImportTests.AttachScriptedSteam(fixture);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.CheckChanges = async (_, cancellationToken) =>
+        {
+            var number = (Task<uint>)DepotImportTests.Invoke(fixture.Service, "GetPicsChangeNumberAsync", cancellationToken)!;
+            waiting.TrySetResult();
+            return (await number, false);
+        };
+        SemaphoreSlim gate = DepotImportTests.Get<SemaphoreSlim>(fixture.Service, "_sessionGate");
+        await gate.WaitAsync();
+
+        Task signOut;
+        try
+        {
+            Task<IncrementalViabilityCheck> check = fixture.Service.CheckViabilityAsync(CancellationToken.None);
+            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            signOut = fixture.Service.LogoutAsync();
+
+            Assert.Equal("errors.steam.connectionFailed", (await check.WaitAsync(TimeSpan.FromSeconds(10))).StageKey);
+            Assert.False(signOut.IsCompleted);
+        }
+        finally
+        {
+            gate.Release();
+        }
+        await signOut.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     [Fact]
     public void HasUsableBaseline_IsFalse_WhenNoMappingsAndNoChangeNumber()
     {

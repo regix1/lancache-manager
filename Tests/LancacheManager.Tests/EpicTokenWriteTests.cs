@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -16,6 +17,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -28,9 +30,6 @@ public sealed class EpicTokenWriteTests
 {
     private const string OneAsset =
         """[{"appName":"A","buildVersion":"1","catalogItemId":"ca","namespace":"na"}]""";
-
-    private static string RotatedTokenForAccountA =>
-        $$"""{"access_token":"new-access","refresh_token":"rotated","expires_at":"{{DateTime.UtcNow.AddHours(1):O}}","expires_in":3600,"refresh_expires":3600,"account_id":"acct-A","displayName":"A"}""";
 
     [Fact]
     public async Task AScheduledRefreshStoresItsGamesCountAndKeepsATokenSavedDuringTheMappingAsync()
@@ -156,16 +155,20 @@ public sealed class EpicTokenWriteTests
     public async Task AnImageRefreshDuringALogoutLeavesNoStoredLoginAsync()
     {
         Rig? rig = null;
+        Task? logout = null;
         rig = new Rig("[]", tokenExpired: true, onRequest: request =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/oauth/token", StringComparison.Ordinal))
             {
-                Task.Run(() => rig!.Service.LogoutAsync()).GetAwaiter().GetResult();
+                // The sign-out waits for the answer to this request, so the request does not wait for the sign-out.
+                logout = Task.Run(() => rig!.Service.LogoutAsync());
             }
         });
         using var owned = rig;
 
-        var updated = await rig.Service.RefreshImagesAsync();
+        int updated = await rig.Service.RefreshImagesAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.NotNull(logout);
+        await logout.WaitAsync(TimeSpan.FromSeconds(20));
 
         Assert.Equal(0, updated);
         Assert.True(string.IsNullOrEmpty(rig.Storage.GetAuthData().RefreshToken));
@@ -508,6 +511,500 @@ public sealed class EpicTokenWriteTests
         Assert.Equal(0, rig.Service.GamesDiscovered);
     }
 
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("container")]
+    [InlineData("reconnect")]
+    [InlineData("pictures")]
+    public async Task ACancelDuringARenewalStoresTheNewLoginAndThenEndsTheRunAsCanceledAsync(string place)
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.Hold = NewSignal();
+        using var cancel = new CancellationTokenSource();
+        Task<string> run = rig.RunAsync(place, cancel.Token);
+        await rig.Handler.Reached.Task.WaitAsync(RenewalRig.Limit);
+
+        await cancel.CancelAsync();
+        rig.Handler.Hold.TrySetResult();
+
+        Assert.Equal("canceled", await run.WaitAsync(RenewalRig.Limit));
+        Assert.Equal("renewed-1", rig.StoredToken());
+        Assert.Equal("renewed-1", rig.CurrentTokens?.RefreshToken);
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("container")]
+    [InlineData("reconnect")]
+    [InlineData("pictures")]
+    public async Task ARenewalWithoutAnAnswerEndsByTheClientsLimitAndGivesTheLoginBackAsync(string place)
+    {
+        using var rig = new RenewalRig(httpTimeout: TimeSpan.FromMilliseconds(500));
+        rig.Handler.Hold = NewSignal();
+
+        Assert.Equal("failed", await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+
+        Assert.Equal("original", rig.StoredToken());
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    [Theory]
+    [InlineData("refresh", false)]
+    [InlineData("refresh", true)]
+    [InlineData("container", false)]
+    [InlineData("container", true)]
+    [InlineData("reconnect", false)]
+    [InlineData("reconnect", true)]
+    [InlineData("pictures", false)]
+    [InlineData("pictures", true)]
+    public async Task ARenewalWhoseSaveFailsKeepsTheNewLoginInForceUntilTheNextSaveWritesItAsync(string place, bool accountCopy)
+    {
+        using var rig = new RenewalRig();
+        rig.Storage.FailNextSave(accountCopy);
+
+        Assert.Equal("failed", await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+
+        Assert.True(rig.Service.IsAuthenticated);
+        Assert.Equal("renewed-1", rig.CurrentTokens?.RefreshToken);
+        Assert.Equal("renewed-1", rig.Storage.GetAuthData().RefreshToken);
+        // The account's own copy is written after the main file.
+        Assert.Equal(accountCopy ? "renewed-1" : "original", rig.StoredToken());
+        if (place == "reconnect") Assert.True(rig.StatusEvents > 0, "the reconnect sent no status event");
+
+        // The next run needs a token and uses the kept one, and its own save writes it.
+        Assert.Equal("completed", await rig.RunAsync("refresh").WaitAsync(RenewalRig.Limit));
+        Assert.Equal(["original"], rig.Handler.SentTokens);
+        Assert.Equal("renewed-1", rig.StoredToken());
+    }
+
+    [Theory]
+    [InlineData("refresh", false, "canceled")]
+    [InlineData("refresh", true, "canceled")]
+    [InlineData("container", false, "canceled")]
+    [InlineData("container", true, "canceled")]
+    [InlineData("reconnect", false, "completed")]
+    [InlineData("reconnect", true, "completed")]
+    [InlineData("pictures", false, "completed")]
+    [InlineData("pictures", true, "completed")]
+    public async Task ALoginThatIsRemovedOrReplacedDuringItsRenewalGetsNothingFromTheAnswerAsync(
+        string place, bool otherAccount, string expectedEnd)
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.OnRenewal = () =>
+        {
+            if (otherAccount)
+                rig.Storage.SaveAuthData(new EpicAuthData { OwnerAccountId = rig.Owner.AccountId, RefreshToken = "other", AccountId = "acct-B" });
+            else
+                rig.Storage.ClearAuthData();
+        };
+
+        Assert.Equal(expectedEnd, await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+
+        Assert.Equal(otherAccount ? "other" : null, rig.StoredToken());
+        Assert.NotEqual("renewed-1", rig.CurrentTokens?.RefreshToken);
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    /// <summary>The stop is the host's: it announces the end first and then stops the service on its own token.</summary>
+    [Theory]
+    [InlineData("refresh", true)]
+    [InlineData("refresh", false)]
+    [InlineData("pictures", true)]
+    [InlineData("pictures", false)]
+    public async Task AStopOfTheAppWaitsAtMostFiveSecondsForARenewalAsync(string place, bool answered)
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.Hold = NewSignal();
+        Task<string> run;
+        if (place == "refresh")
+        {
+            await rig.Service.StartAsync(CancellationToken.None);
+            run = rig.RefreshEndsAsync();
+        }
+        else
+        {
+            run = rig.RunAsync(place);
+        }
+        await rig.Handler.Reached.Task.WaitAsync(RenewalRig.Limit);
+        using var host = new CancellationTokenSource();
+        host.CancelAfter(TimeSpan.FromSeconds(30));
+        Stopwatch clock = Stopwatch.StartNew();
+
+        rig.Lifetime.StopApplication();
+        Task stop = rig.Service.StopAsync(host.Token);
+        if (answered)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            Assert.False(stop.IsCompleted, "the service stopped without waiting for the answer");
+            rig.Handler.Hold.TrySetResult();
+        }
+        await stop.WaitAsync(RenewalRig.Limit);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(9), $"the stop took {clock.Elapsed}");
+        Assert.False(host.IsCancellationRequested);
+        Assert.Equal(answered ? "renewed-1" : "original", rig.StoredToken());
+        string end = await run.WaitAsync(RenewalRig.Limit);
+        // Nothing cancels the picture refresh itself, so an answer that came in time lets it go on.
+        Assert.Equal(answered && place == "pictures" ? "completed" : "canceled", end);
+    }
+
+    [Fact]
+    public async Task ARefreshThatWaitsForAContainerSaysSoAndSendsTheTokenTheContainerLeftAsync()
+    {
+        using var rig = new RenewalRig();
+        IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        Task<string> run = rig.RunAsync("refresh");
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => rig.Stages.Contains(WaitingStage));
+        Assert.Equal(0, rig.Progress.Single(sent => sent.StageKey == WaitingStage).PercentComplete);
+        Assert.Empty(rig.Handler.SentTokens);
+
+        Assert.NotNull(rig.Storage.TryUpdateAuth(
+            rig.Storage.GetIntegrationSnapshot().Version, auth => auth.RefreshToken = "left-by-container", null, container));
+        await container.DisposeAsync();
+
+        Assert.Equal("completed", await run.WaitAsync(RenewalRig.Limit));
+        Assert.Equal(["left-by-container"], rig.Handler.SentTokens);
+        Assert.Equal("renewed-1", rig.StoredToken());
+        Assert.Equal(1, rig.Storage.GetAuthData().GamesDiscovered);
+        Assert.Equal(
+            [WaitingStage, "signalr.epicMapping.starting", "signalr.epicMapping.fetchingGames"],
+            rig.Stages.Take(3));
+    }
+
+    [Fact]
+    public async Task ARefreshThatWaitedForAContainersOwnRenewalUsesItsTokenAsync()
+    {
+        using var rig = new RenewalRig();
+        IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        Task<string> run = rig.RunAsync("refresh");
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => rig.Stages.Contains(WaitingStage));
+
+        await rig.Service.CreatePrefillRefreshTokenAsync(rig.Owner.AccountId, container);
+        await container.DisposeAsync();
+
+        Assert.Equal("completed", await run.WaitAsync(RenewalRig.Limit));
+        Assert.Equal(["original"], rig.Handler.SentTokens);
+        Assert.Equal("renewed-1", rig.StoredToken());
+    }
+
+    [Fact]
+    public async Task AContainerThatAsksDuringARenewalWaitsAndGetsTheNewLoginWhileTheStatusAnswersAtOnceAsync()
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.Hold = NewSignal();
+        Task<string> run = rig.RunAsync("refresh");
+        await rig.Handler.Reached.Task.WaitAsync(RenewalRig.Limit);
+
+        Task<IntegrationLease> container = rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        Assert.False(container.IsCompleted);
+        EpicMappingAuthStatus status = await Task.Run(() => rig.Service.GetAuthStatus(rig.Owner)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(status.IsAuthenticated);
+        rig.Handler.Hold.TrySetResult();
+
+        await using (IntegrationLease lease = await container.WaitAsync(RenewalRig.Limit))
+            Assert.Equal("renewed-1", rig.Storage.GetIntegrationLogin(lease).RefreshToken);
+        Assert.Equal("completed", await run.WaitAsync(RenewalRig.Limit));
+    }
+
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("reconnect")]
+    [InlineData("pictures")]
+    public async Task ACancelEndsTheWaitForTheLoginAsync(string place)
+    {
+        using var rig = new RenewalRig();
+        IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        using var cancel = new CancellationTokenSource();
+        Task<string> run = rig.RunAsync(place, cancel.Token);
+        if (place == "refresh") await CacheScanDetectionPhaseTests.WaitUntilAsync(() => rig.Stages.Contains(WaitingStage));
+        else await Task.Delay(200);
+        Assert.False(run.IsCompleted);
+
+        await cancel.CancelAsync();
+
+        Assert.Equal("canceled", await run.WaitAsync(RenewalRig.Limit));
+        Assert.Empty(rig.Handler.SentTokens);
+        await container.DisposeAsync();
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    [Theory]
+    [InlineData("refresh", "canceled")]
+    [InlineData("reconnect", "completed")]
+    [InlineData("pictures", "failed")]
+    public async Task NoTokenIsSentWhileASignInIsPendingAsync(string place, string expectedEnd)
+    {
+        using var rig = new RenewalRig();
+        IntegrationLogin pending = await rig.Storage.BeginIntegrationLoginAsync(rig.Owner);
+
+        Assert.Equal(expectedEnd, await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+
+        Assert.Empty(rig.Handler.SentTokens);
+        Assert.Equal("original", rig.StoredToken());
+        Assert.True(rig.Storage.IsIntegrationLoginCurrent(pending));
+    }
+
+    [Theory]
+    [InlineData("refresh", "canceled")]
+    [InlineData("reconnect", "completed")]
+    [InlineData("pictures", "completed")]
+    public async Task ASignOutWhileTheLoginIsWaitedForEndsAndSoDoesTheRunAsync(string place, string expectedEnd)
+    {
+        using var rig = new RenewalRig();
+        IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        // The sign-out asked for the login first, so it is over when the run gets its turn.
+        Task signOut = rig.Service.LogoutAsync(rig.Owner);
+        Task<string> run = rig.RunAsync(place);
+        await Task.Delay(200);
+        await container.DisposeAsync();
+
+        await signOut.WaitAsync(RenewalRig.Limit);
+        Assert.Equal(expectedEnd, await run.WaitAsync(RenewalRig.Limit));
+        Assert.Empty(rig.Handler.SentTokens);
+        Assert.Null(rig.StoredToken());
+        Assert.False(rig.Service.IsAuthenticated);
+    }
+
+    [Theory]
+    [InlineData("reconnect")]
+    [InlineData("pictures")]
+    public async Task ARenewalDoesNotHoldTheLoginWhileASignInMapsItsGamesAsync(string place)
+    {
+        using var rig = new EpicSignInMappingTests.Rig();
+        TaskCompletionSource mapping = NewSignal();
+        rig.Handler.Before = async (request, cancellationToken) =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal)) return;
+            mapping.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        };
+        await rig.SignInAsync();
+        await mapping.Task.WaitAsync(RenewalRig.Limit);
+        ((EpicOAuthTokens)Field("_currentTokens").GetValue(rig.Service)!).ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        Task renewal = place == "reconnect"
+            ? (Task)typeof(EpicMappingService).GetMethod("TryAutoReconnectAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(rig.Service, [CancellationToken.None])!
+            : rig.Service.RefreshImagesAsync();
+        await Task.Delay(200);
+
+        // The mapping still runs, and a request for the login gets it.
+        Assert.True(rig.IsProcessingLogin);
+        await using (IntegrationLease free = await rig.Fixture.Epic.AcquireIntegrationLoginAsync(rig.Fixture.Owner).WaitAsync(TimeSpan.FromSeconds(5)))
+            Assert.NotNull(free);
+        await rig.Service.LogoutAsync(rig.Fixture.Owner).WaitAsync(RenewalRig.Limit);
+
+        await Record.ExceptionAsync(() => renewal.WaitAsync(RenewalRig.Limit));
+        Assert.True(renewal.IsCompleted, "the renewal still waits for the sign-in's mapping");
+        Assert.False(rig.Service.IsAuthenticated);
+    }
+
+    private const string WaitingStage = "common.notifications.operationWaiting";
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static FieldInfo Field(string name) =>
+        typeof(EpicMappingService).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    /// <summary>
+    /// A signed-in Epic whose access token has run out, so each of its four places that need a token renews the saved login.
+    /// </summary>
+    internal sealed class RenewalRig : IDisposable
+    {
+        public static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+
+        private readonly string _root = Path.Combine(Path.GetTempPath(), "epic-renewal", Guid.NewGuid().ToString("N"));
+        private readonly AuthCredentialFormatTests.TempDirPathResolver _paths;
+        private readonly SecureStateEncryptionService _encryption;
+        private readonly HttpClient _http;
+        private readonly ServiceProvider _services;
+        private readonly RecordingNotificationProxy _sent;
+
+        public RenewalRig(TimeSpan? httpTimeout = null)
+        {
+            Directory.CreateDirectory(_root);
+            _paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
+            var keys = new ApiKeyService(NullLogger<ApiKeyService>.Instance, new ConfigurationBuilder().Build(), _paths);
+            _encryption = new SecureStateEncryptionService(
+                DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "keys"))), keys,
+                NullLogger<SecureStateEncryptionService>.Instance);
+            Storage = new FailingEpicStorage(_paths, _encryption);
+            Storage.SaveAuthData(new EpicAuthData
+            {
+                OwnerAccountId = Owner.AccountId,
+                RefreshToken = "original",
+                DisplayName = "owner",
+                AccountId = "acct-A"
+            });
+            _http = new HttpClient(Handler) { Timeout = httpTimeout ?? TimeSpan.FromMinutes(5) };
+            _services = new ServiceCollection()
+                .AddSingleton<IOperationConflictChecker>(OperationConflictTestServices.Create(Tracker, NullLogger<OperationConflictChecker>.Instance))
+                .AddSingleton<IHostApplicationLifetime>(Lifetime)
+                .BuildServiceProvider();
+            ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+            _sent = (RecordingNotificationProxy)(object)notifications;
+            Service = new OneRunEpicService(
+                new EpicApiDirectClient(_http, NullLogger<EpicApiDirectClient>.Instance),
+                Storage,
+                notifications,
+                new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+                    .UseInMemoryDatabase($"epic_renewal_{Guid.NewGuid():N}").Options),
+                Tracker,
+                _services.GetRequiredService<IServiceScopeFactory>());
+            Field("_isAuthenticated").SetValue(Service, true);
+            Field("_isRunning").SetValue(Service, 1);
+            ((TaskCompletionSource<bool>)Field("_startupAutoReconnectCompleted").GetValue(Service)!).TrySetResult(true);
+            Field("_currentTokens").SetValue(Service, new EpicOAuthTokens
+            {
+                AccessToken = "run-out",
+                RefreshToken = "original",
+                AccountId = "acct-A",
+                DisplayName = "owner",
+                ExpiresAt = DateTime.UtcNow.AddMinutes(-1)
+            });
+        }
+
+        public IntegrationCaller Owner { get; } = new(Guid.NewGuid(), Guid.NewGuid(), true);
+        public FailingEpicStorage Storage { get; }
+        public RenewalHandler Handler { get; } = new();
+        public OperationRepairTests.HostLifetime Lifetime { get; } = new();
+        public EpicMappingService Service { get; }
+        public UnifiedOperationTracker Tracker { get; } = new(
+            new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
+
+        public EpicOAuthTokens? CurrentTokens => (EpicOAuthTokens?)Field("_currentTokens").GetValue(Service);
+        public int StatusEvents => _sent.Invocations.ToArray().Count(call => (string?)call.Args[0] == SignalREvents.EpicAuthStatusChanged);
+        public List<ScheduledRunProgressEvent> Progress =>
+            _sent.Invocations.ToArray().Where(call => call.Args.Length > 1).Select(call => call.Args[1]).OfType<ScheduledRunProgressEvent>().ToList();
+        public List<string> Stages => Progress.Select(sent => sent.StageKey).ToList();
+        public List<ScheduledRunCompleteEvent> Endings =>
+            _sent.Invocations.ToArray().Where(call => call.Args.Length > 1).Select(call => call.Args[1]).OfType<ScheduledRunCompleteEvent>().ToList();
+
+        /// <summary>The token a new process reads from the login file.</summary>
+        public string? StoredToken() => new EpicAuthStorageService(
+            NullLogger<EpicAuthStorageService>.Instance, _paths, _encryption).GetAuthData().RefreshToken;
+
+        /// <summary>Runs one of the four places and says how it ended.</summary>
+        public async Task<string> RunAsync(string place, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                switch (place)
+                {
+                    case "refresh":
+                        Assert.True(Service.TryStartRefresh(cancellationToken: cancellationToken));
+                        return await RefreshEndsAsync();
+                    case "container":
+                        await Service.CreatePrefillRefreshTokenAsync(Owner.AccountId, cancellationToken: cancellationToken);
+                        return "completed";
+                    case "reconnect":
+                        Field("_isAuthenticated").SetValue(Service, false);
+                        Field("_currentTokens").SetValue(Service, null);
+                        RunWarning? failure = await (Task<RunWarning?>)typeof(EpicMappingService)
+                            .GetMethod("TryAutoReconnectAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                            .Invoke(Service, [cancellationToken])!;
+                        return failure is null ? "completed" : "failed";
+                    default:
+                        await Service.RefreshImagesAsync(cancellationToken: cancellationToken);
+                        return "completed";
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or ServiceUnavailableException or ConflictException)
+            {
+                return ex is OperationCanceledException ? "canceled" : "failed";
+            }
+        }
+
+        public async Task<string> RefreshEndsAsync()
+        {
+            await CacheScanDetectionPhaseTests.WaitUntilAsync(() => Field("_currentRefreshTask").GetValue(Service) is not null);
+            await EpicRefusedRequestTests.RefreshTask(Service);
+            return EpicRefusedRequestTests.LastRun(Tracker).Status;
+        }
+
+        public async Task AssertLoginIsFreeAsync()
+        {
+            await using IntegrationLease free = await Storage.BeginIntegrationReleaseAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        public void Dispose()
+        {
+            Handler.Hold?.TrySetResult();
+            Service.Dispose();
+            _http.Dispose();
+            _services.Dispose();
+            Directory.Delete(_root, true);
+        }
+    }
+
+    /// <summary>The schedule loop runs one refresh at once, so a stop meets it the way the host's stop does.</summary>
+    private sealed class OneRunEpicService(
+        EpicApiDirectClient client, EpicAuthStorageService storage, ISignalRNotificationService notifications,
+        IDbContextFactory<AppDbContext> contexts, IUnifiedOperationTracker tracker, IServiceScopeFactory scopes)
+        : EpicMappingService(NullLogger<EpicMappingService>.Instance, client, storage, notifications, contexts, tracker, scopes,
+            DispatchProxy.Create<IStateService, NullReturningProxy>())
+    {
+        protected override Task InitializeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        protected override Task ExecuteAsync(CancellationToken stoppingToken) => ExecuteWorkAsync(stoppingToken);
+    }
+
+    internal sealed class FailingEpicStorage(IPathResolver paths, SecureStateEncryptionService encryption)
+        : EpicAuthStorageService(NullLogger<EpicAuthStorageService>.Instance, paths, encryption)
+    {
+        private bool? _failNext;
+
+        /// <summary>The next write of the main login file, or of the account's own copy, fails once.</summary>
+        public void FailNextSave(bool accountCopy) => _failNext = accountCopy;
+
+        protected override PersistedEpicAuthData SaveFile(string path, EpicAuthData login, bool savedLogin = false)
+        {
+            if (_failNext != savedLogin) return base.SaveFile(path, login, savedLogin);
+            _failNext = null;
+            throw new IOException("Injected write failure");
+        }
+    }
+
+    /// <summary>Answers each renewal with a new token, a prefill's token exchange, and a library of one game.</summary>
+    internal sealed class RenewalHandler : HttpMessageHandler
+    {
+        public List<string> SentTokens { get; } = [];
+        public TaskCompletionSource Reached { get; } = NewSignal();
+
+        /// <summary>A renewal waits for this before it is answered, as long as its connection is not given up.</summary>
+        public TaskCompletionSource? Hold { get; set; }
+
+        public Action? OnRenewal { get; set; }
+
+        public Func<Task>? OnLibrary { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/oauth/exchange", StringComparison.Ordinal)) return StubHttpMessageHandler.JsonResponse("""{"code":"exchange"}""");
+            if (path.EndsWith("/oauth/token", StringComparison.Ordinal))
+            {
+                string body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                if (!body.Contains("grant_type=refresh_token", StringComparison.Ordinal)) return Token("for-the-container");
+                SentTokens.Add(body.Split('&').Single(part => part.StartsWith("refresh_token=", StringComparison.Ordinal))["refresh_token=".Length..]);
+                int renewal = SentTokens.Count;
+                OnRenewal?.Invoke();
+                Reached.TrySetResult();
+                // TaskCompletionSource.Task takes no token
+                if (Hold is not null) await Hold.Task.WaitAsync(cancellationToken);
+                return Token($"renewed-{renewal}");
+            }
+            if (path.EndsWith("/assets/Windows", StringComparison.Ordinal))
+            {
+                if (OnLibrary is not null) await OnLibrary();
+                return StubHttpMessageHandler.JsonResponse(OneAsset);
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+
+        internal static HttpResponseMessage Token(string refreshToken) => StubHttpMessageHandler.JsonResponse(
+            $$"""{"access_token":"access","refresh_token":"{{refreshToken}}","expires_at":"{{DateTime.UtcNow.AddHours(1):O}}","expires_in":3600,"refresh_expires":3600,"account_id":"acct-A","displayName":"owner"}""");
+    }
+
     private sealed class Rig : IDisposable
     {
         private readonly HttpClient _http;
@@ -637,7 +1134,7 @@ public sealed class EpicTokenWriteTests
             if (url.EndsWith("/oauth/token", StringComparison.Ordinal))
             {
                 return Task.FromResult(tokenStatus == HttpStatusCode.OK
-                    ? StubHttpMessageHandler.JsonResponse(RotatedTokenForAccountA)
+                    ? RenewalHandler.Token("rotated")
                     : new HttpResponseMessage(tokenStatus) { Content = new StringContent("{}", Encoding.UTF8, "application/json") });
             }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));

@@ -175,6 +175,8 @@ test('evicted items: a read older than an eviction removal does not bring the it
   const { hooks, draw, unmount } = hookStore();
   const hub = eventHub();
   const reads = [];
+  const asked = [];
+  let reload = null;
   const evictedItemsRequestRef = { current: 0 };
   const removalTargetRef = { current: { serviceName: REMOVED.service_name } };
   const fetchEvictedItems = bindLifted(
@@ -184,7 +186,10 @@ test('evicted items: a read older than an eviction removal does not bring the it
       evictedItemsRequestRef,
       hasLoadedEvictedItemsRef: { current: true },
       mockMode: false,
-      loadCachedDetectionSnapshot: () => new Promise((resolve) => reads.push(resolve)),
+      loadCachedDetectionSnapshot: (changedAt) => {
+        asked.push(changedAt);
+        return new Promise((resolve) => reads.push(resolve));
+      },
       getEvictedGames: (games) => games,
       getEvictedServices: (services) => services,
       getErrorMessage: (error) => error.message,
@@ -197,7 +202,9 @@ test('evicted items: a read older than an eviction removal does not bring the it
     ...setters,
     evictedItemsRequestRef,
     isAnyEvictedRemovalRunningRef: { current: false },
-    scheduleEvictedItemsRefresh: () => undefined,
+    scheduleEvictedItemsRefresh: (read) => {
+      reload = read;
+    },
     fetchEvictedItems,
     removalTargetRef,
     useCompletedRemovalPruning: pruningHook(hooks, hub)
@@ -206,6 +213,7 @@ test('evicted items: a read older than an eviction removal does not bring the it
   try {
     draw(page);
     const answered = fetchEvictedItems();
+    const endedAt = performance.now();
     hub.deliver('EvictionRemovalComplete', { success: true });
     reads[0]({ games: [], services: [KEPT, REMOVED] });
     await answered;
@@ -224,6 +232,9 @@ test('evicted items: a read older than an eviction removal does not bring the it
         evictedItemsError: null
       }
     );
+    reload();
+    assert.equal(asked[0], undefined);
+    assert.ok(asked[1] >= endedAt, 'the reload may join a read from before the removal ended');
   } finally {
     unmount();
   }

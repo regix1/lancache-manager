@@ -234,7 +234,8 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
     public async Task AnEditAfterADeleteAnswersNotFoundAndTheFileStaysGoneAsync(bool cleanup)
     {
         string read = await StoredFirstAsync();
-        ThemeController controller = Controller();
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        ThemeController controller = Controller(database.Factory);
         Assert.IsType<OkObjectResult>(cleanup ? controller.CleanupThemes().Result : controller.DeleteTheme("mine").Result);
 
         NotFoundObjectResult notFound = Assert.IsType<NotFoundObjectResult>(await UploadAsync("mine.toml", Second, read));
@@ -268,9 +269,9 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
 
     private string PathOf(string file) => Path.Combine(_themes.ThemesDirectory, file);
 
-    private ThemeController Controller()
+    private ThemeController Controller(TestDbContextFactory? contexts = null)
     {
-        ThemeController controller = _themes.Themes();
+        ThemeController controller = _themes.Themes(contexts: contexts);
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         return controller;
     }

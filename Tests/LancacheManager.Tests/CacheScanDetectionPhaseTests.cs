@@ -2504,6 +2504,75 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.Equal(1, harness.Notifications.Count(SignalREvents.PrefillCacheChanged));
     }
 
+    /// <summary>
+    /// A cleared cache folder is as empty as the mount point of a missing disk. The Clear marks its downloads
+    /// evicted, which tells the next full scan that the games are gone; a download without bytes never gets the mark.
+    /// </summary>
+    [Fact]
+    public async Task AFullScanKeepsNothingOfAClearedFolderAsync()
+    {
+        await using QuickScanStoredDetectionsTests.TwoFolderScan scan = await QuickScanStoredDetectionsTests.TwoFolderScan.CreateAsync();
+        using var harness = new DatabaseReconciliation(scan.Database, scan.Database.Options);
+        DateTime clearStartedAt = DateTime.UtcNow.AddMinutes(-10);
+        DateTime before = clearStartedAt.AddMinutes(-1);
+        CachedGameDetection cleared = CachedGame(10, totalSizeBytes: 1024);
+        CachedGameDetection clearedWithoutBytes = CachedGame(13, totalSizeBytes: 2048);
+        CachedGameDetection kept = CachedGame(20, totalSizeBytes: 4096);
+        CachedGameDetection inBoth = CachedGame(30, totalSizeBytes: 8192);
+        CachedServiceDetection clearedService = CachedService("wsus");
+        cleared.DatasourcesJson = clearedWithoutBytes.DatasourcesJson = clearedService.DatasourcesJson = "[\"default\"]";
+        kept.DatasourcesJson = "[\"second\"]";
+        inBoth.DatasourcesJson = "[\"default\",\"second\"]";
+        await using (var seed = new AppDbContext(scan.Database.Options))
+        {
+            seed.CachedGameDetections.AddRange(cleared, clearedWithoutBytes, kept, inBoth);
+            seed.CachedServiceDetections.Add(clearedService);
+            seed.Downloads.AddRange(
+                ClearedDownload("cleared", "Default", before, steamAppId: 10),
+                ClearedDownload("cleared-zero-byte", "default", before, steamAppId: 10, bytes: 0),
+                ClearedDownload("only-zero-byte", "default", before, steamAppId: 13, bytes: 0),
+                ClearedDownload("both-cleared", "default", before, steamAppId: 30),
+                ClearedDownload("service-cleared", "default", before, service: "wsus"),
+                ClearedDownload("not-cleared", "second", before, steamAppId: 20),
+                ClearedDownload("both-not-cleared", "second", before, steamAppId: 30));
+            await seed.SaveChangesAsync();
+        }
+
+        await harness.Scan.EvictClearedSourcesAsync(
+            ClearRepair(clearStartedAt, OperationStatus.Completed, ClearSource("default", "monolithic", receiptPath: null)),
+            skipsCacheScan: true,
+            CancellationToken.None);
+
+        await using (var marked = new AppDbContext(scan.Database.Options))
+        {
+            Dictionary<string, bool> evicted = await marked.Downloads.ToDictionaryAsync(row => row.ClientIp, row => row.IsEvicted);
+            Assert.True(evicted["cleared"]);
+            Assert.True(evicted["both-cleared"]);
+            Assert.True(evicted["service-cleared"]);
+            Assert.False(evicted["cleared-zero-byte"]);
+            Assert.False(evicted["only-zero-byte"]);
+            Assert.False(evicted["not-cleared"]);
+            Assert.False(evicted["both-not-cleared"]);
+        }
+
+        scan.Found["second"] = (
+            [
+                new GameCacheInfo { SteamAppId = 20, GameName = "Game 20", Service = "steam", CacheFilesFound = 1, TotalSizeBytes = 4096 },
+                new GameCacheInfo { SteamAppId = 30, GameName = "Game 30", Service = "steam", CacheFilesFound = 1, TotalSizeBytes = 5000 }
+            ],
+            []);
+        (OperationRun run, GameCacheDetectionService.DetectionOperationResponse page) = await scan.ScanAsync();
+
+        Assert.Equal(OperationStatus.Completed.ToWireString(), run.Status);
+        Assert.Empty(run.Warnings);
+        Assert.Equal(
+            ["20: 4096 bytes in second", "30: 5000 bytes in second"],
+            page.Games!.Where(game => !game.IsEvicted)
+                .OrderBy(game => game.SteamAppId)
+                .Select(game => $"{game.SteamAppId}: {game.TotalSizeBytes} bytes in {string.Join(", ", game.Datasources)}"));
+        Assert.DoesNotContain(page.Services ?? [], service => !service.IsEvicted);
+    }
+
     [Theory]
     [InlineData(OperationStatus.Canceled)]
     [InlineData(OperationStatus.Failed)]

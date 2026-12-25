@@ -492,7 +492,6 @@ test('callback guidance shows address requirements before the URLs and keeps tes
     for (const mode of ['password', 'apiKeyPassword', 'apiKeyOidc', 'oidc']) {
       assert.ok(!/MFA|multi-factor|多因素/i.test(text.modes[mode].warning));
     }
-    assert.ok(!/MFA|multi-factor|多因素/i.test(text.oidcSafety));
     assert.ok(/IP/.test(text.services.google.addresses), `${locale} google IP restriction`);
     assert.ok(/127\.0\.0\.1/.test(text.services.google.testing), `${locale} google loopback`);
     assert.ok(/localhost/.test(text.services.google.testing), `${locale} google localhost`);

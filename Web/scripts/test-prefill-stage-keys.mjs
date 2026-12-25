@@ -36,8 +36,7 @@ const recoveryMessages = {
   'errors.steam.gameDetailsUnavailable': 'Steam did not return game details. Try again.',
   'errors.prefill.requestFailed': 'The prefill daemon could not complete the request. Try again.',
   'signalr.steamSession.savedSignInPreserved':
-    'Steam ended the current connection. Your saved sign-in is still available. Retry the operation.',
-  'prefill.gameSelection.lastKnownCached': 'Previously cached'
+    'Steam ended the current connection. Your saved sign-in is still available. Retry the operation.'
 };
 
 test('recovery keys exist in both locales and production translations do not hide missing keys', () => {

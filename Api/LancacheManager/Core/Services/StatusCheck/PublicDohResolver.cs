@@ -196,7 +196,10 @@ internal sealed class PublicDohResolver
             {
                 throw;
             }
-            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or IOException)
+            // A value of another kind than the DNS format has there throws InvalidOperationException, and a number
+            // that is no whole number FormatException.
+            catch (Exception ex) when (ex is InvalidOperationException or FormatException
+                or HttpRequestException or OperationCanceledException or JsonException or IOException)
             {
                 return (false, Array.Empty<IPAddress>());
             }

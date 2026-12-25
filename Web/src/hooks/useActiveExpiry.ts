@@ -10,11 +10,16 @@ export function useActiveExpiry(
 ): string | null {
   const expiresAtMs = active && expiresAt ? Date.parse(expiresAt) : Number.NaN;
   const [tick, setTick] = useState(0);
+  const expired = expiresAtMs <= Date.now();
 
   useEffect(() => {
     if (!Number.isFinite(expiresAtMs)) return;
     const remainingMs = expiresAtMs - Date.now();
-    if (remainingMs <= 0) return;
+    if (remainingMs <= 0) {
+      // The end passed after the draw, which still shows it as active, so draw once more.
+      if (!expired) setTick((current) => current + 1);
+      return;
+    }
     // setTimeout clamps delays above the signed 32-bit integer limit to 1 ms, so cap each wait
     // and let the effect re-arm for the remainder if a far-future timestamp is ever passed.
     const timer = setTimeout(
@@ -24,9 +29,9 @@ export function useActiveExpiry(
       Math.min(remainingMs, 2_147_483_647)
     );
     return () => clearTimeout(timer);
-  }, [expiresAtMs, tick]);
+  }, [expiresAtMs, expired, tick]);
 
-  if (!expiresAt || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+  if (!expiresAt || !Number.isFinite(expiresAtMs) || expired) {
     return null;
   }
   return expiresAt;

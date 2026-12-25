@@ -296,6 +296,29 @@ public sealed class UserPreferencesServiceTests
         Assert.False(seeded);
     }
 
+    // The delete of a theme brings its file back when this write fails, so the failure must reach it.
+    [Fact]
+    public async Task ReplacedThemes_AreReturnedAsStoredAndARefusedWriteThrows()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        Guid sessionId = await database.AddSessionAsync();
+        await database.AddPreferencesAsync(sessionId, useUtc: true, useLocal: false, use24Hour: true);
+        UserPreferencesService service = NewService(database);
+        await service.UpdatePreferenceAsync(
+            sessionId, PreferenceKey.SelectedTheme, JsonSerializer.SerializeToElement("mine"));
+
+        await ThemeDeleteTests.RefuseChoiceWritesAsync(database.Factory);
+        Assert.ThrowsAny<Exception>(() => service.ReplaceSelectedThemes(["mine"], "dark-default"));
+        Assert.Equal("mine", service.GetPreferences(sessionId)!.SelectedTheme);
+
+        await ThemeDeleteTests.AllowChoiceWritesAsync(database.Factory);
+        Dictionary<Guid, UserPreferencesDto> moved = service.ReplaceSelectedThemes(["mine"], "dark-default");
+        Assert.Equal([sessionId], moved.Keys);
+        Assert.Equivalent(service.GetPreferences(sessionId), moved[sessionId], strict: true);
+        Assert.Equal("dark-default", moved[sessionId].SelectedTheme);
+        Assert.Empty(service.ReplaceSelectedThemes(["mine"], "dark-default"));
+    }
+
     // P-12: a write sends only the columns it changed, so the entity it wrote through still holds whatever
     // this request's own read returned for everything else. A change that commits in that window is missing
     // from it, and these preferences go out to every client of the session. They must be read back from the

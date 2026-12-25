@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Services.SteamKit2;
@@ -51,5 +52,57 @@ public sealed class SteamWebApiKeyOverDamagedLoginTests
             Assert.True(store.GetIntegrationAccess(mainAdministrator).CanSignIn);
             Assert.False(store.GetIntegrationAccess(member).CanSignIn);
         }
+    }
+
+    // The key changes while Steam answers the last question of a check, whichever result the check ends with. Afterward
+    // Steam's keyless address is down, and it takes the new key unless it took the old one, so a kept result of the old
+    // key never looks like the state after the change.
+    [Theory]
+    [InlineData(SteamWebApiService.SteamApiVersion.V2Active, true)]
+    [InlineData(SteamWebApiService.SteamApiVersion.V2Active, false)]
+    [InlineData(SteamWebApiService.SteamApiVersion.V1WithKey, true)]
+    [InlineData(SteamWebApiService.SteamApiVersion.V1WithKey, false)]
+    [InlineData(SteamWebApiService.SteamApiVersion.BothFailed, true)]
+    [InlineData(SteamWebApiService.SteamApiVersion.BothFailed, false)]
+    [InlineData(SteamWebApiService.SteamApiVersion.V1NoKey, true)]
+    public async Task AKeyChangedDuringACheck_CountsForTheNextStatusAsync(SteamWebApiService.SteamApiVersion checkedAs, bool save)
+    {
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        string? before = checkedAs == SteamWebApiService.SteamApiVersion.V1NoKey ? null : "api-key";
+        fixture.Storage.SetSteamApiKey(before, fixture.Owner);
+        string? goodKey = checkedAs == SteamWebApiService.SteamApiVersion.V1WithKey ? "api-key" : null;
+        SteamWebApiService webApi = null!;
+        bool changed = false;
+        using StubHttpMessageHandler steam = new((request, _) =>
+        {
+            bool keyless = request.RequestUri!.AbsolutePath.EndsWith("/v2/", StringComparison.Ordinal);
+            bool answers = keyless
+                ? !changed && checkedAs == SteamWebApiService.SteamApiVersion.V2Active
+                : goodKey is not null && request.RequestUri.Query.Contains($"key={goodKey}&", StringComparison.Ordinal);
+            bool lastQuestion = !keyless || answers || before is null;
+            if (lastQuestion && !changed)
+            {
+                changed = true;
+                goodKey = goodKey is null ? "new-key" : null;
+                if (save) webApi.SaveApiKey("new-key", accountId: fixture.Owner);
+                else webApi.RemoveApiKey(fixture.Owner);
+            }
+            return Task.FromResult(answers
+                ? StubHttpMessageHandler.JsonResponse("""{"applist":{},"response":{}}""")
+                : new HttpResponseMessage(HttpStatusCode.Forbidden));
+        });
+        webApi = new SteamWebApiService(
+            NullLogger<SteamWebApiService>.Instance, new SingleHandlerHttpClients(steam), fixture.Storage);
+
+        DateTime started = DateTime.UtcNow;
+        SteamWebApiService.ApiStatus during = await webApi.GetApiStatusAsync();
+        SteamWebApiService.ApiStatus next = await webApi.GetApiStatusAsync();
+
+        Assert.Equal(checkedAs, during.Version);
+        Assert.InRange(during.LastChecked, started, DateTime.UtcNow);
+        SteamWebApiService.SteamApiVersion expected = !save ? SteamWebApiService.SteamApiVersion.V1NoKey
+            : goodKey is null ? SteamWebApiService.SteamApiVersion.BothFailed
+            : SteamWebApiService.SteamApiVersion.V1WithKey;
+        Assert.Equal((expected, save), (next.Version, next.HasApiKey));
     }
 }

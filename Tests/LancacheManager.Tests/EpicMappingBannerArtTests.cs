@@ -349,7 +349,7 @@ public class EpicMappingBannerArtTests
         }
 
         var service = NewService(options);
-        var updated = await service.PropagateGameImagesAsync(string.Empty);
+        var updated = await service.PropagateGameImagesAsync();
 
         Assert.Equal(1, updated);
 
@@ -374,7 +374,7 @@ public class EpicMappingBannerArtTests
         }
 
         var service = NewService(options);
-        var updated = await service.PropagateGameImagesAsync(string.Empty);
+        var updated = await service.PropagateGameImagesAsync();
 
         Assert.Equal(0, updated);
 

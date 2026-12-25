@@ -824,14 +824,24 @@ public class RustLogRemovalService
                     error: "signalr.logRemoval.error.noEnding");
             }
 
-            if (_currentTrackerOperationId == operationId)
+            // Under the lock every start takes, with the busy flag last, so no removal that starts meanwhile
+            // loses what it has set by then.
+            await _startLock.WaitAsync();
+            try
             {
-            IsProcessing = false;
-            Volatile.Write(ref _currentProgress, null);
-            CurrentService = null;
-            CurrentDatasource = null;
-            _currentTrackerOperationId = null;
-            _cancellationTokenSource = null;
+                if (_currentTrackerOperationId == operationId)
+                {
+                    Volatile.Write(ref _currentProgress, null);
+                    CurrentService = null;
+                    CurrentDatasource = null;
+                    _currentTrackerOperationId = null;
+                    _cancellationTokenSource = null;
+                    IsProcessing = false;
+                }
+            }
+            finally
+            {
+                _startLock.Release();
             }
 
             // Last: a removal waiting on this one starts only after the state above is free.

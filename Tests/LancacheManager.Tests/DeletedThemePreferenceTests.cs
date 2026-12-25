@@ -174,6 +174,28 @@ public sealed class DeletedThemePreferenceTests : IDisposable
         Assert.True(wrong.Count == 0, "Preference theme validation failed: " + string.Join("; ", wrong));
     }
 
+    [Fact]
+    public async Task ADeleteOfAThemeWhoseFileIsGoneStillMovesThePeopleWhoChoseItAsync()
+    {
+        await using Scene scene = await CreateSceneAsync();
+        await scene.WriteThemeFileAsync("ocean.toml", "ocean", "Ocean");
+        Assert.IsType<OkObjectResult>((await scene.Themes.SetDefaultGuestThemeAsync(
+            new ThemePreferenceRequest { ThemeId = "ocean" })).Result);
+        UserSession chose = await scene.AddSessionAsync(SessionType.Guest, "ocean");
+        File.Delete(Path.Combine(scene.ThemesDirectory, "ocean.toml"));
+
+        await ThemeDeleteTests.RefuseChoiceWritesAsync(scene.Database.Factory);
+        ObjectResult refused = Assert.IsType<ObjectResult>(scene.Themes.DeleteTheme("ocean").Result);
+        Assert.Equal("errors.themes.deleteFailed", Assert.IsType<ErrorResponse>(refused.Value).StageKey);
+        Assert.Equal("ocean", await scene.StoredThemeAsync(chose.Id));
+        Assert.Equal("ocean", scene.State.GetDefaultGuestTheme());
+
+        await ThemeDeleteTests.AllowChoiceWritesAsync(scene.Database.Factory);
+        Assert.IsType<NotFoundObjectResult>(scene.Themes.DeleteTheme("ocean").Result);
+        Assert.Equal("dark-default", await scene.StoredThemeAsync(chose.Id));
+        Assert.Equal("dark-default", scene.State.GetDefaultGuestTheme());
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

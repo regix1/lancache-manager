@@ -3,12 +3,16 @@ import test from 'node:test';
 import { eventHub, heldPage, mount, reconnectHub } from './component-hooks.mjs';
 import { errorAlertsIn, ofType } from './component-tree.mjs';
 import { ApiError, isAbortError, isTimeoutError } from './failure-attempt.mjs';
+import { refusal } from './status-check-cancel.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
  * Status Check shows the failure of the last check until another check runs. A check that another
  * browser or the schedule started reaches this page as a progress event or as a status read, and
  * either one takes the old failure away. While nothing new runs, the failure stays.
+ *
+ * A start that fails is followed by a status read. A check that begins or ends while that read is
+ * out is newer than it, so the page asks again and never hides the check.
  */
 
 const FOLDER = 'src/components/features/management/status-check';
@@ -35,7 +39,8 @@ const progressOf = (operationId) => ({
 /** The section on its own hub; `shown()` reads the verdict card the way the person sees it. */
 const openSection = async () => {
   const hub = eventHub();
-  const server = { status: idle };
+  const server = { status: idle, reads: 0 };
+  let page;
   const { draw, unmount } = mount(`${FOLDER}/StatusCheckSection.tsx`, 'StatusCheckSection', {
     useTranslation,
     useSignalR: () => hub,
@@ -50,11 +55,17 @@ const openSection = async () => {
     isTimeoutError,
     getErrorMessage,
     ApiService: {
-      getStatusCheck: async () => server.status,
+      getStatusCheck: () => {
+        server.reads += 1;
+        return server.held ? page.held('status')() : Promise.resolve(server.status);
+      },
+      runStatusCheck: async () => {
+        throw server.startFailure;
+      },
       getCacheDomains: async () => ({ services: [], domainsSource: null })
     }
   });
-  const page = heldPage(() => draw({}), unmount);
+  page = heldPage(() => draw({}), unmount);
   await page.settle();
   return {
     hub,
@@ -65,6 +76,15 @@ const openSection = async () => {
       await page.settle();
     },
     read: () => reconnectHub(hub, page),
+    start: async () => {
+      ofType(page.drawOnce(), 'VerdictCard')[0].props.onRun();
+      await page.settle();
+    },
+    answerStatus: async (status) => {
+      server.held = false;
+      await page.answer([...page.reads], status);
+    },
+    mode: () => ofType(page.drawOnce(), 'VerdictCard')[0].props.resolverControl.props.value,
     shown: () => {
       const [{ props }] = ofType(page.drawOnce(), 'VerdictCard');
       const card = mount(`${FOLDER}/VerdictCard.tsx`, 'VerdictCard', {
@@ -111,4 +131,61 @@ test('a failed Status Check leaves its text only until another check runs', asyn
     section.unmount();
   }
   assert.deepEqual(stale, [], `the old failure stands beside a new check:\n${stale.join('\n')}`);
+});
+
+test('twenty progress events of one check start no further status read', async () => {
+  const section = await openSection();
+  section.server.held = true;
+  await section.read();
+  const before = section.server.reads;
+  for (let count = 0; count < 20; count += 1)
+    await section.push('StatusCheckProgress', progressOf('run-a'));
+  assert.equal(section.server.reads, before, 'an event sent a read');
+
+  section.server.status = { ...idle, isRunning: true, operationId: 'run-a' };
+  await section.answerStatus(idle);
+  assert.equal(section.server.reads, before + 1, 'the older read is asked again once');
+  assert.equal(section.shown().running, true);
+  section.unmount();
+});
+
+test('the status read after a failed start does not hide a check that has begun since', async () => {
+  const section = await openSection();
+  section.server.startFailure = refusal();
+  section.server.held = true;
+  await section.start();
+  await section.push('StatusCheckProgress', progressOf('run-b'));
+  section.server.status = { ...idle, isRunning: true, operationId: 'run-b' };
+  await section.answerStatus(idle);
+  assert.deepEqual(section.shown(), { running: true, failures: [] });
+  section.unmount();
+});
+
+test('a check that ends during the status read after an unanswered start keeps its own ending', async () => {
+  const section = await openSection();
+  section.server.startFailure = new DOMException('signal timed out', 'TimeoutError');
+  section.server.held = true;
+  await section.start();
+  await section.push('StatusCheckProgress', progressOf('run-b'));
+  await section.push('StatusCheckComplete', {
+    operationId: 'run-b',
+    success: true,
+    canceled: false,
+    result: null
+  });
+  await section.answerStatus({ ...idle, isRunning: true, operationId: 'run-b' });
+  assert.deepEqual(section.shown(), { running: false, failures: [] });
+  section.unmount();
+});
+
+test('the status read after a failed start keeps a mode that was announced meanwhile', async () => {
+  const section = await openSection();
+  section.server.startFailure = refusal();
+  section.server.held = true;
+  await section.start();
+  await section.push('StatusCheckResolverModeChanged', { resolverMode: 'bridge' });
+  section.server.status = { ...idle, resolverMode: 'bridge' };
+  await section.answerStatus(idle);
+  assert.equal(section.mode(), 'bridge');
+  section.unmount();
 });

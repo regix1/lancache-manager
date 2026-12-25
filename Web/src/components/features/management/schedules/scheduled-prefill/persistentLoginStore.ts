@@ -97,6 +97,8 @@ interface PersistentChallengeFlags {
   needsDeviceCode: boolean;
   deviceUserCode: string;
   deviceVerificationUri: string;
+  /** Xbox refused the saved Microsoft account, so the container asks with this new device code. */
+  accountRefused: boolean;
 }
 
 interface PersistentLoginMessages {
@@ -176,7 +178,8 @@ const EMPTY_CHALLENGE_FLAGS: PersistentChallengeFlags = {
   authorizationUrl: '',
   needsDeviceCode: false,
   deviceUserCode: '',
-  deviceVerificationUri: ''
+  deviceVerificationUri: '',
+  accountRefused: false
 };
 
 const INITIAL_PERSISTENT_LOGIN_STATE: PersistentLoginStoreState = {
@@ -263,6 +266,7 @@ export function derivePersistentChallengeFlags(
       flags.needsDeviceCode = true;
       flags.deviceUserCode = challenge.userCode ?? '';
       flags.deviceVerificationUri = challenge.verificationUri ?? challenge.authUrl ?? '';
+      flags.accountRefused = challenge.reasonCode === 'account-refused';
       break;
   }
   return flags;

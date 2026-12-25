@@ -1,10 +1,13 @@
 using System.Reflection;
+using System.Security.Cryptography;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using SteamKit2;
+using SteamKit2.Internal;
 
 namespace LancacheManager.Tests;
 
@@ -132,6 +135,33 @@ public sealed class SteamGuardCodeDuringPhoneWaitTests : IDisposable
             codeFailure?.GetType().Name);
         Assert.True(codeResult!.RequiresTwoFactor || ending is not null,
             $"the code request ended with {codeResult.Success}/{codeResult.StageKey}, neither asking for a code again nor with the sign-in's ending");
+    }
+
+    /// <summary>
+    /// Steam sends nothing for an authenticator code, so each request with one begins a Steam session of its own.
+    /// </summary>
+    [Fact]
+    public async Task AnAuthenticatorCodeBeginsItsOwnSessionAsync()
+    {
+        using RSA rsa = RSA.Create(2048);
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        SteamClient client = SteamSignInRefusalTests.AttachConnectedClient(fixture.Service);
+        var steam = new SteamSignInRefusalTests.SteamAuthListener(client, rsa.ExportParameters(false), EResult.OK,
+            EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode, EResult.OK, EResult.TwoFactorCodeMismatch);
+        client.DebugNetworkListener = steam;
+        var caller = new IntegrationCaller(fixture.Owner, Guid.NewGuid(), true);
+
+        SteamKit2Service.AuthenticationResult question = await fixture.Service
+            .AuthenticateAsync("steam-user", "password", caller: caller).WaitAsync(TimeSpan.FromSeconds(15));
+        SteamKit2Service.AuthenticationResult refused = await fixture.Service.AuthenticateAsync(
+            "steam-user", "password", twoFactorCode: "12345", caller: caller, attemptId: question.AttemptId)
+            .WaitAsync(TimeSpan.FromSeconds(15));
+        client.Disconnect();
+
+        Assert.True(question.RequiresTwoFactor, question.StageKey);
+        Assert.Equal((true, "modals.steamAuth.errors.codeRejected"), (refused.RequiresTwoFactor, refused.StageKey));
+        Assert.Equal(2, steam.Sessions);
+        Assert.Equal([("12345", 2ul)], steam.Codes.Select(code => (code.Code, code.Session)));
     }
 
     /// <summary>

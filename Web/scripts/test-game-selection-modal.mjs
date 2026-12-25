@@ -220,7 +220,7 @@ test('Steam import keeps existing selections and reports duplicates and missing 
   assert.equal(importText, '');
 });
 
-test('an app id the library no longer lists is not counted and is not saved', async () => {
+test('an app id the library no longer lists is not counted and is not saved', () => {
   const gameIdSet = new Set(['1', '2']);
 
   assert.deepEqual(
@@ -229,60 +229,24 @@ test('an app id the library no longer lists is not counted and is not saved', as
     'an id absent from the library counts for nothing'
   );
 
-  let saved = null;
-  const handleSave = bindLifted(
-    liftHookCallback(modalPath, 'useCallback', 'onSave(games.length > 0'),
-    {
-      isSaving: false,
-      setIsSaving: () => undefined,
-      openedRef: { current: true },
-      openEpochRef: { current: 1 },
-      onSave: (appIds) => {
-        saved = appIds;
-        return Promise.resolve();
-      },
-      games: library,
-      localSelected: new Set(['9', '1']),
-      selectedInLibrary: runMemo('selectedInLibrary', {
-        localSelected: new Set(['9', '1']),
-        gameIdSet
-      }),
-      setDiscardConfirmOpen: () => undefined,
-      onClose: () => undefined,
-      notifyError: () => undefined,
-      t: (key) => key
-    }
-  );
-  await handleSave();
+  const localSelected = new Set(['9', '1']);
+  const saved = runMemo('appIdsToSave', {
+    games: library,
+    localSelected,
+    selectedInLibrary: runMemo('selectedInLibrary', { localSelected, gameIdSet })
+  });
 
   assert.deepEqual(saved, ['1'], 'save must not hand back an id the library does not list');
 });
 
-test('a library that came back empty does not turn the whole selection into orphans', async () => {
+test('a library that came back empty does not turn the whole selection into orphans', () => {
   const localSelected = new Set(['1', '2']);
 
-  let saved = null;
-  const handleSave = bindLifted(
-    liftHookCallback(modalPath, 'useCallback', 'onSave(games.length > 0'),
-    {
-      isSaving: false,
-      setIsSaving: () => undefined,
-      openedRef: { current: true },
-      openEpochRef: { current: 1 },
-      onSave: (appIds) => {
-        saved = appIds;
-        return Promise.resolve();
-      },
-      games: [],
-      localSelected,
-      selectedInLibrary: runMemo('selectedInLibrary', { localSelected, gameIdSet: new Set() }),
-      setDiscardConfirmOpen: () => undefined,
-      onClose: () => undefined,
-      notifyError: () => undefined,
-      t: (key) => key
-    }
-  );
-  await handleSave();
+  const saved = runMemo('appIdsToSave', {
+    games: [],
+    localSelected,
+    selectedInLibrary: runMemo('selectedInLibrary', { localSelected, gameIdSet: new Set() })
+  });
 
   assert.deepEqual(saved, ['1', '2'], 'an empty library is unknown, not proof every pick is gone');
 });
@@ -428,7 +392,8 @@ test('clear and reopen keep their existing ownership paths', () => {
       openedRef: { current: false },
       openEpochRef: { current: 0 },
       openingSelectionRef: { current: new Set() },
-      setIsSaving: () => undefined,
+      sentSaveRef: { current: null },
+      setSaveError: () => undefined,
       selectedAppIds: ['2', '3'],
       setLocalSelected: (next) => {
         selection = next;
@@ -699,6 +664,7 @@ test("a selection stored while the picker is open moves the draft and keeps the 
       openedRef,
       openEpochRef: { current: 1 },
       openingSelectionRef: { current: new Set(['1']) },
+      sentSaveRef: { current: null },
       selectedAppIds: ['2'],
       setLocalSelected: (update) => {
         selection = typeof update === 'function' ? update(selection) : update;
@@ -726,8 +692,8 @@ test('a save completing after close and reopen cannot close the replacement pick
     openedRef: { current: true },
     isSaving: false,
     setIsSaving: () => undefined,
-    games: library,
-    selectedInLibrary: ['1'],
+    sentSaveRef: { current: null },
+    appIdsToSave: ['1'],
     localSelected: new Set(['1']),
     setDiscardConfirmOpen: () => undefined,
     onSave: () =>

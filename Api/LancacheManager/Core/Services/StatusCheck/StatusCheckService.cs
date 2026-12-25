@@ -40,6 +40,8 @@ public sealed class StatusCheckService : IStatusCheckService
     private readonly IOptionsMonitor<PrefillNetworkOptions> _networkOptions;
 
     private int _running;
+    // The next sweep can start once _running is clear, before the ending one has cleared its id.
+    private readonly object _currentOperationLock = new();
     private Guid? _currentOperationId;
     private readonly object _lastResultLock = new();
     private StatusCheckResult? _cachedLastResult;
@@ -127,7 +129,10 @@ public sealed class StatusCheckService : IStatusCheckService
 
         var cts = new CancellationTokenSource();
         var operationId = _operationTracker.RegisterOperation(OperationType.StatusCheck, "Status Check Sweep", cts);
-        _currentOperationId = operationId;
+        lock (_currentOperationLock)
+        {
+            _currentOperationId = operationId;
+        }
 
         // Sweep runs detached from the request that started it - the controller returns 202 with
         // the operationId immediately and progress/completion arrive over SignalR. Only the
@@ -460,7 +465,13 @@ public sealed class StatusCheckService : IStatusCheckService
             // {running:true, opId:null} window the old ordering allowed.
             cts.Dispose();
             Interlocked.Exchange(ref _running, 0);
-            _currentOperationId = null;
+            lock (_currentOperationLock)
+            {
+                if (_currentOperationId == operationId)
+                {
+                    _currentOperationId = null;
+                }
+            }
         }
     }
 
@@ -498,11 +509,19 @@ public sealed class StatusCheckService : IStatusCheckService
     private async Task<HashSet<string>> DetermineDisabledServicesAsync(List<CacheDomainService> services, CancellationToken cancellationToken)
     {
         var disabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A value that was not read replaces nothing: that service stays as the last sweep found it.
+        HashSet<string> lastDisabled = (GetLastResult()?.Services ?? [])
+            .Where(s => s.Status == "disabled")
+            .Select(s => s.Service)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var service in services)
         {
             var envKey = $"DISABLE_{service.Name.ToUpperInvariant()}";
             EnvValueResult envResult = await _environmentSource.GetValueAsync(envKey, cancellationToken);
-            if (EnvValueParsing.ParseBool(envResult.Value) == true)
+            bool isDisabled = envResult.DockerUnread
+                ? lastDisabled.Contains(service.Name)
+                : EnvValueParsing.ParseBool(envResult.Value) == true;
+            if (isDisabled)
             {
                 disabled.Add(service.Name);
             }

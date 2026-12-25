@@ -24,9 +24,30 @@ public sealed class SteamAppListKindsTests
 
         Assert.NotNull(apps);
         string[] kinds = ["game", "dlc", "software", "video", "hardware"];
-        string[] missing = kinds.Except(apps.Select(app => app.Name)).ToArray();
+        string[] missing = kinds.Where(kind => !apps.Any(app => app.Name == kind)).ToArray();
         Assert.True(missing.Length == 0,
             $"The app list a full scan reads leaves out these kinds of apps, so their downloads never get a name: {string.Join(", ", missing)}");
+    }
+
+    [Theory]
+    [InlineData("""{"appid":20}""")]
+    [InlineData("""{"appid":20,"name":null}""")]
+    [InlineData("""{"appid":20,"name":7}""")]
+    public async Task AnEntryWithoutANameInTheListWithoutAKey_KeepsItsNumberAsync(string entry)
+    {
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        string list = $$$"""{"applist":{"apps":[{"appid":10,"name":"Ten"},{{{entry}}},{"appid":30,"name":"Thirty"}]}}""";
+        using var steam = new StubHttpMessageHandler((request, _) => Task.FromResult(
+            request.RequestUri!.AbsolutePath.StartsWith("/ISteamApps/GetAppList/v2", StringComparison.Ordinal)
+                ? StubHttpMessageHandler.JsonResponse(list)
+                : new HttpResponseMessage(HttpStatusCode.NotFound)));
+        var webApi = new SteamWebApiService(
+            NullLogger<SteamWebApiService>.Instance, new SingleHandlerHttpClients(steam), fixture.Storage);
+
+        List<SteamWebApiService.SteamApp>? apps = await webApi.GetAppListAsync(CancellationToken.None);
+
+        Assert.NotNull(apps);
+        Assert.Equal([(10, "Ten"), (20, null), (30, "Thirty")], apps.Select(app => (app.AppId, app.Name)));
     }
 
     // The older list is gone, and the list with a key answers one app, named after its kind, for each kind asked for.

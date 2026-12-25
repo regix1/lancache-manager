@@ -1479,6 +1479,65 @@ public class StatusCheckTests
         Assert.DoesNotContain("signalr.statusCheck.dnsFailed", summary.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("disabled", "disabled")]
+    [InlineData("unresolved", "unresolved")]
+    [InlineData(null, "unresolved")]
+    public async Task WhileDockerIsUnread_ADisabledServiceStaysAsTheLastSweepFoundItAsync(string? lastStatus, string expectedStatus)
+    {
+        CacheDomainsList list = new()
+        {
+            Services = [new CacheDomainService { Name = "steam", Description = "Steam", Domains = ["a..example.test"] }]
+        };
+        ICacheDomainsService domains = CacheScanGateHarness.CreateProxy<ICacheDomainsService>((method, _) =>
+            method.Name switch
+            {
+                nameof(ICacheDomainsService.GetDomainsAsync) => Task.FromResult((list, new DomainsSource())),
+                nameof(ICacheDomainsService.GetAddedDatesAsync) => Task.FromResult(new Dictionary<string, DateTime>()),
+                _ => NullReturningProxy.DefaultFor(method.ReturnType)
+            });
+        ISignalRNotificationService notifications =
+            DispatchProxy.Create<ISignalRNotificationService, CacheScanDetectionPhaseTests.RecordingNotifications>();
+        CacheScanDetectionPhaseTests.RecordingNotifications recorded =
+            (CacheScanDetectionPhaseTests.RecordingNotifications)(object)notifications;
+        IStateService state = DispatchProxy.Create<IStateService, KeptResultState>();
+        ((KeptResultState)(object)state).Result = lastStatus is null
+            ? null
+            : new StatusCheckResult { Services = [new ServiceCheckResult { Service = "Steam", Status = lastStatus }] };
+        StatusCheckService service = CreateService(
+            new CapturingLogger<StatusCheckService>(), domains, notifications, state, dockerUnread: true);
+
+        Assert.NotNull(service.StartSweep());
+        await recorded.WaitForAsync(SignalREvents.StatusCheckComplete, _ => true);
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => !service.IsRunning);
+
+        ServiceCheckResult steam = Assert.Single(service.GetLastResult()!.Services);
+        Assert.Equal(expectedStatus, steam.Status);
+        Assert.Equal(expectedStatus == "disabled" ? 0 : 1, steam.Domains.Count);
+    }
+
+    [Fact]
+    public async Task ASweepThatEnds_LeavesTheIdOfTheNextOneAsync()
+    {
+        StatusCheckService service = CreateService(new CapturingLogger<StatusCheckService>());
+        FieldInfo currentId = typeof(StatusCheckService)
+            .GetField("_currentOperationId", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        MethodInfo runSweep = typeof(StatusCheckService)
+            .GetMethod("RunSweepAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Guid ending = Guid.NewGuid();
+        Guid next = Guid.NewGuid();
+        using CancellationTokenSource endingCts = new();
+        using CancellationTokenSource nextCts = new();
+
+        // The next sweep has stored its id before the ending one clears its own.
+        currentId.SetValue(service, next);
+        await (Task)runSweep.Invoke(service, [ending, endingCts])!;
+        Assert.Equal(next, service.CurrentOperationId);
+
+        await (Task)runSweep.Invoke(service, [next, nextCts])!;
+        Assert.Null(service.CurrentOperationId);
+    }
+
     private sealed class LoopbackDnsServer : IAsyncDisposable
     {
         private readonly UdpClient _socket = new(new IPEndPoint(IPAddress.Loopback, 0));
@@ -1546,14 +1605,15 @@ public class StatusCheckTests
         CapturingLogger<StatusCheckService> logger,
         ICacheDomainsService? domains = null,
         ISignalRNotificationService? notifications = null,
-        IStateService? state = null)
+        IStateService? state = null,
+        bool dockerUnread = false)
     {
         var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
         return new StatusCheckService(
             logger,
             domains ?? DispatchProxy.Create<ICacheDomainsService, NullReturningProxy>(),
             new TestLancacheServerLocator(),
-            new NullEnvironmentSource(),
+            new NullEnvironmentSource { DockerUnread = dockerUnread },
             DispatchProxy.Create<IContentPathCheckService, NullReturningProxy>(),
             new UnifiedOperationTracker(processes, NullLogger<UnifiedOperationTracker>.Instance),
             notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
@@ -1571,8 +1631,10 @@ public class StatusCheckTests
 
     private sealed class NullEnvironmentSource : ILancacheEnvironmentSource
     {
+        public bool DockerUnread { get; init; }
+
         public Task<EnvValueResult> GetValueAsync(string key, CancellationToken cancellationToken) =>
-            Task.FromResult(new EnvValueResult { Value = null, Source = EnvValueSource.EnvFile });
+            Task.FromResult(new EnvValueResult { Value = null, Source = EnvValueSource.EnvFile, DockerUnread = DockerUnread });
 
         public Task<EnvValueResult> GetValueAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken) =>
             GetValueAsync(key, cancellationToken);

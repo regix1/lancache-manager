@@ -552,40 +552,36 @@ public class UserPreferencesService
     /// <paramref name="replacementId"/>.
     /// </summary>
     /// <returns>
-    /// The stored preferences of each moved session, for its announcement. Empty both when no session had
-    /// such a theme and when the write failed.
+    /// The preferences of each moved session as they are stored now, for its announcement. Empty when no
+    /// session had such a theme. A write that fails throws, and then no session was moved.
     /// </returns>
     public Dictionary<Guid, UserPreferencesDto> ReplaceSelectedThemes(List<string> themeIds, string replacementId)
     {
-        try
+        using AppDbContext context = _contextFactory.CreateDbContext();
+        List<UserPreferences> chosen = context.UserPreferences
+            .AsNoTracking()
+            .Where(p => p.SelectedTheme != null && themeIds.Contains(p.SelectedTheme))
+            .ToList();
+        if (chosen.Count == 0)
         {
-            using AppDbContext context = _contextFactory.CreateDbContext();
-            List<Guid> sessionIds = context.UserPreferences
-                .Where(p => p.SelectedTheme != null && themeIds.Contains(p.SelectedTheme))
-                .Select(p => p.SessionId)
-                .ToList();
-            if (sessionIds.Count == 0)
-            {
-                return [];
-            }
-
-            DateTime updatedAtUtc = DateTime.UtcNow;
-            context.UserPreferences
-                .Where(p => sessionIds.Contains(p.SessionId))
-                .ExecuteUpdate(setters => setters
-                    .SetProperty(p => p.SelectedTheme, replacementId)
-                    .SetProperty(p => p.UpdatedAtUtc, updatedAtUtc));
-
-            return context.UserPreferences
-                .AsNoTracking()
-                .Where(p => sessionIds.Contains(p.SessionId))
-                .ToDictionary(p => p.SessionId, ToDto);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error replacing the deleted themes {ThemeIds} in the stored preferences", string.Join(", ", themeIds));
             return [];
         }
+
+        // The last call to the database: a read after it could fail with the choices moved already
+        List<Guid> sessionIds = chosen.Select(p => p.SessionId).ToList();
+        DateTime updatedAtUtc = DateTime.UtcNow;
+        context.UserPreferences
+            .Where(p => sessionIds.Contains(p.SessionId))
+            .ExecuteUpdate(setters => setters
+                .SetProperty(p => p.SelectedTheme, replacementId)
+                .SetProperty(p => p.UpdatedAtUtc, updatedAtUtc));
+
+        foreach (UserPreferences preferences in chosen)
+        {
+            preferences.SelectedTheme = replacementId;
+        }
+
+        return chosen.ToDictionary(p => p.SessionId, ToDto);
     }
 
     /// <summary>

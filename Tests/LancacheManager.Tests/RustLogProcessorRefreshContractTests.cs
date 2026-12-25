@@ -204,11 +204,39 @@ public sealed class RustLogProcessorRefreshContractTests
         // and nothing waits in between.
         var finalize = source.IndexOf("if (!liveIngest && shouldFinalizeOperation)", StringComparison.Ordinal);
         Assert.True(finalize >= 0, "the interactive finalize branch is missing");
-        var cleared = source.IndexOf("if (_currentOperationId == ownerOperationId) IsProcessing = false;", finalize, StringComparison.Ordinal);
+        int finished = source.IndexOf("await FinishProcessingRepairAsync(", finalize, StringComparison.Ordinal);
         var completed = source.IndexOf("_operationTracker.CompleteOperation(ownerOperationId.Value, true", finalize, StringComparison.Ordinal);
-        Assert.True(cleared > finalize, "the interactive finalize branch must clear IsProcessing");
-        Assert.True(completed > cleared, "IsProcessing must clear before the operation completes");
+        Assert.True(finished > finalize, "the interactive finalize branch must finish its repair, which clears IsProcessing");
+        Assert.True(completed > finished, "IsProcessing must clear before the operation completes");
         Assert.DoesNotContain("Task.Delay(", source[finalize..completed], StringComparison.Ordinal);
+
+        int finish = source.IndexOf(
+            "private async Task<LogProcessingTerminalMetrics> FinishProcessingRepairAsync(", StringComparison.Ordinal);
+        int cleared = source.IndexOf("ReleaseProcessingState(operationId);", finish, StringComparison.Ordinal);
+        int saved = source.IndexOf("await repairOwner.FinishRepairAsync(", finish, StringComparison.Ordinal);
+        Assert.True(cleared > finish, "finishing the repair must clear IsProcessing");
+        Assert.True(saved > cleared, "IsProcessing must clear before the repair waits for its refresh");
+    }
+
+    // A log position reset takes the logs as soon as the import gives them back. Positions stored after that would
+    // undo the reset.
+    [Fact]
+    public void EveryEndingThatStoresPositionsStoresThemBeforeItGivesTheLogsBack()
+    {
+        string source = ReadSource("Infrastructure", "Services", "Rust", "RustLogProcessorService.cs");
+        const string merge = "var mergedPositions = MergedSourcePositions(";
+        int endings = 0;
+        for (int start = source.IndexOf(merge, StringComparison.Ordinal); start >= 0;
+            start = source.IndexOf(merge, start + merge.Length, StringComparison.Ordinal))
+        {
+            int recorded = source.IndexOf("_stateService.RecordLogIngestPass(", start, StringComparison.Ordinal);
+            int givenBack = source.IndexOf("await logLock.DisposeAsync();", start, StringComparison.Ordinal);
+            Assert.True(recorded > start, "an ending merges its positions and records no pass");
+            Assert.True(givenBack > recorded, "an ending gives the logs back before it records its pass");
+            endings++;
+        }
+
+        Assert.Equal(2, endings);
     }
 
     [Fact]

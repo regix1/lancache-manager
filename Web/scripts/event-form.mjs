@@ -79,6 +79,7 @@ export const mountEventModal = ({
       }),
       ApiService: { getEvents },
       SAVE_TIMEOUT_MS: 30_000,
+      ownCreateIn: make('src/utils/ownCreate.ts', 'ownCreateIn', {}),
       useReaderClock: () => ({}),
       useRefusedSave,
       useTimeFilter: () => ({

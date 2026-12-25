@@ -54,7 +54,10 @@ export default {
     if (globalThis.__server.cancelFailing) {
       throw new Error('offline');
     }
-  }
+  },
+  // No mapping has an id in the schedule status, so a run is followed only from its own events.
+  getEpicScheduleStatus: async () => ({ isProcessing: false, progressPercent: 0 }),
+  getTrackedOperation: async (id) => ({ id, active: true, status: 'running' })
 };
 `);
 
@@ -142,9 +145,11 @@ globalThis.clearTimeout = (timer) => {
 };
 const liveDeadlines = () => heldTimers.deadlines.filter((held) => !held.cleared);
 
-const { useEpicMappingAuth } = await import(
-  await compileToUrl('../src/hooks/useEpicMappingAuth.ts', {
+/** The shipped sign-in hook on the mapping run hook at `runUrl`. */
+const signInHook = async (runUrl) => {
+  const url = await compileToUrl('../src/hooks/useEpicMappingAuth.ts', {
     ...hookAliases,
+    './useEpicMappingRun': runUrl,
     '@services/apiError': apiErrorUrl,
     '@services/api.service': apiStubUrl,
     '@utils/error': moduleUrl(
@@ -159,6 +164,15 @@ const { useEpicMappingAuth } = await import(
     '../types': moduleUrl(
       "export const getIntegrationReasonKey = (reason) => { throw new Error('Unrecognized integration reason: ' + reason); };"
     )
+  });
+  return (await import(url)).useEpicMappingAuth;
+};
+const useEpicMappingAuth = await signInHook(hookAliases['./useEpicMappingRun']);
+// The same sign-in on the shipped mapping run hook, for the cases where a mapping shows progress.
+const useMappedEpicMappingAuth = await signInHook(
+  await compileToUrl('../src/hooks/useEpicMappingRun.ts', {
+    ...hookAliases,
+    '@services/api.service': apiStubUrl
   })
 );
 
@@ -195,7 +209,7 @@ const startServer = () => {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const mount = async () => {
+const mount = async (hookUnderTest = useEpicMappingAuth) => {
   const component = createComponent();
   const succeeded = { count: 0 };
   const failed = { count: 0, message: null };
@@ -208,7 +222,7 @@ const mount = async () => {
   };
   let hook = null;
   const render = () => {
-    hook = component.render(() => useEpicMappingAuth({ onSuccess, onError }));
+    hook = component.render(() => hookUnderTest({ onSuccess, onError }));
     return hook;
   };
   render();
@@ -692,6 +706,141 @@ test('a saved sign-in that was signed out before the read shows the sign-in fail
   assert.equal(epic.succeeded.count, 0);
   assert.equal(epic.failed.message, 'modals.epicAuth.errors.loginFailed');
 });
+
+/** Sends the typed code, lets its mapping report 40 percent, then loses the answer of the code check. */
+const loseAnswerWhileMapping = async (server, epic) => {
+  let release;
+  server.checkGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const submitted = epic.read().actions.handleAuthenticate();
+  epic.render();
+  epic.render();
+  const run = { operationId: 'mapping-1', stageKey: 'signalr.epicMapping.fetching', context: null };
+  globalThis.__emit('EpicMappingStarted', run);
+  globalThis.__emit('EpicMappingProgress', { ...run, percentComplete: 40 });
+  assert.equal(epic.render().state.mapping.phase, 'running', 'the mapping shows no progress');
+  release();
+  await submitted;
+  await settle();
+  return epic.render();
+};
+
+/** Shows the dialog again until its last reads have answered. */
+const settled = async (epic) => {
+  for (let step = 0; step < 4; step += 1) {
+    epic.render();
+    await settle();
+  }
+  return epic.render();
+};
+
+const decidedEndings = {
+  'saved, then signed out': (server) => {
+    server.endings['attempt-a'] = completedEnding;
+  },
+  'canceled with a reason': (server) => {
+    server.endings['attempt-a'] = {
+      attemptId: 'attempt-a',
+      status: 'canceled',
+      stageKey: 'errors.integration.attemptExpired'
+    };
+  },
+  'replaced by another attempt': (server) => {
+    server.pendingAttempt = 'attempt-other';
+  }
+};
+for (const [name, end] of Object.entries(decidedEndings)) {
+  test(`a sign-in that ended (${name}) leaves no mapping progress and the next one starts clean`, async () => {
+    const server = startServer();
+    const epic = await mount(useMappedEpicMappingAuth);
+    await reachCodeForm(epic);
+    end(server);
+    await loseAnswerWhileMapping(server, epic);
+    const ended = await settled(epic);
+
+    assert.ok(ended.state.error, 'the ending shows no reason');
+    assert.equal(ended.state.mapping.phase, 'none', 'the mapping of the ended sign-in still shows');
+    globalThis.__emit('EpicMappingProgress', {
+      operationId: 'mapping-1',
+      percentComplete: 60,
+      stageKey: 'signalr.epicMapping.fetching',
+      context: null
+    });
+    assert.equal(epic.render().state.mapping.phase, 'none', 'a late event brings the mapping back');
+
+    server.pendingAttempt = null;
+    server.nextAttempt = 'attempt-b';
+    await reachCodeForm(epic);
+    assert.equal(
+      epic.render().state.mapping.phase,
+      'none',
+      'the next sign-in does not start clean'
+    );
+    void epic.read().actions.handleAuthenticate();
+    epic.render();
+    epic.render();
+    globalThis.__emit('EpicMappingStarted', {
+      operationId: 'mapping-2',
+      stageKey: 'signalr.epicMapping.starting',
+      context: null
+    });
+    const next = epic.render().state.mapping;
+    assert.deepEqual(
+      [next.phase, next.percent],
+      ['running', 0],
+      'the next mapping is not followed'
+    );
+    await settled(epic);
+  });
+}
+
+const undecidedEndings = {
+  'its read failed': (server) => {
+    server.statusFailing = true;
+  },
+  'the server still ran it at the deadline': (server) => {
+    server.pendingAttempt = 'attempt-a';
+  }
+};
+for (const [name, end] of Object.entries(undecidedEndings)) {
+  test(`a sign-in given up undecided (${name}) that was saved after all keeps its mapping run`, async () => {
+    const server = startServer();
+    const epic = await mount(useMappedEpicMappingAuth);
+    await reachCodeForm(epic);
+    end(server);
+    await loseAnswerWhileMapping(server, epic);
+    await settled(epic);
+    assert.equal(epic.read().state.awaitingEnding, true, 'the dialog does not wait for the ending');
+
+    if (server.statusFailing) {
+      globalThis.__emit('IntegrationLoginEnded', { attemptId: 'attempt-a' });
+    } else {
+      liveDeadlines()[0].callback();
+    }
+    const given = await settled(epic);
+    assert.equal(given.state.error, 'errors.integration.attemptExpired');
+
+    server.statusFailing = false;
+    server.pendingAttempt = null;
+    server.isAuthenticated = true;
+    const run = {
+      operationId: 'mapping-1',
+      stageKey: 'signalr.epicMapping.fetching',
+      context: null
+    };
+    globalThis.__emit('EpicMappingProgress', { ...run, percentComplete: 70 });
+    const mapping = epic.render().state.mapping;
+    assert.deepEqual([mapping.phase, mapping.percent], ['running', 70], 'the run is not followed');
+    globalThis.__emit('EpicMappingComplete', {
+      ...run,
+      success: true,
+      canceled: false,
+      percentComplete: 100
+    });
+    assert.equal(epic.render().state.mapping.phase, 'done');
+  });
+}
 
 test('a saved sign-in beside another session pending sign-in still closes with success', async () => {
   const server = startServer();

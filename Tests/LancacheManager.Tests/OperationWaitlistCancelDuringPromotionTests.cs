@@ -208,6 +208,32 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
         Assert.False(harness.StartEntered.IsCompleted);
     }
 
+    // The card of a waiting job can be seen and canceled from its registration on, before the job stands in the
+    // queue. The cancel's own step, on the thread pool, then finds nothing to take out of the queue and does not
+    // come back, so the queue has to end the job itself. That step cannot help here: this thread holds the lock it
+    // needs from the cancel until the status is read.
+    [Fact]
+    public async Task CancelBeforeTheWaiterJoinsTheQueue_EndsCanceledWhileTheBlockerRunsAsync()
+    {
+        var harness = new PromotionHarness(cancelFirstQueued: true);
+
+        Task<OperationStartResponse> queued = harness.EnqueueBehindBlockerAsync();
+        Assert.True(queued.IsCompletedSuccessfully, "the queue left this thread, so the lock is held by another one");
+        OperationStartResponse canceled = await queued;
+        OperationStatus status = harness.Tracker.GetOperation(canceled.OperationId)!.Status;
+        harness.ReleaseQueueLock();
+
+        Assert.Equal(OperationStatus.Canceled, status);
+        harness.ReleaseBlocker();
+        await harness.WaitForPromotionPassAsync();
+        Assert.False(harness.StartEntered.IsCompleted, "the canceled job started");
+
+        await harness.EnqueueBehindBlockerAsync();
+        harness.ReleaseBlocker();
+        await harness.StartEntered.WaitAsync(TimeSpan.FromSeconds(5));
+        harness.ReleaseStart();
+    }
+
     [Fact]
     public async Task ARequestDoesNotJoinAWaiterThatIsBeingCanceledAsync()
     {
@@ -299,13 +325,25 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
         private readonly OperationWaitlistService _queue;
         private Guid _blockerId;
 
-        public PromotionHarness()
+        /// <param name="cancelFirstQueued">
+        /// Cancels the first job that is registered as queued before the queue learns its id, and then holds the
+        /// queue's lock on the calling thread until <see cref="ReleaseQueueLock"/>.
+        /// </param>
+        public PromotionHarness(bool cancelFirstQueued = false)
         {
             var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);
             Tracker = new UnifiedOperationTracker(processManager, NullLogger<UnifiedOperationTracker>.Instance);
             var conflictChecker = OperationConflictTestServices.Create(Tracker, NullLogger<OperationConflictChecker>.Instance);
+            IUnifiedOperationTracker queueTracker = Tracker;
+            if (cancelFirstQueued)
+            {
+                queueTracker = DispatchProxy.Create<IUnifiedOperationTracker, FirstQueuedCanceled>();
+                var canceling = (FirstQueuedCanceled)(object)queueTracker;
+                canceling.Inner = Tracker;
+                canceling.OnCanceled = () => Monitor.Enter(QueueLock);
+            }
             _queue = new OperationWaitlistService(
-                Tracker, conflictChecker, NullLogger<OperationWaitlistService>.Instance);
+                queueTracker, conflictChecker, NullLogger<OperationWaitlistService>.Instance);
 
             _promotedCts.Token.Register(() => _promotedCanceled.TrySetResult());
         }
@@ -317,6 +355,12 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
         public Task PromotedCanceled => _promotedCanceled.Task;
 
         public CancellationToken PromotedToken => _promotedCts.Token;
+
+        private object QueueLock => typeof(OperationWaitlistService)
+            .GetField("_sync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(_queue)!;
+
+        public void ReleaseQueueLock() => Monitor.Exit(QueueLock);
 
         public async Task<OperationStartResponse> EnqueueBehindBlockerAsync()
         {
@@ -384,6 +428,31 @@ public sealed class OperationWaitlistCancelDuringPromotionTests
             await _releaseStart.Task;
             return Tracker.RegisterOperation(
                 OperationType.GameDetection, "Game Detection", _promotedCts);
+        }
+    }
+
+    /// <summary>The tracker of a person who cancels the first waiting card the moment it appears.</summary>
+    internal class FirstQueuedCanceled : DispatchProxy
+    {
+        private bool _done;
+
+        public IUnifiedOperationTracker Inner { get; set; } = null!;
+
+        public Action OnCanceled { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            object? result = targetMethod!.Invoke(Inner, args);
+            if (!_done
+                && targetMethod.Name == nameof(IUnifiedOperationTracker.RegisterOperation)
+                && result is Guid id
+                && Inner.GetOperation(id)!.Status == OperationStatus.Queued)
+            {
+                _done = true;
+                Inner.CancelOperation(id);
+                OnCanceled();
+            }
+            return result;
         }
     }
 }

@@ -203,7 +203,7 @@ export const formatGameRemovalProgressMessage = (event: GameRemovalProgressEvent
     event.steamAppId,
     event.epicAppId
   );
-  const fallbackStageKey = removalStageKey(kind, 'starting');
+  const fallbackStageKey = removalStageKey(kind);
 
   return event.stageKey
     ? i18n.t(event.stageKey, event.context ?? fallbackContext)

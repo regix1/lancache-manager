@@ -296,6 +296,13 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         onError?.(message);
         return false;
       };
+      // A sign-in known to have ended without an account takes its mapping progress along. One whose ending could not
+      // be read may have been saved, so its mapping stays followed.
+      const endWithoutAccount = (message: string): false => {
+        setMappingArmed(false);
+        clearMapping();
+        return endWithError(message);
+      };
       if (next === null) {
         if (!final) return null;
         const result = endWithError(t('errors.integration.attemptExpired'));
@@ -317,12 +324,12 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
           return true;
         }
         // Saved, then signed out (a logout from another tab) before this read.
-        return endWithError(t('modals.epicAuth.errors.loginFailed'));
+        return endWithoutAccount(t('modals.epicAuth.errors.loginFailed'));
       }
-      if (ending) return endWithError(t(ending.stageKey, ending.context ?? {}));
+      if (ending) return endWithoutAccount(t(ending.stageKey, ending.context ?? {}));
       // With no ending and another attempt (or none) running, the server no longer knows this one.
       if (next.attemptId !== askedAttempt)
-        return endWithError(t('errors.integration.attemptExpired'));
+        return endWithoutAccount(t('errors.integration.attemptExpired'));
       // Still this caller's pending sign-in. A final read (at the attempt's deadline, or after the server announced its
       // end) decides anyway: a browser clock that runs ahead or a host clock that stepped back must not leave the dialog
       // waiting with nothing left to come. A sign-in that still saves shows on the next status read.
@@ -334,7 +341,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       }
       return null;
     },
-    [identity, onSuccess, onError, t]
+    [identity, onSuccess, onError, t, clearMapping]
   );
 
   // Epic announces an attempt only once it has ended, so the read after that announcement decides even when it fails.

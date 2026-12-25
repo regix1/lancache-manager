@@ -65,7 +65,7 @@ public sealed class EpicSignInMappingTests
     }
 
     [Fact]
-    public async Task CancelingARunWhileItRenewsTheSavedLoginEndsTheRunAtOnceAsync()
+    public async Task CancelingARunWhileItRenewsTheSavedLoginStoresTheAnswerAndThenEndsTheRunAsync()
     {
         using var rig = new Rig(r => r.Fixture.State);
         await rig.SignInAsync();
@@ -78,12 +78,22 @@ public sealed class EpicSignInMappingTests
             .GetField("_startupAutoReconnectCompleted", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(rig.Service)!)
             .TrySetResult(true);
         var renewing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rig.Handler.Before = async (request, cancellationToken) =>
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int requestsAfterTheRenewal = 0;
+        rig.Handler.Answer = async (request, cancellationToken) =>
         {
-            if (request.Method != HttpMethod.Post) return;
+            if (request.Method != HttpMethod.Post)
+            {
+                Interlocked.Increment(ref requestsAfterTheRenewal);
+                return null;
+            }
             renewing.TrySetResult();
-            await Task.Delay(Timeout.Infinite, cancellationToken);
+            // TaskCompletionSource.Task takes no token
+            await answered.Task.WaitAsync(cancellationToken);
+            return StubHttpMessageHandler.JsonResponse(
+                $$"""{"access_token":"access","refresh_token":"renewed","expires_at":"{{DateTime.UtcNow.AddHours(1):O}}","refresh_expires":28800,"expires_in":3600,"displayName":"owner","account_id":"epic"}""");
         };
+        int runsBefore = rig.Tracker.GetRuns().Runs.Count;
         using var run = new CancellationTokenSource();
 
         var work = (Task)typeof(EpicMappingService)
@@ -91,8 +101,13 @@ public sealed class EpicSignInMappingTests
             .Invoke(rig.Service, [run.Token])!;
         await renewing.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await run.CancelAsync();
+        // The saved token is spent once it was sent, so the run waits for its answer.
+        answered.TrySetResult();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("renewed", rig.Fixture.Epic.GetAuthData().RefreshToken);
+        Assert.Equal(0, requestsAfterTheRenewal);
+        Assert.Equal(runsBefore, rig.Tracker.GetRuns().Runs.Count);
     }
 
     [Fact]

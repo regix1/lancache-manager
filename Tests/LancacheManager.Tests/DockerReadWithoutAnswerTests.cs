@@ -1,9 +1,7 @@
 using System.Reflection;
 using Docker.DotNet;
-using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.StatusCheck;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -43,12 +41,7 @@ public sealed class DockerReadWithoutAnswerTests
             }
             else
             {
-                var source = new LancacheEnvironmentSource(
-                    NullLogger<LancacheEnvironmentSource>.Instance,
-                    DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>());
-                typeof(LancacheEnvironmentSource)
-                    .GetField("_dockerClient", BindingFlags.NonPublic | BindingFlags.Instance)!
-                    .SetValue(source, dockerClient);
+                LancacheEnvironmentSource source = LancacheEnvironmentSourceCancelTests.NewSource(dockerClient);
                 read = () => source.GetValueAsync("DISABLE_STEAM", CancellationToken.None);
             }
 

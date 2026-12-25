@@ -90,9 +90,7 @@
     "addressHelp": "本地地址说明",
     "advanced": "高级设置",
     "advancedHint": "用于测试此连接的账户会自动关联到主管理员。",
-    "additionalUsers": "允许其他单点登录用户",
     "allowedSubjects": "允许的主体（可选）",
-    "oidcSafety": "启用前会测试连接。测试失败将保留当前登录设置。",
     "acknowledge": "我了解，任何能访问此应用的人都将获得管理权限，无需登录，并且所有账户都会被删除。",
     "wipeConfirm": {
       "title": "删除所有账户",
@@ -126,12 +124,10 @@
     "cancel": "取消",
     "continue": "继续",
     "save": "保存访问设置",
-    "saveAndTest": "保存并测试单点登录",
     "done": "完成",
     "sso": "单点登录",
     "signInSso": "使用 {{name}} 继续",
     "change": "更改",
-    "signInMethod": "登录方式",
     "ownerServiceHeading": "登录方式",
     "localPasswordHeading": "创建本地密码",
     "localPasswordDescription": "您的管理员账户由单点登录创建，尚无密码。请现在设置密码，以便更改后仍可登录。",
@@ -263,7 +259,6 @@
     "confirm": "确认",
     "save": "保存",
     "delete": "删除",
-    "edit": "编辑",
     "close": "关闭",
     "dismiss": "忽略",
     "help": "帮助",
@@ -353,7 +348,6 @@
       "pm": "下午",
       "selectedLabel": "已选择：",
       "timeLabel": "时间：",
-      "title": "选择日期和时间",
       "weekDays": ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
     },
     "languageSelector": {
@@ -437,6 +431,7 @@
         "cacheFoldersNotCleared": "以下缓存文件夹未清除，因为其链接的磁盘无法访问：{{folders}}。其中的文件仍然保留；其余缓存已清除。",
         "logFilesSkipped": "以下日志文件出错，已跳过：{{fileNames}}。其他文件中的 {{entriesSaved}} 条记录已保存。",
         "cacheFoldersUnchecked": "以下缓存文件夹未检查，其中的内容未标记为已驱逐：{{folders}}。这些文件夹不存在、没有缓存文件或无法完整读取；其余缓存已检查。",
+        "cacheFoldersEmpty": "以下缓存文件夹中没有文件，因此保留了上次扫描的游戏和服务：{{folders}}。请检查各磁盘是否已挂载。",
         "logFoldersMissing": "下载记录已移除，但由于日志文件夹不存在，这些数据源中的日志行仍然保留：{{datasources}}。从头重新读取这些日志可能会让它们再次出现。",
         "logLinesKept": "下载记录已移除，但由于无法修改日志文件（权限被拒绝），这些数据源中的部分日志行仍然保留：{{datasources}}。从头重新读取这些日志可能会让它们再次出现。",
         "datasourcesNotRepaired": "修复已完成，但跳过了以下数据源，因为它们已被移除或文件夹已更改：{{datasources}}。",
@@ -659,7 +654,6 @@
       "pm": "下午"
     },
     "notAvailable": "N/A",
-    "unknown": "未知",
     "errors": {
       "serverUnreachable": "无法连接到 LANCache Manager 服务器。",
       "requestFailed": "服务器无法完成此请求。",
@@ -694,7 +688,6 @@
     "cacheMissesDesc": "从互联网下载的数据"
   },
   "status": {
-    "connectedTooltip": "API 状态：已连接 - 所有后端服务正常运行",
     "disconnectedTooltip": "API 状态：已断开 - 无法连接到后端服务",
     "reconnectingTooltip": "API 状态：重新连接中 - 正在尝试恢复与后端服务的连接",
     "staleDataTooltip": "部分仪表盘数据无法刷新，正在显示最近的有效数据。",
@@ -898,7 +891,6 @@
       "loadFailed": "加载最近下载失败",
       "recent": "最近",
       "active": "活跃",
-      "inProgress": "进行中",
       "allServices": "所有服务",
       "allClients": "所有客户端",
       "hitRate": "命中率",
@@ -1226,7 +1218,6 @@
   },
   "user": {
     "accounts": {
-      "title": "用户账户",
       "mainAdmin": "主管理员",
       "roles": {
         "user": "用户"
@@ -1296,9 +1287,7 @@
         "SLOW": "慢速（60秒）"
       },
       "timeFormats": {
-        "title": "允许的时间格式",
         "placeholder": "允许的格式",
-        "note": "如果当前默认格式被从此列表中移除，剩余的第一个格式将成为访客的默认格式",
         "server24h": {
           "label": "服务器（24小时制）",
           "description": "服务器时区，24小时制"
@@ -1322,12 +1311,10 @@
       },
       "preferences": {
         "sharpCorners": {
-          "label": "方角",
-          "description": "使用方角而非圆角"
+          "label": "方角"
         },
         "datasourceLabels": {
-          "label": "数据源标签",
-          "description": "在多数据源模式下显示"
+          "label": "数据源标签"
         },
         "clientNicknames": {
           "label": "客户端昵称",
@@ -1341,31 +1328,11 @@
       },
       "prefill": {
         "existingGuestsNote": "开启某个服务时，也会向已登录且该服务没有未过期授权的访客立即授予访问权限；关闭它或更改时长、线程数只影响新的访客会话。要撤销或修改已登录访客的权限，请在列表中选择该访客。",
-        "warning": "安全风险：所有访客（包括已登录的）都将能够触发预填充。建议保持关闭，改为按会话授予访问权限。",
-        "services": {
-          "help": {
-            "aboutTitle": "关于"
-          },
-          "steamDescription": "使用 Steam 账户中的所选游戏、最近游戏、热门游戏或所有游戏预填充 LAN 缓存。",
-          "epicDescription": "使用 Epic Games 账户中的所选游戏、热门游戏或所有游戏预填充 LAN 缓存。",
-          "battlenetDescription": "使用所选游戏或完整的 Battle.net 公开目录预填充 LAN 缓存。",
-          "riotDescription": "使用所选游戏或所有公开的 Riot CDN 内容预填充 LAN 缓存。",
-          "xboxDescription": "使用账户中的所选游戏、最近游戏、热门游戏或所有 Xbox 和 Microsoft Store 游戏预填充 LAN 缓存。"
-        },
-        "enableByDefault": {
-          "label": "默认启用",
-          "description": "新访客自动获得预填充权限"
-        },
-        "duration": {
-          "label": "权限时长",
-          "description": "预填充权限授予后的持续时间。此设置同时决定该服务访客容器的最长运行时间，超时后会自动停止；更改此设置不会影响已在运行的容器。"
-        },
         "errors": {
           "loadConfig": "加载预填充配置失败",
           "update": "更新预填充配置失败"
         },
         "maxThreads": {
-          "label": "最大下载线程数",
           "noLimit": "无限制",
           "threadsCount": "{{count}} 个线程",
           "threadsCount_other": "{{count}} 个线程"
@@ -1543,7 +1510,6 @@
     "sharedAccess": "共享访问",
     "initialLoadFailed": "加载会话失败",
     "accountFilter": "账户",
-    "title": "活跃会话",
     "device": {
       "unknownDevice": "未知设备",
       "unknownBrowser": "未知",
@@ -1555,19 +1521,12 @@
       "inactive": "不活跃",
       "revoked": "已撤销"
     },
-    "history": {
-      "summary": "已退出或过期的会话。"
-    },
     "labels": {
       "sessionId": "会话 ID",
       "sessionIdWithValue": "会话 ID：{{id}}",
-      "lastSeenShort": "最后出现",
       "theme": "主题"
     },
     "currentSessionShort": "你",
-    "empty": {
-      "title": "没有活跃会话"
-    },
     "filters": {
       "guest": "访客"
     },
@@ -1577,30 +1536,6 @@
     "sessionTypes": {
       "accountSession": "账户会话",
       "guestSession": "访客会话"
-    },
-    "help": {
-      "sessionTypes": {
-        "title": "会话类型",
-        "authenticated": {
-          "label": "已验证",
-          "description": "完全访问所有功能。会话持续30天，活动时自动续期。"
-        },
-        "guest": {
-          "label": "访客",
-          "description": "仅查看权限。{{hours}}小时后过期。"
-        }
-      },
-      "actions": {
-        "title": "操作",
-        "revoke": {
-          "label": "撤销",
-          "description": "立即结束访客会话并将其登出"
-        },
-        "delete": {
-          "label": "删除",
-          "description": "将会话历史列表中移除该设备"
-        }
-      }
     },
     "access": {
       "title": "访客访问"
@@ -1626,14 +1561,8 @@
     "preferencesModal": {
       "tooltips": "工具提示",
       "stickyNotifications": {
-        "title": "固定通知",
-        "description": "滚动时保持通知栏固定在顶部"
-      },
-      "staticNotifications": {
-        "title": "保持通知可见",
-        "description": "禁用所有通知的自动关闭，直到手动关闭"
-      },
-      "save": "保存首选项"
+        "title": "固定通知"
+      }
     },
     "prefill": {
       "title": "预填充访问权限",
@@ -1648,8 +1577,7 @@
       "savePreferences": "保存首选项失败",
       "logout": "登出失败"
     },
-    "searchPlaceholder": "搜索名称、设备或 IP",
-    "summary": "当前已登录的设备及其偏好设置。"
+    "searchPlaceholder": "搜索名称、设备或 IP"
   },
   "downloads": {
     "provisional": {
@@ -1664,9 +1592,6 @@
       "inferenceHelp": "当前活动根据已完成的缓存请求推断。安静的会话可能显示为零速度。历史筛选器不会更改此当前视图。"
     },
     "header": {
-      "historical": {
-        "title": "历史视图"
-      },
       "transferSpeed": "当前速度",
       "activeGames": "{{count}} 个下载",
       "activeGames_other": "{{count}} 个下载",
@@ -2989,7 +2914,6 @@
       "title": "损坏检测与移除",
       "titleShort": "损坏检测与移除",
       "summary": "查找结构无效的缓存文件或重复 MISS 已标记文件，并仅移除已保存扫描验证过的精确路径。",
-      "scanningMessage": "正在扫描日志，查找仍在磁盘上却反复缓存未命中的文件…对于大型日志文件，可能需要几分钟。",
       "scanningRepeatedMissMessage": "正在扫描日志，查找仍在磁盘上却反复缓存未命中的文件…对于大型日志文件，可能需要几分钟。",
       "scanningStructuralMessage": "正在检查 nginx 缓存头、有效负载偏移和权威有效负载长度…仅标记已证实的结构故障。",
       "loadingCachedData": "正在加载已缓存的扫描数据…",
@@ -2998,7 +2922,6 @@
       "removalActive": "{{operation}}正在运行或等待中，暂时无法使用。请在其完成后重试。",
       "nothingSelected": "请先选择至少一个服务。",
       "loadingDetails": "正在加载已存储的证据…",
-      "removeAllServices": "全部移除",
       "removeAllInvalid": "移除所有无效文件",
       "removeAllSuspects": "移除所有已标记文件",
       "removeSelectedInvalid": "移除所选无效文件",
@@ -3006,8 +2929,6 @@
       "removeInvalid": "移除无效文件",
       "removeSuspect": "移除已标记文件",
       "removing": "正在移除…",
-      "runScan": "运行扫描",
-      "runAgain": "再次运行",
       "fullScan": "全面扫描",
       "incrementalScan": "增量扫描",
       "structuralScanHelp": "全面扫描会重新读取每个缓存文件。增量扫描只重新读取大小或时间戳发生变化的文件；没有基线时会先完整读取一次。",
@@ -3027,8 +2948,6 @@
       "repeatedMissBadge": "重复 MISS",
       "observedAt": "观察时间：",
       "observedWindow": "{{first}}–{{last}}",
-      "suspectCount": "{{formattedCount}} 个已标记文件",
-      "suspectCount_other": "{{formattedCount}} 个已标记文件",
       "flaggedCount": "{{formattedCount}} 个已标记文件",
       "flaggedCount_other": "{{formattedCount}} 个已标记文件",
       "expandDetails": "显示 {{service}} 的已标记文件",
@@ -3166,16 +3085,12 @@
       },
       "modal": {
         "title": "移除已标记缓存文件",
-        "confirmRemove": "移除此扫描为 {{service}} 验证的精确缓存路径？",
         "removalSummaryStructural": "将删除匹配的缓存文件及其保存的扫描记录。扫描后发生变化的文件会被跳过，且此操作无法撤销。",
         "removalSummaryRepeatedMiss": "将删除匹配的缓存文件及其日志和数据库记录。已经不存在的文件会被跳过，且此操作无法撤销。",
         "removalScopeService": "最多删除 {{service}} 的 {{count}} 个文件。",
         "removalScopeAllServices": "将依次处理每个受影响的服务。",
-        "deleteCacheAndLogs": "删除缓存和日志",
-        "removeAllTitle": "移除所有已标记缓存文件",
         "confirmRemoveAll": "移除 {{services}} 个服务中的 {{candidates}} 个已标记缓存文件？",
         "confirmRemoveSelected": "移除 {{services}} 个所选服务中的 {{candidates}} 个已标记缓存文件？",
-        "removeAllConfirm": "移除所有已标记文件",
         "structuralTitle": "移除无效缓存文件",
         "repeatedMissTitle": "移除重复 MISS 已标记文件",
         "confirmRemoveStructural": "移除为 {{service}} 找到的无效缓存文件？",
@@ -4173,14 +4088,10 @@
               "duplicate": "复制",
               "enable": "启用",
               "disable": "禁用",
-              "enableSchedule": "启用",
-              "disableSchedule": "禁用",
               "delete": "删除",
               "deleteTitle": "删除 {{service}} 的计划“{{name}}”？",
               "deleteBody": "删除此已保存的计划，不会停止或删除该服务的容器。",
-              "lastRecord": "此服务必须保留至少一个计划。",
               "missing": "此计划已不存在。请关闭此窗口并刷新计划列表。",
-              "saveAs": "复制",
               "copySuffix": "副本",
               "nameRequired": "请先输入计划名称再保存。",
               "nameTaken": "{{service}} 已存在名为“{{name}}”的计划。请改用其他名称。",
@@ -4194,19 +4105,12 @@
             "enabled": "启用",
             "service": "服务",
             "preset": "预设",
-            "presetAll": "全部",
-            "presetRecent": "最近",
-            "presetTop": "前 {{count}}",
             "topCount": "前 N 项数量",
-            "targetPlatforms": "目标平台",
             "force": "强制重新下载",
-            "maxConcurrencyAuto": "自动",
-            "maxConcurrencyFixed": "固定",
             "authStatus": "认证状态",
             "authenticatedAs": "已登录为 {{name}}",
             "loginRequired": "需要登录",
             "loginPending": "登录处理中",
-            "anonymousReady": "无需登录",
             "logIn": "登录",
             "loginToSteam": "登录 Steam",
             "loginToEpic": "登录 Epic Games",
@@ -4215,15 +4119,12 @@
             "saving": "正在保存计划...",
             "saveFailed": "保存计划失败",
             "loadFailed": "加载计划预填充的计划失败",
-            "lastSaved": "上次保存于 {{time}}",
             "title": "计划预填充计划",
             "loading": "正在加载计划...",
             "loadError": "加载计划失败：{{error}}",
             "saveError": "保存计划失败：{{error}}",
             "empty": "暂无已保存的计划。",
             "label": "计划预填充",
-            "authWarning": "{{services}} 需要登录后才能为这些服务运行计划预填充。",
-            "authWarning_other": "{{services}} 需要登录后才能为这些服务运行计划预填充。",
             "zeroEnabledWarning": "未启用任何计划。在至少启用一个计划之前，计划预填充不会下载任何内容。",
             "bulkToggle": {
               "label": "所有计划",
@@ -4255,23 +4156,13 @@
             "persistentContainer": {
               "help": "用于游戏库、登录和下载的长期容器。当前 Steam 容器一次只能运行一个预填充任务，并依次下载游戏。“连接数”控制当前游戏的请求数量。",
               "error": "持久预填充容器操作失败：{{error}}",
-              "downloadNow": "运行此计划",
-              "cancelDownload": "取消下载",
-              "downloadRequiresAuth": "下载前请先登录持久容器。",
-              "downloadRequiresSelection": "下载前请至少选择一个游戏。",
-              "downloadProgress": "正在下载 {{game}}。已传输 {{bytes}}。",
-              "downloadProgressGeneric": "正在下载。已传输 {{bytes}}。"
+              "downloadRequiresAuth": "下载前请先登录持久容器。"
             },
             "persistentContainers": {
               "loadingStatus": "正在加载容器状态…",
-              "manualLogin": "手动登录",
               "reuseIntegrationLogin": "使用我保存的登录",
               "savedLoginChecking": "正在检查您保存的登录...",
-              "savedLoginAccountRequired": "请使用您自己的 LANCache 账户登录，以使用保存的登录。",
-              "savedLoginMissing": "此 LANCache 账户没有保存可用的登录。请在集成中重新登录，或在此处手动登录。",
-              "savedLoginUnknown": "无法检查您保存的登录。请重新打开此设置以重试，或在此处手动登录。",
               "savedLoginAvailable": "已保存的登录：{{account}}。",
-              "pipelineLabel": "容器状态",
               "steps": {
                 "container": "容器",
                 "account": "账户",
@@ -4280,12 +4171,8 @@
                 "idle": "空闲",
                 "downloading": "正在下载"
               },
-              "stats": {
-                "gamesSelected": "已选游戏"
-              },
               "workflow": {
                 "stopped": "启动共享服务容器并登录，再为此计划选择游戏。",
-                "stoppedAnonymous": "启动共享服务容器，再为此计划选择游戏。",
                 "needsLogin": "登录共享服务容器，再为此计划选择游戏。",
                 "selectGames": "为此计划选择游戏，然后保存。",
                 "ready": "共享服务容器已就绪。请先保存此计划，再运行它。"
@@ -4317,14 +4204,10 @@
               "partialSave": "部分设置已保存。请重试仍显示错误的项目。",
               "loading": "正在加载设置...",
               "error": "无法读取持久容器登录有效期，该字段将保持锁定：{{error}}",
-              "sharedContainerSettings": "登录与重启设置",
               "persistentValidityLabel": "持久容器登录有效期（天）",
-              "persistentValidityHelp": "持久容器会无限期运行。其登录会持续此天数，到期后需要重新登录。允许范围：{{min}}-{{max}} 天。",
               "persistenceModeLabel": "重启后",
-              "persistenceModeHelp": "此应用重启时，各平台容器会发生的情况。完全持久化还会保存登录信息，因此容器在断电后也能恢复。",
               "persistenceModeWarning": "完全持久化会将登录令牌保存在此服务器的存储中，使其在重启和断电后仍然有效。任何能访问此服务器的人都可以使用这些令牌。如果此服务器是共享的，请使用其他模式。",
               "persistenceMode": {
-                "useGlobal": "使用全局设置",
                 "killOnRestart": "停止并注销",
                 "keepAcrossRestart": "保持运行",
                 "fullPersistence": "完全持久化"
@@ -4348,7 +4231,6 @@
             },
             "platforms": {
               "description": "选择一个平台，在同一视图中配置该服务的全部设置。",
-              "navLabel": "预填充平台",
               "nav": {
                 "loginRequired": "需要登录"
               },
@@ -4364,9 +4246,7 @@
                 "disabled": "已禁用",
                 "on": "开",
                 "off": "关",
-                "containerReady": "容器已登录",
                 "containerRunning": "容器需要登录",
-                "containerShort": "容器",
                 "loggedIn": "已登录",
                 "loginRequired": "需要登录",
                 "visible": "显示",
@@ -4395,9 +4275,7 @@
               "notifications": "显示时机",
               "notificationsHelp": "选择此平台的预填充进度何时显示在通知栏中：每次运行、仅手动运行，或从不显示。",
               "notificationStyle": "样式",
-              "notificationStyleHelp": "通知显示时的外观：完整卡片，或可展开的细状态条。",
-              "persistenceModeOverride": "重启后",
-              "persistenceModeOverrideHelp": "覆盖上方的全局“重启后”设置，仅适用于此平台。保持“使用全局设置”以遵循上方的默认值。"
+              "notificationStyleHelp": "通知显示时的外观：完整卡片，或可展开的细状态条。"
             },
             "presets": {
               "all": "全部",
@@ -4427,13 +4305,7 @@
               "maxConcurrency": "{{service}} 的连接数必须介于 {{min}} 和 {{max}} 之间。",
               "unsupportedPreset": "{{service}} 不支持「{{preset}}」预设。请选择其他预设。"
             },
-            "auth": {
-              "authPathsBattleNet": "Battle.net 不使用计划认证。运行为匿名。请在 Battle.net 计划设置中配置预设。",
-              "authPathsRiot": "Riot 不使用计划认证。运行为匿名。请在 Riot 计划设置中配置预设。",
-              "authPathsPersistent": "持久容器用于所有平台的游戏库浏览和游戏选择。启动容器并在其中登录，是计划预填充唯一需要的登录。"
-            },
             "errors": {
-              "recordAction": "无法更新此计划。",
               "sharedSettings": "无法保存共享容器设置。"
             },
             "runAll": "全部运行",
@@ -4525,12 +4397,7 @@
             "serviceProgress": "{{service}}：{{message}}",
             "downloadedOfTotal": "{{downloaded}}/{{total}}（{{percent}}）"
           },
-          "runService": "运行",
-          "runServiceTooltip": "立即运行此服务",
-          "runServiceStarted": "{{service}} 已开始",
-          "runNowNoSchedule": "请启用一个预填充计划后再运行",
-          "cancelService": "取消",
-          "cancelServiceTooltip": "停止此服务的运行"
+          "runNowNoSchedule": "请启用一个预填充计划后再运行"
         },
         "epicMapping": {
           "displayName": "Epic 游戏映射",
@@ -5062,11 +4929,6 @@
     "endSession": "结束会话",
     "persistent": {
       "stopped": "已停止",
-      "savedSchedule": {
-        "title": "使用已保存的计划",
-        "cancel": "取消运行"
-      },
-      "logIn": "登录",
       "logOut": "退出登录",
       "finishingSavedSignIn": "正在先完成已保存的登录，可能需要几分钟。",
       "sessionReplaced": "此登录会话已被新的会话替换。请重新登录。",
@@ -5086,10 +4948,8 @@
         "riot": "Riot"
       },
       "status": {
-        "running": "容器运行中",
         "stopped": "容器已停止",
-        "loggedIn": "已登录",
-        "notLoggedIn": "未登录"
+        "loggedIn": "已登录"
       },
       "reloginRequiredBy": "需要重新登录的截止时间",
       "timeRemaining": "剩余 {{time}}",
@@ -5152,6 +5012,7 @@
       "approvalTimedOut": "等待您批准登录超时。",
       "signInRefused": "登录未通过，请检查您的信息后重试。",
       "deviceCodeExpired": "该登录代码在获得批准前已失效。",
+      "xboxAccountRefused": "Xbox 拒绝了已保存的 Microsoft 账户。请输入新代码，并使用 Xbox 接受的账户登录。",
       "errors": {
         "twoFactorRequired": "请输入您的两步验证码",
         "emailCodeRequired": "请输入您的邮箱验证码",
@@ -5215,7 +5076,6 @@
       "downloading": "下载中",
       "reconnecting": "重新连接中...",
       "reconnectingMessage": "预填充进行中。正在重新连接以获取当前状态...",
-      "appId": "应用 {{id}}",
       "elapsed": "已用时",
       "preparingOperation": "正在准备预填充操作...",
       "gameXofN": "第 {{current}} 个游戏，共 {{total}} 个",
@@ -5245,7 +5105,6 @@
       "utilitiesActions": "工具操作"
     },
     "settings": {
-      "targetPlatforms": "目标平台",
       "downloadThreads": "连接数",
       "os": {
         "windows": {
@@ -5339,7 +5198,6 @@
         "label": "清除数据库",
         "description": "移除缓存记录"
       },
-      "prefillSelectedCount": "预填充已选 ({{count}})",
       "selectGamesFirst": "请先选择游戏",
       "calculatingSize": "正在计算下载大小...",
       "estimatedSizeValue": "预计大小：{{size}}",
@@ -5470,7 +5328,6 @@
       "help": "增量模式只下载自上次完整预填充以来更改的内容。任何缓存清除或移除都会让它重新开始。"
     },
     "gameSelection": {
-      "lastKnownCached": "上次已缓存",
       "updateAvailable": "有可用更新",
       "updateAvailableWithSize": "有可用更新 · {{size}}",
       "loadingLibrary": "正在加载您的游戏库…",
@@ -7026,7 +6883,6 @@
       "checking": "检查中...",
       "writable": "读/写",
       "readOnly": "只读",
-      "notAccessible": "无法访问",
       "notFound": "未找到",
       "available": "可用",
       "notAvailable": "不可用",
@@ -7138,7 +6994,6 @@
       "canSkip": "您可以跳过此步骤，稍后从管理标签页处理日志。",
       "percentComplete": "{{percent}}% 已完成",
       "status": "状态",
-      "processing": "处理中...",
       "lines": "行数",
       "entries": "条目数",
       "data": "数据",
@@ -7577,7 +7432,6 @@
       "removingCacheFiles": "正在移除 {{totalFiles}} 个已标记缓存文件",
       "removingCacheFile": "正在移除已验证的缓存文件 {{fileIndex}}/{{totalFiles}}",
       "deletingDb": "正在删除与已移除的已标记文件关联的数据库记录",
-      "scanningFiles": "正在扫描 {{totalFiles}} 个日志文件查找已标记缓存文件…",
       "complete": "已为 {{service}} 移除 {{count}} 个已标记缓存文件（删除了 {{files}} 个缓存文件、{{logLines}} 行日志、{{downloads}} 条下载记录、{{logEntries}} 条日志条目）",
       "completeStructural": "已处理 {{service}} 的 {{count}} 个无效缓存文件（删除 {{files}} 个、{{alreadyMissing}} 个已不存在、{{healed}} 个现已有效）",
       "success": "已成功移除 {{service}} 中经过验证的已标记缓存文件",
@@ -7654,7 +7508,6 @@
       "completed": "Steam 游戏映射完成",
       "failed": "Steam 游戏映射失败",
       "mappingWriteBusy": "另一个 Steam 游戏映射写入仍在运行，因此本次已停止。请在其完成后重试。",
-      "skippedSetupIncomplete": "Steam 游戏映射未运行：初始设置尚未完成",
       "skippedSteamUnreachable": "Steam 游戏映射未运行：无法连接到 Steam",
       "scan": {
         "skippedFullRequired": "计划扫描已跳过 - 需要全面扫描"
@@ -7762,9 +7615,6 @@
       },
       "dirs": {
         "cleaning": "正在清理空目录"
-      },
-      "logs": {
-        "removing": "正在移除日志条目"
       }
     },
     "namedRemove": {
@@ -7865,7 +7715,6 @@
         "incremental": "开始增量扫描（仅新游戏和服务）...",
         "full": "开始全面扫描（所有游戏和服务）..."
       },
-      "resuming": "正在恢复游戏缓存检测...",
       "complete": {
         "default": "检测完成",
         "newGames": "增量扫描完成。发现 {{newGamesCount}} 个新游戏（磁盘上共 {{totalGamesDetected}} 个）",
@@ -7947,8 +7796,7 @@
         "cleaning": "正在清理空目录"
       },
       "logs": {
-        "removing": "正在移除日志条目",
-        "fileProgress": "正在移除日志条目（第 {{n}}/{{total}} 个文件）"
+        "removing": "正在移除日志条目"
       }
     },
     "logProcessing": {
@@ -8028,7 +7876,6 @@
       "noLogNeedsCount": "此服务没有日志地址。请打开其移除对话框，待统计完成后再移除。",
       "countChanged": "此服务自统计后已发生变化。请关闭此对话框并重新打开移除窗口以重新统计。",
       "loggedWhileQueued": "此服务在移除等待期间产生了日志记录。请重新打开移除窗口以按其日志地址重新统计。",
-      "complete": "已为服务 '{{service}}' 移除 {{files}} 个缓存文件 ({{gb}} GB)、{{logEntries}} 条日志条目、{{dbRecords}} 条数据库记录",
       "finalizing": "正在完成移除...",
       "success": "已成功从缓存移除 {{name}} 服务",
       "canceled": "服务 {{name}} 的移除已被取消。",
@@ -8082,7 +7929,6 @@
       "skippedNothingToDownload": "所选内容没有可下载的项目。",
       "needsPersistentContainer": "没有正在运行的持久容器。请先启动持久容器并在其中登录，再设置计划。",
       "needsPersistentLogin": "持久容器正在运行，但尚未登录。请登录后再次运行，或等待下一次计划尝试。",
-      "reusingContainer": "正在复用持久容器",
       "failedToStart": "预填充启动失败",
       "starting": "正在启动计划预填充",
       "preparing": "正在准备预填充",
@@ -8276,6 +8122,7 @@
     },
     "depot": {
       "mappingInProgress": "仓库映射操作已在运行中。",
+      "fileUnreadable": "无法读取已保存的仓库映射。请检查服务器日志以及数据目录的权限。",
       "githubImportFailed": "从 GitHub 下载并导入预生成的仓库数据失败",
       "invalidSource": "来源无效。必须是 'github' 或 'local'",
       "invalidInterval": "间隔必须为 0 或正数。收到的值：{{received}}",
@@ -8297,6 +8144,7 @@
       "invalidParameters": "请求参数无效",
       "unexpected": "发生意外错误",
       "fileSystem": "发生文件系统错误",
+      "tooLarge": "上传内容超过了服务器允许的大小。",
       "timeout": "请求超时",
       "hostUnreachable": "LANCache Manager 无法连接到 {{host}}。请检查容器的 DNS 和互联网连接，然后重试。"
     },
@@ -8382,6 +8230,7 @@
       "cacheDomainMissing": "LANCache 没有为此游戏返回任何数据。Xbox 游戏需要 windowsupdates 和 xboxlive 缓存域组。请在 LANCache 中启用它们并重新加载，然后再次运行预填充。",
       "signInLost": "服务账户在完成前已退出登录。常驻容器可能会使用已保存的登录信息自行重新登录。如果仍未登录，请重新登录，然后再次运行。",
       "loginRequired": "服务账户已退出登录。请重新登录，然后再次运行。",
+      "loginFileUnreadable": "容器无法读取其保存的登录信息。请检查服务器日志以及该容器 Config 文件夹的权限。",
       "gameDetailsUnavailable": "服务未返回此游戏的详细信息。",
       "runNotFound": "此运行记录已不再保存，无法显示失败的游戏。",
       "cleanupIncomplete": "预填充清理未完成。请重试此操作。",
@@ -8428,11 +8277,11 @@
     },
     "steam": {
       "apiKeyInvalid": "Steam 拒绝了此 Steam Web API 密钥。请在 https://steamcommunity.com/dev/apikey 核对该密钥",
-      "signInInProgress": "Steam 登录已在进行中。",
       "signInLost": "Steam 已退出登录。请重新登录，然后重试。",
       "gameDetailsUnavailable": "Steam 未返回游戏详情。请重试。",
       "signInCanceled": "登录已取消。",
       "serversBusy": "Steam 服务器当前繁忙。这是暂时的，请稍候片刻再试。",
+      "tooManyAttempts": "登录尝试次数过多。请等待几分钟后再试。",
       "mobileConfirmationRequired": "需要在手机上确认",
       "connectionFailed": "Steam 连接失败。请重试。"
     },

@@ -853,8 +853,7 @@ impl CacheKeyScheme {
     /// Compatibility parser for the datasource-config wire value
     /// (`"monolithic"` | `"bare_metal"`). Empty values remain Monolithic because
     /// the serde default relies on that behavior; unknown values also retain the
-    /// legacy Monolithic fallback. CLI bins must reject unknown explicit values at
-    /// parse time by checking [`is_valid_scheme_str`] before calling this parser.
+    /// legacy Monolithic fallback.
     pub fn from_config_str(value: &str) -> Self {
         if value.eq_ignore_ascii_case("bare_metal") {
             CacheKeyScheme::BareMetal
@@ -862,16 +861,6 @@ impl CacheKeyScheme {
             CacheKeyScheme::Monolithic
         }
     }
-}
-
-/// Whether a cache-key scheme string is accepted by the datasource-config wire
-/// format. The empty string is valid and means Monolithic for serde-defaulted
-/// configuration; CLI bins can use this to reject other unknown explicit values.
-#[allow(dead_code)]
-pub fn is_valid_scheme_str(value: &str) -> bool {
-    value.is_empty()
-        || value.eq_ignore_ascii_case("monolithic")
-        || value.eq_ignore_ascii_case("bare_metal")
 }
 
 /// Process-wide active scheme for the single-datasource disk binaries (each removal /
@@ -1733,26 +1722,6 @@ pub fn cache_path_candidates_for_probe(
     paths
 }
 
-#[allow(dead_code)]
-pub fn cache_path_candidates_for_bytes(
-    cache_dir: &Path,
-    service: &str,
-    url: &str,
-    total_bytes: i64,
-) -> Vec<PathBuf> {
-    let service = service_name_lowercase(service);
-    let chunk_ranges = chunk_ranges_for_total_bytes(total_bytes);
-    let mut paths = Vec::with_capacity(chunk_ranges.len() + 2);
-    paths.push(calculate_cache_path_no_range(cache_dir, &service, url));
-    paths.push(calculate_cache_path_noslice(cache_dir, &service, url));
-
-    for (start, end) in chunk_ranges {
-        paths.push(calculate_cache_path(cache_dir, &service, url, start, end));
-    }
-
-    paths
-}
-
 /// Every slice size a URL is tried at: `slice_sizes` in order, then each power of two from 1 MiB
 /// to 64 MiB not already listed, so a file of a common size the run did not expect is still found.
 fn slice_size_candidates(slice_sizes: &[u64]) -> Vec<u64> {
@@ -1885,22 +1854,7 @@ fn chunk_ranges_for_probe(max_chunks: usize, slice_sizes: &[u64]) -> Vec<(u64, u
         .collect()
 }
 
-fn chunk_ranges_for_total_bytes(total_bytes: i64) -> Vec<(u64, u64)> {
-    if total_bytes <= 0 {
-        return vec![(0, chunk_end(0))];
-    }
-
-    let mut ranges = Vec::new();
-    let mut start = 0u64;
-    let total_bytes = total_bytes as u64;
-    while start < total_bytes {
-        ranges.push((start, chunk_end(start)));
-        start += DEFAULT_SLICE_SIZE;
-    }
-
-    ranges
-}
-
+#[cfg(test)]
 fn chunk_end(start: u64) -> u64 {
     start + DEFAULT_SLICE_SIZE - 1
 }
@@ -3111,11 +3065,11 @@ mod tests {
     /// §12 Q1 REMOVAL all-slice gate. A range-served object (Xbox /filestreamingservice/files/<GUID>,
     /// Blizzard /tpr/ archive, Riot bundle) is logged as many ~1 MiB ranges under ONE url, so
     /// `MAX(BytesServed)` ≈ a single slice. The removal bins used to size candidates from that max
-    /// (`cache_path_candidates_for_bytes`) and so generated ~1 ranged candidate → deleted only slice
+    /// and so generated ~1 ranged candidate → deleted only slice
     /// 0 and orphaned slices 1..N. The fix swaps removal to `existing_cache_paths_for_url`, which
     /// stat-walks EVERY on-disk slice. This writes real slice files for an Xbox wsus object (cache
     /// hash uses LogEntries.Service = `wsus`, per the identity split) and asserts the all-slice walk
-    /// returns them all, while the old size-derived list would have under-covered.
+    /// returns them all.
     #[test]
     fn removal_walk_enumerates_all_range_slices_xbox_wsus() {
         let dir = tempfile::tempdir().unwrap();
@@ -3150,18 +3104,6 @@ mod tests {
             written.len(),
             "all-slice walk must enumerate every on-disk slice for removal (no orphans)"
         );
-
-        // Control: the OLD size-derived candidate list, sized from a single ~1 MiB range
-        // (MAX(BytesServed) for a range object), would have produced far fewer ranged candidates —
-        // demonstrating the §12 Q1 under-delete the walk fixes.
-        let one_range = DEFAULT_SLICE_SIZE as i64;
-        let old_candidates = cache_path_candidates_for_bytes(cache_dir, service, url, one_range);
-        assert!(
-            old_candidates.len() < written.len(),
-            "size-derived candidates ({}) must be fewer than the {} real slices — the under-delete §12 Q1 fixes",
-            old_candidates.len(),
-            written.len()
-        );
     }
 }
 
@@ -3192,14 +3134,6 @@ mod bare_metal_key_tests {
 
     #[test]
     fn scheme_parses_wire_values_with_monolithic_fallback() {
-        assert!(is_valid_scheme_str(""));
-        assert!(is_valid_scheme_str("monolithic"));
-        assert!(is_valid_scheme_str("MONOLITHIC"));
-        assert!(is_valid_scheme_str("bare_metal"));
-        assert!(is_valid_scheme_str("BARE_METAL"));
-        assert!(!is_valid_scheme_str("garbage"));
-        assert!(!is_valid_scheme_str(" bare_metal"));
-
         assert_eq!(
             CacheKeyScheme::from_config_str("bare_metal"),
             CacheKeyScheme::BareMetal

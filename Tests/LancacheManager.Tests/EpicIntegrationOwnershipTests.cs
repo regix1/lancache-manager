@@ -240,14 +240,14 @@ public sealed class EpicIntegrationOwnershipTests
         fixture.Handler.Hold = true;
         var reconnect = fixture.Reconnect();
         await fixture.Handler.Reached.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        await using (var release = await fixture.Storage.BeginIntegrationReleaseAsync())
-            fixture.Storage.CompleteIntegrationRelease(release);
+        // The sign-out waits for the answer, which the reconnect keeps first.
+        Task signOut = fixture.Service.LogoutAsync();
         fixture.Handler.Release.TrySetResult();
-        await reconnect;
+        await reconnect.WaitAsync(TimeSpan.FromSeconds(10));
+        await signOut.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Null(fixture.Storage.GetAuthData().OwnerAccountId);
         Assert.Null(fixture.Storage.GetAuthData().RefreshToken);
         Assert.False(fixture.Service.IsAuthenticated);
-        Assert.Empty(fixture.Recorder.Invocations);
     }
 
     private sealed class Fixture : IDisposable

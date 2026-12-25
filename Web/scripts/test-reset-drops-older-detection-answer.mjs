@@ -99,3 +99,25 @@ test('an older detection answer after a database reset leaves the lists empty an
     unsubscribe();
   }
 });
+
+test('a reset that failed after its delete asks for a read from after it', () => {
+  const asked = [];
+  const hub = eventHub();
+  const subscribe = bindLifted(lift('useEffect', 'handleDatabaseResetComplete'), {
+    syncCachedDetection: async (_context, options) => asked.push(options.changedAt),
+    failedResetIncludes: () => true,
+    SHOWN_TABLES: [],
+    mockMode: false,
+    on: hub.on,
+    off: hub.off
+  });
+  const unsubscribe = subscribe();
+  try {
+    const failedAt = performance.now();
+    hub.deliver('DatabaseResetProgress', { status: 'failed' });
+    assert.equal(asked.length, 1);
+    assert.ok(asked[0] >= failedAt, 'the read may join one from before the delete');
+  } finally {
+    unsubscribe();
+  }
+});

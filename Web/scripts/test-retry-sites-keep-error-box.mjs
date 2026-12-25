@@ -123,7 +123,7 @@ const mountGameCache = () => {
   };
   const t = (key) => key;
   const syncCachedDetection = bindLifted(
-    liftHookCallback(GAME_CACHE, 'useCallback', 'loadCachedDetectionSnapshot()'),
+    liftHookCallback(GAME_CACHE, 'useCallback', 'loadCachedDetectionSnapshot('),
     {
       cachedDetectionRequestRef: { current: 0 },
       loadCachedDetectionSnapshot: () => reads.start(),

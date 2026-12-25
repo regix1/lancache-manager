@@ -1,7 +1,7 @@
 import { createContext } from 'react';
 import type { FailureAttempt } from '@utils/failureAttempt';
 
-interface WizardStateUpdate {
+export interface WizardStateUpdate {
   currentSetupStep?: string | null;
   dataSourceChoice?: string | null;
   completedPlatforms?: string | null;

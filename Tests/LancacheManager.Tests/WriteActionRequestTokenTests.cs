@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using LancacheManager.Configuration;
 using LancacheManager.Controllers;
@@ -12,14 +13,18 @@ using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using SteamKit2;
+using SteamKit2.Internal;
 
 namespace LancacheManager.Tests;
 
 /// <summary>
 /// An action that changes data, starts an operation or signs in must not stop when the browser goes away, so it
-/// binds no request token. Only the actions that already followed the request's abort, and the posts that only
-/// read, may take one.
+/// binds no request token. Only the actions that already followed the request's abort, the posts that only read, and
+/// the two sign-ins whose token ends nothing but the wait before they begin may take one.
 /// </summary>
 public sealed class WriteActionRequestTokenTests
 {
@@ -41,7 +46,11 @@ public sealed class WriteActionRequestTokenTests
         "DataMigrationController.ValidateConnectionAsync",
         "ClientHostnamesController.ResolveAddressesAsync",
         "SteamApiKeysController.TestKeyAsync",
-        "StatusCheckController.TestDomainAsync"
+        "StatusCheckController.TestDomainAsync",
+        // These two wait while a container or a token renewal holds the login. The token ends that wait only, so a page
+        // that was closed meanwhile opens no sign-in that would keep everyone else out until its window ends.
+        "EpicGameMappingController.StartLogin",
+        "SteamAuthController.LoginAsync"
     };
 
     [Fact]
@@ -62,6 +71,38 @@ public sealed class WriteActionRequestTokenTests
         Assert.True(bound.Count == 0,
             "these actions change data but stop when the browser goes away, because they bind the request token: "
             + string.Join(", ", bound));
+    }
+
+    // The browser goes away when the sign-in has just reached Steam, before the approval and the save.
+    [Fact]
+    public async Task ASteamSignInThatHasBegun_IsSavedWhenTheBrowserGoesAwayAsync()
+    {
+        using RSA rsa = RSA.Create(2048);
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        using var request = new CancellationTokenSource();
+        using var server = new SteamSilentServerTests.LocalServer("127.0.0.1") { Accepted = request.Cancel };
+        await using var steam = new SteamSilentServerTests.LocalSteam(fixture.Service, server);
+        steam.SignIn = new SteamSignInRefusalTests.SteamAuthListener(steam.Client, rsa.ExportParameters(false),
+            EResult.OK, EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation, EResult.OK);
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Security:EnableAuthentication"] = "false" }).Build())
+            .BuildServiceProvider();
+        var controller = new SteamAuthController(fixture.Service, null!, NullLogger<SteamAuthController>.Instance)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { RequestServices = services, RequestAborted = request.Token }
+            }
+        };
+
+        IActionResult answer = await controller.LoginAsync(
+            new SteamLoginRequest { Username = "steam-user", Password = "password", AllowMobileConfirmation = true }, request.Token)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(request.IsCancellationRequested);
+        Assert.IsType<OkObjectResult>(answer);
+        Assert.Equal("new-token", fixture.Storage.GetAuthData().RefreshToken);
     }
 
     [Fact]

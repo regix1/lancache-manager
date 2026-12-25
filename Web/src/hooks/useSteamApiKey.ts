@@ -14,6 +14,7 @@ import type { NotificationVariant, OperationStatus } from '../types/operations';
  * on the client, so a saved key cannot be read back by anyone, including whoever entered it.
  */
 interface UseSteamApiKeyOptions {
+  /** Runs after a stored save, unless a newer key was typed meanwhile: that one still needs a save. */
   onSaveSuccess?: () => void;
   /**
    * Surfaces the Test/Save lifecycle (validating/saving/valid/invalid/saved/failed) as one
@@ -77,6 +78,9 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
   const { addNotification, updateNotification, scheduleAutoDismiss } = useNotifications();
 
   const [apiKey, setApiKey] = useState('');
+  // The field stays editable while a save runs, so its end compares the key shown with the one sent.
+  const latestKeyRef = useRef(apiKey);
+  latestKeyRef.current = apiKey;
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<{
@@ -221,11 +225,12 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
     const current = () => identityRef.current === identity && requestRef.current === request;
     upsertWebApiCard(t('signalr.steamWebApi.saving'));
 
+    const sentKey = apiKey.trim();
     try {
-      await ApiService.saveSteamApiKey(apiKey.trim());
+      await ApiService.saveSteamApiKey(sentKey);
       if (!current()) return;
       settleWebApiCard('completed', t('signalr.steamWebApi.keySaved'), 'success');
-      if (!dismissedRef.current) onSaveSuccess?.();
+      if (!dismissedRef.current && latestKeyRef.current.trim() === sentKey) onSaveSuccess?.();
     } catch (error: unknown) {
       if (!current()) return;
       const noAnswer = isTimeoutError(error);

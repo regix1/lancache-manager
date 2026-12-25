@@ -20,6 +20,7 @@ interface SignalRConnection {
   on: (eventName: string, handler: (...args: any[]) => void) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off: (eventName: string, handler: (...args: any[]) => void) => void;
+  isConnected: boolean;
 }
 
 type UserPreferences = Omit<SessionUserPreferences, 'refreshRateLocked'>;
@@ -159,9 +160,11 @@ class PreferencesService {
    * - UserPreferencesReset
    * - UserSessionRevoked
    *
+   * ThemesChanged is sent on to themeService, also each time the connection is up.
+   *
    * Guest default preference events are handled by SessionPreferencesContext.
    *
-   * Returns a function that removes both listeners; the connection state changes often, so each
+   * Returns a function that removes the listeners; the connection state changes often, so each
    * run has to take its listeners off before the next run adds its own.
    */
   setupSignalRListener(signalR: SignalRConnection): () => void {
@@ -214,14 +217,23 @@ class PreferencesService {
       );
     };
 
+    // Dispatch a custom event for themeService to handle
+    const handleThemesChanged = () => {
+      window.dispatchEvent(new CustomEvent(APP_EVENTS.THEMES_CHANGED));
+    };
+
     signalR.on('UserPreferencesReset', handlePreferencesReset);
     signalR.on('UserSessionRevoked', handleSessionRevoked);
     signalR.on('DatabaseResetProgress', handleDatabaseResetProgress);
+    signalR.on('ThemesChanged', handleThemesChanged);
+    // A theme edited while the connection was down was announced to nobody here
+    if (signalR.isConnected) handleThemesChanged();
 
     return () => {
       signalR.off('UserPreferencesReset', handlePreferencesReset);
       signalR.off('UserSessionRevoked', handleSessionRevoked);
       signalR.off('DatabaseResetProgress', handleDatabaseResetProgress);
+      signalR.off('ThemesChanged', handleThemesChanged);
     };
   }
 }

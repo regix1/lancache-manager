@@ -928,9 +928,14 @@ test('case K: handleTerminateAll and handleBanBySession hold busy until real Api
         setTerminateAllConfirm: () => {
           closed = true;
         },
-        setBanConfirm: () => {
-          closed = true;
+        // A failed ban shows its error in its own dialog, the other one in a popup.
+        setBanConfirm: (next) => {
+          const shown = typeof next === 'function' ? next({}) : next;
+          if (shown === null) closed = true;
+          else notices.push(shown.error.title);
         },
+        failedWith,
+        getErrorMessage: (error) => error.message,
         loadSessions,
         loadBans,
         t: (key) => key

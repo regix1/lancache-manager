@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { eventHub, heldPage, hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { featureTree, inert, withStubs } from './component-tree.mjs';
+import { isUnansweredError } from './failure-attempt.mjs';
 import { answerAll, send } from './grafana-card.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
@@ -141,6 +142,7 @@ export const mountUsersPage = async ({ viewer, sessionsState, answers = {}, stan
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
     isTimeoutError: (await shippedUtils(SIGN_IN_PANE))('isTimeoutError'),
+    isUnansweredError,
     useReaderClock: () => ({}),
     formatTimestamp: (value) => String(value ?? ''),
     authService: { authMode: 'authenticated' },
@@ -267,7 +269,8 @@ export const ACCOUNT_WRITES = [
   {
     name: 'Users page edit',
     api: `PUT /api/accounts/${ALICE.id}`,
-    save: (hook) => hook.saveAccount({ account: ALICE, username: 'alice-renamed', password: '' }),
+    save: (hook) =>
+      hook.saveAccount({ account: ALICE, username: 'alice-renamed', password: '' }, []),
     store: (server) => {
       const saved = { ...ALICE, username: 'alice-renamed' };
       server.accounts = server.accounts.map((row) => (row.id === saved.id ? saved : row));
@@ -277,7 +280,7 @@ export const ACCOUNT_WRITES = [
   {
     name: 'Users page create',
     api: 'POST /api/accounts',
-    save: (hook) => hook.saveAccount({ account: null, username: 'carol', password: 'secret' }),
+    save: (hook) => hook.saveAccount({ account: null, username: 'carol', password: 'secret' }, []),
     store: (server) => {
       const saved = account('account-carol', 'carol');
       server.accounts = [...server.accounts, saved];

@@ -24,6 +24,7 @@ import {
   isUnansweredError
 } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { ownCreateIn, type UnansweredCreate } from '@utils/ownCreate';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import type { Event, CreateEventRequest, UpdateEventRequest } from '../../../types';
 import { APP_EVENTS } from '@utils/constants';
@@ -113,7 +114,7 @@ const EventModal: React.FC<EventModalProps> = ({
   );
   // Creates that got no answer. Each may have been stored, so the next Save looks for it
   // before it sends another.
-  const unansweredCreatesRef = useRef<{ request: CreateEventRequest; knownIds: Set<number> }[]>([]);
+  const unansweredCreatesRef = useRef<UnansweredCreate<CreateEventRequest, number>[]>([]);
 
   const formValues: UpdateEventRequest = {
     name,
@@ -133,19 +134,28 @@ const EventModal: React.FC<EventModalProps> = ({
     []
   );
 
+  /** The form as a save sends it. */
+  const requestFrom = useCallback(
+    (values: UpdateEventRequest): CreateEventRequest => ({
+      name: values.name.trim(),
+      description: values.description?.trim() || undefined,
+      startTime: values.startTime,
+      endTime: values.endTime,
+      colorIndex: values.colorIndex
+    }),
+    []
+  );
+
   const {
     save: saveRefused,
+    latest,
     refusal,
     putBack
   } = useRefusedSave<UpdateEventRequest, Event, Event>({
     values: formValues,
     send: (values, from) =>
       updateEvent(from.id, {
-        name: values.name.trim(),
-        description: values.description?.trim() || undefined,
-        startTime: values.startTime,
-        endTime: values.endTime,
-        colorIndex: values.colorIndex,
+        ...requestFrom(values),
         expectedUpdatedAtUtc: from.updatedAtUtc ?? from.createdAtUtc
       }),
     landed: holdsEventValues,
@@ -226,38 +236,37 @@ const EventModal: React.FC<EventModalProps> = ({
 
       savingRef.current = true;
       setSaving(true);
-      let sentCreate: { request: CreateEventRequest; knownIds: Set<number> } | null = null;
+      const request = requestFrom({ name, description, startTime, endTime, colorIndex });
+      let sentCreate: UnansweredCreate<CreateEventRequest, number> | null = null;
       try {
         let stored = shownEvent;
         if (!stored && unansweredCreatesRef.current.length > 0) {
           const listed = await ApiService.getEvents(AbortSignal.timeout(SAVE_TIMEOUT_MS));
-          const landed = listed.find((one) =>
-            unansweredCreatesRef.current.some(
-              ({ request, knownIds }) => !knownIds.has(one.id) && holdsEventValues(one, request)
-            )
-          );
+          const landed = ownCreateIn(listed, unansweredCreatesRef.current, holdsEventValues);
           if (landed) {
             setShownEvent(landed);
             stored = landed;
           }
         }
+        let saved: Event;
         if (stored) {
           const result = await saveRefused(stored);
-          if (result.status === 'saved') {
-            onSave();
-          }
+          if (result.status === 'stale') return;
+          saved = result.saved;
         } else {
-          const request: CreateEventRequest = {
-            name: name.trim(),
-            description: description.trim() || undefined,
-            startTime,
-            endTime,
-            colorIndex
-          };
-          sentCreate = { request, knownIds: new Set(events.map((one) => one.id)) };
-          await createEvent(request);
-          onSave();
+          sentCreate = { sent: request, knownIds: new Set(events.map((one) => one.id)) };
+          saved = await createEvent(request);
         }
+        if (holdsEventValues(saved, requestFrom(latest.current))) {
+          onSave();
+          return;
+        }
+        // The fields stay editable while the save runs; an edit made meanwhile stays on screen,
+        // unsaved, and the next Save changes the event stored just now.
+        setShownEvent(saved);
+        storedStartsRef.current.push(Math.floor(new Date(saved.startTimeUtc).getTime() / 1000));
+        setErrorTitle(undefined);
+        setError(null);
       } catch (err) {
         if (sentCreate && isUnansweredError(err)) unansweredCreatesRef.current.push(sentCreate);
         if (isTimeoutError(err)) {
@@ -281,8 +290,10 @@ const EventModal: React.FC<EventModalProps> = ({
       shownEvent,
       events,
       holdsEventValues,
+      requestFrom,
       createEvent,
       saveRefused,
+      latest,
       onSave,
       t,
       isBeforeToday

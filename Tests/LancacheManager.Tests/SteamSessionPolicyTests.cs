@@ -523,7 +523,7 @@ public sealed class SteamSessionPolicyTests
             Assert.Equal("errors.http.hostUnreachable", thrown.StageKey);
             Assert.NotNull(thrown.Context);
             Assert.Equal("Steam", thrown.Context!["host"]);
-            Assert.Equal(timedOut ? 1 : 3, attempts);
+            Assert.Equal(timedOut ? 2 : 3, attempts);
 
             MethodInfo transientMethod = typeof(SteamKit2Service)
                 .GetMethod("IsTransientSessionFailure", BindingFlags.Static | BindingFlags.NonPublic)!;

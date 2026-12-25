@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ApiService from '@services/api.service';
+import { ApiError } from '@services/apiError';
 import { useNotifications } from '@contexts/notifications';
 import i18n from '@/i18n';
 import { useErrorHandler } from './useErrorHandler';
@@ -155,18 +156,20 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
     (opId: string) => {
       const item = currentItemRef.current;
       ApiService.cancelOperation(opId).catch((err: unknown) => {
-        // With no answer the cancel may never have arrived. While the item runs, the X takes another
-        // press, which sends it again; the batch still stops after this item.
+        // A 404 means the item has ended. After any other failure, while the item runs, the X takes
+        // another press, which sends the cancel again; the batch still stops after this item.
+        const ended = err instanceof ApiError && err.status === 404;
         const activeId = bulkNotifIdRef.current;
-        if (isTimeoutError(err) && activeId && currentItemRef.current === item) {
+        if (!ended && activeId && currentItemRef.current === item) {
           currentItemOperationIdRef.current = opId;
           updateNotification(activeId, (card) => ({
             details: { ...card.details, cancelRequested: false, canceling: false }
           }));
-          notifyError(i18n.t('common.errors.changeNoAnswer'));
+          if (isTimeoutError(err)) notifyError(i18n.t('common.errors.changeNoAnswer'));
+          else notifyError(i18n.t('common.notifications.cancelOperationFailed'), err);
           return;
         }
-        // Best-effort - current item may already be past the point of cancel.
+        // The item is already past the point of cancel.
         notifyError('Failed to cancel in-flight queue item', err, {
           silent: true,
           logLabel: 'useBatchQueue cancelItemOperation'

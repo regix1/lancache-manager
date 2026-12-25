@@ -20,6 +20,7 @@ import { useMockMode } from '@contexts/useMockMode';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useSelectionSet } from '@hooks/useSelectionSet';
 import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import { saveInTurn, unfinishedSave } from '@utils/saveQueue';
 import VerdictCard from './VerdictCard';
 import ServiceResultsList from './ServiceResultsList';
 import ClientProbeCard from './ClientProbeCard';
@@ -105,8 +106,16 @@ const StatusCheckSection: React.FC = () => {
   // A status read sent before one of them is older than the page, so it is read again rather than
   // applied.
   const statusVersionRef = useRef(0);
-  // True while a resolver save is out: the page then shows the picked mode before the server holds it.
-  const savingModeRef = useRef(false);
+  // The last resolver pick until its save has ended, a new object for each pick, so a save can tell
+  // that a newer pick replaced it. The page then shows the picked mode before the server holds it.
+  const savingModeRef = useRef<{ mode: StatusCheckResolverMode } | null>(null);
+  // The mode the server last named, which a failed pick puts back. Only an announcement replaces the
+  // object, so a save that finds another object knows that a mode was announced while it was out.
+  const savedModeRef = useRef<{ mode: StatusCheckResolverMode }>({
+    mode: status?.resolverMode ?? 'auto'
+  });
+  // False once the page is left: a pick that still waits is saved then, but starts no check.
+  const mountedRef = useRef(true);
   // Last domain-list read started, and newest domain-list read whose list or error is shown.
   const domainsRequestRef = useRef(0);
   const domainsShownRef = useRef(0);
@@ -138,6 +147,28 @@ const StatusCheckSection: React.FC = () => {
     canceledOperationRef.current = null;
     setCanceling(false);
   }, []);
+
+  // Asks again while a newer state was applied during the read, so an answer never replaces it.
+  const readCurrentStatus = useCallback(async (): Promise<StatusCheckStatusResponse> => {
+    let asked: number;
+    let current: StatusCheckStatusResponse;
+    do {
+      asked = statusVersionRef.current;
+      current = await ApiService.getStatusCheck();
+    } while (statusVersionRef.current !== asked);
+    statusVersionRef.current += 1;
+    savedModeRef.current.mode = current.resolverMode;
+    return current;
+  }, []);
+
+  // While a save is out, the picked mode stays on the page; `savedModeRef` keeps the stored one.
+  const keepPickedMode = useCallback(
+    (current: StatusCheckStatusResponse): StatusCheckStatusResponse => ({
+      ...current,
+      resolverMode: savingModeRef.current?.mode ?? current.resolverMode
+    }),
+    []
+  );
 
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
@@ -176,11 +207,14 @@ const StatusCheckSection: React.FC = () => {
           )
         ) {
           setStatus(
-            domainsSourceFromList
-              ? { ...statusResult.value, domainsSource: domainsSourceFromList }
-              : statusResult.value
+            keepPickedMode(
+              domainsSourceFromList
+                ? { ...statusResult.value, domainsSource: domainsSourceFromList }
+                : statusResult.value
+            )
           );
           statusApplied = true;
+          savedModeRef.current.mode = statusResult.value.resolverMode;
           // The shown run ended or another run took over without its completion event, so its error goes with it.
           // With no run held, a failure told by its own event stays until a new run is going.
           if (
@@ -211,8 +245,15 @@ const StatusCheckSection: React.FC = () => {
         setReloadError(null);
       }
       setIsLoading(false);
+      // The announcement of another person's mode can be lost while the connection is down, and this
+      // read cannot tell whether the save landed before or after it, so the server is asked again.
+      const save = savingModeRef.current && unfinishedSave('statusCheckResolverMode');
+      if (save) {
+        await save;
+        return loadAll(signal);
+      }
     },
-    [mockMode, clearCancel]
+    [mockMode, clearCancel, keepPickedMode]
   );
 
   useEffect(() => {
@@ -220,6 +261,13 @@ const StatusCheckSection: React.FC = () => {
     void loadAll(controller.signal);
     return () => controller.abort();
   }, [loadAll]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Keep the seed cache fresh on EVERY status change - GET refresh, SignalR completion, and
   // resolver-mode change all flow through setStatus - so the next reopen paints the newest data.
@@ -234,7 +282,12 @@ const StatusCheckSection: React.FC = () => {
   useEffect(() => {
     const handleProgress = (event: StatusCheckProgressEvent): void => {
       if (finishedOperationIdsRef.current.has(event.operationId)) return;
-      if (currentOperationRef.current !== event.operationId) setRunError(null);
+      // Only a new run makes the reads already out older than the page. If every event did, a read
+      // would be asked again for as long as the check runs.
+      if (currentOperationRef.current !== event.operationId) {
+        statusVersionRef.current += 1;
+        setRunError(null);
+      }
       currentOperationRef.current = event.operationId;
       clearCancel(event.operationId);
       setIsRunning(true);
@@ -273,6 +326,13 @@ const StatusCheckSection: React.FC = () => {
     // The count makes a status read sent before this change ask again instead of putting the old mode back.
     const handleResolverModeChanged = (event: StatusCheckResolverModeChangedEvent): void => {
       statusVersionRef.current += 1;
+      savedModeRef.current = { mode: event.resolverMode };
+      // The change that got no answer has landed, also while the read after it is still out.
+      setRunError((previous) =>
+        previous && 'unansweredMode' in previous && previous.unansweredMode === event.resolverMode
+          ? null
+          : previous
+      );
       setStatus((previous) =>
         previous ? { ...previous, resolverMode: event.resolverMode } : previous
       );
@@ -312,9 +372,9 @@ const StatusCheckSection: React.FC = () => {
       const stageKey = isTimeoutError(error)
         ? 'common.errors.changeNoAnswer'
         : `${keys}.sweepFailed`;
+      const finishedAtRead = lastFinishedOperationRef.current;
       try {
-        const current = await ApiService.getStatusCheck();
-        statusVersionRef.current += 1;
+        const current = await readCurrentStatus();
         // Read before that sweep's completion arrived and answered after it: the completion is newer.
         if (
           current.isRunning &&
@@ -322,19 +382,23 @@ const StatusCheckSection: React.FC = () => {
           finishedOperationIdsRef.current.has(current.operationId)
         )
           return;
-        setStatus(current);
+        setStatus(keepPickedMode(current));
         setIsRunning(current.isRunning);
         currentOperationRef.current = current.operationId;
         clearCancel(current.operationId);
-        // The other sweep ended while this request was out, and its completion drew its own ending.
-        if (conflict && !current.isRunning && lastFinishedOperationRef.current !== finishedAtClick)
+        // A sweep ended while the refused start, or the read after a failed one, was out, and its
+        // completion drew its own ending.
+        if (
+          !current.isRunning &&
+          lastFinishedOperationRef.current !== (conflict ? finishedAtClick : finishedAtRead)
+        )
           return;
         setRunError(!current.isRunning && !conflict ? { stageKey, error } : null);
       } catch {
         setRunError({ stageKey, error });
       }
     }
-  }, [clearCancel]);
+  }, [clearCancel, keepPickedMode, readCurrentStatus]);
 
   const handleCancel = useCallback(async () => {
     const operationId = currentOperationRef.current;
@@ -382,7 +446,7 @@ const StatusCheckSection: React.FC = () => {
 
   // A change without an answer landed once the page shows it as stored, so its failure goes.
   if (
-    !savingModeRef.current &&
+    savingModeRef.current === null &&
     runError &&
     'unansweredMode' in runError &&
     runError.unansweredMode === status?.resolverMode
@@ -411,55 +475,69 @@ const StatusCheckSection: React.FC = () => {
   // fresh check (unless one is already running) so the user sees the effect.
   const handleResolverModeChange = useCallback(
     async (mode: StatusCheckResolverMode) => {
-      if (mode === resolverMode) return;
+      // While a save is out, the announcement of an earlier pick can move the shown mode.
+      if (mode === (savingModeRef.current?.mode ?? resolverMode)) return;
+      const pick = { mode };
+      savingModeRef.current = pick;
       statusVersionRef.current += 1;
-      const version = statusVersionRef.current;
-      savingModeRef.current = true;
       setStatus((previous) => (previous ? { ...previous, resolverMode: mode } : previous));
-      try {
-        const result = await ApiService.setStatusCheckResolverMode(mode);
-        savingModeRef.current = false;
-        setRunError(null);
-        // A mode announced while this save was out is as new as this answer or newer, so it stays.
-        if (statusVersionRef.current === version) {
-          setStatus((previous) =>
-            previous ? { ...previous, resolverMode: result.resolverMode } : previous
-          );
-        }
-        statusVersionRef.current += 1;
-      } catch (error) {
-        const unanswered = isTimeoutError(error);
-        if (!unanswered) {
-          setRunError({ stageKey: `${keys}.resolverMode.saveFailed`, error });
-        }
-        // Persist failed - resync the authoritative mode instead of leaving the optimistic one.
+      let announced = savedModeRef.current;
+      let sent = false;
+      let failure: unknown;
+      // The server keeps the mode that arrives last, so the saves go out one after another.
+      const answer = await saveInTurn('statusCheckResolverMode', async () => {
+        if (savingModeRef.current !== pick) return 'failed';
+        sent = true;
+        announced = savedModeRef.current;
         try {
-          let asked: number;
-          let current: StatusCheckStatusResponse;
-          do {
-            asked = statusVersionRef.current;
-            current = await ApiService.getStatusCheck();
-            // A change announced meanwhile is newer than this answer, so the status is asked again.
-          } while (statusVersionRef.current !== asked);
-          statusVersionRef.current += 1;
-          setStatus(current);
-        } catch {
-          setStatus((previous) => (previous ? { ...previous, resolverMode } : previous));
+          const result = await ApiService.setStatusCheckResolverMode(mode);
+          // A mode announced while this save was out is as new as this answer or newer, so it stays.
+          if (savedModeRef.current === announced) announced.mode = result.resolverMode;
+          return 'saved';
+        } catch (error) {
+          failure = error;
+          return isTimeoutError(error) ? 'noAnswer' : 'failed';
         }
-        savingModeRef.current = false;
-        // Told only after the read, which shows whether the save landed anyway.
-        if (unanswered) {
-          setRunError({
-            stageKey: 'common.errors.changeNoAnswer',
-            error,
-            unansweredMode: mode
-          });
-        }
+      });
+      // A newer pick owns the shown mode, the error text and the check.
+      if (savingModeRef.current !== pick) return;
+      const showSavedMode = (): void => {
+        const { mode: savedMode } = savedModeRef.current;
+        savingModeRef.current = null;
+        statusVersionRef.current += 1;
+        setStatus((previous) => (previous ? { ...previous, resolverMode: savedMode } : previous));
+      };
+      if (answer === 'saved') {
+        setRunError(null);
+        showSavedMode();
+        if (mountedRef.current && !isRunning) await handleRun();
         return;
       }
-      if (!isRunning) await handleRun();
+      // The queue sends nothing for a session that has ended.
+      if (!sent) {
+        showSavedMode();
+        return;
+      }
+      if (answer === 'failed') {
+        setRunError({ stageKey: `${keys}.resolverMode.saveFailed`, error: failure });
+      } else if (savedModeRef.current === announced || savedModeRef.current.mode !== mode) {
+        setRunError({
+          stageKey: 'common.errors.changeNoAnswer',
+          error: failure,
+          unansweredMode: mode
+        });
+      }
+      // Persist failed - resync the authoritative mode instead of leaving the optimistic one.
+      try {
+        const current = await readCurrentStatus();
+        if (savingModeRef.current !== pick) return;
+        savingModeRef.current = null;
+        setStatus(current);
+      } catch {
+        if (savingModeRef.current === pick) showSavedMode();
+      }
     },
-    [resolverMode, isRunning, handleRun]
+    [resolverMode, isRunning, handleRun, readCurrentStatus]
   );
 
   const sortedServices = useMemo(() => {

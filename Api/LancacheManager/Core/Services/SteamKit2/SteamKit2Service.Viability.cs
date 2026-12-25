@@ -117,11 +117,14 @@ public partial class SteamKit2Service
         // A request Steam did not answer is a connection failure too: Steam never asked for a full scan.
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to check incremental viability - connection or network error");
+            _logger.LogError(ex, "Failed to check incremental viability");
+            RunWarning? refusal = RefusalReason(ex);
 
             // A running depot crawl or a Steam sign-in owns the Steam session and recovers it itself; a failed check
             // must not drop the connection under it. A GitHub import or a manual mapping apply does not use the session.
-            if (!_picsCrawlRunning && Volatile.Read(ref _loginActive) == 0)
+            // A depot file that could not be read says nothing about the session.
+            if (refusal?.StageKey != PicsDataService.FileUnreadableStageKey
+                && !_picsCrawlRunning && Volatile.Read(ref _loginActive) == 0)
             {
                 // Clean up connection state on failure to prevent stale connections
                 if (_steamClient?.IsConnected == true)
@@ -134,7 +137,6 @@ public partial class SteamKit2Service
 
             var changeNumberForError = await TryGetLastChangeNumberAsync() ?? 0;
 
-            RunWarning? refusal = RefusalReason(ex);
             string stageKey = ex switch
             {
                 SteamLogonException logon => logon.StageKey,

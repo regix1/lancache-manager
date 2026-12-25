@@ -6,7 +6,10 @@ import { getEffectiveTimezone } from '../utils/timezone';
 import { hasRecentUserInteraction } from '../utils/userInteractionTracker';
 import { LONG_CHANGE_TIMEOUT_MS, SAVE_TIMEOUT_MS } from '../utils/saveQueue';
 import { ApiError, assertOk, assertOkOrGone, buildApiError } from './apiError';
-import type { OperationStatusResponse } from '@contexts/notifications/recoveryStatusResponses';
+import type {
+  DataImportStatusResponse,
+  OperationStatusResponse
+} from '@contexts/notifications/recoveryStatusResponses';
 import type {
   OperationStatus,
   PrefillSessionStatus,
@@ -424,6 +427,14 @@ async function withSaveLimit<T>(
   } catch (error: unknown) {
     throw controller.signal.aborted ? controller.signal.reason : error;
   }
+}
+
+/** A read that several parts of a page share while it is out. */
+interface SharedRead<T> {
+  answer: Promise<T>;
+  startedAt: number;
+  /** True until the code that sent it returns: the other listeners of the same event still join it. */
+  sameTurn: boolean;
 }
 
 class ApiService {
@@ -1784,7 +1795,8 @@ class ApiService {
         url,
         this.getFetchOptions({
           method: 'POST',
-          signal: AbortSignal.timeout(10000) // Short timeout since it returns immediately
+          // The route asks the log folder before it answers.
+          signal: AbortSignal.timeout(15000)
         })
       );
       return await this.handleResponse<{ operationId: string }>(res);
@@ -1794,33 +1806,57 @@ class ApiService {
     }
   }
 
-  // In-flight dedupe: when StorageSection and GameCacheDetector mount on the same tick,
-  // they each call getCachedGameDetection(). Without this, the backend gets two parallel
-  // requests for identical data. Share the in-flight promise so only one network round-trip
-  // happens; both callers resolve to the same payload. Cleared in finally so subsequent
-  // calls (after a fresh scan or user-triggered reload) hit the network again.
-  private static _cachedGameDetectionInFlight: Promise<CachedGameDetectionResponse> | null = null;
-
-  // Get cached game detection results from database (if available)
-  static getCachedGameDetection(): Promise<CachedGameDetectionResponse> {
-    if (ApiService._cachedGameDetectionInFlight) {
-      return ApiService._cachedGameDetectionInFlight;
+  /**
+   * Joins the read in `slot` or sends a new one. `changedAt` is the `performance.now()` at which the
+   * caller heard of a change: a read that began before it may hold what was true before the change,
+   * so only one that began after it, or for the same event, is joined. A caller without a change
+   * joins any read. A read that ends empties the slot only while it still holds that read.
+   */
+  private static shareRead<T>(
+    slot: { current: SharedRead<T> | null },
+    changedAt: number | undefined,
+    send: () => Promise<T>
+  ): Promise<T> {
+    const running = slot.current;
+    if (
+      running &&
+      (changedAt === undefined || running.sameTurn || running.startedAt >= changedAt)
+    ) {
+      return running.answer;
     }
 
-    const promise = (async (): Promise<CachedGameDetectionResponse> => {
+    const startedAt = performance.now();
+    const read: SharedRead<T> = {
+      startedAt,
+      sameTurn: true,
+      answer: send().finally(() => {
+        if (slot.current === read) slot.current = null;
+      })
+    };
+    slot.current = read;
+    queueMicrotask(() => {
+      read.sameTurn = false;
+    });
+    return read.answer;
+  }
+
+  // StorageSection and GameCacheDetector mount on one tick and hear the same events, so they share
+  // one request for the same data.
+  private static _cachedGameDetectionInFlight: {
+    current: SharedRead<CachedGameDetectionResponse> | null;
+  } = { current: null };
+
+  // Get cached game detection results from database (if available)
+  static getCachedGameDetection(changedAt?: number): Promise<CachedGameDetectionResponse> {
+    return ApiService.shareRead(ApiService._cachedGameDetectionInFlight, changedAt, async () => {
       try {
         const res = await fetch(`${API_BASE}/games/detect/cached`, ApiService.getFetchOptions({}));
         return await ApiService.handleResponse<CachedGameDetectionResponse>(res);
       } catch (error: unknown) {
         console.error('getCachedGameDetection error:', error);
         throw error;
-      } finally {
-        ApiService._cachedGameDetectionInFlight = null;
       }
-    })();
-
-    ApiService._cachedGameDetectionInFlight = promise;
-    return promise;
+    });
   }
 
   // Remove all cache files for a specific game (fire-and-forget, requires auth)
@@ -2450,16 +2486,14 @@ class ApiService {
   // at once, so one answer was being fetched four times. Takes no AbortSignal, because a shared
   // promise cannot honor one caller's cancellation without canceling the others, and no caller
   // passes one.
-  private static _cacheScanBlockedInFlight: Promise<CacheScanBlockedResponse> | null = null;
+  private static _cacheScanBlockedInFlight: {
+    current: SharedRead<CacheScanBlockedResponse> | null;
+  } = { current: null };
 
   // Would a cache scan be refused right now. Answered from the UNFILTERED download set, so a
   // hidden client's download blocks scans the same as anyone else's.
-  static getCacheScanBlocked(): Promise<CacheScanBlockedResponse> {
-    if (ApiService._cacheScanBlockedInFlight) {
-      return ApiService._cacheScanBlockedInFlight;
-    }
-
-    const promise = (async (): Promise<CacheScanBlockedResponse> => {
+  static getCacheScanBlocked(changedAt?: number): Promise<CacheScanBlockedResponse> {
+    return ApiService.shareRead(ApiService._cacheScanBlockedInFlight, changedAt, async () => {
       try {
         const res = await fetch(`${API_BASE}/speeds/scan-blocked`, ApiService.getFetchOptions({}));
         return await ApiService.handleResponse<CacheScanBlockedResponse>(res);
@@ -2468,13 +2502,8 @@ class ApiService {
           console.error('getCacheScanBlocked error:', error);
         }
         throw error;
-      } finally {
-        ApiService._cacheScanBlockedInFlight = null;
       }
-    })();
-
-    ApiService._cacheScanBlockedInFlight = promise;
-    return promise;
+    });
   }
 
   // Get historical download speeds for a time period
@@ -3058,6 +3087,15 @@ class ApiService {
     return this.handleResponse<ImportResult>(res);
   }
 
+  // Whether an import runs, and which one. It ends by itself, so a read that gets no answer is tried again.
+  static async getDatabaseImportStatus(): Promise<DataImportStatusResponse> {
+    const res = await fetch(
+      `${API_BASE}/migration/import/status`,
+      this.getFetchOptions({ signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
+    );
+    return this.handleResponse<DataImportStatusResponse>(res);
+  }
+
   // =====================================================
   // Epic Game Mappings API
   // =====================================================
@@ -3521,13 +3559,20 @@ class ApiService {
     return data?.version ?? '';
   }
 
-  // The Schedules page waits for this read, so it ends by itself when the caller brings no signal.
-  static async getSchedules(
-    signal: AbortSignal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
-  ): Promise<ServiceScheduleInfo[]> {
-    try {
-      const res = await fetch(`${API_BASE}/system/schedules`, this.getFetchOptions({ signal }));
+  // The Schedules page and the full scan prompt wait for this read, so it ends by itself, also when
+  // the caller brings a signal of its own.
+  static async getSchedules(signal?: AbortSignal): Promise<ServiceScheduleInfo[]> {
+    const read = async (limited: AbortSignal): Promise<ServiceScheduleInfo[]> => {
+      const res = await fetch(
+        `${API_BASE}/system/schedules`,
+        this.getFetchOptions({ signal: limited })
+      );
       return await this.handleResponse<ServiceScheduleInfo[]>(res);
+    };
+    try {
+      return signal
+        ? await withSaveLimit(signal, read)
+        : await read(AbortSignal.timeout(SAVE_TIMEOUT_MS));
     } catch (error: unknown) {
       if (isAbortError(error)) {
         // Silently ignore abort errors

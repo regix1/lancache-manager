@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Models;
 
@@ -68,12 +69,12 @@ public sealed class EpicRefusedRequestTests
                 else
                 {
                     Assert.True(rig.Service.TryStartRefresh());
-                    await RefreshTask(rig).WaitAsync(TimeSpan.FromSeconds(20));
+                    await RefreshTask(rig.Service).WaitAsync(TimeSpan.FromSeconds(20));
                 }
 
                 string step = $"{(signIn ? "sign-in mapping" : "catalog refresh")}, {path} answered {(int)status}";
                 Assert.True(refused > 0, $"{step}: the request never went out, so this case proves nothing");
-                OperationRun run = LastRun(rig);
+                OperationRun run = LastRun(rig.Tracker);
                 string[] expected = failedSteps == 0 ? [] : [$"common.notifications.warnings.epicStepsFailed {failedSteps}"];
                 string[] shown = [.. run.Warnings.Select(warning => $"{warning.StageKey} {warning.Context.GetValueOrDefault("count")}")];
                 if (run.Status != "completed" || !expected.SequenceEqual(shown))
@@ -114,10 +115,10 @@ public sealed class EpicRefusedRequestTests
         };
 
         Assert.True(rig.Service.TryStartRefresh());
-        await RefreshTask(rig).WaitAsync(TimeSpan.FromSeconds(20));
+        await RefreshTask(rig.Service).WaitAsync(TimeSpan.FromSeconds(20));
 
         Assert.True(refused > 0, "no title request was refused, so this case proves nothing");
-        OperationRun run = LastRun(rig);
+        OperationRun run = LastRun(rig.Tracker);
         Assert.Equal("completed", run.Status);
         Assert.True(run.Warnings.Any(warning => warning.StageKey == "common.notifications.warnings.epicStepsFailed"),
             "Epic refused the title of one game, and the catalog refresh ended completed without the warning that a step "
@@ -131,12 +132,13 @@ public sealed class EpicRefusedRequestTests
     [Fact]
     public async Task ARefusedBannerLinkRefreshKeepsANewerEpicLoginAsync()
     {
-        // A prefill renews the stored token, so it cannot come after a refusal that cleared that token.
+        // A prefill renews the stored token, so it cannot come after a refusal that cleared that token. One that asks during
+        // the refused call waits for its end, which is after the refusal.
         (string Login, string Order)[] cases =
         [
             ("same account", "before"), ("same account", "during"), ("same account", "after"),
             ("other account", "before"), ("other account", "during"), ("other account", "after"),
-            ("prefill", "before"), ("prefill", "during")
+            ("prefill", "before")
         ];
         var lost = new List<string>();
         foreach ((string login, string order) in cases)
@@ -182,9 +184,11 @@ public sealed class EpicRefusedRequestTests
             // The refresh may answer a refusal with an exception, which its caller turns into a warning.
             Task<Exception?> banners = Record.ExceptionAsync(() => rig.Service.RefreshImagesAsync());
             if (order != "before") await tokenCallReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            if (order == "during") await StoreNewerLoginAsync();
+            // A sign-in that begins during the call waits for its answer, so it is not waited for here.
+            Task newer = order == "during" ? StoreNewerLoginAsync() : Task.CompletedTask;
             refusalReleased.TrySetResult();
             await banners.WaitAsync(TimeSpan.FromSeconds(20));
+            await newer.WaitAsync(TimeSpan.FromSeconds(20));
             if (order == "after")
             {
                 Assert.True(string.IsNullOrEmpty(rig.Fixture.Epic.GetAuthData().RefreshToken) && !rig.Service.IsAuthenticated,
@@ -241,7 +245,7 @@ public sealed class EpicRefusedRequestTests
 
             if (openedBeforeTheRefresh) await OpenSignInThatRanOutAsync(rig);
             Assert.True(rig.Service.TryStartRefresh());
-            Task refresh = RefreshTask(rig);
+            Task refresh = RefreshTask(rig.Service);
             await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
             if (!openedBeforeTheRefresh) await OpenSignInThatRanOutAsync(rig);
 
@@ -256,7 +260,7 @@ public sealed class EpicRefusedRequestTests
                 continue;
             }
             await refresh.WaitAsync(TimeSpan.FromSeconds(10));
-            string status = LastRun(rig).Status;
+            string status = LastRun(rig.Tracker).Status;
             if (status != "canceled") wrong.Add($"{order}: the canceled refresh ended {status}");
         }
         Assert.True(wrong.Count == 0,
@@ -283,13 +287,13 @@ public sealed class EpicRefusedRequestTests
         tokens.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
     }
 
-    private static Task RefreshTask(EpicSignInMappingTests.Rig rig) =>
+    internal static Task RefreshTask(EpicMappingService service) =>
         (Task)typeof(EpicMappingService)
             .GetField("_currentRefreshTask", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(rig.Service)!;
+            .GetValue(service)!;
 
-    private static OperationRun LastRun(EpicSignInMappingTests.Rig rig) =>
-        rig.Tracker.GetRuns().Runs.OrderBy(run => run.StartedAt).Last();
+    internal static OperationRun LastRun(UnifiedOperationTracker tracker) =>
+        tracker.GetRuns().Runs.OrderBy(run => run.StartedAt).Last();
 
     private static async Task<bool> IsTokenRenewalAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
         (await request.Content!.ReadAsStringAsync(cancellationToken)).Contains("grant_type=refresh_token", StringComparison.Ordinal);

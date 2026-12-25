@@ -27,7 +27,7 @@ public sealed class ThemeFileAccessRefusalTests
     private const string RootOnlyFolder = "/proc/1/ns";
 
     // The user "nobody".
-    internal const uint UserWithoutRights = 65534;
+    private const uint UserWithoutRights = 65534;
 
     private const string Toml = "name = \"Mine\"";
     private const string Json = """{"name":"Mine","colors":{}}""";
@@ -74,6 +74,95 @@ public sealed class ThemeFileAccessRefusalTests
             + string.Join("\n", wrong));
     }
 
+    [Fact]
+    public async Task AThemesFolderThatCannotBeReachedNamesItsReasonAsync()
+    {
+        // The rights of a folder do not stop root, so the requests run as a user without rights, which only root
+        // can switch to.
+        if (!OperatingSystem.IsLinux() || !Environment.IsPrivilegedProcess) return;
+
+        const string read = "errors.themes.readPermission";
+        const string save = "errors.themes.savePermission";
+        const string delete = "errors.themes.deletePermission";
+        (string Request, string StageKey, Func<ThemeController, Task<IActionResult?>> Send)[] requests =
+        [
+            ("list", read, async controller => (await controller.GetThemesAsync(CancellationToken.None)).Result),
+            ("download", read, async controller => await controller.GetThemeAsync("mine", CancellationToken.None)),
+            ("clean up", read, controller => Task.FromResult<IActionResult?>(controller.CleanupThemes().Result)),
+            ("delete", delete, controller => Task.FromResult<IActionResult?>(controller.DeleteTheme("mine").Result)),
+            ("save a TOML theme", save, async controller => (await controller.UploadThemeAsync(
+                ThemeConcurrentSaveTests.Form("mine.toml", Toml))).Result),
+            ("save a new TOML theme", save, async controller => (await controller.UploadThemeAsync(
+                ThemeConcurrentSaveTests.Form("mine.toml", Toml), createOnly: true)).Result),
+            ("save an edit", save, async controller => (await controller.UploadThemeAsync(
+                ThemeConcurrentSaveTests.Form("mine.toml", Toml), expectedVersion: "read before")).Result),
+            ("save a JSON theme", save, async controller => (await controller.UploadThemeAsync(
+                ThemeConcurrentSaveTests.Form("mine.json", Json))).Result),
+        ];
+
+        List<string> wrong = [];
+        foreach ((string request, string stageKey, Func<ThemeController, Task<IActionResult?>> send) in requests)
+        {
+            (int? Status, string? StageKey) answer = await WithoutRightsAsync(closeTheFolderAbove: true, send);
+            if (answer != (StatusCodes.Status500InternalServerError, stageKey))
+            {
+                wrong.Add($"{request}: {answer.Status} with the key {answer.StageKey ?? "none"} instead of {stageKey}");
+            }
+        }
+
+        // Here the file is found, and only its removal is refused.
+        (int? Status, string? StageKey) kept = await WithoutRightsAsync(
+            closeTheFolderAbove: false,
+            controller => Task.FromResult<IActionResult?>(controller.DeleteTheme("mine").Result));
+        if (kept != (StatusCodes.Status500InternalServerError, delete))
+        {
+            wrong.Add($"delete a file that may not be removed: {kept.Status} with the key {kept.StageKey ?? "none"}");
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
+    private static async Task<(int? Status, string? StageKey)> WithoutRightsAsync(
+        bool closeTheFolderAbove, Func<ThemeController, Task<IActionResult?>> request)
+    {
+        using ThemeControllerCancelTests themes = new();
+        ThemeController controller = themes.Themes();
+        string theme = Path.Combine(themes.ThemesDirectory, "mine.toml");
+        await File.WriteAllTextAsync(theme, Toml);
+        if (closeTheFolderAbove && OperatingSystem.IsLinux())
+        {
+            File.SetUnixFileMode(Path.GetDirectoryName(themes.ThemesDirectory)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        (int? Status, string? StageKey) answer = await AsUserWithoutRightsAsync(() =>
+        {
+            Assert.Equal(!closeTheFolderAbove, Directory.Exists(themes.ThemesDirectory));
+            return AnswerAsync(controller, request);
+        });
+        Assert.Equal(Toml, await File.ReadAllTextAsync(theme));
+        return answer;
+    }
+
+    // Linux keeps the user for file access per thread, so the request runs on a thread of its own. Without root
+    // the call changes nothing and the folder is refused already.
+    internal static Task<T> AsUserWithoutRightsAsync<T>(Func<Task<T>> run) => Task.Factory.StartNew(
+        () =>
+        {
+            int owner = SetFileAccessUser(UserWithoutRights);
+            try
+            {
+                return run();
+            }
+            finally
+            {
+                // The code after the await can go on in this thread and deletes the test folder.
+                _ = SetFileAccessUser((uint)owner);
+            }
+        },
+        CancellationToken.None,
+        TaskCreationOptions.LongRunning,
+        TaskScheduler.Default).Unwrap();
+
     private static async Task<(int? Status, string? StageKey)> WithUnreadableFileAsync(
         string file, Func<ThemeController, Task<IActionResult?>> request)
     {
@@ -101,27 +190,12 @@ public sealed class ThemeFileAccessRefusalTests
         Directory.Delete(themes.ThemesDirectory);
         Directory.CreateSymbolicLink(themes.ThemesDirectory, RootOnlyFolder);
 
-        // Linux keeps the user for file access per thread, so the request runs on a thread of its own. Without root
-        // the call changes nothing and the folder is refused already.
-        return await Task.Factory.StartNew(
-            () =>
-            {
-                int owner = SetFileAccessUser(UserWithoutRights);
-                try
-                {
-                    Assert.True(Directory.Exists(themes.ThemesDirectory));
-                    Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFiles(themes.ThemesDirectory));
-                    return AnswerAsync(controller, request);
-                }
-                finally
-                {
-                    // The code after the await can go on in this thread and deletes the test folder.
-                    _ = SetFileAccessUser((uint)owner);
-                }
-            },
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default).Unwrap();
+        return await AsUserWithoutRightsAsync(() =>
+        {
+            Assert.True(Directory.Exists(themes.ThemesDirectory));
+            Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFiles(themes.ThemesDirectory));
+            return AnswerAsync(controller, request);
+        });
     }
 
     /// <summary>What the caller receives, whether the controller answers the failure itself or the error handler does.</summary>
@@ -145,5 +219,5 @@ public sealed class ThemeFileAccessRefusalTests
     }
 
     [DllImport("libc", EntryPoint = "setfsuid")]
-    internal static extern int SetFileAccessUser(uint user);
+    private static extern int SetFileAccessUser(uint user);
 }

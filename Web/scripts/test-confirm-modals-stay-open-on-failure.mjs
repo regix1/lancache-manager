@@ -167,7 +167,22 @@ const verifyDialogLifecycle = async ({
   return null;
 };
 
-const runCorruptionFlow = async (mode) => {
+/** Closes the dialog while its request is out, fails that request and returns the page's notice. */
+const failAfterClose =
+  (failure) =>
+  async ({ draw, findModal, holdNextCall, outsideErrors }) => {
+    const request = holdNextCall();
+    const confirm = Promise.resolve(findModal(draw()).props.onConfirm());
+    await turns(1);
+    findModal(draw()).props.onClose();
+    assert.equal(findModal(draw()).props.opened, false, 'the dialog did not close');
+    request.reject(failure);
+    await quietConsole(() => confirm);
+    await turns(3);
+    return outsideErrors;
+  };
+
+const runCorruptionFlow = async (mode, verify = verifyDialogLifecycle) => {
   const { hooks, draw, unmount } = hookStore();
   const outsideErrors = [];
   let heldCall = null;
@@ -234,7 +249,7 @@ const runCorruptionFlow = async (mode) => {
         (el) => el.type?.name === 'ActionMenuDangerItem'
       );
       items[1].props.onClick();
-      return await verifyDialogLifecycle({
+      return await verify({
         label: 'CorruptionManager remove all',
         draw: render,
         findModal: (root) =>
@@ -258,7 +273,7 @@ const runCorruptionFlow = async (mode) => {
         (el) => el.type?.name === 'ActionMenuDangerItem'
       );
       items[0].props.onClick();
-      return await verifyDialogLifecycle({
+      return await verify({
         label: 'CorruptionManager remove selected',
         draw: render,
         findModal: (root) =>
@@ -277,7 +292,7 @@ const runCorruptionFlow = async (mode) => {
       (el) => el.type?.name === 'Button' && el.props.color === 'destructive'
     );
     rowButtons[0].props.onClick();
-    return await verifyDialogLifecycle({
+    return await verify({
       label: 'CorruptionManager service removal',
       draw: render,
       findModal: (root) =>
@@ -788,3 +803,19 @@ test('all 8 management ConfirmationModal flows stay open with loading and inline
     mock.timers.reset();
   }
 });
+
+for (const [mode, title] of [
+  ['service', 'management.corruption.errors.removeCorrupted {"service":"steam"}'],
+  ['selected', 'management.corruption.errors.removeAllCorrupted'],
+  ['all', 'management.corruption.errors.removeAllCorrupted']
+])
+  test(`a corruption removal (${mode}) that fails after its dialog closed says why`, async () => {
+    const timedOut = new DOMException('The operation timed out.', 'TimeoutError');
+    const unanswered = await runCorruptionFlow(mode, failAfterClose(timedOut));
+    assert.deepEqual(unanswered, [['common.errors.changeNoAnswer']]);
+
+    const refusal = new Error('errors.dialog.refused');
+    const refused = await runCorruptionFlow(mode, failAfterClose(refusal));
+    assert.equal(refused.length, 1);
+    assert.deepEqual(refused[0].slice(0, 2), [title, refusal]);
+  });

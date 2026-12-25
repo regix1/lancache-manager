@@ -83,7 +83,8 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
             int attempts = await FailConnectAttemptsAsync(service, signIn, timedOut);
 
             SteamKit2Service.AuthenticationResult result = await signIn.WaitAsync(TimeSpan.FromSeconds(10));
-            int expectedAttempts = timedOut || withTypedCode ? 1 : 3;
+            // A server that does not answer is left for another one once; a lost connection is retried without a code only.
+            int expectedAttempts = timedOut ? 2 : withTypedCode ? 1 : 3;
             Assert.Equal(expectedAttempts, attempts);
             Assert.False(result.Success);
             Assert.Equal("errors.http.hostUnreachable", result.StageKey);

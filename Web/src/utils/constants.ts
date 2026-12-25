@@ -43,6 +43,8 @@ export const APP_EVENTS = {
   THEME_CHANGE: 'themechange',
   /** A theme preview started or ended: the header's stop-preview control re-reads the preview id. */
   THEME_PREVIEW_CHANGE: 'themepreviewchange',
+  /** A theme file was added, edited or deleted, or that can have been missed: the theme in use is read again. */
+  THEMES_CHANGED: 'themes-changed',
   /** A user preference changed and dependent contexts should re-read it. */
   PREFERENCE_CHANGED: 'preference-changed',
   /** All preferences were reset to defaults. */
@@ -62,6 +64,9 @@ export const APP_EVENTS = {
   /** Auth state changed (e.g. a 401 cleared it); consumers re-evaluate access. */
   AUTH_STATE_CHANGED: 'auth-state-changed'
 } as const;
+
+/** Identifies the draft while it is on screen; nothing persists under it. */
+export const PREVIEW_THEME_ID = 'theme-draft-preview';
 
 // Services
 export const SERVICES = [

@@ -29,7 +29,6 @@ public class LogsController : ControllerBase
     private readonly DatasourceService _datasourceService;
     private readonly StateService _stateRepository;
     private readonly NginxLogRotationService _nginxLogRotationService;
-    private readonly IOperationConflictChecker _conflictChecker;
     private readonly IOperationWaitlist _operationQueue;
     private readonly OperationStateService _operationStateService;
     private readonly CacheManagementService _cacheManagementService;
@@ -44,7 +43,6 @@ public class LogsController : ControllerBase
         DatasourceService datasourceService,
         StateService stateRepository,
         NginxLogRotationService nginxLogRotationService,
-        IOperationConflictChecker conflictChecker,
         IOperationWaitlist operationQueue,
         OperationStateService operationStateService,
         CacheManagementService cacheManagementService,
@@ -58,7 +56,6 @@ public class LogsController : ControllerBase
         _datasourceService = datasourceService;
         _stateRepository = stateRepository;
         _nginxLogRotationService = nginxLogRotationService;
-        _conflictChecker = conflictChecker;
         _operationQueue = operationQueue;
         _operationStateService = operationStateService;
         _cacheManagementService = cacheManagementService;
@@ -573,14 +570,15 @@ public class LogsController : ControllerBase
         bool logLockTaken = false;
         try
         {
-            // A pass waiting at the log lock during a step already holds IsProcessing, so wait for
-            // the step first; the refusal below then answers only for a pass that is really reading.
+            // Another job's step ends by itself, so the reset waits for it instead of refusing.
             await _operationStateService.WaitForLogStepAsync(active: false, CancellationToken.None);
 
-            // A reset while a processor is running would be silently undone when that run's
+            // A reset while an import reads the logs would be silently undone when that run's
             // terminal checkpoint persists its snapshotted positions; make the user stop (or
-            // wait out) processing first instead of returning a success that does not stick.
-            if (_rustLogProcessorService.IsProcessing)
+            // wait out) processing first instead of returning a success that does not stick. An
+            // import that only waits for the logs reads its positions after this reset, so it does
+            // not refuse the reset although it already holds IsProcessing.
+            if (_operationStateService.IngestHoldsLogs())
             {
                 return Conflict(ProcessingActive());
             }
@@ -617,13 +615,6 @@ public class LogsController : ControllerBase
                         : "Log position reset to beginning",
                     Position = 0
                 });
-            }
-
-            var conflict = await _conflictChecker.CheckForLogPassAsync(CancellationToken.None);
-            if (conflict != null)
-            {
-                // Only another log processing run conflicts here, and this request does not wait on the queue.
-                return Conflict(ProcessingActive());
             }
 
             // The Rows lock keeps live passes and position reductions out while reset-to-end counts
@@ -911,7 +902,8 @@ public class LogsController : ControllerBase
             prepared = await _nginxLogRotationService.PrepareReopenCheckAsync(
                 new[] { datasource },
                 affectedPaths,
-                expectsPublication: false);
+                expectsPublication: false,
+                childReadsCheck: false);
         }
         catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException)
         {
@@ -1145,23 +1137,6 @@ public class LogsController : ControllerBase
         }
         finally
         {
-            if (deleteFailure != null)
-            {
-                try
-                {
-                    await _nginxLogRotationService.InvalidateReopenCheckAsync(
-                        reopenCheck,
-                        CancellationToken.None);
-                }
-                catch (Exception markerError)
-                {
-                    // The reopen and the count refresh below must still run: files may already be gone.
-                    _logger.LogError(
-                        markerError,
-                        "Failed to mark the reopen check invalid after a failed log delete for datasource '{Datasource}'",
-                        datasourceName);
-                }
-            }
             // Files may already be gone, so an aborted request or a failed position write must still
             // reopen nginx.
             reopen = await _nginxLogRotationService.CompleteReopenCheckAsync(
@@ -1200,11 +1175,25 @@ public class LogsController : ControllerBase
         {
             if (!reopen.Success)
             {
-                throw new AggregateException(
-                    deleteFailure.SourceException,
-                    new IOException(reopen.ErrorMessage!));
+                _logger.LogWarning(
+                    "nginx did not reopen its logs after a failed log delete for datasource '{Datasource}': {Error}",
+                    datasourceName,
+                    reopen.ErrorMessage);
             }
-            deleteFailure.Throw();
+            if (deleteFailure.SourceException is ApiException { StageKey: not null })
+            {
+                deleteFailure.Throw();
+            }
+            _logger.LogError(
+                deleteFailure.SourceException,
+                "Failed to delete the log file(s) of datasource '{Datasource}'",
+                datasourceName);
+            throw new ServiceUnavailableException(
+                $"The log file(s) of datasource '{datasourceName}' could not be deleted.",
+                deleteFailure.SourceException)
+            {
+                StageKey = "signalr.logService.delete.failed"
+            };
         }
         // Unsaved positions make the next import skip lines, so they are the ones named when both saves fail.
         var warningStageKey = positionsNotSaved

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Middleware;
@@ -13,14 +14,20 @@ public partial class SteamKit2Service
     /// Ensures the shared SteamKit2 session is connected and logged on, using the mode picked by
     /// Login() (saved token / anonymous). This is THE entry point for
     /// every flow that needs a session: all transitions are serialized by _sessionGate and
-    /// transient CM failures are retried on a different server. A forced reconnect that times out is
-    /// tried once more; a first connect that times out is not. On final failure the
-    /// SteamSessionError toast is emitted here (not in the callbacks) and the exception
+    /// transient CM failures are retried on a different server. A forced reconnect goes to a different
+    /// server and is tried once more as a whole when it times out; a first connect is not. A sign-out
+    /// cancels every request that began before it, whether it holds the gate or still waits for it.
+    /// On final failure the SteamSessionError toast is emitted here (not in the callbacks) and the exception
     /// propagates to the caller, whose own operation lifecycle reports the failure.
     /// Returns the session version captured under the gate so a job can identify its connection.
     /// </summary>
     private async Task<long> EnsureSessionAsync(CancellationToken cancellationToken, bool forceReconnect = false, long? expectedVersion = null)
     {
+        CancellationToken signedOut;
+        lock (_loginOwnerLock) signedOut = _signOut.Token;
+        using CancellationTokenSource untilSignOut = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, signedOut);
+        cancellationToken = untilSignOut.Token;
+
         await _sessionGate.WaitAsync(cancellationToken);
         try
         {
@@ -55,7 +62,9 @@ public partial class SteamKit2Service
             if (forceReconnect || (_isLoggedOn && !sessionMatchesMode))
             {
                 // The caller saw the CM drop its job while the socket stayed up. The session
-                // looks healthy but the server is bad - rotate instead of reusing it.
+                // looks healthy but the server is bad - rotate instead of reusing it. A mere change
+                // of the session's kind has nothing against the server.
+                if (forceReconnect) DropSilentServerLocked();
                 await ResetConnectionLockedAsync(cancellationToken);
             }
 
@@ -125,8 +134,9 @@ public partial class SteamKit2Service
     }
 
     /// <summary>
-    /// Opens a Steam CM connection if needed and waits up to <paramref name="timeout"/> for it.
-    /// A timeout or disconnect before connecting becomes a keyed unreachable failure; logon
+    /// Opens a Steam CM connection if needed and waits up to <paramref name="timeout"/> for it. A server
+    /// that says nothing for half of that time is left for a different one, which gets what is left of it.
+    /// A timeout of both or a disconnect before connecting becomes a keyed unreachable failure; logon
     /// rejections and caller cancellations pass through unchanged.
     /// </summary>
     private async Task ConnectToSteamAsync(TimeSpan timeout, CancellationToken cancellationToken)
@@ -136,20 +146,54 @@ public partial class SteamKit2Service
             return;
         }
 
-        _connectedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _logger.LogInformation("Connecting to Steam...");
-        _steamClient!.Connect();
-        try
+        long started = Stopwatch.GetTimestamp();
+        bool readsServerList = false;
+        for (bool lastTry = false; ; lastTry = true)
         {
-            await WaitWithTimeoutAsync(_connectedTcs, timeout, cancellationToken, "Connecting to Steam");
-        }
-        catch (Exception ex) when (ex is TimeoutException or SteamConnectionLostException)
-        {
-            throw new ServiceUnavailableException("LANCache Manager could not reach Steam.", ex)
+            _connectedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!readsServerList)
             {
-                StageKey = HttpClientExtensions.HostUnreachableStageKey,
-                Context = new Dictionary<string, object?> { ["host"] = "Steam" }
-            };
+                _logger.LogInformation("Connecting to Steam...");
+                _steamClient!.Connect();
+            }
+            try
+            {
+                TimeSpan wait = lastTry ? timeout - Stopwatch.GetElapsedTime(started) : timeout / 2;
+                await WaitWithTimeoutAsync(_connectedTcs, wait, cancellationToken, "Connecting to Steam");
+                return;
+            }
+            catch (TimeoutException ex) when (!lastTry)
+            {
+                // Without an endpoint SteamKit still reads its server list. There is no server to leave yet, and a new
+                // connect or a disconnect would block until the list is there, so the wait goes on for this connect.
+                readsServerList = _steamClient!.CurrentEndPoint is null;
+                if (readsServerList) continue;
+
+                _logger.LogWarning(ex, "Steam did not answer the connect in time - trying once more on a different CM server");
+                DropSilentServerLocked();
+                await ResetConnectionLockedAsync(cancellationToken);
+            }
+            catch (Exception ex) when (ex is TimeoutException or SteamConnectionLostException)
+            {
+                // Left open, this connect would end by a disconnect that fails the next one.
+                DropSilentServerLocked();
+                throw new ServiceUnavailableException("LANCache Manager could not reach Steam.", ex)
+                {
+                    StageKey = HttpClientExtensions.HostUnreachableStageKey,
+                    Context = new Dictionary<string, object?> { ["host"] = "Steam" }
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                // The same for a connect that nobody waits for anymore. Its server had less than its time to answer, so it
+                // keeps its place in the list.
+                if (_steamClient!.CurrentEndPoint is not null)
+                {
+                    _intentionalDisconnect = true;
+                    _steamClient.Disconnect();
+                }
+                throw;
+            }
         }
     }
 
@@ -171,10 +215,17 @@ public partial class SteamKit2Service
                 _logger.LogWarning(ex,
                     "{Step} hit a busy Steam server (attempt {Attempt}/{MaxAttempts}) - rotating to a different CM server",
                     stepName, attempt, MaxLogonAttempts);
+                DropSilentServerLocked();
                 await ResetConnectionLockedAsync(cancellationToken);
             }
         }
     }
+
+    /// <summary>
+    /// Steam refuses the account or this address for a while because of too many sign-ins.
+    /// </summary>
+    private static bool IsTooManyAttempts(EResult result) =>
+        result is EResult.RateLimitExceeded or EResult.AccountLoginDeniedThrottle;
 
     /// <summary>
     /// Transient session-step failures a CM rotation can fix: a dropped connection, a dropped
@@ -197,7 +248,8 @@ public partial class SteamKit2Service
             or ServiceUnavailableException { StageKey: HttpClientExtensions.HostUnreachableStageKey };
 
     /// <summary>
-    /// Drops the current connection (if any) so the next connect picks a different CM server.
+    /// Drops the current connection (if any) and gives the disconnect time to arrive. The next connect goes to a
+    /// different CM server only after DropSilentServerLocked, or when the server itself hung up.
     /// Must be called while holding _sessionGate. After TryAnotherCM the CM usually disconnects
     /// us itself; after a dropped auth job we are still connected to the same bad server.
     /// </summary>
@@ -216,10 +268,10 @@ public partial class SteamKit2Service
     }
 
     /// <summary>
-    /// Drops the server that did not answer in time and puts its host last in SteamKit's list. SteamKit counts a
-    /// server as bad only when that server ends the connection, so after a disconnect of ours the next connect would
-    /// go to the same one. A connect that never finished is dropped here too: left to the next connect, its disconnect
-    /// would fail that one. Must be called while holding _sessionGate.
+    /// Drops the server that did not answer, or that the caller has to leave, and puts its host last in SteamKit's list.
+    /// SteamKit counts a server as bad only when that server ends the connection, so after a disconnect of ours the next
+    /// connect would go to the same one. A connect that never finished is dropped here too: left to the next connect, its
+    /// disconnect would fail that one. Must be called while holding _sessionGate.
     /// </summary>
     private void DropSilentServerLocked()
     {
@@ -463,7 +515,7 @@ public partial class SteamKit2Service
                         "ServiceUnavailable",
                         "Steam service is temporarily unavailable. Please try again later."
                     ),
-                    EResult.RateLimitExceeded => (
+                    _ when IsTooManyAttempts(callback.Result) => (
                         "RateLimited",
                         "Too many login attempts. Please wait a few minutes before trying again."
                     ),
@@ -483,7 +535,9 @@ public partial class SteamKit2Service
                 var isTransientServerFailure = callback.Result is EResult.TryAnotherCM or EResult.ServiceUnavailable;
                 var stageKey = callback.Result == EResult.TryAnotherCM
                     ? "signalr.steamSession.serverBusy"
-                    : "signalr.steamSession.loginFailed";
+                    : IsTooManyAttempts(callback.Result)
+                        ? "errors.steam.tooManyAttempts"
+                        : "signalr.steamSession.loginFailed";
 
                 _lastErrorMessage = errorMessage;
                 _logger.LogError("Unable to logon to Steam: {Result} / {ExtendedResult}", callback.Result, callback.ExtendedResult);

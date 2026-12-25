@@ -1,11 +1,5 @@
 /* App-level layout and content states */
 
-.app-content-pending {
-  opacity: 0.7;
-  transition: opacity 0.2s ease;
-  pointer-events: none;
-}
-
 /* Config error screen - shown when initial config fetch fails */
 .config-error-screen {
   display: flex;

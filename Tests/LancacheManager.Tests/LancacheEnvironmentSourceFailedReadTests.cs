@@ -2,7 +2,6 @@ using System.Reflection;
 using Docker.DotNet;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.StatusCheck;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -39,12 +38,8 @@ public class LancacheEnvironmentSourceFailedReadTests
             : """[{"Id":"containers","Names":["/lancache-dns"],"Image":"lancachenet/lancache-dns:latest","State":"running"}]""";
         docker.Answer = true;
 
-        var source = new LancacheEnvironmentSource(
-            NullLogger<LancacheEnvironmentSource>.Instance,
-            DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>());
-        typeof(LancacheEnvironmentSource)
-            .GetField("_dockerClient", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .SetValue(source, new DockerClientConfiguration(docker.Address).CreateClient());
+        LancacheEnvironmentSource source = LancacheEnvironmentSourceCancelTests.NewSource(
+            new DockerClientConfiguration(docker.Address).CreateClient());
 
         EnvValueResult failed = await source.GetValueAsync("DISABLE_STEAM", CancellationToken.None).WaitAsync(Bound);
         Assert.True(
@@ -75,12 +70,8 @@ public class LancacheEnvironmentSourceFailedReadTests
             """[{"Id":"containers","Names":["/lancache"],"Image":"lancachenet/monolithic:latest","State":"running"},{"Id":"dns1","Names":["/lancache-dns"],"Image":"lancachenet/lancache-dns:latest","State":"running"}]""";
         docker.Answer = true;
 
-        var source = new LancacheEnvironmentSource(
-            NullLogger<LancacheEnvironmentSource>.Instance,
-            DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>());
-        typeof(LancacheEnvironmentSource)
-            .GetField("_dockerClient", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .SetValue(source, new DockerClientConfiguration(docker.Address).CreateClient());
+        LancacheEnvironmentSource source = LancacheEnvironmentSourceCancelTests.NewSource(
+            new DockerClientConfiguration(docker.Address).CreateClient());
 
         DateTime before = DateTime.UtcNow;
         EnvValueResult first = await source.GetValueAsync("DISABLE_STEAM", CancellationToken.None).WaitAsync(Bound);

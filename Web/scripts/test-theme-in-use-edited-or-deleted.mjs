@@ -7,6 +7,7 @@ import { bareAnswer, reply } from './sign-out-auth-service.mjs';
 import {
   cleanupModalIn,
   customTheme,
+  dialogIn,
   mountManager,
   openDeleteAll,
   SELECTED_THEME,
@@ -79,10 +80,10 @@ test('editing a chosen community theme handles refused saves, unanswered saves, 
         await turns(4);
         const listReadsBefore = manager.getListReads();
         manager.card(original.meta.id).props.onEdit(original);
-        const editor = manager.drawn().find((el) => el.type?.name === 'EditThemeModal');
+        const editor = dialogIn(manager, 'EditThemeModal');
 
         await quietConsole(async () => {
-          await editor.props.onSave();
+          await editor.onSave();
           await turns(4);
         });
 
@@ -409,21 +410,15 @@ test('timed-out delete, edit, and create requests show changeNoAnswer, reload th
           actionPromise = singleDeleteModalIn(manager.drawn()).props.onConfirm();
         } else if (mode === 'edit') {
           manager.card(theme.meta.id).props.onEdit(theme);
-          actionPromise = manager
-            .drawn()
-            .find((el) => el.type?.name === 'EditThemeModal')
-            .props.onSave();
+          actionPromise = dialogIn(manager, 'EditThemeModal').onSave();
         } else {
           buttonLabeled(
             manager.drawn(),
             'management.themes.customize.createNewTheme'
           ).props.onClick();
-          const createModal = manager.drawn().find((el) => el.type?.name === 'CreateThemeModal');
-          createModal.props.setNewTheme({ ...createModal.props.newTheme, name: 'Slow Theme' });
-          actionPromise = manager
-            .drawn()
-            .find((el) => el.type?.name === 'CreateThemeModal')
-            .props.onSave();
+          const createModal = dialogIn(manager, 'CreateThemeModal');
+          createModal.setNewTheme({ ...createModal.newTheme, name: 'Slow Theme' });
+          actionPromise = dialogIn(manager, 'CreateThemeModal').onSave();
         }
 
         await turns(2);
@@ -453,9 +448,9 @@ test('timed-out delete, edit, and create requests show changeNoAnswer, reload th
           await actionPromise;
         } else {
           const modalName = mode === 'edit' ? 'EditThemeModal' : 'CreateThemeModal';
-          const modal = manager.drawn().find((el) => el.type?.name === modalName);
-          assert.equal(modal.props.loading, false, `${mode}: modal unlocks`);
-          assert.equal(modal.props.saveError.text, 'common.errors.changeNoAnswer', mode);
+          const modal = dialogIn(manager, modalName);
+          assert.equal(modal.loading, false, `${mode}: modal unlocks`);
+          assert.equal(modal.saveError.text, 'common.errors.changeNoAnswer', mode);
           pendingList.resolve({
             themes: [...page.themeService.getBuiltInThemes(), theme],
             loadError: null
@@ -471,12 +466,16 @@ test('timed-out delete, edit, and create requests show changeNoAnswer, reload th
 
 test('a replaced file is painted only for the theme on screen, keeps saved storage during preview, and reports a failed paint', async () => {
   const mine = customTheme('mine');
+  // The server tells every page of an upload, the page that sent it included.
+  const announce = () => globalThis.window.dispatchEvent(new CustomEvent('themes-changed'));
   const upload = (drawn) =>
     drawn
       .find((el) => el.props?.type === 'file')
       .props.onChange({ target: { files: [new File(['x'], 'mine.toml')] } });
-  const communityUpdate = (drawn) =>
+  const communityUpdate = (drawn) => {
     drawn.find((el) => el.type?.name === 'CommunityThemeImporter').props.onThemeImported('mine');
+    announce();
+  };
   const refresh = (drawn) => {
     const menu = drawn.find((el) => el.type?.name === 'SectionActionsMenu');
     elementsIn(menu.props.children(() => undefined))
@@ -538,8 +537,16 @@ test('a replaced file is painted only for the theme on screen, keeps saved stora
         previewTheme: options.previewSavedTheme ? onScreen : null
       });
       page.themeService.currentTheme = customTheme(onScreen);
+      const messages = [];
+      globalThis.window.addEventListener('show-toast', ({ detail }) =>
+        messages.push(detail.message)
+      );
+      page.themeService.setupPreferenceListeners();
       globalThis.fetch = async (url) => {
-        if (String(url).endsWith('/themes/upload')) return reply(200, { themeId: 'mine' });
+        if (String(url).endsWith('/themes/upload')) {
+          announce();
+          return reply(200, { themeId: 'mine' });
+        }
         if (newerPaint) page.themeService.currentTheme = customTheme(newerPaint);
         return status === 200 ? reply(200, mine) : bareAnswer(status);
       };
@@ -552,7 +559,7 @@ test('a replaced file is painted only for the theme on screen, keeps saved stora
           await turns(12);
         });
         assert.deepEqual(page.painted, painted, label);
-        assert.deepEqual(manager.notified, notified, label);
+        assert.deepEqual([...manager.notified, ...messages], notified, label);
         if (options.previewSavedTheme) {
           assert.equal(page.store.getItem(SELECTED_THEME), options.previewSavedTheme, label);
           assert.equal(page.store.getItem('lancache_theme_css'), '/* saved */', label);

@@ -25,18 +25,7 @@ public sealed class CacheMountBoundsTests
     public async Task LogMount_ReportsDistinctStageKeysForCacheAndLogMountsAsync()
     {
         string probePath = Path.Combine(Path.GetTempPath(), "lm-mount-kind-" + Guid.NewGuid().ToString("N"));
-        var mount = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var priorRequest = new CancellationTokenSource();
-        Task<bool> stalled = LogMount.AwaitAsync(() =>
-        {
-            blocked.TrySetResult();
-            return mount.Task;
-        }, probePath, priorRequest.Token);
-        await blocked.Task.WaitAsync(AnswerWindow);
-        await priorRequest.CancelAsync();
-        await Record.ExceptionAsync(() => stalled.WaitAsync(AnswerWindow));
-
+        LogMountCanceledAskTests.HeldRead stalled = await LogMountCanceledAskTests.CanceledReadAsync(probePath);
         try
         {
             ServiceUnavailableException cacheAsyncError = await Assert.ThrowsAsync<ServiceUnavailableException>(
@@ -55,7 +44,7 @@ public sealed class CacheMountBoundsTests
         }
         finally
         {
-            mount.TrySetResult(true);
+            stalled.Answer(1);
         }
     }
 
@@ -142,18 +131,7 @@ public sealed class CacheMountBoundsTests
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
 
-        var mount = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var priorRequest = new CancellationTokenSource();
-        Task<bool> stalled = LogMount.AwaitAsync(() =>
-        {
-            blocked.TrySetResult();
-            return mount.Task;
-        }, datasource.CachePath, priorRequest.Token);
-        await blocked.Task.WaitAsync(AnswerWindow);
-        await priorRequest.CancelAsync();
-        await Record.ExceptionAsync(() => stalled.WaitAsync(AnswerWindow));
-
+        LogMountCanceledAskTests.HeldRead stalled = await LogMountCanceledAskTests.CanceledReadAsync(datasource.CachePath);
         try
         {
             ActionResult<SystemPermissionsResponse> reply = await systemController
@@ -167,7 +145,7 @@ public sealed class CacheMountBoundsTests
         }
         finally
         {
-            mount.TrySetResult(true);
+            stalled.Answer(1);
         }
     }
 

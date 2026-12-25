@@ -1360,7 +1360,6 @@ function ServicePrefillPanel({
     async (appIds: string[]) => {
       if (!signalR.session) return;
       const sessionId = signalR.session.id;
-      const epoch = gamesEpochRef.current;
       const key = gamesKeyRef.current;
       const saveId = ++saveSelectionRequestRef.current;
       const normalizedAppIds = appIds.map((id) => String(id));
@@ -1369,7 +1368,6 @@ function ServicePrefillPanel({
         await inSelectionTurn(() => sendSelection(sessionId, normalizedAppIds));
         if (gamesKeyRef.current !== key || saveSelectionRequestRef.current !== saveId) return;
         setSelectedAppIds(normalizedAppIds);
-        if (gamesEpochRef.current === epoch) setShowGameSelection(false);
         addLog('success', t('prefill.log.selectedGames', { count: normalizedAppIds.length }));
       } catch (err) {
         if (gamesKeyRef.current !== key || saveSelectionRequestRef.current !== saveId) return;

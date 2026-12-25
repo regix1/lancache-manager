@@ -3,14 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turns } from './component-hooks.mjs';
 import { elementsIn, passThrough, withStubs } from './component-tree.mjs';
-import { customTheme } from './theme-page.mjs';
-import {
-  compileTree,
-  loadThemeService,
-  make,
-  MemoryStorage,
-  moduleUrl
-} from './transpile-module.mjs';
+import { customTheme, mountEditorView } from './theme-page.mjs';
+import { loadThemeService, make, MemoryStorage, moduleUrl } from './transpile-module.mjs';
 
 /**
  * When fetching a custom theme from `/api/themes/<id>` fails, previewing or exiting preview from
@@ -25,10 +19,6 @@ const MANAGER = 'src/components/features/management/theme/ThemeManager.tsx';
 const CREATE_MODAL = 'src/components/modals/theme/CreateThemeModal.tsx';
 const EDIT_MODAL = 'src/components/modals/theme/EditThemeModal.tsx';
 const MANAGER_LOADING = 'src/hooks/useManagerLoading.ts';
-
-const { PREVIEW_THEME_ID, toPreviewTheme } = await import(
-  await compileTree('../src/components/modals/theme/constants.ts')
-);
 
 const NOTIFICATION_KEY = /^management\.themes\.notifications\.(previewFailed|restoreFailed)$/;
 
@@ -311,27 +301,11 @@ test('custom theme fetch failures during preview or editor cancel report i18n er
         colors: {}
       };
       const notified = [];
-      const { hooks, draw, unmount } = hookStore();
-      const EditorModal = make(
+      const { draw, unmount } = mountEditorView(
         modalFile,
         modalName,
-        withStubs(modalFile, {
-          React: { ...React, ...hooks },
-          ...hooks,
-          THEME_MODAL_CONTROL_SIZE: 'md',
-          THEME_PREVIEW_SETTLE_MS: 0,
-          PREVIEW_THEME_ID,
-          toPreviewTheme,
-          themeService,
-          useTranslation: () => ({ t: (key) => key }),
-          useColorHistory: () => ({
-            commitColor: () => undefined,
-            restoreColor: () => undefined,
-            hasHistory: () => false
-          }),
-          useScrollAreaHeight: () => [() => undefined, 400],
-          useErrorHandler: () => ({ notifyError: (...args) => notified.push(args) })
-        })
+        { themeService },
+        { useErrorHandler: () => ({ notifyError: (...args) => notified.push(args) }) }
       );
 
       const baseDraft = {
@@ -346,13 +320,13 @@ test('custom theme fetch failures during preview or editor cancel report i18n er
       const editedDraft = { ...baseDraft, primaryColor: '#ff0055' };
 
       try {
-        draw(() => EditorModal(buildProps(true, baseDraft)));
-        draw(() => EditorModal(buildProps(true, editedDraft)));
+        draw(buildProps(true, baseDraft));
+        draw(buildProps(true, editedDraft));
         await new Promise((resolve) => setTimeout(resolve, 15));
         assert.equal(applied.at(-1), 'theme-draft-preview');
 
         const cancelUnhandled = await runObserved(unhandled, async () => {
-          draw(() => EditorModal(buildProps(false, editedDraft)));
+          draw(buildProps(false, editedDraft));
         });
         if (cancelUnhandled.length > 0) {
           failures.push(`${label} close restore raised an unhandled rejection`);

@@ -77,8 +77,8 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
     private readonly IStateService _stateService;
     private readonly DockerClient? _dockerClient;
 
-    // UTC ticks until which the sweep reads skip Docker; a long so a sweep and a prefill start can read and write it
-    // without a lock.
+    // UTC ticks until which the sweep reads skip Docker, 0 again after a good read; a long so a sweep and a prefill
+    // start can read and write it without a lock.
     private long _dockerReadFailedUntilTicks;
 
     public LancacheServerLocator(
@@ -392,6 +392,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
         {
             // ListContainersAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
             IList<ContainerListResponse> containers = await _dockerClient!.Containers.ListContainersAsync(new ContainersListParameters { All = false }, limit.Token).WaitAsync(limit.Token);
+            Volatile.Write(ref _dockerReadFailedUntilTicks, 0);
 
             var dnsContainer = containers.FirstOrDefault(c => DockerContainerMatching.IsDnsContainer(c.Names ?? new List<string>()));
             if (dnsContainer == null)
@@ -787,6 +788,7 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
             {
                 // ListContainersAsync opens the Docker socket with a connect that takes no token, so it may ignore its token when the daemon hangs.
                 IList<ContainerListResponse> containers = await _dockerClient.Containers.ListContainersAsync(new ContainersListParameters { All = false }, limit.Token).WaitAsync(limit.Token);
+                Volatile.Write(ref _dockerReadFailedUntilTicks, 0);
 
                 (dnsBridgeIp, containerCacheCandidates, fallbackPeerCandidates) = ClassifyContainerCandidates(containers);
             }

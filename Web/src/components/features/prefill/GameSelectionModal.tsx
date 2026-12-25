@@ -1,6 +1,7 @@
 import { noAutofill } from '@utils/autofill';
 import { formatBytes } from '@utils/formatters';
-import { isTimeoutError } from '@utils/error';
+import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { shownGameName } from '@utils/shownGameName';
 import {
   useState,
@@ -28,6 +29,7 @@ import { EmptyState } from '@components/ui/ManagerCard';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { CACHE_REASON_KEYS, type AppCacheStatus } from './cacheStatus';
 import { resolveCacheStatus } from './cachedApps';
+import { sameStoredValue } from '@components/features/user/preferenceDraftUtils';
 import './GameSelectionModal.css';
 
 export interface OwnedGame {
@@ -99,6 +101,7 @@ export function GameSelectionModal({
   const [search, setSearch] = useState('');
   const [localSelected, setLocalSelected] = useState<Set<string>>(new Set());
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<(FailureAttempt & { title?: string }) | null>(null);
   const [isRescanning, setIsRescanning] = useState(false);
   const [hideCached, setHideCached] = useState(false);
 
@@ -119,6 +122,9 @@ export function GameSelectionModal({
   const openedRef = useRef(false);
   const openEpochRef = useRef(0);
   const openingSelectionRef = useRef<Set<string>>(new Set());
+  // The last save of this opening until the parent hands its picks in: what it sent, and the draft
+  // it was sent from.
+  const sentSaveRef = useRef<{ appIds: string[]; draft: Set<string> } | null>(null);
 
   // Create a Set for O(1) lookup
   const cachedAppIdsSet = useMemo(
@@ -162,6 +168,8 @@ export function GameSelectionModal({
       const selection = new Set(selectedAppIds);
       // The draft and its discard baseline belong to this opening, not later parent refreshes.
       openingSelectionRef.current = selection;
+      sentSaveRef.current = null;
+      setSaveError(null);
       setLocalSelected(selection);
       setSearch('');
       setImportText('');
@@ -171,7 +179,14 @@ export function GameSelectionModal({
     } else if (opened) {
       // A save from an earlier opening can store its picks while this one is open. The person's own
       // additions and removals move onto them, or the next save would erase what was just stored.
-      const baseline = openingSelectionRef.current;
+      // Picks this opening saved itself are judged from the draft they were sent from, or a game
+      // removed while the save was out would come back.
+      const sent = sentSaveRef.current;
+      const baseline =
+        sent && sameStoredValue(sent.appIds, selectedAppIds)
+          ? sent.draft
+          : openingSelectionRef.current;
+      sentSaveRef.current = null;
       openingSelectionRef.current = new Set(selectedAppIds);
       setLocalSelected(
         (draft) =>
@@ -295,6 +310,15 @@ export function GameSelectionModal({
     () => [...localSelected].filter((id) => gameIdSet.has(id)),
     [localSelected, gameIdSet]
   );
+
+  // An empty library means the games route answered with nothing, not that every pick is an orphan.
+  // Filtering against it would post an empty list and erase the whole selection.
+  const appIdsToSave = useMemo(
+    () => (games.length > 0 ? selectedInLibrary : Array.from(localSelected)),
+    [games.length, selectedInLibrary, localSelected]
+  );
+  const latestAppIdsRef = useRef(appIdsToSave);
+  latestAppIdsRef.current = appIdsToSave;
 
   const selectionChanged = useMemo(() => {
     const openingSelection = openingSelectionRef.current;
@@ -420,26 +444,33 @@ export function GameSelectionModal({
   const handleSave = useCallback(async () => {
     if (isSaving) return;
     const epoch = openEpochRef.current;
+    const stillOpen = () => openedRef.current && openEpochRef.current === epoch;
+    sentSaveRef.current = { appIds: appIdsToSave, draft: localSelected };
     setIsSaving(true);
     try {
-      // An empty library means the games route answered with nothing, not that every pick is an
-      // orphan. Filtering against it would post an empty list and erase the whole selection.
-      await onSave(games.length > 0 ? selectedInLibrary : Array.from(localSelected));
-      if (!openedRef.current || openEpochRef.current !== epoch) return;
+      await onSave(appIdsToSave);
+      if (!stillOpen()) return;
+      setSaveError(null);
+      // The list stays clickable while the save runs; a game picked or removed meanwhile stays on
+      // screen, unsaved.
+      if (!sameStoredValue(appIdsToSave, latestAppIdsRef.current)) return;
       setDiscardConfirmOpen(false);
       onClose();
     } catch (err) {
+      const inPicker = stillOpen();
       if (isTimeoutError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        const text = t('common.errors.changeNoAnswer');
+        if (inPicker) setSaveError(failedWith({ text }));
+        notifyError(text, undefined, { silent: inPicker });
       } else {
-        notifyError(t('prefill.errors.saveSelectionFailed'), err, {
-          logLabel: 'Failed to save selection'
-        });
+        const title = t('prefill.errors.saveSelectionFailed');
+        if (inPicker) setSaveError(failedWith({ title, text: getErrorMessage(err) }));
+        notifyError(title, err, { logLabel: 'Failed to save selection', silent: inPicker });
       }
     } finally {
       setIsSaving(false);
     }
-  }, [isSaving, games.length, selectedInLibrary, localSelected, onSave, onClose, notifyError, t]);
+  }, [isSaving, appIdsToSave, localSelected, onSave, onClose, notifyError, t]);
 
   const handleDismiss = useCallback(() => {
     if (confirmDiscard && (isSaving || discardConfirmOpen)) return;
@@ -891,6 +922,12 @@ export function GameSelectionModal({
             )}
           </div>
         </CustomScrollbar>
+
+        {saveError && (
+          <Alert key={saveError.attempt} color="error" title={saveError.title} className="mt-3">
+            {saveError.text}
+          </Alert>
+        )}
 
         {/* Actions */}
         <div className="game-selection-modal__actions confirmation-modal__actions">

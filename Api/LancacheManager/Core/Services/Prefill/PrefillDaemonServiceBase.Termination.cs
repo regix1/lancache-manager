@@ -143,8 +143,8 @@ public abstract partial class PrefillDaemonServiceBase
             ClearPendingLoginChallenge(session);
             session.Client.ClearPendingChallenges();
             var cancellation = session.CancellationTokenSource.CancelAsync();
-            // The app ended the session, not the person signing in.
-            if (termination.ReasonKey is SessionExpiredReasonKey or ServiceShutdownReasonKey)
+            // The app ended the session, not the person signing in. A cancel already out owns its Canceled ending.
+            if (termination.ReasonKey is SessionExpiredReasonKey or ServiceShutdownReasonKey && !session.LoginCanceling)
                 session.LoginStopReason ??= "common.notifications.warnings.signInSessionEnded";
             CompleteLoginOperation(session);
             try

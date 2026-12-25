@@ -14,6 +14,7 @@ interface PersistentXboxAuthState extends XboxAuthState {
   authenticated: boolean;
   hasChallenge: boolean;
   dismissed: boolean;
+  accountRefused: boolean;
 }
 
 interface UsePersistentXboxAuthOptions {
@@ -60,7 +61,8 @@ export function usePersistentXboxAuth(options: UsePersistentXboxAuthOptions = {}
     error: coreState.error,
     authenticated: coreState.authenticated,
     hasChallenge: coreState.hasChallenge,
-    dismissed: coreState.dismissed
+    dismissed: coreState.dismissed,
+    accountRefused: coreState.accountRefused
   };
 
   const actions: XboxAuthActions = {

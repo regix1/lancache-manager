@@ -624,7 +624,7 @@ test('a terminal card from an earlier scan cannot end the one just started', () 
 test('scan buttons gate on the unfiltered server answer, not the filtered snapshot', () => {
   // The speed snapshot drops hidden clients, but their bytes still reach the cache, so gating on
   // it left every scan button enabled during a hidden client's download.
-  assert.match(scanBlockedHook, /ApiService\.getCacheScanBlocked\(\)/);
+  assert.match(scanBlockedHook, /ApiService\.getCacheScanBlocked\(changedAt\)/);
   assert.match(scanBlockedHook, /on\('CacheScanBlockedChanged'/);
   // Before the first answer the gate is neither open nor blocked, so no control is offered on a
   // claim nothing has made and none of them shows the download sentence.

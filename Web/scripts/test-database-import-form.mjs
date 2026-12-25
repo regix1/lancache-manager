@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { eventHub, heldPage, mount } from './component-hooks.mjs';
-import { buttonLabeled, ofType } from './component-tree.mjs';
+import { eventHub, heldPage, mount, quietConsole, reconnectHub } from './component-hooks.mjs';
+import { buttonLabeled, ofType, textsIn } from './component-tree.mjs';
+import { ApiError, isUnansweredError } from './failure-attempt.mjs';
+import { english } from './transpile-module.mjs';
 
 /**
- * The database import form on Management > Data: the connection it sends is the one that was typed,
- * and once an import has ended the form is ready for the next one.
+ * The database import form: the connection it sends is the one that was typed, once an import has
+ * ended the form is ready for the next one, and an import whose request got no answer is followed
+ * until it ends.
  */
 
 const FOLDER = 'src/components/features/management/data';
@@ -152,4 +155,352 @@ test('an import that ended leaves the form ready for another import', async () =
     form.unmount();
   }
   assert.deepEqual(wrong, [], 'the form is locked after an import ended');
+});
+
+// Below, the import runs on while its request ends without an answer.
+
+const CANCELED = 'management.database.import.canceledWithCount';
+const SKIP = english('initialization.importHistorical.skip');
+const CHECK = english(VALIDATE);
+const START = english(IMPORT, { count: 3, formattedCount: '3' });
+const NO_ANSWER = english('common.errors.changeNoAnswer');
+const RUNNING = `${english('signalr.dataImport.progress', { processed: '4', total: '7' })} (57%)`;
+const own = 'import-own';
+const other = 'import-other';
+
+const httpError = (status, body = null) =>
+  new ApiError({ status, body, kind: 'http', message: body?.error ?? `HTTP ${status}` });
+const losses = {
+  'a 504 of a proxy': () => httpError(504),
+  'a lost connection': () => new TypeError('Failed to fetch')
+};
+
+const counts = { recordsImported: 5, recordsSkipped: 2, recordsErrors: 0, totalRecords: 7 };
+/** Each ending as the server announces it, with what the form then shows. */
+const announced = {
+  finished: {
+    event: { success: true, stageKey: COMPLETED.stageKey, ...counts },
+    text: english(COMPLETED.stageKey, { imported: '5', skipped: '2', errors: '0' }),
+    grid: true
+  },
+  canceled: {
+    event: {
+      success: false,
+      canceled: true,
+      stageKey: 'signalr.dataImport.canceled',
+      ...counts
+    },
+    text: english(CANCELED, { imported: '5' }),
+    grid: true
+  },
+  failed: {
+    event: {
+      success: false,
+      stageKey: 'signalr.dataImport.allRecordsFailed',
+      context: { count: 7 },
+      ...counts
+    },
+    text: english('signalr.dataImport.allRecordsFailed', { count: 7 }),
+    grid: false
+  }
+};
+/** Each ending as the server still knows it once its event is lost: without counts. */
+const looked = {
+  finished: { status: 'completed', text: english('signalr.generic.complete') },
+  canceled: { status: 'canceled', text: english('signalr.dataImport.canceled') },
+  failed: { status: 'failed', text: english('signalr.dataImport.failed') }
+};
+
+/** The form of the setup, or of the Data page, with a started import; `lose` ends its request. */
+const startImport = async (setup) => {
+  const hub = eventHub();
+  const finished = [];
+  const timer = { delay: 0, callback: null };
+  const schedule = (callback) => {
+    timer.callback = callback;
+  };
+  let page;
+  const held =
+    (api) =>
+    (...args) =>
+      page.held(api)(...args);
+  const form = mount(`${FOLDER}/DatabaseImportForm.tsx`, 'DatabaseImportForm', {
+    useTranslation: () => ({ t: english }),
+    useSignalR: () => hub,
+    useTimeoutCallback: (delay) => {
+      timer.delay = delay;
+      return schedule;
+    },
+    noAutofill: {},
+    formatCount: String,
+    getErrorMessage: (error) => error.message,
+    isUnansweredError,
+    ApiError,
+    IMPORT_CANCELED_STAGE_KEY: CANCELED,
+    ApiService: {
+      validateMigrationConnection: held('check'),
+      importFromLancacheManager: held('import'),
+      getDatabaseImportStatus: held('status'),
+      getTrackedOperation: held('run')
+    }
+  });
+  const props = { onImportComplete: (ending) => finished.push(ending) };
+  if (setup) Object.assign(props, { showSkipButton: true, onSkip: () => undefined });
+  page = heldPage(() => form.draw(props), form.unmount);
+  const out = (api) => page.reads.filter((read) => read.api === api);
+  const button = (label) => buttonLabeled(page.drawOnce(), label)?.props;
+  const answer = async (api, value) => {
+    assert.equal(out(api).length, 1, `${out(api).length} ${api} requests are out`);
+    await page.answer(out(api), value);
+  };
+  const fail = async (api, error) => {
+    const [read] = out(api);
+    assert.ok(read, `no ${api} request is out`);
+    page.reads.splice(page.reads.indexOf(read), 1);
+    read.reject(error);
+    await page.settle();
+  };
+  const check = async () => {
+    button(CHECK).onClick();
+    await page.settle();
+    await answer('check', { valid: true, message: '', stageKey: 'ok', recordCount: 3 });
+  };
+  const deliver = async (name, event) => {
+    hub.deliver(name, event);
+    await page.settle();
+  };
+  await page.settle();
+  await check();
+  button(START).onClick();
+  await page.settle();
+  return {
+    timer,
+    finished,
+    out,
+    answer,
+    fail,
+    hub,
+    unmount: page.unmount,
+    progress: (operationId = own) =>
+      deliver('DataImportProgress', {
+        operationId,
+        status: 'running',
+        percentComplete: 57,
+        recordsProcessed: operationId === own ? 4 : 1,
+        totalRecords: 7
+      }),
+    complete: (ending, operationId = own) =>
+      deliver('DataImportComplete', { operationId, ...ending }),
+    reconnect: () => reconnectHub(hub, page),
+    passTimer: async () => {
+      assert.ok(timer.callback, 'no later read is planned');
+      const { callback } = timer;
+      // The read that starts now plans the next one.
+      timer.callback = null;
+      callback();
+      await page.settle();
+    },
+    shows: (text) => textsIn(page.drawOnce()).some((shown) => shown.includes(text)),
+    texts: () => textsIn(page.drawOnce()),
+    titles: () =>
+      ofType(page.drawOnce(), 'Alert')
+        .map((alert) => alert.props.title)
+        .filter(Boolean),
+    grid: () =>
+      textsIn(page.drawOnce()).some((shown) => /^(Total|Imported|Skipped|Errors)\b/.test(shown)),
+    button,
+    check
+  };
+};
+
+/** Asserts that `form` shows `text`, told its page of a finished run once, and works again. */
+const assertEnded = async (form, { text, grid, finished }, setup) => {
+  assert.ok(
+    form.titles().includes(text) || form.texts().includes(text),
+    `shown: ${JSON.stringify([...form.titles(), ...form.texts()])}`
+  );
+  assert.equal(form.shows(RUNNING), false, 'the progress is still shown');
+  assert.equal(form.grid(), grid, grid ? 'the counts are missing' : 'counts are shown');
+  assert.equal(form.finished.length, finished ? 1 : 0, 'calls of onImportComplete');
+  assert.equal(form.out('status').length, 0, 'a status read is still out');
+  if (setup && finished) {
+    // The setup moves on by itself, so its form stays locked until then.
+    assert.equal(form.button(CHECK), undefined);
+    return;
+  }
+  if (setup) assert.equal(form.button(SKIP).disabled, false, 'Skip is off');
+  await form.check();
+  assert.equal(form.button(START).disabled, false, 'Import is off after a passed check');
+  assert.equal(form.button(START).loading, false, 'Import is still busy');
+};
+
+const running = { isProcessing: true, status: 'running', operationId: own, percentComplete: 57 };
+const idle = { isProcessing: false };
+
+for (const setup of [true, false]) {
+  const place = setup ? 'in the setup' : 'on the Data page';
+  for (const [ending, { event, text, grid }] of Object.entries(announced)) {
+    const finished = ending === 'finished';
+    for (const [loss, error] of Object.entries(losses)) {
+      test(`after ${loss} the form ${place} follows its import until it ${ending}`, async () => {
+        const form = await startImport(setup);
+        await form.progress();
+        await form.fail('import', error());
+        assert.ok(form.shows(RUNNING), `shown: ${JSON.stringify(form.texts())}`);
+        await form.answer('status', running);
+        assert.ok(form.shows(RUNNING), 'the progress went although the import runs on');
+        assert.equal(form.button(START).loading, true);
+
+        await form.complete(announced.failed.event, other);
+        assert.ok(form.shows(RUNNING), "another import's end is shown here");
+        await form.complete(event);
+        await assertEnded(form, { text, grid, finished }, setup);
+        form.unmount();
+      });
+    }
+
+    test(`an import that ${ending} before its request ended without an answer is shown ${place}`, async () => {
+      const form = await startImport(setup);
+      await form.progress();
+      await form.complete(event);
+      assert.equal(form.finished.length, 0, 'the request can still answer');
+      await form.fail('import', httpError(504));
+      await assertEnded(form, { text, grid, finished }, setup);
+      form.unmount();
+    });
+
+    test(`an import that ${ending} without counts shows none ${place}`, async () => {
+      const form = await startImport(setup);
+      await form.progress();
+      await form.fail('import', httpError(504));
+      await form.answer('status', running);
+      const { success, canceled, stageKey, context } = event;
+      await form.complete({ success, canceled, stageKey, context });
+      const wanted = ending === 'failed' ? text : looked[ending].text;
+      await assertEnded(form, { text: wanted, grid: false, finished }, setup);
+      form.unmount();
+    });
+
+    for (const [how, wake] of Object.entries({
+      'a reconnect': (form) => form.reconnect(),
+      'the timer': (form) => form.passTimer()
+    })) {
+      test(`an import that ${ending} while the connection was down is found by ${how} ${place}`, async () => {
+        const form = await startImport(setup);
+        await form.progress();
+        await form.fail('import', httpError(504));
+        await form.answer('status', running);
+        assert.ok(form.timer.delay <= 60_000, 'an ended run answers for about 5 minutes only');
+        await wake(form);
+        await form.answer('status', idle);
+        assert.deepEqual(form.out('run')[0].args, [own]);
+        await form.answer('run', { id: own, active: false, status: looked[ending].status });
+        await assertEnded(form, { text: looked[ending].text, grid: false, finished }, setup);
+        form.unmount();
+      });
+    }
+  }
+}
+
+test('an answered import that was also announced is told to the page once', async () => {
+  const form = await startImport(true);
+  await form.progress();
+  await form.complete(announced.finished.event);
+  await form.answer('import', COMPLETED);
+  await form.complete(announced.finished.event);
+  assert.equal(form.finished.length, 1);
+  form.unmount();
+});
+
+test('an answered canceled import is not told to the page', async () => {
+  const form = await startImport(true);
+  await form.answer('import', result(CANCELED, 0));
+  assert.equal(form.finished.length, 0);
+  form.unmount();
+});
+
+test('a failed status read decides nothing and is tried again', async () => {
+  for (const wake of ['passTimer', 'reconnect']) {
+    const form = await startImport(true);
+    await form.fail('import', httpError(502));
+    await quietConsole(() => form.fail('status', new TypeError('Failed to fetch')));
+    assert.equal(form.button(START).loading, true, `${wake}: the form gave the import up`);
+    await form[wake]();
+    // No progress event named the run, so the status does.
+    await form.answer('status', running);
+    await form.complete(announced.failed.event, other);
+    assert.equal(form.button(START).loading, true, "another import's end is shown here");
+    await form.complete(announced.finished.event);
+    await assertEnded(form, { ...announced.finished, finished: true }, true);
+    form.unmount();
+  }
+});
+
+test('a run read that fails, or says that the run still ends, is tried again', async () => {
+  const form = await startImport(true);
+  await form.progress();
+  await form.fail('import', httpError(503));
+  await form.answer('status', idle);
+  await quietConsole(() => form.fail('run', new TypeError('Failed to fetch')));
+  await form.passTimer();
+  await form.answer('status', idle);
+  await form.answer('run', { id: own, active: true, status: 'canceling' });
+  assert.equal(form.button(START).loading, true, 'the form gave the import up');
+  await form.passTimer();
+  await form.answer('status', idle);
+  await form.answer('run', { id: own, active: false, status: 'canceled' });
+  await assertEnded(form, { text: looked.canceled.text, grid: false, finished: false }, true);
+  form.unmount();
+});
+
+test("another import in the status or in the progress does not fill the form's own", async () => {
+  const form = await startImport(true);
+  await form.progress();
+  await form.progress(other);
+  assert.ok(form.shows(RUNNING), "another import's progress is shown here");
+  await form.fail('import', httpError(504));
+  await form.answer('status', { ...running, operationId: other });
+  assert.deepEqual(form.out('run')[0].args, [own], 'the own run is not asked for');
+  await form.answer('run', { id: own, active: false, status: 'completed' });
+  await assertEnded(form, { text: looked.finished.text, grid: false, finished: true }, true);
+  form.unmount();
+});
+
+test('a lost import request that left no import behind says that no answer came', async () => {
+  for (const named of [false, true]) {
+    const form = await startImport(true);
+    if (named) await form.progress();
+    await form.fail('import', new TypeError('Failed to fetch'));
+    await form.answer('status', idle);
+    // The server answers for a run it no longer knows, without a status.
+    if (named) await form.answer('run', { id: own, active: false, percentComplete: 100 });
+    assert.equal(form.out('run').length, 0);
+    const start = english(IMPORT, { count: 0, formattedCount: '0' });
+    assert.equal(form.button(start).disabled, true, 'Import works without a new check');
+    await assertNoAnswer(form);
+    form.unmount();
+  }
+});
+
+const assertNoAnswer = (form) =>
+  assertEnded(form, { text: NO_ANSWER, grid: false, finished: false }, true);
+
+test('a refused import shows its reason and is not followed', async () => {
+  const refusals = {
+    'a conflict': [httpError(409, { error: 'Another job is running' }), 'Another job is running'],
+    'a 503 of the app itself': [
+      httpError(503, { stageKey: 'errors.x', error: 'The app is starting' }),
+      'The app is starting'
+    ],
+    'a bare 401': [httpError(401), 'HTTP 401'],
+    'a bare 500': [httpError(500), 'HTTP 500']
+  };
+  for (const [name, [error, detail]] of Object.entries(refusals)) {
+    const form = await startImport(true);
+    await form.fail('import', error);
+    assert.equal(form.out('status').length, 0, `${name} is read as no answer`);
+    const text = english('initialization.importHistorical.importFailed', { detail });
+    await assertEnded(form, { text, grid: false, finished: false }, true);
+    form.unmount();
+  }
 });

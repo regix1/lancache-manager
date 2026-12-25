@@ -47,6 +47,7 @@ test('GameSelectionModal keeps Save busy across close and reopen, ignores repeat
         Button,
         ConfirmationModal,
         formatBytes: (bytes) => String(bytes),
+        getErrorMessage: (error) => error.message,
         isTimeoutError: () => false
       });
       const render = () => {
@@ -192,6 +193,7 @@ test('GameSelectionModal ignores Clear all confirmation while isClearingAllCache
     Button,
     ConfirmationModal,
     formatBytes: (bytes) => String(bytes),
+    getErrorMessage: (error) => error.message,
     isTimeoutError: () => false
   });
   const render = () => {

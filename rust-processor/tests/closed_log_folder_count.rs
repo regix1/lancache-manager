@@ -2,6 +2,9 @@
 //! not answer the finished 0-line count it gives for a log folder that does not exist.
 
 #[cfg(target_os = "linux")]
+mod program_events;
+
+#[cfg(target_os = "linux")]
 #[test]
 fn line_count_tells_a_closed_log_folder_from_a_missing_one() {
     use std::fs;
@@ -19,17 +22,14 @@ fn line_count_tells_a_closed_log_folder_from_a_missing_one() {
     set_mode(temp.path(), 0o777);
     let run_as_root = fs::metadata("/proc/self").unwrap().uid() == 0;
     // Counts as a user the closed folder refuses: root enters every folder, so root hands over to nobody.
-    let count = |logs: &Path, name: &str| {
-        let progress = temp.path().join(format!("{name}.json"));
+    let count = |logs: &Path| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_log_service_manager"));
-        command.arg("count-lines").arg(logs).arg(&progress);
+        command.arg("count-lines").arg(logs).arg("--progress");
         if run_as_root {
             command.uid(NOBODY).gid(NOBODY);
         }
         let output = command.output().unwrap();
-        let written: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&progress).unwrap()).unwrap();
-        (output.status.success(), written)
+        (output.status.success(), program_events::last_event(&output))
     };
 
     let mut wrong = Vec::new();
@@ -53,26 +53,26 @@ fn line_count_tells_a_closed_log_folder_from_a_missing_one() {
         let given = root.join(given);
 
         set_mode(&closed, mode);
-        let (succeeded, refused) = count(&given, &format!("{name}-closed"));
+        let (succeeded, refused) = count(&given);
         set_mode(&closed, 0o755);
-        let (_, open) = count(&given, &format!("{name}-open"));
+        let (_, open) = count(&given);
 
         assert_eq!(
-            open["lines_processed"], 3,
+            open["context"]["linesProcessed"], 3,
             "{name}: the open folder was not counted, so the test proves nothing: {open}"
         );
-        let names_unreadable = refused["unreadable_sources"]
+        let names_unreadable = refused["context"]["unreadableSources"]
             .as_array()
             .is_some_and(|sources| !sources.is_empty());
         if succeeded && refused["status"] == "completed" && !names_unreadable {
             wrong.push(format!(
                 "{name}: completed with {} lines and no unreadable source",
-                refused["lines_processed"]
+                refused["context"]["linesProcessed"]
             ));
         }
     }
 
-    let (succeeded, missing) = count(&temp.path().join("missing/logs"), "missing");
+    let (succeeded, missing) = count(&temp.path().join("missing/logs"));
     assert!(
         succeeded && missing["status"] == "completed",
         "a log folder that does not exist ended as {missing}"

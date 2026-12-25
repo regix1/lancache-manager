@@ -12,27 +12,6 @@ public sealed record ServiceLogCounts(
 
 public partial class CacheManagementService
 {
-    private class LogCountProgress
-    {
-        [JsonPropertyName("is_processing")]
-        public bool IsProcessing { get; set; }
-
-        [JsonPropertyName("percent_complete")]
-        public double PercentComplete { get; set; }
-
-        [JsonPropertyName("status")]
-        public string Status { get; set; } = "";
-
-        [JsonPropertyName("message")]
-        public string Message { get; set; } = "";
-
-        [JsonPropertyName("lines_processed")]
-        public ulong LinesProcessed { get; set; }
-
-        [JsonPropertyName("service_counts")]
-        public Dictionary<string, ulong>? ServiceCounts { get; set; }
-    }
-
     private class GameRemovalProgress
     {
         [JsonPropertyName("status")]

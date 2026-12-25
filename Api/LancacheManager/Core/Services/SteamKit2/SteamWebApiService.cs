@@ -90,8 +90,7 @@ public class SteamWebApiService
 
             if (isV2Available)
             {
-                _cachedVersion = SteamApiVersion.V2Active;
-                _lastStatusCheck = DateTime.UtcNow;
+                DateTime checkedAt = StoreStatus(SteamApiVersion.V2Active, apiKey);
                 _logger.LogInformation("Steam Web API V2 is available - no API key required");
 
                 return new ApiStatus
@@ -102,7 +101,7 @@ public class SteamWebApiService
                     HasApiKey = hasApiKey,
                     IsFullyOperational = true,
                     Message = "Steam Web API V2 is active (no API key required)",
-                    LastChecked = _lastStatusCheck
+                    LastChecked = checkedAt
                 };
             }
 
@@ -130,8 +129,7 @@ public class SteamWebApiService
 
                 if (isV1Available)
                 {
-                    _cachedVersion = SteamApiVersion.V1WithKey;
-                    _lastStatusCheck = DateTime.UtcNow;
+                    DateTime checkedAt = StoreStatus(SteamApiVersion.V1WithKey, apiKey);
                     _logger.LogInformation("Steam Web API V1 is available with configured API key");
 
                     return new ApiStatus
@@ -142,13 +140,12 @@ public class SteamWebApiService
                         HasApiKey = true,
                         IsFullyOperational = true,
                         Message = "Steam Web API V2 unavailable - using V1 with API key",
-                        LastChecked = _lastStatusCheck
+                        LastChecked = checkedAt
                     };
                 }
 
                 // Both V2 and V1 failed
-                _cachedVersion = SteamApiVersion.BothFailed;
-                _lastStatusCheck = DateTime.UtcNow;
+                DateTime failedAt = StoreStatus(SteamApiVersion.BothFailed, apiKey);
                 _logger.LogError("Both Steam Web API V2 and V1 are unavailable");
 
                 return new ApiStatus
@@ -159,14 +156,13 @@ public class SteamWebApiService
                     HasApiKey = true,
                     IsFullyOperational = false,
                     Message = "Both Steam Web API V2 and V1 are unavailable",
-                    LastChecked = _lastStatusCheck,
+                    LastChecked = failedAt,
                     FailureReason = v1FailureReason ?? RunWarning.FromKey("errors.steam.apiKeyInvalid")
                 };
             }
 
             // V2 failed and no API key configured for V1
-            _cachedVersion = SteamApiVersion.V1NoKey;
-            _lastStatusCheck = DateTime.UtcNow;
+            DateTime noKeyAt = StoreStatus(SteamApiVersion.V1NoKey, apiKey);
             _logger.LogWarning("Steam Web API V2 unavailable and no V1 API key configured");
 
             return new ApiStatus
@@ -177,7 +173,7 @@ public class SteamWebApiService
                 HasApiKey = false,
                 IsFullyOperational = false,
                 Message = "Steam Web API V2 unavailable - V1 requires API key (not configured)",
-                LastChecked = _lastStatusCheck,
+                LastChecked = noKeyAt,
                 FailureReason = v2FailureReason
             };
         }
@@ -185,6 +181,21 @@ public class SteamWebApiService
         {
             _statusCheckLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Keeps the result of a check that ran with <paramref name="checkedKey"/>, unless the key was saved or removed
+    /// meanwhile: the next status then checks again. Returns when the check ended.
+    /// </summary>
+    private DateTime StoreStatus(SteamApiVersion version, string? checkedKey)
+    {
+        DateTime checkedAt = DateTime.UtcNow;
+        if (ReadApiKey() == checkedKey)
+        {
+            _cachedVersion = version;
+            _lastStatusCheck = checkedAt;
+        }
+        return checkedAt;
     }
 
     /// <summary>
@@ -552,24 +563,7 @@ public class SteamWebApiService
                 return null;
             }
 
-            var appList = new List<SteamApp>();
-            foreach (var app in apps.EnumerateArray())
-            {
-                if (app.TryGetProperty("appid", out var appIdElement) &&
-                    app.TryGetProperty("name", out var nameElement))
-                {
-                    var appId = appIdElement.GetInt64();
-                    var name = nameElement.GetString() ?? $"App {appId}";
-
-                    appList.Add(new SteamApp
-                    {
-                        AppId = appId,
-                        Name = name
-                    });
-                }
-            }
-
-            return appList;
+            return ReadApps(apps);
         }
         catch (Exception ex)
         {
@@ -616,30 +610,28 @@ public class SteamWebApiService
                 return (new List<SteamApp>(), hasMore, lastAppId);
             }
 
-            var appList = new List<SteamApp>();
-            foreach (var app in apps.EnumerateArray())
-            {
-                if (app.TryGetProperty("appid", out var appIdElement) &&
-                    app.TryGetProperty("name", out var nameElement))
-                {
-                    var appId = appIdElement.GetInt64();
-                    var name = nameElement.GetString() ?? $"App {appId}";
-
-                    appList.Add(new SteamApp
-                    {
-                        AppId = appId,
-                        Name = name
-                    });
-                }
-            }
-
-            return (appList, hasMore, lastAppId);
+            return (ReadApps(apps), hasMore, lastAppId);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to parse V1 app list page");
             return (null, false, 0);
         }
+    }
+
+    /// <summary>Reads the entries of an app list. Steam lists some apps without a name; those keep their number.</summary>
+    private static List<SteamApp> ReadApps(JsonElement apps)
+    {
+        var appList = new List<SteamApp>();
+        foreach (JsonElement app in apps.EnumerateArray())
+        {
+            if (!app.TryGetProperty("appid", out JsonElement appId)) continue;
+
+            bool named = app.TryGetProperty("name", out JsonElement name) && name.ValueKind == JsonValueKind.String;
+            appList.Add(new SteamApp { AppId = appId.GetInt64(), Name = named ? name.GetString() : null });
+        }
+
+        return appList;
     }
 
     /// <summary>
@@ -730,6 +722,7 @@ public class SteamWebApiService
     public class SteamApp
     {
         public long AppId { get; set; }
-        public string Name { get; set; } = string.Empty;
+        /// <summary>Null when Steam lists the app without a name.</summary>
+        public string? Name { get; set; }
     }
 }

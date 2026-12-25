@@ -1069,6 +1069,8 @@ export interface CredentialChallenge {
   userCode?: string;
   /** Microsoft device-code (Xbox): URL the user opens to enter the userCode. */
   verificationUri?: string;
+  /** Why the container asks: `account-refused` when Xbox refused the saved Microsoft account before this code. */
+  reasonCode?: string;
   createdAt: string;
   expiresAt: string;
   /** Tracker id of the daemon sign-in this challenge belongs to. */

@@ -23,23 +23,27 @@ const forgetfulServer = (lostAnswer, storesFirst) => {
       creates += 1;
       if (creates > 1 || storesFirst) stored.push(record);
       if (creates === 1) throw lostAnswer();
+      return record;
     }
   };
 };
 
+/** The event the server stores from `request`. */
+const eventFrom = (id, request) => ({
+  id,
+  name: request.name,
+  description: request.description,
+  startTimeUtc: new Date(request.startTime * 1000).toISOString(),
+  endTimeUtc: new Date(request.endTime * 1000).toISOString(),
+  colorIndex: request.colorIndex,
+  createdAtUtc: '2026-12-01T09:00:00Z'
+});
+
 const createEventTwice = async (server) => {
   const dialog = mountEventModal({
     event: null,
-    createEvent: async (request) =>
-      server.create({
-        id: server.stored.length + 1,
-        name: request.name,
-        description: request.description,
-        startTimeUtc: new Date(request.startTime * 1000).toISOString(),
-        endTimeUtc: new Date(request.endTime * 1000).toISOString(),
-        colorIndex: request.colorIndex,
-        createdAtUtc: '2026-12-01T09:00:00Z'
-      }),
+    createEvent: async (request) => server.create(eventFrom(server.stored.length + 1, request)),
+    updateEvent: async (id, request) => ({ status: 'saved', saved: eventFrom(id, request) }),
     getEvents: async () => [...server.stored]
   });
   try {

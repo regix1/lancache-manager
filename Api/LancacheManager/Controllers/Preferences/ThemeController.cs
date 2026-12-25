@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Models;
 using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
@@ -40,6 +41,10 @@ public class ThemeController : ControllerBase
     // Orders uploads from check to write and serializes them against deletes and cleanup, so two
     // saves from the same copy cannot both pass and an edit cannot recreate a deleted theme.
     private static readonly SemaphoreSlim _themeFilesWriteLock = new(1, 1);
+
+    // A deleted theme's file waits here while the choices that name it are stored. The lists read the files of
+    // the themes folder alone, so nothing in this folder is a theme.
+    private string DeletedThemesPath => Path.Combine(_themesPath, ".deleted");
 
     public ThemeController(
         IConfiguration configuration,
@@ -186,7 +191,7 @@ public class ThemeController : ControllerBase
     private async Task<string?> PickNewThemeIdAsync(string themeId, string extension, string content, bool keepId)
     {
         string[] extensions = extension == ".json" ? [".toml", ".json"] : [extension];
-        string[] storedFiles = Directory.Exists(_themesPath)
+        string[] storedFiles = FilePresence.IsThere(_themesPath)
             ? extensions.SelectMany(type => Directory.GetFiles(_themesPath, $"*{type}")).ToArray()
             : [];
         string? name = ReadThemeName(extension, content);
@@ -229,7 +234,7 @@ public class ThemeController : ControllerBase
     {
         // Neither file existed - this is an error. The themes directory may not
         // exist at all if no custom theme has ever been uploaded.
-        string?[] availableFiles = Directory.Exists(_themesPath)
+        string?[] availableFiles = FilePresence.IsThere(_themesPath)
             ? Directory.GetFiles(_themesPath).Select(Path.GetFileName).ToArray()
             : Array.Empty<string?>();
 
@@ -247,7 +252,8 @@ public class ThemeController : ControllerBase
 
     /// <summary>
     /// Moves everyone whose theme is gone to the built-in default: the stored choices and the default of
-    /// guests. A page can only apply a TOML theme, so an id counts as gone once its TOML file is. Call it
+    /// guests. When the choices cannot be stored, the guests' default is stored again as it was and nothing is
+    /// announced. A page can only apply a TOML theme, so an id counts as gone once its TOML file is. Call it
     /// under the theme files lock, so no new theme takes one of the ids meanwhile.
     /// </summary>
     private void ResetDeletedThemeChoices(IEnumerable<string> themeIds)
@@ -261,27 +267,45 @@ public class ThemeController : ControllerBase
             return;
         }
 
-        UserPreferencesController.PreferencesWriteLock.Wait();
-        try
-        {
-            foreach ((Guid sessionId, UserPreferencesService.UserPreferencesDto preferences) in
-                _preferencesService.ReplaceSelectedThemes(gone, AppState.DefaultThemeId))
-            {
-                UserPreferencesController.RedactForBroadcast(preferences);
-                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences }));
-            }
-        }
-        finally
-        {
-            UserPreferencesController.PreferencesWriteLock.Release();
-        }
-
+        // Held until both stores are done, so the old default never goes back over a newer one
         _defaultGuestThemeWriteLock.Wait();
         try
         {
-            if (_stateRepository.GetDefaultGuestTheme() is string guestThemeId && gone.Contains(guestThemeId))
+            string? guestThemeId = _stateRepository.GetDefaultGuestTheme();
+            bool guestsMove = guestThemeId is not null && gone.Contains(guestThemeId);
+            if (guestsMove)
             {
                 StoreDefaultGuestTheme(AppState.DefaultThemeId);
+            }
+
+            UserPreferencesController.PreferencesWriteLock.Wait();
+            try
+            {
+                Dictionary<Guid, UserPreferencesService.UserPreferencesDto> moved;
+                try
+                {
+                    moved = _preferencesService.ReplaceSelectedThemes(gone, AppState.DefaultThemeId);
+                }
+                catch (Exception) when (guestsMove)
+                {
+                    StoreDefaultGuestTheme(guestThemeId!);
+                    throw;
+                }
+
+                foreach ((Guid sessionId, UserPreferencesService.UserPreferencesDto preferences) in moved)
+                {
+                    UserPreferencesController.RedactForBroadcast(preferences);
+                    PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences }));
+                }
+            }
+            finally
+            {
+                UserPreferencesController.PreferencesWriteLock.Release();
+            }
+
+            if (guestsMove)
+            {
+                SendDefaultGuestTheme(AppState.DefaultThemeId);
             }
         }
         finally
@@ -290,19 +314,87 @@ public class ThemeController : ControllerBase
         }
     }
 
+    // Takes a theme file out of the folder until FinishDelete deletes it or brings it back. Call it under the
+    // theme files lock.
+    private void MoveAside(string fileName)
+    {
+        Directory.CreateDirectory(DeletedThemesPath);
+        // Overwrites a file of this name that a stop left there
+        System.IO.File.Move(Path.Combine(_themesPath, fileName), Path.Combine(DeletedThemesPath, fileName), overwrite: true);
+    }
+
+    /// <summary>
+    /// Moves everyone off the deleted themes and then deletes the files that <see cref="MoveAside"/> took out of
+    /// the folder. When the choices cannot be stored, every file is moved back, so a delete happens whole or not
+    /// at all. Call it under the theme files lock, also with no file: an earlier delete may have ended before the
+    /// choices were stored.
+    /// </summary>
+    /// <returns>The answer when the choices could not be stored, or null when the delete is done.</returns>
+    private ObjectResult? FinishDelete(List<string> movedFiles, IEnumerable<string> themeIds)
+    {
+        try
+        {
+            ResetDeletedThemeChoices(themeIds);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "The choices of the deleted themes could not be stored, so the files are moved back");
+            foreach (string fileName in movedFiles)
+            {
+                try
+                {
+                    System.IO.File.Move(Path.Combine(DeletedThemesPath, fileName), Path.Combine(_themesPath, fileName));
+                }
+                catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
+                {
+                    // The other files still go back
+                    _logger.LogError(moveEx, "Failed to move the theme file {File} back", fileName);
+                }
+            }
+
+            return StatusCode(500, new ErrorResponse
+            {
+                Error = "Failed to delete theme",
+                StageKey = "errors.themes.deleteFailed"
+            });
+        }
+
+        if (movedFiles.Count > 0)
+        {
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ThemesChanged));
+        }
+
+        try
+        {
+            if (FilePresence.IsThere(DeletedThemesPath))
+            {
+                Directory.Delete(DeletedThemesPath, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The themes are gone from every list, and the next delete empties the folder again
+            _logger.LogWarning(ex, "Failed to delete the folder of the deleted themes: {Folder}", DeletedThemesPath);
+        }
+
+        return null;
+    }
+
     // Call it under the default guest theme lock.
     private void StoreDefaultGuestTheme(string themeId)
     {
         _stateRepository.SetDefaultGuestTheme(themeId);
         _logger.LogInformation($"Updated default guest theme to: {themeId}");
+    }
 
-        // Broadcast theme change to all connected clients
-        // Only guest users with selectedTheme=null will apply this change
+    // Broadcast theme change to all connected clients
+    // Only guest users with selectedTheme=null will apply this change
+    // Call it under the default guest theme lock.
+    private void SendDefaultGuestTheme(string themeId) =>
         PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.DefaultGuestThemeChanged, new
         {
             newThemeId = themeId
         }));
-    }
 
     /// <summary>
     /// Lists custom uploaded themes.
@@ -318,17 +410,17 @@ public class ThemeController : ControllerBase
     {
         var themes = new List<ThemeInfo>();
 
-        if (!Directory.Exists(_themesPath))
-        {
-            // No custom theme has ever been uploaded - return the empty list rather than
-            // creating the directory just because the frontend asked for it (this endpoint
-            // fires on nearly every page load).
-            return Ok(themes);
-        }
-
         string[] themeFiles;
         try
         {
+            if (!FilePresence.IsThere(_themesPath))
+            {
+                // No custom theme has ever been uploaded - return the empty list rather than
+                // creating the directory just because the frontend asked for it (this endpoint
+                // fires on nearly every page load).
+                return Ok(themes);
+            }
+
             // Get both JSON and TOML files
             string[] jsonFiles = Directory.GetFiles(_themesPath, "*.json");
             string[] tomlFiles = Directory.GetFiles(_themesPath, "*.toml");
@@ -454,7 +546,9 @@ public class ThemeController : ControllerBase
     /// </remarks>
     [HttpPost("upload")]
     [Authorize(Policy = "AccountHolder")]
-    [RequestSizeLimit(1_048_576)]
+    // The 1 MB a theme file may have, and 64 KB for the form around it
+    [RequestSizeLimit(1_114_112)]
+    [ReadFormFirst]
     [ProducesResponseType(typeof(ThemeUploadResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<ThemeUploadResponse>> UploadThemeAsync(
         IFormFile file,
@@ -501,7 +595,7 @@ public class ThemeController : ControllerBase
                     // A file copied into the folder can have capital letters or a longer name and is listed
                     // under it, so an upload of that name replaces that file. The names are compared here
                     // because File.Exists ignores case on some file systems.
-                    bool listed = Directory.Exists(_themesPath)
+                    bool listed = FilePresence.IsThere(_themesPath)
                         && Directory.GetFiles(_themesPath, "*.toml").Contains(Path.Combine(_themesPath, $"{themeId}.toml"));
                     if (!listed)
                     {
@@ -544,7 +638,7 @@ public class ThemeController : ControllerBase
                     }
 
                     // Ensure the themes directory exists immediately before writing (idempotent).
-                    if (!Directory.Exists(_themesPath))
+                    if (!FilePresence.IsThere(_themesPath))
                     {
                         Directory.CreateDirectory(_themesPath);
                         _logger.LogInformation($"Created themes directory: {_themesPath}");
@@ -599,7 +693,7 @@ public class ThemeController : ControllerBase
                     filePath = Path.Combine(_themesPath, $"{themeId}.json");
 
                     // Ensure the themes directory exists immediately before writing (idempotent).
-                    if (!Directory.Exists(_themesPath))
+                    if (!FilePresence.IsThere(_themesPath))
                     {
                         Directory.CreateDirectory(_themesPath);
                         _logger.LogInformation($"Created themes directory: {_themesPath}");
@@ -697,32 +791,19 @@ public class ThemeController : ControllerBase
                 string filePath = Path.Combine(_themesPath, fileName);
                 try
                 {
-                    System.IO.File.Delete(filePath);
+                    MoveAside(fileName);
                     filesDeleted.Add(fileName);
-                    _logger.LogInformation($"Successfully deleted theme file: {fileName}");
-
-                    // Verify deletion
-                    if (System.IO.File.Exists(filePath))
-                    {
-                        _logger.LogError($"File still exists after deletion attempt: {filePath}");
-                        errors.Add($"Failed to delete {fileName} - file still exists");
-                    }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not UnauthorizedAccessException)
                 {
                     errors.Add($"Failed to delete {fileName}: {ex.Message}");
                     _logger.LogError(ex, $"Failed to delete theme file: {filePath}");
                 }
             }
 
-            // Sent before the reset, which can fail after the file is gone
-            if (filesDeleted.Count > 0)
-            {
-                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ThemesChanged));
-            }
-
             // Also for a theme that is gone already: an earlier delete may have ended before this step
-            ResetDeletedThemeChoices([id]);
+            ObjectResult? notStored = FinishDelete(filesDeleted, [id]);
+            if (notStored is not null) return notStored;
 
             // Check results
             if (filesDeleted.Count == 0 && errors.Count == 0)
@@ -790,7 +871,7 @@ public class ThemeController : ControllerBase
         {
             // Get all theme files. The themes directory may not exist at all if no custom
             // theme has ever been uploaded - treat that as zero files to clean up.
-            var themeFiles = Directory.Exists(_themesPath)
+            string[] themeFiles = FilePresence.IsThere(_themesPath)
                 ? Directory.GetFiles(_themesPath, "*.toml").Concat(Directory.GetFiles(_themesPath, "*.json")).ToArray()
                 : Array.Empty<string>();
 
@@ -802,30 +883,25 @@ public class ThemeController : ControllerBase
                 // ID - system themes come from the frontend and never have a file - so cleanup removes
                 // it like any other. That is the operator's route to clearing a stale file, since it
                 // no longer appears in the theme list.
-                var fileName = Path.GetFileNameWithoutExtension(file);
+                string fileName = Path.GetFileName(file);
 
                 try
                 {
-                    System.IO.File.Delete(file);
-                    deletedThemes.Add($"{fileName}{Path.GetExtension(file)}");
-                    _logger.LogInformation($"Deleted theme file: {Path.GetFileName(file)}");
+                    MoveAside(fileName);
+                    deletedThemes.Add(fileName);
                 }
                 catch (Exception ex)
                 {
-                    errors.Add($"Failed to delete {Path.GetFileName(file)}: {ex.Message}");
+                    errors.Add($"Failed to delete {fileName}: {ex.Message}");
                     _logger.LogError(ex, $"Failed to delete theme file: {file}");
                 }
             }
 
-            // Sent before the reset, which can fail after the files are gone
-            if (deletedThemes.Count > 0)
-            {
-                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ThemesChanged));
-            }
+            ObjectResult? notStored = FinishDelete(
+                deletedThemes, themeFiles.Select(file => Path.GetFileNameWithoutExtension(file)));
+            if (notStored is not null) return notStored;
 
-            ResetDeletedThemeChoices(themeFiles.Select(file => Path.GetFileNameWithoutExtension(file)));
-
-            _logger.LogInformation($"Cleanup complete. Deleted {deletedThemes.Count} themes, {errors.Count} errors");
+            _logger.LogInformation($"Cleanup complete. Deleted {deletedThemes.Count} themes ({string.Join(", ", deletedThemes)}), {errors.Count} errors");
 
             return Ok(new ThemeCleanupResponse
             {
@@ -883,6 +959,7 @@ public class ThemeController : ControllerBase
             if (error != null) return error;
 
             StoreDefaultGuestTheme(themeId!);
+            SendDefaultGuestTheme(themeId!);
         }
         finally
         {

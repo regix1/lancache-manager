@@ -180,7 +180,6 @@ public sealed class ClearMissingFolderTextTests : IDisposable
             datasources,
             stateRepository: null!,
             nginxLogRotationService: null!,
-            conflictChecker: null!,
             _queue,
             operationStateService: null!,
             cacheManagementService: null!,

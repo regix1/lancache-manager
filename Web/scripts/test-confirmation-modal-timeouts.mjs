@@ -4,7 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { hookStore, quietConsole, stubTimeout, turns } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
-import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { failedAttempt, failedWith, shownText } from './failure-attempt.mjs';
 import { mountEvents } from './reset-readers.mjs';
 import { mountSignInPane } from './sign-in-pane.mjs';
 import { bareAnswer, reply } from './sign-out-auth-service.mjs';
@@ -1176,6 +1176,7 @@ test('post-change list reads do not hold confirmation dialogs locked without a d
       setTerminatingAll: setBusy,
       setBanningSession: setBusy,
       banConfirm: { sessionId: 'guest-1', reason: '' },
+      failedWith,
       ApiService: api,
       onSuccess: () => undefined,
       onError: () => undefined,

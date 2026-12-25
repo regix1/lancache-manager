@@ -648,8 +648,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
             // Hybrid transport (mirrors CacheClearingService): the stdout progress event from
             // cache_eviction_scan.rs is a zero-latency wake-up that triggers exactly one read of
-            // the (Rust-side-unchanged) progress file, replacing the previous standalone
-            // MonitorProgressFileAsync poll-every-500ms task. Lifecycle events remain wired for
+            // the (Rust-side-unchanged) progress file. No task polls that file. Lifecycle events remain wired for
             // state tracking regardless of presentation mode.
             Func<RustProgressEvent, Task>? onProgressEvent = async _ =>
                 {
@@ -2335,7 +2334,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 using var scopeLifetime = _serviceProvider.CreateScope();
                 var context = scopeLifetime.ServiceProvider.GetRequiredService<AppDbContext>();
-                await RemoveEvictedRecordsForEntityAsync(context, scope, key, operationId, cts.Token, namedGameName, namedGameKey);
+                await RemoveEvictedRecordsForEntityAsync(context, scope, key, operationId, cts.Token, namedGameName);
             }
             catch (Exception ex)
             {
@@ -3757,8 +3756,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         string key,
         Guid operationId,
         CancellationToken cancellationToken,
-        string? namedGameName = null,
-        string? namedGameKey = null)
+        string? namedGameName = null)
     {
         // Revalidate immediately before mutation, same as the bulk path.
         var capabilityDenial = _capabilityService.CheckAllCanMapLogicalObjects();

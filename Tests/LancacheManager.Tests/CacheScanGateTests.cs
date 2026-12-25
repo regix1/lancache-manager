@@ -178,7 +178,7 @@ public sealed class CacheScanGateTests
         // row keeps what was left of it for that child to report the download.
         var begin = typeof(RustSpeedTrackerService).GetMethod("BeginRunAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
         await (Task)begin.Invoke(tracker,
-            [Guid.NewGuid(), new Dictionary<string, string>(), clock.GetUtcNow().UtcDateTime, CancellationToken.None])!;
+            [Guid.NewGuid(), new Dictionary<string, string>(), CancellationToken.None])!;
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.NotNull(gate.CheckDownloadInProgress());
 
@@ -199,14 +199,14 @@ public sealed class CacheScanGateTests
         SetField(tracker, "_childStoppedForStep", true);
         clock.Advance(TimeSpan.FromSeconds(30));
         await (Task)begin.Invoke(tracker,
-            [Guid.NewGuid(), new Dictionary<string, string>(), clock.GetUtcNow().UtcDateTime, CancellationToken.None])!;
+            [Guid.NewGuid(), new Dictionary<string, string>(), CancellationToken.None])!;
 
         // The next step stops the child again before anything reads the gate, so nothing ages
         // between the two restarts. The second restart must add only the second step's time.
         SetField(tracker, "_childStoppedForStep", true);
         clock.Advance(TimeSpan.FromSeconds(30));
         await (Task)begin.Invoke(tracker,
-            [Guid.NewGuid(), new Dictionary<string, string>(), clock.GetUtcNow().UtcDateTime, CancellationToken.None])!;
+            [Guid.NewGuid(), new Dictionary<string, string>(), CancellationToken.None])!;
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.NotNull(gate.CheckDownloadInProgress());
 

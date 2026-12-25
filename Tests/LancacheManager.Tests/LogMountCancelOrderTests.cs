@@ -7,7 +7,7 @@ namespace LancacheManager.Tests;
 /// A browser that aborts a request before its ask of the log mount starts asked nothing of the mount. It must start no
 /// read and leave the path open, so the next request for the same log folder reads it on a healthy mount instead of
 /// getting the "log directory did not answer" 503. A request canceled while its read still runs leaves that read
-/// holding a thread on the mount, so the next ask of the path still answers the 503 at once.
+/// holding a thread on the mount, so the next ask of the path waits for it and answers the 503 when it stays silent.
 /// </summary>
 public sealed class LogMountCancelOrderTests
 {
@@ -48,7 +48,7 @@ public sealed class LogMountCancelOrderTests
             var canceled = await Record.ExceptionAsync(() => canceledAsk.WaitAsync(TimeSpan.FromSeconds(10)));
             var answer = 0;
             var later = await Record.ExceptionAsync(async () => answer = await LogMount.AwaitAsync(
-                () => Task.FromResult(7), path, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10)));
+                () => Task.FromResult(7), path, CancellationToken.None).WaitAsync(LogMount.AnswerLimit + TimeSpan.FromSeconds(20)));
             mount.SetResult(1);
 
             if (canceled is not OperationCanceledException)

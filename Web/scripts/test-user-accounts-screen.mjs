@@ -3,6 +3,12 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { hookStore, turns } from './component-hooks.mjs';
+import { buttonLabeled, elementsIn, ofType, withStubs } from './component-tree.mjs';
+import { ApiError, assertOk, failedAttempt, isUnansweredError } from './failure-attempt.mjs';
+import { deferred } from './login-hook-drivers.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
+import { reply } from './sign-out-auth-service.mjs';
 import { collectNodes, declaredValue, make, parseSource } from './transpile-module.mjs';
 
 /**
@@ -205,4 +211,426 @@ test('accounts are a filter of the Users list and open the account pane', () => 
   const rendered = renderedTags(userTabFile);
   assert.ok(rendered.has('AccountDetail'), 'a picked account opens nothing');
   assert.ok(rendered.has('AccountDialogs'), 'the account dialogs are not mounted');
+});
+
+const TAKEN = 'That username is already taken';
+
+/**
+ * A server that keeps a name, a password and a fingerprint for each account and decides a save as
+ * `AccountsController` does. `lose` ends the next write without an answer, after it was stored
+ * (`'stored'`), before that (`'refused'`), or to be stored with the write after it (`'late'`);
+ * `hold` keeps the next answer back until the test lets it go. `ended` lists the accounts whose
+ * sessions a new password ended.
+ */
+const accountsServer = () => {
+  const rows = [];
+  const ended = [];
+  let clock = 0;
+  let creates = 0;
+  let late = null;
+  const server = { rows, ended, lose: null, hold: null, creates: () => creates };
+  const time = () => `2026-12-25T10:00:${String(++clock).padStart(2, '0')}Z`;
+  const answerOf = (row) => ({ ...row, password: undefined });
+  const holdsName = (row, username) => row.username.toLowerCase() === username.toLowerCase();
+  const taken = () => reply(409, { stageKey: 'errors.account.usernameTaken', error: TAKEN });
+
+  server.add = (username, password) => {
+    const row = {
+      id: `account-${rows.length + 1}`,
+      username,
+      password,
+      role: 'user',
+      isMainAdmin: false,
+      isDisabled: false,
+      createdAtUtc: time(),
+      fingerprint: `mark-${++clock}`
+    };
+    rows.push(row);
+    return row;
+  };
+  const create = ({ username, password }) => {
+    creates += 1;
+    if (rows.some((row) => holdsName(row, username.trim()))) return taken();
+    return reply(201, answerOf(server.add(username.trim(), password)));
+  };
+  const edit = (id, request) => {
+    const row = rows.find((one) => one.id === id);
+    const username = request.username.trim();
+    const changedElsewhere =
+      (request.expectedUpdatedAtUtc != null &&
+        (row.updatedAtUtc ?? row.createdAtUtc) !== request.expectedUpdatedAtUtc) ||
+      (request.expectedFingerprint != null && row.fingerprint !== request.expectedFingerprint);
+    const sameValues =
+      row.username === username && (request.password == null || row.password === request.password);
+    if (changedElsewhere && !sameValues)
+      return reply(409, { error: 'changed-elsewhere', current: answerOf(row) });
+    if (rows.some((one) => one !== row && holdsName(one, username))) return taken();
+    row.username = username;
+    row.updatedAtUtc = time();
+    row.fingerprint = `mark-${++clock}`;
+    if (request.password != null) {
+      row.password = request.password;
+      ended.push(row.id);
+    }
+    return reply(200, answerOf(row));
+  };
+  server.fetch = async (url, { method = 'GET', body } = {}) => {
+    if (method === 'GET') return reply(200, rows.map(answerOf));
+    if (late) create(late);
+    late = null;
+    const id = String(url).split('/accounts/')[1];
+    const lost = server.lose;
+    server.lose = null;
+    const request = structuredClone(body);
+    if (lost?.when === 'late') late = request;
+    const answer = lost && lost.when !== 'stored' ? null : id ? edit(id, request) : create(request);
+    if (lost) throw lost.failure();
+    const held = server.hold;
+    server.hold = null;
+    if (held) await held.promise;
+    return answer;
+  };
+  return server;
+};
+
+/** The shipped accounts hook and the shipped account dialogs, drawn together on `server`. */
+const openAccountDialogs = (server) => {
+  globalThis.fetch = server.fetch;
+  const { hooks, draw, unmount } = hookStore();
+  const useUserAccounts = make(
+    `${USER_FOLDER}useUserAccounts.ts`,
+    'useUserAccounts',
+    withStubs(`${USER_FOLDER}useUserAccounts.ts`, {
+      ...hooks,
+      useTranslation: () => ({ t: (key) => key }),
+      useErrorHandler: () => ({ notifyError: () => undefined }),
+      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
+      useTimeoutCallback: () => () => undefined,
+      useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
+      ApiService: {
+        getFetchOptions: (options = {}) => options,
+        getJsonFetchOptions: (body, options = {}) => ({ ...options, body }),
+        handleResponse: async (response) => {
+          await assertOk(response);
+          return response.json();
+        },
+        readRefusedSave: async (response) => {
+          const { error, current } = await response.json();
+          return error === 'changed-elsewhere' ? current : null;
+        }
+      },
+      getErrorMessage: (error) => error.message,
+      isUnansweredError,
+      ownCreateIn: make('src/utils/ownCreate.ts', 'ownCreateIn', {}),
+      SAVE_TIMEOUT_MS: 30_000,
+      API_BASE: '/api'
+    })
+  );
+  const AccountDialogs = make(
+    `${USER_FOLDER}AccountDialogs.tsx`,
+    'AccountDialogs',
+    withStubs(`${USER_FOLDER}AccountDialogs.tsx`, {
+      React: { ...React, ...hooks },
+      ...hooks,
+      useTranslation: () => ({ t: (key) => key }),
+      useErrorHandler: () => ({ notifyError: () => undefined }),
+      useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', hooks),
+      useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', { ...hooks, ApiError }),
+      getChangeErrorMessage: (error) => error.message,
+      failedAttempt
+    })
+  );
+  let editor = null;
+  let tree;
+  const render = () => {
+    tree = draw(() => {
+      const { saveAccount, deleteAccount } = useUserAccounts();
+      return AccountDialogs({
+        editor,
+        onEditorChange: (next) => {
+          editor = next;
+        },
+        onEditorClose: () => {
+          editor = null;
+        },
+        confirmation: null,
+        onConfirmationClose: () => undefined,
+        saveAccount,
+        deleteAccount
+      });
+    });
+    return tree;
+  };
+  const settle = async () => {
+    for (let step = 0; step < 6; step += 1) {
+      await turns(4);
+      render();
+    }
+  };
+  const type = (which, value) => {
+    const input = elementsIn(render(), {}).find(
+      (el) => el.type === 'input' && el.props.type === which
+    );
+    input.props.onChange({ target: { value } });
+    render();
+  };
+  const saveButton = () =>
+    buttonLabeled(render(), 'common.save') ??
+    buttonLabeled(render(), 'user.accounts.actions.create');
+  return {
+    settle,
+    unmount,
+    open: async (account = null) => {
+      editor = { account, username: account?.username ?? '', password: '' };
+      await settle();
+    },
+    close: async () => {
+      buttonLabeled(render(), 'common.cancel').props.onClick();
+      await settle();
+    },
+    typeName: (value) => type('text', value),
+    typePassword: (value) => type('password', value),
+    save: async () => {
+      const { disabled, onClick } = saveButton().props;
+      assert.equal(disabled, false, 'Save is off');
+      onClick();
+      await settle();
+    },
+    saveButton: () => saveButton().props,
+    form: () => editor,
+    isOpen: () => editor !== null,
+    changedElsewhere: () => ofType(render(), 'ChangedElsewhereAlert').length > 0,
+    putBack: async () => {
+      ofType(render(), 'ChangedElsewhereAlert')[0].props.onPutBack();
+      await settle();
+    },
+    error: () =>
+      elementsIn(render(), {}).find((el) => el.props.role === 'alert')?.props.children ?? null
+  };
+};
+
+/** Runs `run` with the page's dialogs on a server that has alice, whose account the page lists. */
+const onAccountsPage = async (run) => {
+  const shippedFetch = globalThis.fetch;
+  const server = accountsServer();
+  const alice = server.add('alice', 'alice-password');
+  const page = openAccountDialogs(server);
+  try {
+    await page.settle();
+    await run({ server, page, alice });
+  } finally {
+    page.unmount();
+    globalThis.fetch = shippedFetch;
+  }
+};
+
+const heldAccounts = (server) =>
+  server.rows.map(({ username, password }) => `${username}/${password}`);
+
+/** Opens the create form, fills it and loses the answer of its save. */
+const loseCreate = async ({ server, page }, when, failure) => {
+  await page.open();
+  page.typeName('bob');
+  page.typePassword('bob-password');
+  server.lose = { when, failure };
+  await page.save();
+  assert.equal(page.isOpen(), true, 'the lost answer closed the dialog');
+  assert.notEqual(page.error(), null, 'the lost answer was not reported');
+};
+
+test('text typed while an account is being saved stays, and the next Save stores it on the same account', async () => {
+  for (const mode of ['edit', 'create']) {
+    for (const typing of [true, false]) {
+      await onAccountsPage(async ({ server, page, alice }) => {
+        const label = `${mode}, ${typing ? 'typed during the save' : 'nothing typed'}`;
+        const others = mode === 'edit' ? [] : ['alice/alice-password'];
+        await page.open(mode === 'edit' ? structuredClone(alice) : null);
+        page.typeName('first');
+        page.typePassword('first-password');
+        const answer = deferred();
+        server.hold = answer;
+        await page.save();
+        if (typing) {
+          page.typeName('second');
+          page.typePassword('second-password');
+        }
+        answer.resolve();
+        await page.settle();
+        assert.deepEqual(heldAccounts(server), [...others, 'first/first-password'], label);
+        if (!typing) {
+          assert.equal(page.isOpen(), false, `${label}: the dialog did not close`);
+          return;
+        }
+
+        assert.equal(page.isOpen(), true, `${label}: the dialog closed over the newer text`);
+        assert.equal(page.form().username, 'second', label);
+        assert.equal(page.form().password, 'second-password', label);
+        assert.equal(page.saveButton().loading, false, label);
+        await page.save();
+        assert.equal(page.isOpen(), false, `${label}: the second save did not close the dialog`);
+        assert.deepEqual(heldAccounts(server), [...others, 'second/second-password'], label);
+      });
+    }
+  }
+});
+
+test('a name typed during an account save does not send the stored password again', async () => {
+  await onAccountsPage(async ({ server, page }) => {
+    await page.open();
+    page.typeName('first');
+    page.typePassword('first-password');
+    const answer = deferred();
+    server.hold = answer;
+    await page.save();
+    page.typeName('second');
+    answer.resolve();
+    await page.settle();
+    assert.equal(page.isOpen(), true, 'the dialog closed over the newer name');
+    await page.save();
+    assert.equal(page.isOpen(), false);
+    assert.deepEqual(heldAccounts(server), ['alice/alice-password', 'second/first-password']);
+    assert.deepEqual(server.ended, [], 'the second save replaced the password');
+  });
+});
+
+test('Save after an account create without an answer ends with the one account and closes', async () => {
+  for (const [reason, failure] of Object.entries(LOST_ANSWERS)) {
+    for (const when of ['stored', 'refused', 'late']) {
+      await onAccountsPage(async (opened) => {
+        const { server, page } = opened;
+        const label = `${reason}, ${when}`;
+        await loseCreate(opened, when, failure);
+        await page.save();
+        assert.equal(page.isOpen(), false, `${label}: the dialog shows ${page.error()}`);
+        assert.deepEqual(heldAccounts(server), ['alice/alice-password', 'bob/bob-password'], label);
+      });
+    }
+  }
+});
+
+test('a name or password typed after a lost account create is stored on the own account', async () => {
+  for (const [reason, failure] of Object.entries(LOST_ANSWERS)) {
+    for (const [name, password] of [
+      ['bobby', 'bob-password'],
+      ['bob', 'newer-password'],
+      ['bobby', 'newer-password']
+    ]) {
+      // The newer text can get lost too: stored, or not.
+      for (const secondLost of [null, 'stored', 'refused']) {
+        await onAccountsPage(async (opened) => {
+          const { server, page } = opened;
+          const label = `${reason}, ${name}/${password}, second answer ${secondLost ?? 'arrives'}`;
+          await loseCreate(opened, 'stored', failure);
+          page.typeName(name);
+          page.typePassword(password);
+          if (secondLost) {
+            const { fetch } = server;
+            let edits = 0;
+            globalThis.fetch = (url, options) => {
+              if (options?.method === 'PUT' && ++edits === 2)
+                server.lose = { when: secondLost, failure };
+              return fetch(url, options);
+            };
+            await page.save();
+            assert.equal(edits, 2, `${label}: the newer text was not sent as a second edit`);
+            assert.equal(page.isOpen(), true, label);
+          }
+          await page.save();
+          assert.equal(page.isOpen(), false, `${label}: the dialog shows ${page.error()}`);
+          assert.deepEqual(
+            heldAccounts(server),
+            ['alice/alice-password', `${name}/${password}`],
+            label
+          );
+        });
+      }
+    }
+  }
+});
+
+test('the account another admin made under the name of a lost create keeps its password and sessions', async () => {
+  for (const [reason, failure] of Object.entries(LOST_ANSWERS)) {
+    for (const newerPassword of [null, 'newer-password']) {
+      await onAccountsPage(async (opened) => {
+        const { server, page } = opened;
+        const label = `${reason}, ${newerPassword ? 'another password typed' : 'nothing typed'}`;
+        await loseCreate(opened, 'refused', failure);
+        server.add('bob', 'password-of-the-other-admin');
+        if (newerPassword) page.typePassword(newerPassword);
+        await page.save();
+        assert.deepEqual(
+          heldAccounts(server),
+          ['alice/alice-password', 'bob/password-of-the-other-admin'],
+          `${label}: the password of another admin's account was replaced`
+        );
+        assert.deepEqual(server.ended, [], `${label}: somebody was signed out`);
+        assert.equal(page.isOpen(), true, label);
+        assert.equal(page.changedElsewhere(), true, `${label}: no notice that it changed`);
+        assert.equal(page.error(), null, `${label}: shows ${page.error()}`);
+
+        // The typed text goes back into a create, so saving it never edits that account.
+        await page.putBack();
+        assert.deepEqual(
+          [page.form().account, page.form().username, page.form().password],
+          [null, 'bob', newerPassword ?? 'bob-password'],
+          label
+        );
+        await page.save();
+        assert.equal(page.error(), TAKEN, label);
+        page.typeName('bobby');
+        await page.save();
+        assert.equal(page.isOpen(), false, `${label}: the dialog shows ${page.error()}`);
+        assert.deepEqual(
+          heldAccounts(server),
+          [
+            'alice/alice-password',
+            'bob/password-of-the-other-admin',
+            `bobby/${newerPassword ?? 'bob-password'}`
+          ],
+          label
+        );
+        assert.deepEqual(server.ended, [], label);
+      });
+    }
+  }
+});
+
+test('the name of an account that was there before is refused, also after a lost answer', async () => {
+  for (const [reason, failure] of Object.entries(LOST_ANSWERS)) {
+    for (const lostFirst of [false, true]) {
+      await onAccountsPage(async ({ server, page }) => {
+        const label = `${reason}, ${lostFirst ? 'after a lost answer' : 'first save'}`;
+        await page.open();
+        page.typeName('alice');
+        page.typePassword('alice-password');
+        if (lostFirst) {
+          server.lose = { when: 'refused', failure };
+          await page.save();
+        }
+        await page.save();
+        assert.equal(page.isOpen(), true, label);
+        assert.equal(page.error(), TAKEN, label);
+        assert.equal(page.changedElsewhere(), false, label);
+        assert.deepEqual(heldAccounts(server), ['alice/alice-password'], label);
+        assert.deepEqual(server.ended, [], label);
+      });
+    }
+  }
+});
+
+test('an account form opened later does not take the account of an earlier lost create for its own', async () => {
+  for (const [reason, failure] of Object.entries(LOST_ANSWERS)) {
+    await onAccountsPage(async (opened) => {
+      const { server, page } = opened;
+      await loseCreate(opened, 'stored', failure);
+      await page.close();
+      await page.open();
+      page.typeName('bob');
+      page.typePassword('later-password');
+      await page.save();
+      assert.equal(page.isOpen(), true, reason);
+      assert.equal(page.error(), TAKEN, reason);
+      assert.deepEqual(heldAccounts(server), ['alice/alice-password', 'bob/bob-password'], reason);
+    });
+  }
 });

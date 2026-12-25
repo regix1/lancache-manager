@@ -4,6 +4,7 @@ import test from 'node:test';
 import { mount, turns } from './component-hooks.mjs';
 import { elementsIn } from './component-tree.mjs';
 import { heldTimers } from './removal-managers.mjs';
+import { compileTree } from './transpile-module.mjs';
 
 /**
  * While the log mount, the cache mount, or both mounts stall, the server waits its mount bound
@@ -55,8 +56,15 @@ const heldServer = () => {
 
 const CONFIG = 'src/contexts/ConfigContext.tsx';
 const PERMISSIONS = 'src/hooks/useDirectoryPermissions.ts';
+const DASHBOARD = 'src/contexts/DashboardDataContext/index.tsx';
 
-test('stalled log and cache mounts load the config with the datasource notice and keep Docker on the permissions check, not a page timeout', async () => {
+const HUB = { isConnected: true, on: () => undefined, off: () => undefined };
+const NO_EVENTS = [];
+const batchModule = await import(
+  await compileTree('../src/contexts/DashboardDataContext/applyBatchResponse.ts')
+);
+
+test('stalled log and cache mounts load the config with the datasource notice, keep Docker on the permissions check and fill the dashboard, not a page timeout', async () => {
   const answerAt = serverBoundMs() + REPLY_MS;
   const wrong = [];
 
@@ -159,6 +167,68 @@ test('stalled log and cache mounts load the config with the datasource notice an
       wrong.push(
         `${PERMISSIONS} (${scenario.label}): the permissions check shows Docker ${shown.dockerSocketAvailable ? 'available' : 'unavailable'}, cache ${shown.cacheExist ? 'present' : 'missing'}, logs ${shown.logsExist ? 'present' : 'missing'}, timedOut=${shown.timedOut} and error "${shown.error}" where the server answers Docker available after ${answerAt} ms`
       );
+  }
+
+  // GET /api/dashboard/batch: the server reads the cache folder before every other section, so with a
+  // stalled cache mount the whole answer comes after its bound, with the cache section missing.
+  {
+    const timers = heldTimers();
+    const server = heldServer();
+    const client = { clientIp: '10.0.0.9' };
+    const { draw, unmount } = mount(DASHBOARD, 'DashboardDataProvider', {
+      ...batchModule,
+      SIGNALR_REFRESH_EVENTS: [],
+      useTimeFilter: () => ({
+        getTimeRangeParams: () => ({ startTime: undefined, endTime: undefined }),
+        timeRange: 'live',
+        selectedEventIds: NO_EVENTS
+      }),
+      useRefreshRate: () => ({ getRefreshInterval: () => 1000 }),
+      useRefreshThrottle: () => () => undefined,
+      useSignalR: () => HUB,
+      useAuth: () => ({ hasSession: true, authMode: 'authenticated', isLoading: false }),
+      useConnectionLost: () => false,
+      useReconnectRefetch: () => undefined,
+      useRepairEnd: () => undefined,
+      useTimezone: () => undefined,
+      getEffectiveTimezone: () => 'UTC',
+      i18n: { t: (key) => key },
+      getErrorMessage: (error) => error.message,
+      isAbortError: (error) => error?.name === 'AbortError',
+      ApiError: class ApiError extends Error {},
+      ApiService: {
+        getDashboardBatch: (signal) => server.fetch('/api/dashboard/batch', { signal })
+      },
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout
+    });
+    draw({ children: null });
+    await turns(2);
+    assert.equal(server.requests.length, 1, 'the page asked for its dashboard once');
+    timers.fireDueBy(answerAt);
+    for (const request of server.requests.filter((entry) => !entry.aborted))
+      request.resolve({
+        cache: null,
+        clients: [client],
+        services: [],
+        dashboard: {},
+        downloadTotals: {},
+        filteredDownloadTotals: {},
+        serviceOptions: [],
+        clientOptions: [],
+        recentDownloads: { groups: [], rows: [] },
+        detection: null,
+        sparklines: {},
+        hourlyActivity: {},
+        cacheSnapshot: {}
+      });
+    await turns(4);
+    const shown = draw({ children: null }).props.value;
+    if (shown.clientStats[0] !== client || shown.failedSectionKeys.includes('clients'))
+      wrong.push(
+        `${DASHBOARD} (cache mount stalled): the dashboard shows "${shown.error}" and no client where the server answers every other section after ${answerAt} ms`
+      );
+    unmount();
   }
 
   assert.deepEqual(

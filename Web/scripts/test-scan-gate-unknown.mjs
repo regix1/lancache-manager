@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import typescript from 'typescript';
-import { createComponent, reactUrl, turn } from './component-hooks.mjs';
+import { createComponent, eventHub, hookStore, reactUrl, turn, turns } from './component-hooks.mjs';
 import {
   bindLifted,
   collectNodes,
   compileToUrl,
   findSoleNode,
+  loadApi,
+  make,
   moduleUrl,
   parseSource
 } from './transpile-module.mjs';
@@ -31,10 +33,11 @@ import {
 
 /** The scan-blocked read, held open until a test answers it. */
 const apiStubSource = `
-export const control = { calls: 0, settle: null };
+export const control = { calls: 0, settle: null, changedAt: [] };
 export default {
-  getCacheScanBlocked: () => {
+  getCacheScanBlocked: (changedAt) => {
     control.calls += 1;
+    control.changedAt.push(changedAt);
     return new Promise((resolve, reject) => {
       control.settle = { resolve, reject };
     });
@@ -51,9 +54,11 @@ const { useCacheScanBlocked } = await import(
     'react-i18next': moduleUrl('export const useTranslation = () => ({ t: (key) => key });'),
     '@services/api.service': apiUrl,
     '@contexts/SignalRContext/useSignalR': moduleUrl(
-      'export const useSignalR = () => ({ on: () => {}, off: () => {}, isConnected: true });'
+      'export const useSignalR = () => globalThis.__scanGateHub;'
     ),
-    '@hooks/useReconnectRefetch': moduleUrl('export const useReconnectRefetch = () => {};'),
+    '@hooks/useReconnectRefetch': moduleUrl(
+      'export const useReconnectRefetch = (_connected, read) => { globalThis.__scanGateReconnect = read; };'
+    ),
     '@utils/error': moduleUrl(
       'export const isAbortError = (error) => error instanceof Error && error.name === "AbortError";'
     )
@@ -72,13 +77,18 @@ const TRACKER_SILENT =
 const mount = () => {
   control.calls = 0;
   control.settle = null;
+  control.changedAt = [];
+  const hub = eventHub();
+  globalThis.__scanGateHub = hub;
   const component = createComponent();
   const draw = () => component.render(() => useCacheScanBlocked());
   draw();
   return {
     get value() {
       return draw();
-    }
+    },
+    announce: () => hub.deliver('CacheScanBlockedChanged'),
+    unmount: component.unmount
   };
 };
 
@@ -144,6 +154,68 @@ test('a failed read opens the gate rather than holding it shut on an unestablish
   );
   assert.equal(gate.value.blocked, false, 'a read that failed proves nothing about a download');
   assert.equal(gate.value.tooltip, '');
+});
+
+test('the mount, an announcement and a reconnect ask for a read from no earlier than themselves', () => {
+  const opened = performance.now();
+  const gate = mount();
+  try {
+    const before = performance.now();
+    gate.announce();
+    globalThis.__scanGateReconnect();
+    const [mounted, announced, reconnected] = control.changedAt;
+    assert.equal(control.calls, 3);
+    assert.ok(mounted >= opened, 'the first read may join one of a page that was left');
+    assert.ok(announced >= before, 'the announcement gives no time of its change');
+    assert.ok(reconnected >= before, 'the reconnect gives no time of its change');
+  } finally {
+    gate.unmount();
+  }
+});
+
+test('sections that mount together share one read, and a page opened again sends its own', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', (url) => {
+    assert.equal(url, '/api/speeds/scan-blocked');
+    const request = Promise.withResolvers();
+    requests.push(request);
+    return request.promise;
+  });
+  const ApiService = await loadApi('gate reopened');
+  /** The four sections of the Storage page, each with the shipped gate over the shipped read. */
+  const openPage = () => {
+    const hub = eventHub();
+    const sections = FILES.map(() => {
+      const { hooks, draw, unmount } = hookStore();
+      const gate = make('src/hooks/useCacheScanBlocked.ts', 'useCacheScanBlocked', {
+        ...hooks,
+        ApiService,
+        useTranslation: () => ({ t: (key) => key }),
+        useSignalR: () => hub,
+        useReconnectRefetch: () => undefined,
+        isAbortError: () => false
+      });
+      return { draw: () => draw(gate), unmount };
+    });
+    const draw = () => sections.map((section) => section.draw().blocked);
+    draw();
+    return { blocked: draw, leave: () => sections.forEach((section) => section.unmount()) };
+  };
+
+  openPage().leave();
+  assert.equal(requests.length, 1, 'the four sections open with one request');
+
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const page = openPage();
+  try {
+    requests[1]?.resolve(Response.json({ blocked: true, reason: DOWNLOADING }));
+    requests[0].resolve(Response.json({ blocked: false }));
+    await turns(6);
+    assert.deepEqual(page.blocked(), [true, true, true, true], 'the page shows the older answer');
+    assert.equal(requests.length, 2, 'the four sections open again with one request');
+  } finally {
+    page.leave();
+  }
 });
 
 const FILES = [

@@ -343,6 +343,7 @@ test('ScheduledPrefillConfigModal clears game selection loading and loaded state
         useConnectionLost: () => false,
         useRefusedSave: () => ({
           save: () => undefined,
+          latest: { current: null },
           refusal: null,
           putBack: () => undefined,
           startOver: () => undefined

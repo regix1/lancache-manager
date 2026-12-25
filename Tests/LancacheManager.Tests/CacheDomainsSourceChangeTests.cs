@@ -1,6 +1,11 @@
+using System.Net.Sockets;
+using System.Reflection;
 using System.Text.Json;
+using Docker.DotNet;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.StatusCheck;
 using LancacheManager.Models;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace LancacheManager.Tests;
@@ -108,6 +113,152 @@ public sealed class CacheDomainsSourceChangeTests : IDisposable
                 $"{member}: the held list came from {DefaultRepo}@{DefaultBranch}, but {FailingName} is dated {added:O}"
                 + $" from the history of {OtherRepo}@{OtherBranch}, not {_addedInDefaultUtc:O} from the list's own history.");
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhileDockerIsUnread_TheSavedListStaysAndNothingIsFetchedAsync(bool restarted)
+    {
+        CacheDomainsService service = await SaveTheOtherListAsync();
+        ForgetTheSource("CACHE_DOMAINS_REPO", "CACHE_DOMAINS_BRANCH", "NOFETCH");
+        if (restarted)
+        {
+            service = NewService();
+        }
+
+        (CacheDomainsList list, DomainsSource source) = await service.GetDomainsAsync(forceRefresh: false, CancellationToken.None);
+
+        Assert.Equal([OtherListDomain], Assert.Single(list.Services).Domains);
+        Assert.Equal(OtherRepo, source.RepoUrl);
+        Assert.Empty(_handler.Requests);
+        Assert.Single(_logger.Entries, entry =>
+            entry.Level == LogLevel.Warning && entry.Message.Contains("Docker could not be read", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("CACHE_DOMAINS_REPO")]
+    [InlineData("CACHE_DOMAINS_BRANCH")]
+    [InlineData("NOFETCH")]
+    public async Task RefreshWithOneValueUnread_IsRefusedAndWorksOnceDockerAnswersAsync(string unreadKey)
+    {
+        CacheDomainsService service = await SaveTheOtherListAsync();
+        ForgetTheSource(unreadKey);
+
+        CacheDomainsRefreshOutcome refused = await service.RefreshDomainsAsync(CancellationToken.None);
+
+        Assert.False(refused.Success);
+        Assert.Equal("errors.prefill.dockerUnavailable", refused.BlockedStageKey);
+        Assert.Equal([OtherListDomain], Assert.Single(refused.Domains.Services).Domains);
+        Assert.Empty(_handler.Requests);
+        Assert.Equal(["NOFETCH"], _environment.RereadKeys);
+
+        _environment.UnreadKeys.Clear();
+        _environment.Repo = OtherRepo;
+        _environment.Branch = OtherBranch;
+        CacheDomainsRefreshOutcome refreshed = await service.RefreshDomainsAsync(CancellationToken.None);
+
+        Assert.True(refreshed.Success);
+        Assert.Equal([OtherArchiveUrl], _handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhileDockerIsUnreadWithoutASavedList_TheListIsFetchedAsync(bool refresh)
+    {
+        ForgetTheSource("CACHE_DOMAINS_REPO", "CACHE_DOMAINS_BRANCH", "NOFETCH");
+        CacheDomainsService service = NewService();
+
+        if (refresh)
+        {
+            Assert.True((await service.RefreshDomainsAsync(CancellationToken.None)).Success);
+        }
+
+        CacheDomainsList list = (await service.GetDomainsAsync(forceRefresh: false, CancellationToken.None)).List;
+        Assert.Equal(DefaultRepo, SourceOf(list));
+        Assert.Contains(DefaultArchiveUrl, _handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(OtherRepo, false)]
+    public async Task WhileTheDnsContainerIsUnread_TheCacheContainersRepoIsNotTakenAsync(string? envFileRepo, bool unread)
+    {
+        await SaveTheOtherListAsync();
+        await using LancacheEnvironmentSourceCancelTests.FakeDockerEngine docker =
+            await LancacheEnvironmentSourceCancelTests.FakeDockerEngine.StartAsync();
+        docker.Answer = true;
+        docker.ContainersListJson =
+            """[{"Id":"cache1","Names":["/lancache"],"Image":"lancachenet/monolithic:latest","State":"running"},{"Id":"dns1","Names":["/lancache-dns"],"Image":"lancachenet/lancache-dns:latest","State":"running"}]""";
+        docker.InspectJson = id => id == "cache1"
+            ? "{\"Id\":\"cache1\",\"Config\":{\"Env\":[\"CACHE_DOMAINS_REPO=" + DefaultRepo + "\"]}}"
+            : "this reply is not JSON";
+        using DockerClient dockerClient = new DockerClientConfiguration(docker.Address).CreateClient();
+        LancacheEnvironmentSource source = NewDockerSource(dockerClient, envFileRepo);
+
+        EnvValueResult repo = await source.GetValueAsync("CACHE_DOMAINS_REPO", CancellationToken.None);
+        CacheDomainsService service = _environment.NewService(_rootDirectory, _handler, _logger, source: source);
+        CacheDomainsList list = (await service.GetDomainsAsync(forceRefresh: false, CancellationToken.None)).List;
+
+        Assert.Equal(envFileRepo, repo.Value);
+        Assert.Equal(unread, repo.DockerUnread);
+        Assert.Equal([OtherListDomain], Assert.Single(list.Services).Domains);
+        Assert.DoesNotContain(DefaultArchiveUrl, _handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(SocketError.AccessDenied, false)]
+    [InlineData(SocketError.ConnectionRefused, true)]
+    public async Task OnlyADockerThatShouldAnswer_CountsAsUnreadAsync(SocketError? connectError, bool unread)
+    {
+        await SaveTheOtherListAsync();
+        using StubHttpMessageHandler noConnection = new((_, _) => throw new HttpRequestException(
+            "Connection failed", new SocketException((int)connectError.GetValueOrDefault())));
+        using HttpClient dockerHttp = new(noConnection);
+        using DockerClient dockerClient = new DockerClientConfiguration(new Uri("http://docker.invalid")).CreateClient();
+        typeof(DockerClient)
+            .GetField("_client", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(dockerClient, dockerHttp);
+        LancacheEnvironmentSource source = NewDockerSource(connectError is null ? null : dockerClient, envFileRepo: null);
+
+        EnvValueResult repo = await source.GetValueAsync("CACHE_DOMAINS_REPO", CancellationToken.None);
+        CacheDomainsService service = _environment.NewService(_rootDirectory, _handler, _logger, source: source);
+        CacheDomainsList list = (await service.GetDomainsAsync(forceRefresh: false, CancellationToken.None)).List;
+
+        Assert.Equal(unread, repo.DockerUnread);
+        Assert.Equal(unread ? OtherRepo : DefaultRepo, SourceOf(list));
+    }
+
+    /// <summary>Fetches the list of the other source, so it is held in memory and saved on disk, then forgets the requests.</summary>
+    private async Task<CacheDomainsService> SaveTheOtherListAsync()
+    {
+        _environment.Repo = OtherRepo;
+        _environment.Branch = OtherBranch;
+        CacheDomainsService service = NewService();
+        CacheDomainsList list = (await service.GetDomainsAsync(forceRefresh: false, CancellationToken.None)).List;
+        Assert.Equal([OtherListDomain], Assert.Single(list.Services).Domains);
+        _handler.Requests.Clear();
+        return service;
+    }
+
+    /// <summary>Docker no longer names the source, and these keys are the ones it was not read for.</summary>
+    private void ForgetTheSource(params string[] unreadKeys)
+    {
+        _environment.Repo = null;
+        _environment.Branch = null;
+        _environment.UnreadKeys.UnionWith(unreadKeys);
+    }
+
+    private static LancacheEnvironmentSource NewDockerSource(DockerClient? dockerClient, string? envFileRepo)
+    {
+        // The other branch stands in the .env file beside the repository, so both name one source.
+        ILancacheEnvFileReader envFile = CacheScanGateHarness.CreateProxy<ILancacheEnvFileReader>((method, args) =>
+            method.Name == nameof(ILancacheEnvFileReader.TryGetValue) && envFileRepo is not null
+                ? args![0] switch { "CACHE_DOMAINS_REPO" => envFileRepo, "CACHE_DOMAINS_BRANCH" => OtherBranch, "NOFETCH" => "false", _ => null }
+                : null);
+        return LancacheEnvironmentSourceCancelTests.NewSource(dockerClient, envFile);
     }
 
     private CacheDomainsService NewService() => _environment.NewService(_rootDirectory, _handler, _logger);

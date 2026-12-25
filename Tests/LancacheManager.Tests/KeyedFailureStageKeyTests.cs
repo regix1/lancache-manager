@@ -627,7 +627,7 @@ public sealed class KeyedFailureStageKeyTests
 
                 DepotMappingComplete complete = Assert.IsType<DepotMappingComplete>(
                     (await completeTask.WaitAsync(AnswerWindow)).Payload);
-                Assert.Equal(timedOut ? 1 : 3, attempts);
+                Assert.Equal(timedOut ? 2 : 3, attempts);
                 Assert.False(complete.Success);
                 Assert.Equal("errors.http.hostUnreachable", complete.StageKey);
                 Assert.Null(complete.Error);

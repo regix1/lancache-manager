@@ -1394,7 +1394,6 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
     private Task BeginRunAsync(
         Guid runId,
         Dictionary<string, string> sources,
-        DateTime startedAtUtc,
         CancellationToken cancellationToken)
     {
         lock (_snapshotLock)
@@ -1814,7 +1813,7 @@ public class RustSpeedTrackerService : ScheduledBackgroundService
                     // every way out, before any restart delay.
                     try
                     {
-                        await BeginRunAsync(runId, captured, startedAt, cancellationToken);
+                        await BeginRunAsync(runId, captured, cancellationToken);
                         if (!restartedAfterStep)
                         {
                             DownloadSpeedSnapshot? changed = null;

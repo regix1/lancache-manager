@@ -14,9 +14,11 @@ public static class LogMount
     /// <summary>
     /// Reads whose request stopped waiting (past <see cref="AnswerLimit"/>, or canceled) and that still run, by the
     /// path they were asked for. Each one holds a thread on the mount, so no new read of that path starts until the
-    /// last of them ends. Read and changed only under <see cref="_unansweredLock"/>.
+    /// last of them ends. The value is the <see cref="Environment.TickCount64"/> at which the read has run for
+    /// <see cref="AnswerLimit"/>: before it a later ask waits for the read, from then on the read has timed out and
+    /// every ask is refused at once. Read and changed only under <see cref="_unansweredLock"/>.
     /// </summary>
-    private static readonly Dictionary<string, HashSet<Task>> _unanswered = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Dictionary<Task, long>> _unanswered = new(StringComparer.Ordinal);
 
     private static readonly HashSet<string> _stalledPaths = new(StringComparer.Ordinal);
 
@@ -44,7 +46,8 @@ public static class LogMount
     /// for it, or until <paramref name="cancellationToken"/> ends the request. A mount that does not
     /// answer in time ends the request with a 503 naming <paramref name="path"/>; the blocked thread
     /// is left to finish on its own, and until it does every later ask of that path ends with the
-    /// same 503 at once. A canceled request leaves its read behind the same way.
+    /// same 503 at once. A canceled request leaves its read behind too: a later ask waits for that
+    /// read, which counts against its own limit, and then starts one of its own.
     /// </summary>
     public static Task<T> AskAsync<T>(Func<T> read, string path, CancellationToken cancellationToken) =>
         AskAsync(read, path, MountKind.Logs, cancellationToken);
@@ -84,34 +87,75 @@ public static class LogMount
     /// </summary>
     public static async Task<T> AwaitAsync<T>(Func<Task<T>> read, string path, MountKind kind, CancellationToken cancellationToken)
     {
-        // A path no resolver named has no record to keep: its read is only bounded.
-        if (path is not null)
+        long askEndsAt = Environment.TickCount64 + (long)AnswerLimit.TotalMilliseconds;
+        long readTimesOutAt;
+        TimeSpan timeLeft;
+        Task<T> answer;
+        while (true)
         {
+            var blocking = new List<Task>();
             lock (_unansweredLock)
             {
-                foreach (KeyValuePair<string, HashSet<Task>> entry in _unanswered)
+                long now = Environment.TickCount64;
+                long waitEndsAt = askEndsAt;
+                var blockedPaths = new List<string>();
+                // A path no resolver named has no record to keep: its read is only bounded.
+                if (path is not null)
                 {
-                    if (IsSameOrHttpChildPath(entry.Key, path) && entry.Value.Any(blocked => !blocked.IsCompleted))
+                    foreach (KeyValuePair<string, Dictionary<Task, long>> entry in _unanswered)
                     {
-                        if (_stalledPaths.Add(entry.Key))
+                        if (!IsSameOrHttpChildPath(entry.Key, path))
                         {
-                            _stallTransitionCount++;
+                            continue;
                         }
 
-                        throw NotAnswering(path, kind);
+                        foreach ((Task blocked, long timesOutAt) in entry.Value.Where(unanswered => !unanswered.Key.IsCompleted))
+                        {
+                            blocking.Add(blocked);
+                            blockedPaths.Add(entry.Key);
+                            waitEndsAt = Math.Min(waitEndsAt, timesOutAt);
+                        }
                     }
                 }
+
+                if (waitEndsAt <= now)
+                {
+                    foreach (string blockedPath in blockedPaths)
+                    {
+                        MarkStalled(blockedPath);
+                    }
+
+                    throw NotAnswering(path, kind);
+                }
+
+                // A request that already ended starts no read, so it leaves nothing behind to hold the path.
+                cancellationToken.ThrowIfCancellationRequested();
+
+                timeLeft = TimeSpan.FromMilliseconds(waitEndsAt - now);
+                if (blocking.Count == 0)
+                {
+                    // Started under the lock, so no read recorded meanwhile can still hold the path.
+                    readTimesOutAt = now + (long)AnswerLimit.TotalMilliseconds;
+                    answer = Task.Run(read);
+                    break;
+                }
+            }
+
+            try
+            {
+                // The reads run on the mount and take no token. WhenAny passes on no exception of theirs.
+                await Task.WhenAny(blocking).WaitAsync(timeLeft, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                // The next pass refuses, unless the read ended in the same moment.
             }
         }
 
-        // A request that already ended starts no read, so it leaves nothing behind to hold the path.
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var answer = Task.Run(read);
         try
         {
             // The read delegate runs on the mount and takes no token.
-            return await answer.WaitAsync(AnswerLimit, cancellationToken);
+            return await answer.WaitAsync(timeLeft, cancellationToken);
         }
         catch (TimeoutException) when (path is null)
         {
@@ -119,24 +163,33 @@ public static class LogMount
         }
         catch (TimeoutException) when (path is not null)
         {
-            RecordUnanswered(path, answer, stalled: true);
+            RecordUnanswered(path, answer, readTimesOutAt, stalled: true);
             throw NotAnswering(path, kind);
         }
         catch (OperationCanceledException) when (path is not null)
         {
             // The request ended first, but its read still holds a thread on the mount until it answers.
-            RecordUnanswered(path, answer, stalled: false);
+            RecordUnanswered(path, answer, readTimesOutAt, stalled: false);
             throw;
         }
     }
 
+    /// <summary>Counts <paramref name="path"/> as stalled from its first 503 on. Called under <see cref="_unansweredLock"/>.</summary>
+    private static void MarkStalled(string path)
+    {
+        if (_stalledPaths.Add(path))
+        {
+            _stallTransitionCount++;
+        }
+    }
+
     /// <summary>
-    /// Keeps <paramref name="path"/> refused while <paramref name="answer"/> runs. The path is released only when its
-    /// last recorded read ends, whatever order the reads end in. A read that already ended is removed at once by its
-    /// continuation. Only a timed-out read or a path that refused a later caller advances
-    /// <see cref="StallTransitionCount"/>.
+    /// Keeps new reads off <paramref name="path"/> while <paramref name="answer"/> runs, and refuses it from
+    /// <paramref name="timesOutAt"/> on. The path is released only when its last recorded read ends, whatever order
+    /// the reads end in. A read that already ended is removed at once by its continuation. Only a request that
+    /// ended with the 503 advances <see cref="StallTransitionCount"/>.
     /// </summary>
-    private static void RecordUnanswered(string path, Task answer, bool stalled)
+    private static void RecordUnanswered(string path, Task answer, long timesOutAt, bool stalled)
     {
         if (!stalled && answer.IsCompleted)
         {
@@ -145,18 +198,18 @@ public static class LogMount
 
         lock (_unansweredLock)
         {
-            if (!_unanswered.TryGetValue(path, out HashSet<Task>? reads))
+            if (!_unanswered.TryGetValue(path, out Dictionary<Task, long>? reads))
             {
                 reads = [];
                 _unanswered[path] = reads;
             }
 
-            if (stalled && _stalledPaths.Add(path))
+            if (stalled)
             {
-                _stallTransitionCount++;
+                MarkStalled(path);
             }
 
-            reads.Add(answer);
+            reads.Add(answer, timesOutAt);
         }
 
         _ = answer.ContinueWith(
@@ -164,7 +217,7 @@ public static class LogMount
             {
                 lock (_unansweredLock)
                 {
-                    if (_unanswered.TryGetValue(path, out HashSet<Task>? stillBlocked) && stillBlocked.Remove(ended) && stillBlocked.Count == 0)
+                    if (_unanswered.TryGetValue(path, out Dictionary<Task, long>? stillBlocked) && stillBlocked.Remove(ended) && stillBlocked.Count == 0)
                     {
                         _unanswered.Remove(path);
                         if (_stalledPaths.Remove(path))

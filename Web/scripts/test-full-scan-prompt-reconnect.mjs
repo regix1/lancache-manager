@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { builtAppOrigin, fakeHub, server, translator } from './transpile-module.mjs';
+import { dialogButtonBoxes } from './dialog-button-boxes.mjs';
+import { waitFor } from './tab-page.mjs';
+import { builtAppOrigin, fakeHub, server, translator, withBrowser } from './transpile-module.mjs';
 
 // A user starts a full scan from the Full Scan Required prompt. The scan ends without doing the
 // work, so the server still asks for a full scan, and the Schedules row's "show the prompt" button
@@ -15,6 +17,10 @@ import { builtAppOrigin, fakeHub, server, translator } from './transpile-module.
 const t = translator('en');
 const promptTitle = t('app.fullScanRequired.title');
 const startScan = t('modals.fullScan.full.startButton');
+const startDownload = t('modals.fullScan.github.downloadButton');
+const failedStart = t('management.schedules.runNowFailed', {
+  service: t('management.schedules.services.depotMapping.displayName')
+});
 const EndEventArrives = 'the scan end event reaches the page';
 const EndMissedDuringReconnect = 'the scan ends while the page reconnects';
 
@@ -77,6 +83,157 @@ const answers = {
     lastChecked: '2026-11-12T12:00:00Z'
   }
 };
+
+/**
+ * Runs in the page before the app: every request limit is held in `requestLimits` until the test
+ * ends it, and `AbortSignal.any` is missing, as in some browsers the app is built for.
+ */
+const holdRequestLimits = () => {
+  globalThis.requestLimits = [];
+  globalThis.AbortSignal.any = undefined;
+  globalThis.AbortSignal.timeout = () => {
+    const controller = new AbortController();
+    globalThis.requestLimits.push(controller);
+    return controller.signal;
+  };
+};
+const endRequestLimits = () => {
+  for (const controller of globalThis.requestLimits.splice(0)) {
+    controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+  }
+};
+
+for (const [name, api] of [
+  [startDownload, 'import'],
+  [startScan, 'rebuild']
+]) {
+  test(
+    `the prompt stays on screen and says why when "${name}" fails before its run started`,
+    { skip: !process.env.PLAYWRIGHT_PATH },
+    () =>
+      withBrowser(async (browser) => {
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        await context.addInitScript(() =>
+          globalThis.localStorage.setItem('lancache_language', 'en')
+        );
+        const page = await context.newPage();
+        await page.route('**/*', server(answers));
+        const requests = [];
+        await page.route(`${builtAppOrigin}/api/depots/${api}**`, async (route) => {
+          // The page also reads the state of a running scan below the same address.
+          if (route.request().method() !== 'POST') return route.fallback();
+          const refused = Promise.withResolvers();
+          requests.push(refused);
+          await refused.promise;
+          await route.fulfill({ status: 500, json: {} });
+        });
+        const hub = await fakeHub(page);
+        await page.goto(`${builtAppOrigin}/`);
+        await hub.handshakesReach(1);
+        const dialog = page.locator('[role="dialog"]');
+        await waitFor(async () => {
+          await page.evaluate(showPromptButton, pendingFullScan);
+          return dialog.isVisible();
+        }, 'the prompt never opened before the click');
+        const boxes = await dialogButtonBoxes(page);
+        // The dialog that is on screen now is marked, so one that closed and came back is told apart.
+        await dialog.evaluate((element) => element.setAttribute('data-first', ''));
+        const same = page.locator('[role="dialog"][data-first]');
+
+        await dialog.getByRole('button', { name }).click();
+        const busy = dialog.locator('button[aria-busy="true"]');
+        await busy.waitFor();
+        assert.deepEqual(await dialogButtonBoxes(page), boxes, 'a button moved while busy');
+        requests[0].resolve();
+        await busy.waitFor({ state: 'detached' });
+        const reason = dialog.getByRole('alert');
+        await reason.waitFor();
+        assert.ok((await reason.innerText()).includes(failedStart), await reason.innerText());
+        assert.equal(await page.getByText(failedStart, { exact: true }).count(), 1, 'a popup too');
+        // The centered prompt grows by the box, so only the height on the screen may differ.
+        const withReason = await dialogButtonBoxes(page);
+        const sizes = (all) =>
+          Object.entries(all).map(([label, [x, , width, height]]) => [label, x, width, height]);
+        assert.deepEqual(sizes(withReason), sizes(boxes), 'a button changed its size');
+
+        await dialog.getByRole('button', { name }).click();
+        await busy.waitFor();
+        assert.equal(await reason.isVisible(), true, 'the retry click took the reason away');
+        assert.deepEqual(await dialogButtonBoxes(page), withReason, 'a button moved on retry');
+        requests[1].resolve();
+        await busy.waitFor({ state: 'detached' });
+        assert.equal(await reason.isVisible(), true);
+        assert.equal(await same.isVisible(), true, 'the prompt closed and came back');
+        await context.close();
+      })
+  );
+}
+
+for (const between of ['nothing', 'a schedule change', 'a reconnect']) {
+  test(
+    `a failed download brings the prompt back when the schedules do not answer, with ${between} in between`,
+    { skip: !process.env.PLAYWRIGHT_PATH },
+    () =>
+      withBrowser(async (browser) => {
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        await context.addInitScript(() =>
+          globalThis.localStorage.setItem('lancache_language', 'en')
+        );
+        await context.addInitScript(holdRequestLimits);
+        const page = await context.newPage();
+        await page.route('**/*', server(answers));
+        // The request answers only once the import has ended; the test ends it by hand.
+        const importEnd = Promise.withResolvers();
+        await page.route(`${builtAppOrigin}/api/depots/import**`, async (route) => {
+          await importEnd.promise;
+          await route.fulfill({ status: 500, json: {} });
+        });
+        let silent = false;
+        let unanswered = 0;
+        await page.route(`${builtAppOrigin}/api/system/schedules`, (route) => {
+          if (!silent) return route.fallback();
+          unanswered += 1;
+          return undefined;
+        });
+        const hub = await fakeHub(page);
+        await page.goto(`${builtAppOrigin}/`);
+        await hub.handshakesReach(1);
+        const title = page.getByText(promptTitle, { exact: true });
+        await waitFor(async () => {
+          await page.evaluate(showPromptButton, pendingFullScan);
+          return title.isVisible();
+        }, 'the prompt never opened before the download');
+
+        silent = true;
+        const boxes = await dialogButtonBoxes(page);
+        await page.getByRole('button', { name: startDownload }).click();
+        await page.locator('[role="dialog"] button[aria-busy="true"]').waitFor();
+        assert.deepEqual(await dialogButtonBoxes(page), boxes, 'a button moved while busy');
+        hub.send('DepotMappingStarted', {
+          operationId: '00000000-0000-0000-0000-000000000001',
+          stageKey: 'signalr.depotMapping.github.downloading',
+          scanMode: 'github',
+          isLoggedOn: false,
+          timestamp: '2026-11-12T12:00:00Z'
+        });
+        await title.waitFor({ state: 'hidden', timeout: 10_000 });
+        importEnd.resolve();
+        await waitFor(() => unanswered > 0, 'the schedules are not read after the failure');
+        const reads = unanswered;
+        if (between === 'a schedule change') {
+          hub.send('SchedulesUpdated', answers['/api/system/schedules']);
+          await waitFor(() => unanswered > reads, 'the change is not read');
+        } else if (between === 'a reconnect') {
+          hub.drop();
+          await hub.handshakesReach(2);
+          await waitFor(() => unanswered > reads, 'the schedules are not read after the reconnect');
+        }
+        await page.evaluate(endRequestLimits);
+        await title.waitFor({ state: 'visible', timeout: 10_000 });
+        await context.close();
+      })
+  );
+}
 
 /** What the Schedules row's "show the prompt" button sends (SchedulesSection.tsx). */
 const showPromptButton = (pending) =>

@@ -107,6 +107,7 @@ const runRecovery = ({ mockMode = false, hasAccess = true } = {}) => {
   const bindings = {
     mockMode,
     hasAccess,
+    authModeRef: { current: 'authenticated' },
     fetchAllData: (options) => fetches.push(options)
   };
   const names = Object.keys(bindings);

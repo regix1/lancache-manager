@@ -995,17 +995,6 @@ pub fn collect_cache_digests_with_clock<'a>(
     })
 }
 
-/// The md5 digest of each (service, url)'s unsliced object key: what a cache file's own
-/// `KEY:` header hashes to once its slice suffix is stripped.
-pub fn object_key_bases<'a>(
-    url_data: impl Iterator<Item = (&'a String, &'a String)>,
-) -> HashSet<u128> {
-    url_data
-        .filter_map(|(service, url)| cache_utils::object_key_base(service, url))
-        .map(|base| cache_utils::calculate_md5_digest(&base))
-        .collect()
-}
-
 fn content_range_total(cache_dir: &Path, slice_zero_digest: u128) -> Option<u64> {
     use std::io::Read;
 
@@ -2967,22 +2956,6 @@ mod tests {
         assert_eq!(outcome.deleted_files, 2);
         assert!(!p8.exists());
         assert!(!p1.exists());
-    }
-
-    #[test]
-    fn object_key_bases_hashes_the_unsliced_key_each_slice_strips_back_to() {
-        let service = "wsus".to_string();
-        let url = "/filestreamingservice/files/object".to_string();
-
-        let bases = object_key_bases([(&service, &url)].into_iter());
-
-        let slice_key = format!(
-            "{}bytes=0-1048575",
-            cache_utils::object_key_base(&service, &url).unwrap()
-        );
-        let from_header =
-            cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&slice_key));
-        assert!(bases.contains(&from_header));
     }
 
     #[cfg(unix)]

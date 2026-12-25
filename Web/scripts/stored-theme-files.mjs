@@ -30,6 +30,9 @@ export const themeToml = (
 
 export const versionOf = (text) => createHash('sha256').update(JSON.stringify(text)).digest('hex');
 
+/** The name line of a theme file. */
+export const nameOf = (toml) => /^name = "(.*)"$/m.exec(toml)?.[1];
+
 const themeServer = (files, activeTheme = 'dark-default') => {
   const state = {
     files: new Map(Object.entries(files)),
@@ -81,7 +84,6 @@ const themeServer = (files, activeTheme = 'dark-default') => {
         return route.fulfill({ status: 503, json: { error: 'Storage unavailable' } });
       }
       let id = uploaded;
-      const nameOf = (toml) => /^name = "(.*)"$/m.exec(toml)?.[1];
       if (createOnly === 'true') {
         const repeated = [...state.files].find(([, stored]) => stored === text);
         const taken =

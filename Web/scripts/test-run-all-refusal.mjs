@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
+import { quietConsole } from './component-hooks.mjs';
 import {
   bindLifted,
-  collectNodes,
   findSoleNode,
   liftHookCallback,
+  loadApi,
   parseSource
 } from './transpile-module.mjs';
 import { failedAttempt, shownText } from './failure-attempt.mjs';
@@ -177,44 +178,70 @@ test('a failed interval change refetches the schedules and raises one titled pop
 });
 
 /**
- * Four Management sections read the scan gate, so one mount and every announcement asked the
- * server the same question four times. The service shares the in-flight promise, the way it
- * already does for the cached detection both StorageSection and GameCacheDetector load.
+ * Four Management sections read the scan gate, and two cards read the cached detection, so one
+ * mount and every announcement would ask the server the same question several times. The service
+ * shares the read that is out, unless it began before the change its caller asks for.
  */
-test('the four readers of the scan gate share one request', () => {
-  const service = parseSource('src/services/api.service.ts');
-  const method = findSoleNode(
-    service,
-    'getCacheScanBlocked',
-    (node) =>
-      typescript.isMethodDeclaration(node) && node.name.getText(service) === 'getCacheScanBlocked'
-  );
+for (const [name, path] of [
+  ['getCacheScanBlocked', '/api/speeds/scan-blocked'],
+  ['getCachedGameDetection', '/api/games/detect/cached']
+])
+  test(`${name} shares a read, but not one from before a change`, async (t) => {
+    const api = await loadApi(name);
+    assert.equal(
+      api[name].length,
+      1,
+      'a shared promise cannot honor one caller’s AbortSignal without canceling the others'
+    );
+    const requests = [];
+    t.mock.method(globalThis, 'fetch', (url) => {
+      const request = Promise.withResolvers();
+      requests.push({ url, ...request });
+      return request.promise;
+    });
+    const answer = (index, value) => requests[index].resolve(Response.json({ value }));
+    /** Lets the clock move on, so that a later change is later than every read so far. */
+    const later = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-  assert.equal(
-    method.parameters.length,
-    0,
-    'a shared promise cannot honor one caller’s AbortSignal without canceling the others'
-  );
+    const mounted = [api[name](), api[name]()];
+    assert.equal(requests.length, 1, 'two parts that mount together send one request');
+    assert.equal(requests[0].url, path);
 
-  const body = method.body.getText(service);
-  assert.match(
-    body,
-    /if \(ApiService\._cacheScanBlockedInFlight\) \{\s*return ApiService\._cacheScanBlockedInFlight;/,
-    'a second caller in the same tick joins the request already going out'
-  );
+    await later();
+    const heard = [api[name](performance.now()), api[name](performance.now())];
+    assert.equal(requests.length, 2, 'two listeners of one event send one new request at once');
 
-  const cleared = collectNodes(
-    method,
-    (node) =>
-      typescript.isBlock(node) &&
-      node.getText(service).includes('ApiService._cacheScanBlockedInFlight = null')
-  );
-  assert.ok(cleared.length > 0, 'the shared promise has to be released once it settles');
-  assert.ok(
-    method.body.getText(service).includes('} finally {'),
-    'released in finally, so a failed read does not pin a rejected promise for every later caller'
-  );
-});
+    await later();
+    const changedAt = performance.now();
+    await later();
+    const firstTimer = api[name](changedAt);
+    await later();
+    const secondTimer = api[name](changedAt);
+    assert.equal(requests.length, 3, 'two timers set by one event send one new request');
+
+    answer(0, 'oldest');
+    assert.deepEqual(await Promise.all(mounted), [{ value: 'oldest' }, { value: 'oldest' }]);
+    const joined = api[name]();
+    assert.equal(requests.length, 3, 'the end of an older read leaves the newest one shared');
+
+    answer(2, 'newest');
+    assert.deepEqual(await Promise.all([firstTimer, secondTimer, joined]), [
+      { value: 'newest' },
+      { value: 'newest' },
+      { value: 'newest' }
+    ]);
+    answer(1, 'middle');
+    assert.deepEqual(await Promise.all(heard), [{ value: 'middle' }, { value: 'middle' }]);
+
+    const failing = api[name]();
+    assert.equal(requests.length, 4, 'a read after the last one ended is a new request');
+    requests[3].reject(new Error('offline'));
+    await quietConsole(() => assert.rejects(failing, /offline/));
+    const afterFailure = api[name]();
+    assert.equal(requests.length, 5, 'a failed read is not kept for the next caller');
+    answer(4, 'again');
+    assert.deepEqual(await afterFailure, { value: 'again' });
+  });
 
 // A run this browser did not start already shows its running dot and label, so Run Now keeps its
 // Play icon (disabled) and spins only for this browser's own click.

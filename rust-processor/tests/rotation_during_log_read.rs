@@ -6,6 +6,7 @@
 
 mod deny_open;
 mod ingest_run;
+mod program_events;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -172,18 +173,34 @@ async fn import_twice(rotating: &RotatingLogs) -> Vec<String> {
     wrong
 }
 
-/// What `log_service_manager <count>` reports. The line of the log nginx opened during the count may be in it.
-fn count(rotating: &RotatingLogs, count: &str, counts_field: &str, key: &str) -> Vec<String> {
+/// What `log_service_manager count-lines` reports.
+fn count_lines(rotating: &RotatingLogs) -> Vec<String> {
+    let output = rotating.run(
+        Command::new(env!("CARGO_BIN_EXE_log_service_manager"))
+            .arg("count-lines")
+            .arg(&rotating.logs)
+            .arg("--progress"),
+    );
+    let answer = program_events::last_event(&output);
+    missed_lines(&answer["context"]["sourceLineCounts"]["access.log"])
+}
+
+/// What `log_service_manager count` reports.
+fn count_services(rotating: &RotatingLogs) -> Vec<String> {
     let progress = rotating.temp.path().join("progress.json");
     rotating.run(
         Command::new(env!("CARGO_BIN_EXE_log_service_manager"))
-            .arg(count)
+            .arg("count")
             .arg(&rotating.logs)
             .arg(&progress),
     );
     let written: Value = serde_json::from_str(&fs::read_to_string(&progress).unwrap()).unwrap();
+    missed_lines(&written["service_counts"]["steam"])
+}
+
+/// The line of the log nginx opened during the count may be in it.
+fn missed_lines(counted: &Value) -> Vec<String> {
     let lines: i64 = LOGS.iter().map(|(_, _, requests)| requests).sum();
-    let counted = &written[counts_field][key];
     if counted == lines || counted == lines + 1 {
         Vec::new()
     } else {
@@ -245,14 +262,8 @@ async fn every_log_is_read_once_when_the_logs_rotate_during_the_read() {
         let logs = || RotatingLogs::create(&shim, rotate_after);
         for (reader, problems) in [
             ("import", import_twice(&logs()).await),
-            (
-                "line count",
-                count(&logs(), "count-lines", "source_line_counts", "access.log"),
-            ),
-            (
-                "service count",
-                count(&logs(), "count", "service_counts", "steam"),
-            ),
+            ("line count", count_lines(&logs())),
+            ("service count", count_services(&logs())),
             ("repeated-MISS scan", scan(&logs())),
         ] {
             for problem in problems {

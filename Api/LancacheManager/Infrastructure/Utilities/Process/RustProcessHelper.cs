@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -608,9 +609,10 @@ public partial class RustProcessHelper
                         catch (OperationCanceledException) when (watchStop.IsCancellationRequested)
                         {
                         }
-                        catch (InvalidOperationException)
+                        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
                         {
-                            // The child exited between two checks; there is nothing left to stop.
+                            // The child exited between two checks, or on Linux during the CPU time read itself, which
+                            // then throws Win32Exception; there is nothing left to stop.
                         }
                     }
                 },
@@ -840,21 +842,6 @@ public partial class RustProcessHelper
 
         return dropProgressLines ? keptResult ?? string.Empty : string.Join(Environment.NewLine, stdoutLines);
     }
-
-    /// <summary>
-    /// Monitors a progress file and invokes callback with progress updates
-    /// </summary>
-    public Task MonitorProgressFileAsync<T>(
-        string progressPath,
-        Func<T, Task> onProgressUpdate,
-        CancellationToken cancellationToken,
-        int pollIntervalMs = DefaultProgressPollMs) where T : class =>
-        PollProgressFileLoopAsync<T>(
-            progressPath,
-            onProgressUpdate,
-            () => true,
-            pollIntervalMs,
-            cancellationToken);
 
     /// <summary>
     /// Validates that a Rust binary exists at the specified path
@@ -1100,12 +1087,18 @@ public partial class RustProcessHelper
             options,
             cancellationToken);
 
+        // A position taken from a count without the lines of each log would import or skip whole logs.
+        if (progress.SourceLineCounts is null || progress.FileLineCounts is null)
+        {
+            throw new InvalidDataException("log_service_manager count-lines did not report the lines of each log.");
+        }
+
         return new LogLineCountResult(
             progress.LinesProcessed,
             progress.FilesProcessed,
-            progress.SourceLineCounts ?? new Dictionary<string, long>())
+            progress.SourceLineCounts)
         {
-            FileLineCounts = progress.FileLineCounts ?? new Dictionary<string, long>(),
+            FileLineCounts = progress.FileLineCounts,
             StaleReadRecords = progress.StaleReadRecords ?? new Dictionary<string, StaleReadRecords>(),
             SourceLinesSince = progress.SourceLinesSince ?? new Dictionary<string, long>(),
             UnreadableSources = progress.UnreadableSources ?? []
@@ -1215,111 +1208,86 @@ public partial class RustProcessHelper
         }
     }
 
+    /// <summary>
+    /// Runs count-lines or delete-file, whose whole answer is the last event on standard output, so neither
+    /// needs a file on a disk that may be full.
+    /// </summary>
     private async Task<LogManagerFileProgress> RunLogFileOperationAsync(
         string command,
         string path,
         IReadOnlyList<string> options,
         CancellationToken cancellationToken)
     {
-        var progressFile = Path.GetTempFileName();
-        try
-        {
-            var rustBinaryPath = _pathResolver.GetRustLogManagerPath();
-            EnsureBinaryExists(rustBinaryPath, "log_service_manager");
+        var rustBinaryPath = _pathResolver.GetRustLogManagerPath();
+        EnsureBinaryExists(rustBinaryPath, "log_service_manager");
 
-            // ArgumentList preserves configured paths verbatim without shell parsing or quote
-            // construction. CreateProcessStartInfo still supplies the shared redirected/tracked
-            // process configuration used by every Rust wrapper.
-            var startInfo = CreateProcessStartInfo(rustBinaryPath, string.Empty);
-            startInfo.ArgumentList.Add(command);
-            startInfo.ArgumentList.Add(path);
-            startInfo.ArgumentList.Add(progressFile);
-            startInfo.ArgumentList.Add("--progress");
-            foreach (var option in options)
+        RustProgressEvent? last = null;
+        var result = await ExecuteTrackedProcessWithProgressEventsAsync(
+            CreateProcessStartInfo(rustBinaryPath, [command, path, "--progress", .. options]),
+            operationId: null,
+            onProgressEvent: evt =>
             {
-                startInfo.ArgumentList.Add(option);
-            }
+                _logger.LogDebug(
+                    "[log_service_manager:{Command}] {Event} ({StageKey})",
+                    command,
+                    evt.Event,
+                    evt.StageKey);
+                last = evt;
+                return Task.CompletedTask;
+            },
+            processLabel: $"log_service_manager:{command}",
+            cancellationToken: cancellationToken);
 
-            var result = await ExecuteTrackedProcessWithProgressEventsAsync(
-                startInfo,
-                operationId: null,
-                onProgressEvent: evt =>
-                {
-                    _logger.LogDebug(
-                        "[log_service_manager:{Command}] {Event} ({StageKey})",
-                        command,
-                        evt.Event,
-                        evt.StageKey);
-                    return Task.CompletedTask;
-                },
-                processLabel: $"log_service_manager:{command}",
-                cancellationToken: cancellationToken);
+        result.EnsureSuccess("log_service_manager", command, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
-            result.EnsureSuccess("log_service_manager", command, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var progress = await ReadOutputJsonAsync<LogManagerFileProgress>(
-                progressFile,
-                $"log_service_manager {command}",
+        if (last is { Canceled: true })
+        {
+            throw new OperationCanceledException(
+                $"log_service_manager {command} was canceled.",
                 cancellationToken);
-
-            if (string.Equals(progress.Status, "canceled", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new OperationCanceledException(
-                    $"log_service_manager {command} was canceled.",
-                    cancellationToken);
-            }
-
-            if (!string.Equals(progress.Status, "completed", StringComparison.OrdinalIgnoreCase) ||
-                progress.IsProcessing)
-            {
-                throw new InvalidDataException(
-                    $"log_service_manager {command} did not produce a completed result.");
-            }
-
-            return progress;
         }
-        finally
+
+        if (last is not { Event: "complete", Success: true } ||
+            last.Context?.Deserialize<LogManagerFileProgress>(_jsonOptions) is not { } progress)
         {
-            await DeleteTempFileAsync(progressFile);
+            throw new InvalidDataException(
+                $"log_service_manager {command} did not produce a completed result.");
         }
+
+        return progress;
     }
 
+    /// <summary>The numbers in the last event of count-lines and delete-file.</summary>
     private sealed class LogManagerFileProgress
     {
-        [System.Text.Json.Serialization.JsonPropertyName("is_processing")]
-        public required bool IsProcessing { get; init; }
-
-        [System.Text.Json.Serialization.JsonPropertyName("status")]
-        public required string Status { get; init; }
-
-        [System.Text.Json.Serialization.JsonPropertyName("lines_processed")]
+        [System.Text.Json.Serialization.JsonPropertyName("linesProcessed")]
         public required long LinesProcessed { get; init; }
 
-        [System.Text.Json.Serialization.JsonPropertyName("files_processed")]
+        [System.Text.Json.Serialization.JsonPropertyName("filesProcessed")]
         public required long FilesProcessed { get; init; }
 
-        [System.Text.Json.Serialization.JsonPropertyName("bytes_deleted")]
+        [System.Text.Json.Serialization.JsonPropertyName("bytesDeleted")]
         public required long BytesDeleted { get; init; }
 
         /// <summary>Complete-record counts per logical source stem (count-lines only).</summary>
-        [System.Text.Json.Serialization.JsonPropertyName("source_line_counts")]
+        [System.Text.Json.Serialization.JsonPropertyName("sourceLineCounts")]
         public Dictionary<string, long>? SourceLineCounts { get; init; }
 
         /// <summary>Complete-record counts per file name (count-lines only).</summary>
-        [System.Text.Json.Serialization.JsonPropertyName("file_line_counts")]
+        [System.Text.Json.Serialization.JsonPropertyName("fileLineCounts")]
         public Dictionary<string, long>? FileLineCounts { get; init; }
 
         /// <summary>Read records of removed files per stem with a resume record (count-lines --resume only).</summary>
-        [System.Text.Json.Serialization.JsonPropertyName("stale_read_records")]
+        [System.Text.Json.Serialization.JsonPropertyName("staleReadRecords")]
         public Dictionary<string, StaleReadRecords>? StaleReadRecords { get; init; }
 
         /// <summary>Complete records at or after --since per logical source stem (count-lines --since only).</summary>
-        [System.Text.Json.Serialization.JsonPropertyName("source_lines_since")]
+        [System.Text.Json.Serialization.JsonPropertyName("sourceLinesSince")]
         public Dictionary<string, long>? SourceLinesSince { get; init; }
 
-        /// <summary>Sources whose current file could not be read (count-lines only); left out when there is none.</summary>
-        [System.Text.Json.Serialization.JsonPropertyName("unreadable_sources")]
+        /// <summary>Sources whose current file could not be read (count-lines only); empty when there is none.</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("unreadableSources")]
         public List<string>? UnreadableSources { get; init; }
     }
 

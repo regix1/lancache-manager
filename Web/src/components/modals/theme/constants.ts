@@ -5,6 +5,7 @@ import {
   type Theme,
   type ThemeColors
 } from '../../features/management/theme/types';
+import { PREVIEW_THEME_ID } from '@utils/constants';
 
 /**
  * Uniform control size across the create and edit theme modals. `md` is the 40px row height
@@ -53,9 +54,6 @@ export const THEME_BASE_COLORS: ColorDefinition[] = BASE_COLOR_KEYS.map((key) =>
  * preview follows the settle rather than the drag.
  */
 export const THEME_PREVIEW_SETTLE_MS = 200;
-
-/** Identifies the draft while it is on screen; nothing persists under it. */
-export const PREVIEW_THEME_ID = 'theme-draft-preview';
 
 /**
  * The draft as a theme with this id. The editor holds metadata and colors in one flat record, and

@@ -87,7 +87,10 @@ const openPage = ({ cached, serverNow }) => {
     currentOperationRef,
     statusVersionRef,
     domainsRequestRef: { current: 0 },
-    domainsShownRef: { current: 0 }
+    domainsShownRef: { current: 0 },
+    savedModeRef: { current: { mode: 'auto' } },
+    savingModeRef: { current: null },
+    keepPickedMode: (current) => current
   };
 
   const reloadDomains = bindLifted(liftHookCallback(SECTION, 'useCallback', 'getCacheDomains()'), {
@@ -107,7 +110,8 @@ const openPage = ({ cached, serverNow }) => {
     setProgress: ignore,
     setRunError: ignore,
     setStatus,
-    reloadDomains
+    reloadDomains,
+    clearCancel: ignore
   })();
 
   let loadAll;
@@ -118,6 +122,7 @@ const openPage = ({ cached, serverNow }) => {
     loadAll: (signal) => loadAll(signal),
     setStatus,
     setIsRunning,
+    setRunError: ignore,
     setStatusError: ignore,
     setDomainGroups: ignore,
     setReloadError: ignore,
@@ -209,4 +214,32 @@ test('a sweep that finishes during the mount read keeps its result on the page',
     [],
     `the page puts the previous sweep result back over the newer one, in these orders: ${stale.join(' | ')}`
   );
+});
+
+test('a check that begins during the mount read stays shown as running', async () => {
+  const running = idle({ isRunning: true, operationId: 'other-browser-sweep' });
+  const stale = [];
+  const steps = [
+    { label: 'the status read answers', run: (page) => page.firstStatusRead.resolve(idle()) },
+    {
+      label: 'the domain list answers',
+      run: (page) => page.firstDomainsRead.resolve({ services: [], domainsSource: oldSource })
+    },
+    {
+      label: 'the check begins',
+      run: (page) =>
+        page.handlers.get('StatusCheckProgress')({ operationId: 'other-browser-sweep' })
+    }
+  ];
+  for (const order of ordersOf(steps)) {
+    const page = openPage({ cached: idle(), serverNow: running });
+    for (const step of order) {
+      step.run(page);
+      await flush();
+    }
+    await page.mounted;
+    await flush();
+    if (!page.page.isRunning) stale.push(order.map((step) => step.label).join(', then '));
+  }
+  assert.deepEqual(stale, [], `the older read hides the running check: ${stale.join(' | ')}`);
 });

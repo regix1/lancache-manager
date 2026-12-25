@@ -32,7 +32,7 @@ public sealed class MarkingCursorResetRaceTests
             return Task.CompletedTask;
         };
 
-        var pass = processor.StartProcessingAsync(Read<string>("LogFilePath"));
+        var pass = processor.StartProcessingAsync(Path.GetDirectoryName(Read<string>("LogFilePath"))!);
         await pipe.ConnectAsync();
         await pipe.SendAsync(new LogProcessingProgress
         {

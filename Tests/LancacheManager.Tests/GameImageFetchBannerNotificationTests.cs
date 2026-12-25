@@ -330,8 +330,87 @@ public sealed class GameImageFetchBannerNotificationTests
         Assert.Equal("common.notifications.warnings.epicImageLinksNotRefreshed", warning.StageKey);
     }
 
+    [Fact]
+    public async Task AnImagePassThatWaitsForAContainersLoginSaysSoAndThenShowsItsOwnTextAgainAsync()
+    {
+        using var rig = new EpicTokenWriteTests.RenewalRig();
+        IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        var stages = new List<string>();
+
+        OperationRun run = await RunPassWithEpicLinkRefreshAsync(rig.Service, async (tracker, operationId, notifications) =>
+        {
+            await CacheScanDetectionPhaseTests.WaitUntilAsync(() => tracker.GetOperation(operationId)!.Message == "common.notifications.operationWaiting");
+            Assert.Empty(rig.Handler.SentTokens);
+            Assert.Equal(0, tracker.GetOperation(operationId)!.PercentComplete);
+            await container.DisposeAsync();
+            await WaitForPassesToFinishAsync(tracker);
+            stages = notifications.Events.Select(sent => sent.Payload)
+                .OfType<ScheduledRunProgressEvent>().Select(progress => progress.StageKey).ToList();
+        });
+
+        Assert.Equal("completed", run.Status);
+        Assert.Empty(run.Warnings);
+        Assert.Equal(["original"], rig.Handler.SentTokens);
+        Assert.Equal("renewed-1", rig.StoredToken());
+        int waiting = stages.IndexOf("common.notifications.operationWaiting");
+        Assert.Equal("signalr.scheduledRun.gameImageFetch.starting", stages[waiting + 1]);
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    [Fact]
+    public async Task AnImagePassDuringAPendingEpicSignInSendsNoTokenAndWarnsAboutTheLinksAsync()
+    {
+        using var rig = new EpicTokenWriteTests.RenewalRig();
+        await rig.Storage.BeginIntegrationLoginAsync(rig.Owner);
+
+        OperationRun run = await RunPassWithEpicLinkRefreshAsync(rig.Service);
+
+        Assert.Equal("completed", run.Status);
+        Assert.Equal("common.notifications.warnings.epicImageLinksNotRefreshed", Assert.Single(run.Warnings).StageKey);
+        Assert.Empty(rig.Handler.SentTokens);
+        Assert.Equal("original", rig.StoredToken());
+    }
+
+    [Fact]
+    public async Task CancelingAnImagePassThatWaitsForTheEpicLoginEndsItAtOnceAsync()
+    {
+        using var rig = new EpicTokenWriteTests.RenewalRig();
+        await using IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+
+        OperationRun run = await RunPassWithEpicLinkRefreshAsync(rig.Service, async (tracker, operationId, _) =>
+        {
+            await CacheScanDetectionPhaseTests.WaitUntilAsync(() => tracker.GetOperation(operationId)!.Message == "common.notifications.operationWaiting");
+            tracker.CancelOperation(operationId);
+        });
+
+        Assert.Equal("canceled", run.Status);
+        Assert.Empty(rig.Handler.SentTokens);
+    }
+
+    /// <summary>The run's own token does not end with the app, so the renewal's own limit ends it.</summary>
+    [Fact]
+    public async Task AnImagePassWhoseEpicRenewalIsEndedByTheStopOfTheAppIsCanceledAsync()
+    {
+        using var rig = new EpicTokenWriteTests.RenewalRig();
+        rig.Handler.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        OperationRun run = await RunPassWithEpicLinkRefreshAsync(rig.Service, async (_, _, _) =>
+        {
+            await rig.Handler.Reached.Task.WaitAsync(EpicTokenWriteTests.RenewalRig.Limit);
+            rig.Lifetime.StopApplication();
+        });
+
+        Assert.Equal("canceled", run.Status);
+        Assert.Empty(run.Warnings);
+        Assert.Equal("original", rig.StoredToken());
+        await rig.AssertLoginIsFreeAsync();
+    }
+
     // The "Refresh game banners" pass over one stale banner, with the Epic link refresh of the given service first.
-    internal static async Task<OperationRun> RunPassWithEpicLinkRefreshAsync(EpicMappingService epicMapping)
+    // "during" runs once the pass has started, before its end is waited for.
+    internal static async Task<OperationRun> RunPassWithEpicLinkRefreshAsync(
+        EpicMappingService epicMapping,
+        Func<UnifiedOperationTracker, Guid, RecordingNotifications, Task>? during = null)
     {
         var httpClients = new SingleHandlerHttpClients(new FailingHandler());
         await using var imageServices = BuildProvider(httpClients, services => services.AddSingleton(epicMapping));
@@ -361,6 +440,7 @@ public sealed class GameImageFetchBannerNotificationTests
 
         var operationId = await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: true, RunTrigger.Scheduled);
         Assert.NotNull(operationId);
+        if (during is not null) await during(tracker, operationId.Value, (RecordingNotifications)(object)notifications);
         await WaitForPassesToFinishAsync(tracker);
 
         return Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == operationId);

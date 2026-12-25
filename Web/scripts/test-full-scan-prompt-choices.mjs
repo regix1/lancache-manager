@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { builtAppOrigin, server, settle } from './transpile-module.mjs';
+import { dialogButtonBoxes } from './dialog-button-boxes.mjs';
+import { turnOnDemo } from './downloads-demo.mjs';
+import { answers, openTab, tabTo, waitForDialogClosed } from './tab-page.mjs';
+import { builtAppOrigin, server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, opens the
 // Full Scan Required prompt the way the schedules list does (the show-full-scan-modal window event,
@@ -166,6 +169,97 @@ const openPrompt = async (browser, language, listsApps) => {
   await context.close();
   return read;
 };
+
+const t = translator('en');
+const download = t('modals.fullScan.github.downloadButton');
+const startScan = t('modals.fullScan.full.startButton');
+const demoHint = t('management.sections.settings.mockModeActive');
+
+for (const width of [1440, 390]) {
+  test(
+    `in Demo Mode both actions of the full scan prompt are off with the hint and send nothing at ${width} px`,
+    { skip: !process.env.PLAYWRIGHT_PATH },
+    () =>
+      withBrowser(async (browser) => {
+        const sent = [];
+        const answer = server({
+          ...answers(),
+          '/api/system/schedules': baseAnswers['/api/system/schedules'],
+          '/api/steam-api-keys/status': webApiStatus(true)
+        });
+        const { context, page, hub } = await openTab(browser, {
+          width,
+          language: 'en',
+          stored: { 'management-active-section': 'settings' },
+          route: (route) => {
+            const request = route.request();
+            const { pathname } = new URL(request.url());
+            if (request.method() !== 'GET' && pathname.startsWith('/api/depots/')) {
+              sent.push(pathname);
+              return route.fulfill({ json: { started: true, message: '' } });
+            }
+            return answer(route);
+          },
+          tab: 'management',
+          shown: 'text=Demo Mode'
+        });
+        const dialog = page.locator('[role="dialog"]');
+        const button = (name) => dialog.getByRole('button', { name, exact: true });
+        const show = async () => {
+          await page.evaluate(() => globalThis.dispatchEvent(new Event('show-full-scan-modal')));
+          await dialog.waitFor();
+          await page.evaluate(settle);
+        };
+        const cancel = async () => {
+          await button(t('common.cancel')).click();
+          await waitForDialogClosed(page);
+        };
+
+        // A change of the live connection ends the schedule read the prompt waits for.
+        const connected = async (count) => {
+          await hub.handshakesReach(count);
+          await page.evaluate(settle);
+        };
+
+        await connected(1);
+        await show();
+        const boxes = await dialogButtonBoxes(page);
+        assert.ok(boxes[download] && boxes[startScan], JSON.stringify(boxes));
+        await cancel();
+
+        await turnOnDemo(page);
+        await show();
+        assert.deepEqual(await dialogButtonBoxes(page), boxes, 'a button moved or changed size');
+        for (const name of [download, startScan]) {
+          assert.equal(await button(name).isDisabled(), true, `${name} is on in Demo Mode`);
+          await button(name).click({ force: true });
+          const stop = dialog.getByRole('group', { name, exact: true });
+          await tabTo(page, stop, 12);
+          const hint = page.locator('.tooltip-edge, .tooltip-overlay').last();
+          await hint.waitFor({ timeout: 3000 });
+          assert.equal((await hint.innerText()).trim(), demoHint);
+          assert.ok((await stop.innerText()).includes(demoHint), 'the hint is not read out');
+        }
+        assert.equal(await dialog.isVisible(), true, 'a disabled action closed the prompt');
+        assert.deepEqual(sent, []);
+        await cancel();
+
+        await page
+          .getByRole('button', { name: /^Enabled$/ })
+          .first()
+          .click();
+        // Demo Mode has no live connection, so leaving it opens a new one.
+        await connected(2);
+        for (const name of [download, startScan]) {
+          await show();
+          await button(name).click();
+          await waitForDialogClosed(page);
+        }
+        assert.deepEqual(sent, ['/api/depots/import', '/api/depots/rebuild']);
+        await context.close();
+      })
+  );
+}
 
 test(
   'the full scan prompt offers two described choices with one primary action, and keeps the full scan in view without the Web API',

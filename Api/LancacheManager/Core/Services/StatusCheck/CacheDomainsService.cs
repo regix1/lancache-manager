@@ -101,8 +101,25 @@ public sealed class CacheDomainsService : ICacheDomainsService
 
     public async Task<CacheDomainsRefreshOutcome> RefreshDomainsAsync(CancellationToken cancellationToken)
     {
-        var noFetchResult = await _environmentSource.GetValueAsync("NOFETCH", cancellationToken);
-        var noFetch = EnvValueParsing.ParseBool(noFetchResult.Value) ?? DefaultNoFetch;
+        // Only the first read asks Docker again after a failed one, so a silent Docker is waited for once.
+        EnvValueResult noFetchResult = await _environmentSource.GetValueAsync("NOFETCH", rereadAfterFailure: true, cancellationToken);
+        EnvValueResult repoResult = await _environmentSource.GetValueAsync("CACHE_DOMAINS_REPO", cancellationToken);
+        EnvValueResult branchResult = await _environmentSource.GetValueAsync("CACHE_DOMAINS_BRANCH", cancellationToken);
+        bool sourceUnread = noFetchResult.DockerUnread || repoResult.DockerUnread || branchResult.DockerUnread;
+        if (sourceUnread && (_cachedSnapshot?.Item2.FetchedAtUtc is not null || LoadFromDisk() is not null))
+        {
+            (CacheDomainsList savedList, DomainsSource savedSource) = await LoadAsync(forceRefresh: false, cancellationToken);
+            return new CacheDomainsRefreshOutcome
+            {
+                Success = false,
+                BlockedReason = "Docker could not be read, so the source of the domain list is unknown; the saved list was kept.",
+                BlockedStageKey = "errors.prefill.dockerUnavailable",
+                Domains = savedList,
+                Source = savedSource
+            };
+        }
+
+        bool noFetch = EnvValueParsing.ParseBool(noFetchResult.Value) ?? DefaultNoFetch;
         if (noFetch)
         {
             // Never touch the network while NOFETCH is set - serve whatever is currently cached
@@ -184,7 +201,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
         try
         {
             EnvValueResult noFetchResult = await _environmentSource.GetValueAsync("NOFETCH", budget.Token);
-            if (EnvValueParsing.ParseBool(noFetchResult.Value) ?? DefaultNoFetch)
+            if (noFetchResult.DockerUnread || (EnvValueParsing.ParseBool(noFetchResult.Value) ?? DefaultNoFetch))
             {
                 return noDates;
             }
@@ -271,11 +288,12 @@ public sealed class CacheDomainsService : ICacheDomainsService
 
         foreach (var entry in doc.RootElement.EnumerateArray())
         {
-            if (entry.TryGetProperty("sha", out var sha) && sha.ValueKind == JsonValueKind.String &&
-                entry.TryGetProperty("commit", out var commit) &&
-                commit.TryGetProperty("committer", out var committer) &&
-                committer.TryGetProperty("date", out var date) &&
-                date.TryGetDateTime(out var committedAtUtc))
+            if (entry.ValueKind == JsonValueKind.Object &&
+                entry.TryGetProperty("sha", out JsonElement sha) && sha.ValueKind == JsonValueKind.String &&
+                entry.TryGetProperty("commit", out JsonElement commit) && commit.ValueKind == JsonValueKind.Object &&
+                commit.TryGetProperty("committer", out JsonElement committer) && committer.ValueKind == JsonValueKind.Object &&
+                committer.TryGetProperty("date", out JsonElement date) && date.ValueKind == JsonValueKind.String &&
+                date.TryGetDateTime(out DateTime committedAtUtc))
             {
                 commits.Add((sha.GetString()!, committedAtUtc));
             }
@@ -299,7 +317,8 @@ public sealed class CacheDomainsService : ICacheDomainsService
 
         foreach (var file in files.EnumerateArray())
         {
-            if (!file.TryGetProperty("patch", out var patch) || patch.ValueKind != JsonValueKind.String)
+            if (file.ValueKind != JsonValueKind.Object ||
+                !file.TryGetProperty("patch", out JsonElement patch) || patch.ValueKind != JsonValueKind.String)
             {
                 continue;
             }
@@ -321,6 +340,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
         var repoUrl = FirstNonEmpty(repoResult.Value, DefaultRepoUrl);
         var branch = FirstNonEmpty(branchResult.Value, DefaultBranch);
         var noFetch = EnvValueParsing.ParseBool(noFetchResult.Value) ?? DefaultNoFetch;
+        bool sourceUnread = repoResult.DockerUnread || branchResult.DockerUnread || noFetchResult.DockerUnread;
         var envSource = DetermineEnvSource(repoResult, branchResult, noFetchResult);
         // Contract v1.2: envFilePath is null when Docker inspect supplied any of the 3 variables.
         var envFilePath = envSource == "dockerInspect" ? null : _envReader.ResolvedPath;
@@ -356,7 +376,17 @@ public sealed class CacheDomainsService : ICacheDomainsService
             bool recentFailure = cachedSource?.FetchedAtUtc is not null &&
                                  _fetchRetryWait?.IsActive(utcNow, repoUrl, branch) == true;
 
-            bool attemptFetch = !noFetch && (forceRefresh || cachedList == null || (isStale && !recentFailure));
+            // The repository, the branch or NOFETCH is unknown while Docker is unread, so a fetch could replace the
+            // saved list with one from another source.
+            (CacheDomainsList List, string? RepoUrl, string? Branch, DateTime FetchedAtUtc)? disk =
+                sourceUnread && !hasHeldList ? LoadFromDisk() : null;
+            bool keepSavedList = sourceUnread && (hasHeldList || disk is not null);
+            if (keepSavedList)
+            {
+                _logger.LogWarning("Status Check: Docker could not be read, so the source of the domain list is unknown; keeping the saved list");
+            }
+
+            bool attemptFetch = !keepSavedList && !noFetch && (forceRefresh || cachedList == null || (isStale && !recentFailure));
 
             if (attemptFetch)
             {
@@ -394,7 +424,7 @@ public sealed class CacheDomainsService : ICacheDomainsService
             // could not be read once is not hidden until a restart.
             if (cachedList == null || cachedSource?.FetchedAtUtc is null)
             {
-                (CacheDomainsList List, string? RepoUrl, string? Branch, DateTime FetchedAtUtc)? disk = LoadFromDisk();
+                disk ??= LoadFromDisk();
                 if (disk is { } saved)
                 {
                     bool showDiskFailure = !noFetch && (attemptFetch || recentFailure);
@@ -521,9 +551,11 @@ public sealed class CacheDomainsService : ICacheDomainsService
 
             var result = new CacheDomainsList();
             var referencedFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var emptiedServices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (name, description, fileNames) in services)
             {
                 var domains = new List<string>();
+                bool fileMissing = false;
                 foreach (var file in fileNames)
                 {
                     var fileName = SanitizeFileName(file);
@@ -534,8 +566,14 @@ public sealed class CacheDomainsService : ICacheDomainsService
                     }
                     else
                     {
+                        fileMissing = true;
                         _logger.LogWarning("Status Check: domain file {File} for service {Service} is missing from the {RepoUrl}@{Branch} archive", file, name, repoUrl, branch);
                     }
+                }
+
+                if (fileMissing && domains.Count == 0)
+                {
+                    emptiedServices.Add(name);
                 }
 
                 // De-dup case-insensitively (within a file and across a service's multiple domain
@@ -556,6 +594,24 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 // through to the disk copy instead.
                 _logger.LogWarning("Status Check: archive from {RepoUrl}@{Branch} yielded no domains for any service; ignoring it", repoUrl, branch);
                 return (null, _staleAfter, _downloadFailedReason);
+            }
+
+            if (emptiedServices.Count > 0)
+            {
+                CachedDomains? held = _cachedSnapshot;
+                CacheDomainsList? previous = held?.Item2.FetchedAtUtc is not null
+                    && SameRepoAndBranch(held.Item2.RepoUrl, held.Item2.Branch, repoUrl, branch) ? held.Item1 : null;
+                if (previous == null && LoadFromDisk() is { } saved && SameRepoAndBranch(saved.RepoUrl, saved.Branch, repoUrl, branch))
+                {
+                    previous = saved.List;
+                }
+
+                CacheDomainService? emptied = previous?.Services.Find(s => s.Domains.Count > 0 && emptiedServices.Contains(s.Name));
+                if (emptied != null)
+                {
+                    _logger.LogWarning("Status Check: archive from {RepoUrl}@{Branch} lacks the domain file of service {Service}, which the saved list has names for; keeping the saved list", repoUrl, branch, emptied.Name);
+                    return (null, _staleAfter, _downloadFailedReason);
+                }
             }
 
             // Persist only after the archive proved usable, so a bad fetch can never clobber a
@@ -596,37 +652,45 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 }
             }
 
-            if (switched)
-            {
-                // Older list folders, the flat layout from earlier versions and leftovers of a crashed
-                // save are no longer read.
-                foreach (var entry in Directory.EnumerateFileSystemEntries(_domainsDirectory))
-                {
-                    if (entry == pointerPath || entry == listFolder)
-                    {
-                        continue;
-                    }
-                    try
-                    {
-                        if (Directory.Exists(entry))
-                        {
-                            Directory.Delete(entry, recursive: true);
-                        }
-                        else
-                        {
-                            File.Delete(entry);
-                        }
-                    }
-                    catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
-                    {
-                        _logger.LogWarning(cleanupEx, "Status Check: failed to delete the old cache-domains entry {Path}", entry);
-                    }
-                }
-            }
-
             _logger.LogInformation(
                 "Status Check: fetched cache-domains archive from {RepoUrl}@{Branch} ({ServiceCount} services, {DomainCount} domains)",
                 repoUrl, branch, result.Services.Count, result.Services.Sum(s => s.Domains.Count));
+
+            if (switched)
+            {
+                // Older list folders, the flat layout from earlier versions and leftovers of a crashed
+                // save are no longer read, so a failure to clear them leaves the new list good.
+                try
+                {
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(_domainsDirectory))
+                    {
+                        if (entry == pointerPath || entry == listFolder)
+                        {
+                            continue;
+                        }
+                        try
+                        {
+                            if (Directory.Exists(entry))
+                            {
+                                Directory.Delete(entry, recursive: true);
+                            }
+                            else
+                            {
+                                File.Delete(entry);
+                            }
+                        }
+                        catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+                        {
+                            _logger.LogWarning(cleanupEx, "Status Check: failed to delete the old cache-domains entry {Path}", entry);
+                        }
+                    }
+                }
+                catch (Exception listEx) when (listEx is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(listEx, "Status Check: failed to list the old cache-domains entries in {Path}", _domainsDirectory);
+                }
+            }
+
             return (result, TimeSpan.Zero, null);
         }
         // InvalidData/EndOfStream/Format cover a corrupt or truncated tarball (GZipStream and
@@ -651,9 +715,10 @@ public sealed class CacheDomainsService : ICacheDomainsService
                 : _downloadFailedReason;
             return (null, RetryWaitForFailure(ex), reason);
         }
-        catch (JsonException ex)
+        // JsonElement throws InvalidOperationException when a value has another type than the one asked for.
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            _logger.LogWarning(ex, "Status Check: cache_domains.json from {RepoUrl}@{Branch} was not valid JSON", repoUrl, branch);
+            _logger.LogWarning(ex, "Status Check: cache_domains.json from {RepoUrl}@{Branch} was not valid JSON or held a value of the wrong type", repoUrl, branch);
             return (null, _staleAfter, _downloadFailedReason);
         }
     }

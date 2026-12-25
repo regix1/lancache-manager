@@ -95,6 +95,7 @@ const sharedReal = {
   isUnansweredError,
   ApiError,
   sameStoredValue,
+  ownCreateIn: make('src/utils/ownCreate.ts', 'ownCreateIn', {}),
   SAVE_TIMEOUT_MS: 30000,
   failedAttempt,
   failedWith

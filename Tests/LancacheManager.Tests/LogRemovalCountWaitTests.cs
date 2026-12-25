@@ -172,20 +172,9 @@ public sealed class LogRemovalCountWaitTests
                 ? new LogLineCountResult(0, 0, new Dictionary<string, long>())
                 : new LogLineCountResult(5, 1, new Dictionary<string, long> { ["access.log"] = 5 }));
 
-        var mount = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var priorRequest = new CancellationTokenSource();
-        Task<int> stalledAsk = LogMount.AwaitAsync(() =>
-        {
-            blocked.TrySetResult();
-            return mount.Task;
-        }, fixture.AlphaLogPath, priorRequest.Token);
+        LogMountCanceledAskTests.HeldRead stalled = await LogMountCanceledAskTests.CanceledReadAsync(fixture.AlphaLogPath);
         try
         {
-            await blocked.Task.WaitAsync(SignalWait);
-            await priorRequest.CancelAsync();
-            await Record.ExceptionAsync(() => stalledAsk.WaitAsync(SignalWait));
-
             IActionResult firstReply = await fixture.Controller
                 .GetLogPositionsAsync(CancellationToken.None)
                 .WaitAsync(BrowserWait);
@@ -207,7 +196,7 @@ public sealed class LogRemovalCountWaitTests
         }
         finally
         {
-            mount.TrySetResult(1);
+            stalled.Answer(1);
         }
     }
 

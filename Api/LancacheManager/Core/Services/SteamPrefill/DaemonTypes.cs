@@ -177,6 +177,14 @@ public class DaemonStatus
     public string? ErrorCode { get; set; }
 
     /// <summary>
+    /// The daemon's reason for a failed sign-in: <c>login-file-unreadable</c> when it could not read its saved login,
+    /// or <c>too-many-attempts</c> when Steam takes no more tries for a while. Null for every other failure, and for an
+    /// older container that does not send it.
+    /// </summary>
+    [JsonPropertyName("reasonCode")]
+    public string? ReasonCode { get; set; }
+
+    /// <summary>
     /// Whether the daemon still runs a sign-in. The Steam, Epic and Xbox daemons send it; null for an older container
     /// that does not, which never counts as "no sign-in runs".
     /// </summary>
@@ -349,6 +357,13 @@ public class CredentialChallenge
     /// </summary>
     [JsonPropertyName("verificationUri")]
     public string? VerificationUri { get; set; }
+
+    /// <summary>
+    /// Why the daemon asks: <c>account-refused</c> on a device code that follows a saved Microsoft account Xbox
+    /// refused. Null for every other question, and for an older container that does not send it.
+    /// </summary>
+    [JsonPropertyName("reasonCode")]
+    public string? ReasonCode { get; set; }
 
     [JsonPropertyName("createdAt")]
     public DateTime CreatedAt { get; set; }

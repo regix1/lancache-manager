@@ -92,6 +92,8 @@ interface PersistentPrefillAuthState extends SteamLoginFlowState {
   hasChallenge: boolean;
   /** True if the user hid the auth modal without canceling; the flow stays alive/resumable. */
   dismissed: boolean;
+  /** Xbox refused the saved Microsoft account before the device code this state holds. */
+  accountRefused: boolean;
 }
 
 export interface PersistentPrefillAuthActions extends SteamAuthActions {

@@ -12,6 +12,9 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// While the app may not enter the themes folder, no theme in it counts as missing or deleted.
 /// </summary>
+// Runs alone: a thread started while a request runs without rights keeps going without them, and freeing the
+// process-wide lock of the theme files can start one for another test's save.
+[Collection(nameof(ThemeFilesLockCollection))]
 public sealed class RefusedThemesFolderTests : IDisposable
 {
     private readonly ThemeControllerCancelTests _themes = new();
@@ -48,24 +51,12 @@ public sealed class RefusedThemesFolderTests : IDisposable
         Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
         await File.WriteAllTextAsync(theme, "name = \"Mine\"");
 
-        (ActionResult? cleanup, ActionResult? delete) = await Task.Factory.StartNew(
-            () =>
-            {
-                int owner = ThemeFileAccessRefusalTests.SetFileAccessUser(ThemeFileAccessRefusalTests.UserWithoutRights);
-                try
-                {
-                    Assert.Equal([theme], Directory.GetFiles(folder));
-                    Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllText(theme));
-                    return (controller.CleanupThemes().Result, controller.DeleteTheme("mine").Result);
-                }
-                finally
-                {
-                    _ = ThemeFileAccessRefusalTests.SetFileAccessUser((uint)owner);
-                }
-            },
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default);
+        (ActionResult? cleanup, ActionResult? delete) = await ThemeFileAccessRefusalTests.AsUserWithoutRightsAsync(() =>
+        {
+            Assert.Equal([theme], Directory.GetFiles(folder));
+            Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllText(theme));
+            return Task.FromResult((controller.CleanupThemes().Result, controller.DeleteTheme("mine").Result));
+        });
 
         Assert.True(File.Exists(theme), "the theme is gone, so this case proves nothing");
         string? stored = preferences.GetPreferences(chose)!.SelectedTheme;
@@ -85,8 +76,9 @@ public sealed class RefusedThemesFolderTests : IDisposable
             return;
         }
 
+        await using TestDatabase database = await TestDatabase.CreateAsync();
         StateService state = StateTestMethods.CreateStateService(_root);
-        ThemeController controller = Controller(_themes.Themes(state));
+        ThemeController controller = Controller(_themes.Themes(state, contexts: database.Factory));
         string folder = _themes.ThemesDirectory;
         // A link to itself refuses every access below it, root included.
         Directory.Delete(folder);
@@ -113,14 +105,32 @@ public sealed class RefusedThemesFolderTests : IDisposable
     public async Task AnIdTooLongForTheDiskNamesNoThemeAsync()
     {
         string id = new('a', 300);
+        await using TestDatabase database = await TestDatabase.CreateAsync();
         StateService state = StateTestMethods.CreateStateService(_root);
-        ThemeController controller = Controller(_themes.Themes(state));
+        ThemeController controller = Controller(_themes.Themes(state, contexts: database.Factory));
 
         Assert.IsType<NotFoundObjectResult>(await controller.GetThemeAsync(id, CancellationToken.None));
         Assert.IsType<NotFoundObjectResult>(controller.DeleteTheme(id).Result);
         ActionResult<ThemePreferenceResponse> saved = await controller.SetDefaultGuestThemeAsync(
             new ThemePreferenceRequest { ThemeId = id });
         Assert.IsType<NotFoundObjectResult>(saved.Result);
+    }
+
+    [Fact]
+    public async Task AMissingFolderHoldsNoThemesAndASaveCreatesItAsync()
+    {
+        ThemeController controller = Controller(_themes.Themes());
+        Directory.Delete(_themes.ThemesDirectory);
+
+        ActionResult<List<ThemeInfo>> listed = await controller.GetThemesAsync();
+        Assert.Empty(Assert.IsType<List<ThemeInfo>>(Assert.IsType<OkObjectResult>(listed.Result).Value));
+        Assert.IsType<OkObjectResult>(controller.CleanupThemes().Result);
+        Assert.False(Directory.Exists(_themes.ThemesDirectory), "a read or a clean-up created the themes folder");
+
+        ActionResult<ThemeUploadResponse> saved = await controller.UploadThemeAsync(
+            ThemeConcurrentSaveTests.Form("mine.toml", "name = \"Mine\""), createOnly: true);
+        Assert.IsType<OkObjectResult>(saved.Result);
+        Assert.True(File.Exists(Path.Combine(_themes.ThemesDirectory, "mine.toml")));
     }
 
     private static ThemeController Controller(ThemeController controller)

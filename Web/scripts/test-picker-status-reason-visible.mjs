@@ -31,6 +31,7 @@ const drawPicker = async (props) => {
     LoadingSpinner,
     Button,
     formatBytes,
+    getErrorMessage: (error) => error.message,
     isTimeoutError: () => false
   });
   return draw(() =>

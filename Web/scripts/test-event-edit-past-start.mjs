@@ -65,7 +65,7 @@ test('editing an event whose start day already passed saves unless a new event o
       refusedEdits.push({ id, request });
       return refusedEdits.length === 1
         ? { status: 'stale', current: movedForward }
-        : { status: 'saved', saved: { ...movedForward, name: request.name } };
+        : { status: 'saved', saved: { ...pastStarted, name: request.name } };
     }
   });
   try {

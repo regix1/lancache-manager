@@ -2719,6 +2719,8 @@ public sealed class DepotImportTests
         public uint CurrentChangeNumber { get; set; } = 101;
         public uint[] ChangedApps { get; set; } = [];
         public Action<uint[]>? OnAppRequest { get; set; }
+        /// <summary>Changes the answer to a question for changes before it goes out.</summary>
+        public Action<CMsgClientPICSChangesSinceResponse>? OnChanges { get; set; }
         public Func<SteamApps.PICSProductInfoCallback, Exception?>? FailCallback { get; set; }
         public ConcurrentQueue<uint> RequestedChangeNumbers { get; } = new();
 
@@ -2746,6 +2748,7 @@ public sealed class DepotImportTests
                 }
             }
 
+            OnChanges?.Invoke(answer);
             Answer(EMsg.ClientPICSChangesSinceResponse, request.SourceJobID, answer);
         }
 
@@ -3079,7 +3082,7 @@ public sealed class DepotImportTests
     }
 
     [Fact]
-    public async Task ADepotListedWithoutDepotFromAppKeepsItsFirstOwnerAsync()
+    public async Task ADepotListedWithoutDepotFromAppBelongsToItsGameAsync()
     {
         await using Fixture fixture = await Fixture.CreateAsync();
         await fixture.SeedAsync();
@@ -3100,7 +3103,61 @@ public sealed class DepotImportTests
 
         await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
         SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
-        Assert.Equal(500L, owner.AppId);
+        Assert.Equal(100L, owner.AppId);
+    }
+
+    // A folder in place of the file refuses the read on every system.
+    [Theory]
+    [InlineData("github")]
+    [InlineData("local")]
+    [InlineData("scan")]
+    public async Task ADepotFileThatMayNotBeRead_NamesItsReasonAndStaysAsItIsAsync(string run)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        _ = AttachScriptedSteam(fixture);
+        File.Delete(fixture.MappingFile);
+        Directory.CreateDirectory(fixture.MappingFile);
+        fixture.Pics.ClearCache();
+
+        switch (run)
+        {
+            case "github":
+                Assert.False(await fixture.Service.ImportFromGitHubAsync());
+                break;
+            case "local":
+                await Assert.ThrowsAsync<ServiceUnavailableException>(() => fixture.Service.ImportFromLocalFileAsync(
+                    new RunNotice(NotificationMode.Manual, RunTrigger.Manual),
+                    new TaskCompletionSource<Guid?>(TaskCreationOptions.RunContinuationsAsynchronously),
+                    CancellationToken.None));
+                break;
+            default:
+                Assert.True(fixture.Service.TryStartRebuild());
+                await Get<Task>(fixture.Service, "_currentBuildTask").WaitAsync(TimeSpan.FromSeconds(60));
+                break;
+        }
+
+        OperationRun ended = Assert.Single(fixture.Tracker.GetRuns().Runs, item => item.OperationType == "depotMapping");
+        Assert.Equal("failed", ended.Status);
+        Assert.Equal("errors.depot.fileUnreadable", ended.FailureReason!.StageKey);
+        Assert.True(Directory.Exists(fixture.MappingFile));
+        await fixture.AssertPreviousAsync();
+    }
+
+    [Fact]
+    public async Task TheDepotStatusStillAnswersWhenTheDepotFileMayNotBeReadAsync()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        File.Delete(fixture.MappingFile);
+        Directory.CreateDirectory(fixture.MappingFile);
+        fixture.Pics.ClearCache();
+
+        ActionResult<DepotFullStatusResponse> answer = await NewController(fixture).GetDepotStatusAsync(CancellationToken.None);
+
+        DepotFullStatusResponse status = Assert.IsType<DepotFullStatusResponse>(Assert.IsType<OkObjectResult>(answer.Result).Value);
+        Assert.False(status.JsonFile.Exists);
+        Assert.Equal(3, status.Database.TotalMappings);
     }
 
     [Fact]
@@ -3329,7 +3386,7 @@ public sealed class DepotImportTests
         await using MappingOperationReporter secondReporter = await StartReporterAsync(fixture, secondSource);
         await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, secondReporter.Token)!;
 
-        Assert.Equal([100u], listener.RequestedChangeNumbers.Where(since => since > 0));
+        Assert.Equal([100u, 100u], listener.RequestedChangeNumbers.Where(since => since > 0));
         Assert.Equal(101u, fixture.State.GetState().LastPicsChangeNumber);
         await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
         SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
@@ -3355,13 +3412,26 @@ public sealed class DepotImportTests
                 : null;
 
         using var source = new CancellationTokenSource();
-        await using MappingOperationReporter reporter = await StartReporterAsync(fixture, source);
-        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+        await using (MappingOperationReporter reporter = await StartReporterAsync(fixture, source))
+        {
+            await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, reporter.Token)!;
+        }
 
+        // An app of the failed batch may list the depot too, so it waits under the tool until the next scan.
         await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
-        SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
-        Assert.Equal(100L, owner.AppId);
+        SteamDepotMapping owner = await db.SteamDepotMappings.AsNoTracking().SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(500L, owner.AppId);
         Assert.Equal("orphan-resolved", owner.Source);
+
+        listener.FailCallback = null;
+        Get<HashSet<uint>>(fixture.Service, "_scannedApps").Clear();
+        ((System.Collections.IDictionary)Get<object>(fixture.Service, "_scanDepotListings")).Clear();
+        using var secondSource = new CancellationTokenSource();
+        await using MappingOperationReporter secondReporter = await StartReporterAsync(fixture, secondSource);
+        await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, secondReporter.Token)!;
+
+        owner = await db.SteamDepotMappings.AsNoTracking().SingleAsync(row => row.DepotId == 101 && row.IsOwner);
+        Assert.Equal(100L, owner.AppId);
     }
 
     [Fact]
@@ -3741,7 +3811,7 @@ public sealed class DepotImportTests
         await using MappingOperationReporter secondReporter = await StartReporterAsync(fixture, secondSource);
         await (Task)Invoke(fixture.Service, "BuildDepotIndexAsync", true, secondReporter.Token)!;
 
-        Assert.Equal([100u], listener.RequestedChangeNumbers.Where(since => since > 0));
+        Assert.Equal([100u, 100u], listener.RequestedChangeNumbers.Where(since => since > 0));
         Assert.Equal(101u, fixture.State.GetState().LastPicsChangeNumber);
         await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
         SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
@@ -3787,7 +3857,7 @@ public sealed class DepotImportTests
         await using MappingOperationReporter secondReporter = await StartReporterAsync(restarted, secondSource);
         await (Task)Invoke(restarted, "BuildDepotIndexAsync", true, secondReporter.Token)!;
 
-        Assert.Equal([100u], restartedListener.RequestedChangeNumbers.Where(since => since > 0));
+        Assert.Equal([100u, 100u], restartedListener.RequestedChangeNumbers.Where(since => since > 0));
         Assert.Equal(101u, StateTestMethods.CreateStateService(fixture.Root).GetState().LastPicsChangeNumber);
         await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
         SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);

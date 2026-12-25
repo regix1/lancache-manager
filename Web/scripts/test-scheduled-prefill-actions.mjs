@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { sameStoredValue } from '../src/components/features/user/preferenceDraftUtils.ts';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { deferred } from './login-hook-drivers.mjs';
@@ -912,7 +913,6 @@ test('selection login and discard copy stays aligned across English and Chinese'
       containerModalDescription: config(en).containerModalDescription,
       activityDescription: config(en).activityDescription,
       deleteBody: config(en).records.deleteBody,
-      downloadNow: config(en).persistentContainer.downloadNow,
       requiresPersistentContainer: scheduled(en).requiresPersistentContainer,
       workflow: config(en).persistentContainers.workflow,
       runNow: en.management.schedules.runNow
@@ -921,13 +921,11 @@ test('selection login and discard copy stays aligned across English and Chinese'
       containerModalDescription: 'This container is shared by all {{service}} schedules.',
       activityDescription: 'What is downloading now, and how recent runs ended.',
       deleteBody: 'Deletes this saved schedule. It does not stop or delete the service container.',
-      downloadNow: 'Run this schedule',
       requiresPersistentContainer:
         'Start the container first. Use Start on its row under Services.',
       workflow: {
         stopped:
           'Start the shared service container, then sign in to choose games for this schedule.',
-        stoppedAnonymous: 'Start the shared service container to choose games for this schedule.',
         needsLogin: 'Sign in to the shared service container to choose games for this schedule.',
         selectGames: 'Choose games for this schedule, then save it.',
         ready: 'The shared service container is ready. Save this schedule before running it.'
@@ -940,7 +938,6 @@ test('selection login and discard copy stays aligned across English and Chinese'
       containerModalDescription: config(zh).containerModalDescription,
       activityDescription: config(zh).activityDescription,
       deleteBody: config(zh).records.deleteBody,
-      downloadNow: config(zh).persistentContainer.downloadNow,
       requiresPersistentContainer: scheduled(zh).requiresPersistentContainer,
       workflow: config(zh).persistentContainers.workflow,
       runNow: zh.management.schedules.runNow
@@ -949,11 +946,9 @@ test('selection login and discard copy stays aligned across English and Chinese'
       containerModalDescription: '此容器由 {{service}} 的所有计划共享。',
       activityDescription: '当前正在下载的内容，以及最近运行的结果。',
       deleteBody: '删除此已保存的计划，不会停止或删除该服务的容器。',
-      downloadNow: '运行此计划',
       requiresPersistentContainer: '请先启动容器。在“服务”下该服务所在行点击“启动”。',
       workflow: {
         stopped: '启动共享服务容器并登录，再为此计划选择游戏。',
-        stoppedAnonymous: '启动共享服务容器，再为此计划选择游戏。',
         needsLogin: '登录共享服务容器，再为此计划选择游戏。',
         selectGames: '为此计划选择游戏，然后保存。',
         ready: '共享服务容器已就绪。请先保存此计划，再运行它。'
@@ -1007,6 +1002,9 @@ function createGamePicker(overrides = {}) {
     EmptyState: 'EmptyState',
     resolveCacheStatus,
     shownGameName,
+    failedWith,
+    sameStoredValue,
+    getErrorMessage: (error) => error.message,
     isTimeoutError: () => false
   });
   const props = {
@@ -3277,6 +3275,7 @@ test('outer editor composes record controls and selection save and clear remain 
     useConnectionLost: () => false,
     useRefusedSave: () => ({
       save: () => undefined,
+      latest: { current: null },
       refusal: null,
       putBack: () => undefined,
       startOver: () => undefined

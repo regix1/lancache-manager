@@ -130,6 +130,7 @@ const SECTION = 'src/components/features/management/status-check/StatusCheckSect
 test('a resolver mode saved elsewhere shows, also when it arrives while a save here is out', async () => {
   const handlers = new Map();
   const statusVersionRef = { current: 0 };
+  const savedModeRef = { current: { mode: 'auto' } };
   let status = { resolverMode: 'auto', isRunning: false };
   const setStatus = (update) => {
     status = typeof update === 'function' ? update(status) : update;
@@ -138,6 +139,8 @@ test('a resolver mode saved elsewhere shows, also when it arrives while a save h
     on: (name, handler) => handlers.set(name, handler),
     off: () => undefined,
     statusVersionRef,
+    savedModeRef,
+    setRunError: () => undefined,
     setStatus,
     reloadDomains: () => undefined,
     clearCancel: () => undefined
@@ -157,7 +160,10 @@ test('a resolver mode saved elsewhere shows, also when it arrives while a save h
   const pick = bindLifted(liftHookCallback(SECTION, 'useCallback', 'setStatusCheckResolverMode'), {
     resolverMode: 'bridge',
     isRunning: true,
-    savingModeRef: { current: false },
+    savingModeRef: { current: null },
+    savedModeRef,
+    mountedRef: { current: true },
+    saveInTurn: (_key, send) => send(),
     statusVersionRef,
     setStatus,
     setRunError: () => undefined,

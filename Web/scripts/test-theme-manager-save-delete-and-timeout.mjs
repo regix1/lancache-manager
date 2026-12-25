@@ -1,28 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hookStore, mount, quietConsole, stubTimeout, turns } from './component-hooks.mjs';
+import { hookStore, quietConsole, stubTimeout, turns } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn } from './component-tree.mjs';
 import { assertOk, failedAttempt } from './failure-attempt.mjs';
+import { deferred } from './login-hook-drivers.mjs';
 import { bareAnswer, noAnswer, reply } from './sign-out-auth-service.mjs';
 import {
   customTheme,
+  dialogIn,
+  mountEditorView,
   openDeleteAll,
-  PREVIEW_THEME_ID,
   SELECTED_THEME,
   themeManagerOn,
   themePage,
   withBrowserGlobals
 } from './theme-page.mjs';
-import { compileTree, declaredValue, moduleUrl } from './transpile-module.mjs';
+import { nameOf } from './stored-theme-files.mjs';
+import { declaredValue, moduleUrl } from './transpile-module.mjs';
 
 // Checks ThemeManager save repaint errors, active and previewed community theme edits across reload,
 // failed delete-all cleanup requests, stored theme preference clearing on delete, and save request
 // timeouts releasing the Create and Edit dialogs.
 
 const SAVE_TIMEOUT_MS = declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS');
-const { toPreviewTheme } = await import(
-  await compileTree('../src/components/modals/theme/constants.ts')
-);
 
 const EDIT_MODAL = 'src/components/modals/theme/EditThemeModal.tsx';
 const CREATE_MODAL = 'src/components/modals/theme/CreateThemeModal.tsx';
@@ -94,7 +94,13 @@ const mountManager = ({
         return 'saved';
       }
     },
-    ApiService: { getFetchOptions: (options) => options },
+    ApiService: {
+      getFetchOptions: (options) => options,
+      readRefusedSave: async (response) => {
+        const { error, current } = await response.clone().json();
+        return error === 'changed-elsewhere' ? current : null;
+      }
+    },
     API_BASE: '/api',
     assertOk,
     failedAttempt,
@@ -126,6 +132,10 @@ const mountManager = ({
     getReloads: () => reloads,
     getListReads: () => listReads,
     getServerSelected: () => serverSelected,
+    // Another window of this account picks a theme: the stored choice moves and its push arrives.
+    chooseElsewhere: (themeId) => {
+      serverSelected = themeId;
+    },
     getOptimisticSelected: () => optimisticSelected,
     unmount
   };
@@ -222,12 +232,12 @@ test('saving the active theme reports updateFailed and reloads the list when the
         await turns(4);
         const listReadsBefore = manager.getListReads();
         manager.card(entry.edited.meta.id).props.onEdit(entry.edited);
-        const editor = manager.drawn().find((el) => el.type?.name === 'EditThemeModal');
+        const editor = dialogIn(manager, 'EditThemeModal');
 
         let rejected = null;
         await quietConsole(async () => {
           try {
-            await editor.props.onSave();
+            await editor.onSave();
           } catch (error) {
             rejected = error;
           }
@@ -302,10 +312,10 @@ test('editing a community theme that is chosen or previewed keeps the edited cop
         manager.drawn();
         await turns(4);
         manager.card(original.meta.id).props.onEdit(original);
-        const editor = manager.drawn().find((el) => el.type?.name === 'EditThemeModal');
+        const editor = dialogIn(manager, 'EditThemeModal');
 
         await quietConsole(async () => {
-          await editor.props.onSave();
+          await editor.onSave();
           await turns(4);
         });
 
@@ -585,28 +595,344 @@ test('deleting the active theme or all custom themes updates stored selectedThem
   });
 });
 
+/**
+ * A server that holds theme files as `ThemeController.UploadThemeAsync` does: a create of a name
+ * that is taken is numbered, or refused when it has to keep its id, and an edit is taken only from
+ * the version it expects. `hold` keeps the next upload's answer back.
+ */
+const themesServer = (themes, themeService) => {
+  const files = new Map(
+    themes.map((theme) => [theme.meta.id, { theme, content: themeService.exportTheme(theme) }])
+  );
+  let versions = 0;
+  for (const file of files.values()) file.version = file.theme.fileVersion;
+  const server = { files, uploads: [], hold: null };
+  server.fetch = async (url, options = {}) => {
+    const pathname = new URL(String(url), 'http://localhost').pathname;
+    if (pathname !== '/api/themes/upload') {
+      const file = files.get(pathname.split('/').at(-1));
+      return file ? reply(200, file.theme) : bareAnswer(404);
+    }
+    const { body } = options;
+    const file = body.get('file');
+    const content = await file.text();
+    const expected = body.get('expectedVersion');
+    let id = file.name.replace(/\.toml$/, '');
+    server.uploads.push({ id, expected, createOnly: body.get('createOnly') === 'true' });
+    const held = server.hold;
+    server.hold = null;
+    if (held) await held.promise;
+    if (body.get('createOnly') === 'true' && files.has(id)) {
+      if (body.get('keepId') === 'true') return reply(409, { error: 'That name is taken' });
+      id = `${id}-1`;
+    }
+    if (expected !== null && files.get(id)?.version !== expected)
+      return reply(409, { error: 'changed-elsewhere', current: files.get(id) });
+    const version = `saved-${++versions}`;
+    files.set(id, { theme: customTheme(id), content, version });
+    return reply(200, { success: true, themeId: id, version });
+  };
+  return server;
+};
+
+test('text typed while a theme is being saved stays, and the next Save stores it on the same theme', async () => {
+  await withBrowserGlobals(async () => {
+    for (const mode of ['edit', 'create']) {
+      for (const typing of [true, false]) {
+        const label = `${mode}, ${typing ? 'typed during the save' : 'nothing typed'}`;
+        const mine = { ...customTheme('mine'), fileVersion: 'opened' };
+        const page = await themePage();
+        page.themeService.currentTheme = page.themeService.getBuiltInThemes()[0];
+        const server = themesServer([mine], page.themeService);
+        const manager = mountManager({
+          page,
+          themes: () => [mine],
+          selectedTheme: 'dark-default'
+        });
+        globalThis.fetch = server.fetch;
+        try {
+          manager.drawn();
+          await turns(4);
+          const [name, form, setForm] =
+            mode === 'edit'
+              ? ['EditThemeModal', 'editedTheme', 'setEditedTheme']
+              : ['CreateThemeModal', 'newTheme', 'setNewTheme'];
+          if (mode === 'edit') manager.card('mine').props.onEdit(mine);
+          else
+            buttonLabeled(
+              manager.drawn(),
+              'management.themes.customize.createNewTheme'
+            ).props.onClick();
+          const write = (changes) =>
+            dialogIn(manager, name)[setForm]((prev) => ({ ...prev, ...changes }));
+          write({ name: 'First', description: 'first text' });
+          const answer = deferred();
+          server.hold = answer;
+          const first = dialogIn(manager, name).onSave();
+          await turns(2);
+          if (typing) write({ description: 'second text', primaryColor: '#123456' });
+          manager.drawn();
+          answer.resolve();
+          await first;
+          await turns(4);
+          const id = mode === 'edit' ? 'mine' : 'first';
+          assert.equal(server.uploads.length, 1, label);
+          if (!typing) {
+            assert.equal(dialogIn(manager, name).opened, false, `${label}: did not close`);
+            continue;
+          }
+
+          const shown = dialogIn(manager, name);
+          assert.equal(shown.opened, true, `${label}: the dialog closed over the newer text`);
+          assert.equal(shown[form].description, 'second text', label);
+          assert.equal(shown[form].primaryColor, '#123456', label);
+          assert.equal(shown.loading, false, label);
+          await shown.onSave();
+          await turns(4);
+          assert.equal(dialogIn(manager, name).opened, false, `${label}: second save stays open`);
+          assert.deepEqual(
+            server.uploads[1],
+            { id, expected: 'saved-1', createOnly: false },
+            `${label}: the second save did not edit the stored theme`
+          );
+          assert.deepEqual(
+            [...server.files.keys()],
+            mode === 'edit' ? ['mine'] : ['mine', 'first'],
+            label
+          );
+          assert.match(server.files.get(id).content, /second text/, label);
+          assert.match(server.files.get(id).content, /#123456/, label);
+          assert.equal(manager.getReloads(), 0, label);
+        } finally {
+          manager.unmount();
+        }
+      }
+    }
+  });
+});
+
+test('a create that stays open keeps the typed text and says so when another admin edits the theme', async () => {
+  await withBrowserGlobals(async () => {
+    const page = await themePage();
+    page.themeService.currentTheme = page.themeService.getBuiltInThemes()[0];
+    const server = themesServer([], page.themeService);
+    const manager = mountManager({ page, themes: () => [], selectedTheme: 'dark-default' });
+    globalThis.fetch = server.fetch;
+    try {
+      manager.drawn();
+      await turns(4);
+      buttonLabeled(manager.drawn(), 'management.themes.customize.createNewTheme').props.onClick();
+      const write = (changes) =>
+        dialogIn(manager, 'CreateThemeModal').setNewTheme((prev) => ({ ...prev, ...changes }));
+      write({ name: 'First' });
+      const answer = deferred();
+      server.hold = answer;
+      const first = dialogIn(manager, 'CreateThemeModal').onSave();
+      await turns(2);
+      write({ description: 'typed later' });
+      manager.drawn();
+      answer.resolve();
+      await first;
+      const stored = server.files.get('first');
+      Object.assign(stored, { version: 'of-another-admin', content: 'name = "Theirs"' });
+      await quietConsole(() => dialogIn(manager, 'CreateThemeModal').onSave());
+      const shown = dialogIn(manager, 'CreateThemeModal');
+      assert.equal(shown.opened, true);
+      assert.equal(shown.newTheme.description, 'typed later');
+      assert.equal(shown.saveError.text, 'common.changedElsewhere.title');
+      assert.equal(nameOf(server.files.get('first').content), 'Theirs');
+    } finally {
+      manager.unmount();
+    }
+  });
+});
+
+test('a community theme in use ends on its stored copy after save, type, save and after save, type, discard', async () => {
+  await withBrowserGlobals(async () => {
+    for (const mode of ['chosen', 'previewed', 'not in use', 'another theme chosen meanwhile']) {
+      for (const end of ['save', 'discard']) {
+        const label = `${mode}, save, type, ${end}`;
+        const original = { ...communityTheme('neon'), fileVersion: 'opened' };
+        const other = customTheme('other');
+        const page = await themePage();
+        const server = themesServer([original, other], page.themeService);
+        const selectedTheme =
+          mode === 'chosen' || mode === 'another theme chosen meanwhile' ? 'neon' : 'dark-default';
+        page.store.setItem(SELECTED_THEME, selectedTheme);
+        if (mode === 'previewed') {
+          globalThis.window = new EventTarget();
+          page.themeService.setOriginalThemeBeforePreview('dark-default');
+          page.themeService.setPreviewTheme('neon');
+        }
+        page.themeService.currentTheme =
+          mode === 'not in use' ? page.themeService.getBuiltInThemes()[0] : original;
+        const manager = mountManager({
+          page,
+          themes: () => [original, other],
+          selectedTheme,
+          previewTheme: mode === 'previewed' ? 'neon' : null
+        });
+        globalThis.fetch = server.fetch;
+        try {
+          manager.drawn();
+          await turns(4);
+          manager.card('neon').props.onEdit(original);
+          const editor = () => dialogIn(manager, 'EditThemeModal');
+          const write = (changes) => editor().setEditedTheme((prev) => ({ ...prev, ...changes }));
+          write({ primaryColor: '#111111' });
+          const answer = deferred();
+          server.hold = answer;
+          const first = editor().onSave();
+          await turns(2);
+          write({ primaryColor: '#222222' });
+          manager.drawn();
+          answer.resolve();
+          await first;
+          await turns(4);
+          assert.equal(editor().opened, true, `${label}: the dialog closed over the newer text`);
+          assert.equal(manager.getReloads(), 0, `${label}: reloaded over the newer text`);
+          assert.deepEqual(manager.preferenceSaves, [], `${label}: chose the copy too early`);
+          assert.deepEqual(page.painted, [], `${label}: painted over the open draft`);
+          assert.equal(editor().editingTheme.meta.id, 'neon-custom', label);
+          assert.equal(editor().editedTheme.name, 'neon (Custom)', label);
+          assert.equal(editor().editedTheme.primaryColor, '#222222', label);
+
+          if (mode === 'another theme chosen meanwhile') {
+            manager.chooseElsewhere('other');
+            manager.drawn();
+            manager.drawn();
+          }
+          await quietConsole(async () => {
+            if (end === 'save') await editor().onSave();
+            else editor().onClose();
+            await turns(8);
+          });
+          assert.equal(editor().opened, false, `${label}: the dialog stays open`);
+          assert.deepEqual([...server.files.keys()], ['neon', 'other', 'neon-custom'], label);
+          const { content } = server.files.get('neon-custom');
+          assert.equal(nameOf(content), 'neon (Custom)', label);
+          assert.match(content, end === 'save' ? /#222222/ : /#111111/, label);
+
+          const inUse = mode === 'chosen' || mode === 'previewed';
+          assert.equal(manager.getReloads(), inUse ? 1 : 0, `${label}: page reloads`);
+          assert.equal(
+            manager.getServerSelected(),
+            {
+              chosen: 'neon-custom',
+              previewed: 'dark-default',
+              'not in use': 'dark-default',
+              'another theme chosen meanwhile': 'other'
+            }[mode],
+            `${label}: stored choice`
+          );
+          if (inUse) assert.equal(page.painted.at(-1), 'neon-custom', `${label}: on screen`);
+          assert.equal(
+            page.themeService.getPreviewTheme(),
+            mode === 'previewed' ? 'neon-custom' : null,
+            `${label}: preview`
+          );
+        } finally {
+          manager.unmount();
+        }
+      }
+    }
+  });
+});
+
+test('closing a theme editor that stored nothing changes neither the choice nor the page', async () => {
+  await withBrowserGlobals(async () => {
+    const original = communityTheme('neon');
+    const page = await themePage();
+    page.themeService.currentTheme = original;
+    const manager = mountManager({ page, themes: () => [original], selectedTheme: 'neon' });
+    try {
+      manager.drawn();
+      await turns(4);
+      manager.card('neon').props.onEdit(original);
+      dialogIn(manager, 'EditThemeModal').setEditedTheme((prev) => ({ ...prev, name: 'Typed' }));
+      dialogIn(manager, 'EditThemeModal').onClose();
+      await turns(4);
+      assert.equal(dialogIn(manager, 'EditThemeModal').opened, false);
+      assert.equal(manager.getReloads(), 0);
+      assert.deepEqual(manager.preferenceSaves, []);
+      assert.deepEqual(page.painted, []);
+    } finally {
+      manager.unmount();
+    }
+  });
+});
+
+test('closing the theme editor asks after a save without an answer, and only for text newer than the last save', async () => {
+  await withBrowserGlobals(async () => {
+    const asks = (drawn) => drawn.find((el) => el.type?.name === 'ConfirmationModal').props.opened;
+    for (const [outcome, expected] of [
+      ['no answer, old colors back', true],
+      ['refused, old colors back', false],
+      ['saved, newer text left', true],
+      ['saved, saved text back', false]
+    ]) {
+      const mine = { ...customTheme('mine'), fileVersion: 'opened' };
+      const page = await themePage();
+      page.themeService.currentTheme = page.themeService.getBuiltInThemes()[0];
+      const manager = mountManager({
+        page,
+        themes: () => [mine],
+        selectedTheme: 'dark-default'
+      });
+      const editorView = mountEditorView(EDIT_MODAL, 'EditThemeModal', page);
+      const props = () => dialogIn(manager, 'EditThemeModal');
+      const view = () => elementsIn(editorView.draw(props()));
+      const show = () => {
+        view();
+        return view();
+      };
+      const write = (primaryColor) => {
+        props().setEditedTheme((prev) => ({ ...prev, primaryColor }));
+        show();
+      };
+      const answer = deferred();
+      globalThis.fetch = () => answer.promise;
+      try {
+        manager.drawn();
+        await turns(4);
+        show();
+        manager.card('mine').props.onEdit(mine);
+        show();
+        const opened = props().editedTheme.primaryColor;
+        write('#111111');
+        const saving = props().onSave();
+        await turns(2);
+        show();
+        if (outcome.startsWith('saved')) write('#222222');
+        await quietConsole(async () => {
+          if (outcome.startsWith('no answer')) answer.reject(new TypeError('Failed to fetch'));
+          else if (outcome.startsWith('refused')) answer.resolve(reply(400, { error: 'Refused' }));
+          else answer.resolve(reply(200, { themeId: 'mine', version: 'v2' }));
+          await saving;
+        });
+        show();
+        if (outcome.endsWith('old colors back')) write(opened);
+        if (outcome.endsWith('saved text back')) write('#111111');
+        const save = buttonLabeled(editorView.draw(props()), 'modals.theme.edit.saveButton');
+        assert.equal(save.props.disabled, false, `${outcome}: Save is off`);
+        show()
+          .find((el) => el.type?.name === 'Modal')
+          .props.onClose();
+        assert.equal(asks(show()), expected, `${outcome}: closing asks first`);
+        assert.equal(props().opened, expected, `${outcome}: the dialog`);
+      } finally {
+        editorView.unmount();
+        manager.unmount();
+      }
+    }
+  });
+});
+
 test('unanswered theme edit and create saves time out and let the dialog close', async (t) => {
   await withBrowserGlobals(async () => {
     const { timeouts, controllers } = stubTimeout(t);
     const failures = [];
     const timeoutError = new DOMException('The operation timed out.', 'TimeoutError');
-
-    const mountEditorView = (file, name, page) =>
-      mount(file, name, {
-        THEME_MODAL_CONTROL_SIZE: 'md',
-        THEME_PREVIEW_SETTLE_MS: 0,
-        PREVIEW_THEME_ID,
-        toPreviewTheme,
-        themeService: page.themeService,
-        useTranslation: () => ({ t: (key) => key }),
-        useColorHistory: () => ({
-          commitColor: () => undefined,
-          restoreColor: () => undefined,
-          hasHistory: () => false
-        }),
-        useScrollAreaHeight: () => [() => undefined, 400],
-        useErrorHandler: () => ({ notifyError: () => undefined })
-      });
 
     for (const mode of ['edit', 'create']) {
       const theme = customTheme('custom-neon');
@@ -703,6 +1029,14 @@ test('unanswered theme edit and create saves time out and let the dialog close',
         );
         assert.ok(modal, `${mode}: ${modalName} must draw Modal`);
         modal.props.onClose();
+        // The edit may have been stored, so leaving it asks first.
+        if (mode === 'edit') {
+          const question = elementsIn(editorView.draw(propsAfter)).find(
+            (el) => el.type?.name === 'ConfirmationModal'
+          );
+          assert.equal(question.props.opened, true, 'closing did not ask after a lost answer');
+          question.props.onConfirm();
+        }
 
         const propsClosed = manager.drawn().find((el) => el.type?.name === modalName).props;
         if (propsClosed.opened !== false) {

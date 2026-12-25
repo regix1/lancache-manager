@@ -12,12 +12,8 @@ import { ChangedElsewhereAlert } from '../../common/ChangedElsewhereAlert';
 import { CustomScrollbar } from '../../ui/CustomScrollbar';
 import ThemeEditorForm from '../../features/management/theme/ThemeEditorForm';
 import { ThemeFields } from './ThemeFields';
-import {
-  PREVIEW_THEME_ID,
-  THEME_MODAL_CONTROL_SIZE,
-  THEME_PREVIEW_SETTLE_MS,
-  toPreviewTheme
-} from './constants';
+import { THEME_MODAL_CONTROL_SIZE, THEME_PREVIEW_SETTLE_MS, toPreviewTheme } from './constants';
+import { PREVIEW_THEME_ID } from '@utils/constants';
 import { useColorHistory } from '@hooks/useColorHistory';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useScrollAreaHeight } from '@hooks/useScrollAreaHeight';
@@ -37,6 +33,10 @@ interface EditThemeModalProps {
   editedTheme: EditableTheme;
   setEditedTheme: React.Dispatch<React.SetStateAction<EditableTheme>>;
   refusal: { attempt: number } | null;
+  /** The form as the last save stored it, when newer text kept the dialog open after that save. */
+  savedForm: EditableTheme | null;
+  /** A save without an answer may have been stored, so putting the old values back is a change. */
+  saveUnanswered: boolean;
   onPutBack: () => void;
   loading: boolean;
   saveError: FailureAttempt | null;
@@ -51,6 +51,8 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
   editedTheme,
   setEditedTheme,
   refusal,
+  savedForm,
+  saveUnanswered,
   onPutBack,
   loading,
   saveError
@@ -65,6 +67,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
   const openedDraftRef = useRef<string | null>(null);
   const previewAppliedRef = useRef(false);
   const shownRefusalRef = useRef<EditThemeModalProps['refusal']>(null);
+  const shownSavedFormRef = useRef<EditableTheme | null>(null);
 
   // Live preview. The draft is applied without persisting, so the whole app shows the edit while
   // the modal is open. It settles rather than repainting per frame: the picker fires onChange on
@@ -86,6 +89,10 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
     if (refusal && refusal !== shownRefusalRef.current) {
       openedDraftRef.current = draft;
     }
+    if (savedForm && savedForm !== shownSavedFormRef.current) {
+      openedDraftRef.current = JSON.stringify(savedForm);
+    }
+    shownSavedFormRef.current = savedForm;
     shownRefusalRef.current = refusal;
     // Recomputed rather than latched: undoing every change with the per-field restore puts the
     // draft back to what it was, and the preview has to follow it back down too.
@@ -98,7 +105,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
       previewAppliedRef.current = true;
     }, THEME_PREVIEW_SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [opened, editedTheme, refusal]);
+  }, [opened, editedTheme, refusal, savedForm]);
 
   const onRestoreFailedRef = useRef<(err: unknown) => void>(() => undefined);
   onRestoreFailedRef.current = (err: unknown) => {
@@ -122,7 +129,7 @@ const EditThemeModal: React.FC<EditThemeModalProps> = ({
 
   const requestClose = () => {
     if (loading) return;
-    if (hasEdits) {
+    if (hasEdits || saveUnanswered) {
       setConfirmingClose(true);
       return;
     }

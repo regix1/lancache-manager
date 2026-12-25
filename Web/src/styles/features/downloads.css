@@ -610,21 +610,6 @@
     flex-direction: column;
   }
 
-  /* Session IP group: expanded rows area gets a subtle elevated background
-     so content is visually distinct from the drawer body */
-  .drawer-detail-content .divide-y {
-    background-color: var(--theme-bg-surface);
-  }
-
-  /* Session rows inside the drawer: distinct hover from the IP group header */
-  .drawer-detail-content .divide-y > div {
-    transition: background-color 0.15s ease;
-  }
-
-  .drawer-detail-content .divide-y > div:hover {
-    background-color: var(--theme-bg-surface-hover) !important;
-  }
-
   /* Hover states on interactive elements within drawer */
   .drawer-detail-content button:hover,
   .drawer-detail-content .space-y-4 > div > button:hover {

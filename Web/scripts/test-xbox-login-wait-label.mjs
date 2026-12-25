@@ -29,6 +29,7 @@ const modalUrl = await compileToUrl(
   {
     react,
     '@components/ui/Modal': passChildren('Modal'),
+    '@components/ui/Alert': passChildren('Alert'),
     '@components/ui/ModalScrollLayout': await compileToUrl(
       '../src/components/ui/ModalScrollLayout.tsx',
       {

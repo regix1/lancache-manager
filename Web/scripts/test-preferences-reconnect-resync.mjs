@@ -168,7 +168,9 @@ const mountPreferences = ({
     loadedIds: { current: new Set() },
     failedIds: { current: new Set() },
     pendingDefaultClocks: { current: new Map() },
-    pendingRefreshRates: { current: new Map() },
+    pushedPreferences: { current: new Map() },
+    pushedThemes: { current: new Map() },
+    rereadIds: { current: new Set() },
     loadGenerations: { current: new Map() },
     preferencesRef: { current: {} }
   };
@@ -177,6 +179,11 @@ const mountPreferences = ({
     ...refs,
     isAdmin: false,
     getCurrentSessionId: currentSession,
+    currentSessionIdRef: {
+      get current() {
+        return currentSession();
+      }
+    },
     setPreferences: (next) => {
       state = typeof next === 'function' ? next(state) : next;
       refs.preferencesRef.current = state;
@@ -212,6 +219,7 @@ const mountPreferences = ({
     preferPendingTimezone,
     settlePendingToggles,
     announceChangedPreferences,
+    dispatchPreferenceChanged,
     applyGuestClockChanges,
     ApiService: { getFetchOptions: () => ({}) },
     assertOk: async (response) => {
@@ -447,7 +455,7 @@ test("an admin's rate for this session, set while a read is on the wire, outlive
       `${moment} answered, yet its session still shows the earlier failed read`
     );
     assert.ok(
-      !context.refs.pendingRefreshRates.current.has(SESSION),
+      !context.refs.pushedPreferences.current.has(SESSION),
       'the announced rate was laid over one answer only, so it must not outlive that read'
     );
   }

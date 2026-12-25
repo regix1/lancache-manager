@@ -329,17 +329,7 @@ public sealed class SystemControllerParallelMountStallTests
 
         // Mark the log path as already stalled so logsRead faults immediately with ServiceUnavailableException
         // while cacheRead blocks until the caller cancels.
-        var stalledLogMount = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var stalledLogEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var priorLogRequest = new CancellationTokenSource();
-        Task<bool> stalledLog = LogMount.AwaitAsync(() =>
-        {
-            stalledLogEntered.TrySetResult();
-            return stalledLogMount.Task;
-        }, folders.GetLogsDirectory(), priorLogRequest.Token);
-        await stalledLogEntered.Task.WaitAsync(AnswerWindow);
-        await priorLogRequest.CancelAsync();
-        await Record.ExceptionAsync(() => stalledLog.WaitAsync(AnswerWindow));
+        TaskCompletionSource<bool> stalledLogMount = await StalledCacheMountReasonTests.StallAsync(folders.GetLogsDirectory());
 
         using var callerCancel = new CancellationTokenSource();
         Task<ActionResult<SystemPermissionsResponse>> request = controller.GetPermissions(callerCancel.Token);

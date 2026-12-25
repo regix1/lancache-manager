@@ -177,6 +177,60 @@ public sealed class EpicImageScanPendingAfterDatabaseFaultTests
         }
     }
 
+    [Fact]
+    public async Task AGameWithAPictureGetsItBehindAHundredDownloadsWithoutOneAsync()
+    {
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase("epic-image-order-" + Guid.NewGuid().ToString("N"))
+            .Options;
+        var seen = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+        EpicGameMapping Mapping(string appId, string? imageUrl) => new()
+        {
+            AppId = appId,
+            Name = appId,
+            ImageUrl = imageUrl,
+            DiscoveredAtUtc = seen,
+            LastSeenAtUtc = seen
+        };
+        Download DownloadOf(long id, string appId) => new()
+        {
+            Id = id,
+            Service = "epicgames",
+            ClientIp = "10.0.0.5",
+            Datasource = "default",
+            StartTimeUtc = seen,
+            EndTimeUtc = seen.AddMinutes(1),
+            EpicAppId = appId,
+            GameName = appId
+        };
+        await using (var seed = new AppDbContext(options))
+        {
+            // The catalog names one game with no picture yet, and does not hold the other one at all.
+            seed.EpicGameMappings.Add(Mapping("NoPicture", imageUrl: null));
+            seed.EpicGameMappings.Add(Mapping("Fortnite", "https://cdn1.epicgames.com/offer/fn/portrait.png"));
+            for (int id = 1; id <= 100; id++)
+            {
+                seed.Downloads.Add(DownloadOf(id, id % 2 == 0 ? "NoPicture" : "NotInTheCatalog"));
+            }
+            seed.Downloads.Add(DownloadOf(101, "Fortnite"));
+            await seed.SaveChangesAsync();
+        }
+        await using ServiceProvider services = new ServiceCollection()
+            .AddScoped(_ => new AppDbContext(options))
+            .BuildServiceProvider();
+        var processor = (RustLogProcessorService)RuntimeHelpers.GetUninitializedObject(typeof(RustLogProcessorService));
+        CacheScanGateHarness.SetField(processor, "_serviceProvider", services);
+        CacheScanGateHarness.SetField(processor, "_logger", NullLogger<RustLogProcessorService>.Instance);
+
+        await (Task)typeof(RustLogProcessorService)
+            .GetMethod("FetchMissingEpicImagesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(processor, [false])!;
+
+        await using var verify = new AppDbContext(options);
+        Download pictured = Assert.Single(await verify.Downloads.Where(d => d.GameImageUrl != null).ToListAsync());
+        Assert.Equal(101, pictured.Id);
+    }
+
     private sealed class PostPassLogger(Action onBannerStepEnded) : ILogger<RustLogProcessorService>
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;

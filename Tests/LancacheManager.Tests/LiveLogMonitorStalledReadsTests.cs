@@ -43,7 +43,7 @@ public sealed class LiveLogMonitorStalledReadsTests
             }
 
             // Another read of alpha's folder starts and its caller stops waiting. The read still holds the mount,
-            // so the next ask of that folder, the size read, finds the mount stalled.
+            // so the next ask of that folder, the size read, finds the mount stalled after its 10 seconds.
             stalledRead = LogMount.AskAsync(
                 () =>
                 {

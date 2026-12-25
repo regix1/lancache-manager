@@ -10,10 +10,11 @@ import {
   setup,
   startEndingIn,
   useWaitingEpicMappingAuth,
-  useXboxMappingAuth
+  useXboxMappingAuth,
+  waitingAliases
 } from './integration-sign-in.mjs';
 import { EPIC_WINDOW_MS, settle } from './sign-in-ending.mjs';
-import { loadApi, make, ordersOf } from './transpile-module.mjs';
+import { compileToUrl, loadApi, make, ordersOf } from './transpile-module.mjs';
 
 /**
  * The Epic and Xbox steps of the setup wizard on their shipped sign-in hooks. A sign-in the server
@@ -159,6 +160,100 @@ test('a setup sign-in the server never answers ends by itself and leaves the ste
     page.view.unmount();
   });
   assert.deepEqual(locked, [], `the step stays locked:\n${locked.join('\n')}`);
+});
+
+// The Epic sign-in with the shipped mapping run, whose progress the step draws.
+const mappedAliases = {
+  ...waitingAliases,
+  './useEpicMappingRun': await compileToUrl('../src/hooks/useEpicMappingRun.ts', waitingAliases)
+};
+const { useEpicMappingAuth: useMappedEpicMappingAuth } = await import(
+  await compileToUrl('../src/hooks/useEpicMappingAuth.ts', mappedAliases)
+);
+
+/**
+ * The Epic step whose code answer is lost while the mapping reports progress. `end(server)` sets what
+ * the server says about the attempt from then on; `announce` lets an undecided attempt run out.
+ */
+const loseCodeAnswerWhileMapping = async (end, announce = () => undefined) => {
+  const server = setup();
+  startEndingIn(server, 'Epic', EPIC_WINDOW_MS);
+  // The reason the server gives while the attempt below runs.
+  server.status = { ...server.status, ownershipReason: 'login-in-progress' };
+  server.api.getEpicScheduleStatus = async () => ({ isProcessing: false, progressPercent: 0 });
+  const check = Promise.withResolvers();
+  server.api.completeEpicMappingAuth = () => check.promise;
+  const page = await openStep({ ...EPIC, hook: useMappedEpicMappingAuth });
+  const progress = () =>
+    ofType(page.view.render(), 'ProgressBar').map((bar) => bar.props.value)[0] ?? null;
+  await page.press(`${EPIC.keys}.connectButton`);
+  elementsIn(page.view.render(), {})
+    .find((element) => element.type === 'input')
+    .props.onChange({ target: { value: 'code-1' } });
+  await page.press(`${EPIC.keys}.submitCode`);
+  const run = { operationId: 'mapping-1', stageKey: 'signalr.epicMapping.fetching', context: null };
+  globalThis.hubEmit('EpicMappingStarted', run);
+  globalThis.hubEmit('EpicMappingProgress', { ...run, percentComplete: 40 });
+  assert.equal(progress(), 40, 'the step draws no mapping progress');
+  end(server);
+  check.reject(new TypeError('Failed to fetch'));
+  await settle(page.view);
+  announce();
+  await settle(page.view);
+  return { page, progress, run };
+};
+
+test('the Epic step draws no mapping progress for a sign-in that ended with an error', async () => {
+  const status = { canManage: true, canSignIn: true, isAuthenticated: false, attemptId: null };
+  const ending = (fields) => ({ ...status, loginEnding: { attemptId: 'attempt-1', ...fields } });
+  const endings = {
+    'saved, then signed out': ending({
+      status: 'completed',
+      stageKey: 'signalr.epicMapping.completed'
+    }),
+    'canceled with a reason': ending({
+      status: 'canceled',
+      stageKey: 'errors.integration.attemptExpired'
+    }),
+    'replaced by another attempt': { ...status, attemptId: 'attempt-other' }
+  };
+  const wrong = [];
+  for (const [name, answer] of Object.entries(endings)) {
+    const { page, progress } = await loseCodeAnswerWhileMapping((server) => {
+      server.status = answer;
+    });
+    if (progress() !== null) wrong.push(`${name}: the progress is still drawn`);
+    else if (page.alerts().length !== 1)
+      wrong.push(`${name}: messages shown ${JSON.stringify(page.alerts())}`);
+    else if (page.button(`${EPIC.keys}.connectButton`)?.disabled !== false)
+      wrong.push(`${name}: Connect cannot be pressed`);
+    page.view.unmount();
+  }
+  assert.deepEqual(wrong, [], wrong.join('\n'));
+});
+
+test('the Epic step keeps the mapping progress of a sign-in whose ending could not be read', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const undecided = {
+    'its read failed': [
+      (server) => {
+        server.api.getEpicMappingAuthStatus = async () => {
+          throw new TypeError('Failed to fetch');
+        };
+      },
+      () => globalThis.hubEmit('IntegrationLoginEnded', { attemptId: 'attempt-1' })
+    ],
+    'the server still ran it at the deadline': [
+      () => undefined,
+      () => t.mock.timers.tick(EPIC_WINDOW_MS)
+    ]
+  };
+  for (const [name, [end, announce]] of Object.entries(undecided)) {
+    const { page, progress, run } = await loseCodeAnswerWhileMapping(end, announce);
+    globalThis.hubEmit('EpicMappingProgress', { ...run, percentComplete: 70 });
+    assert.equal(progress(), 70, `${name}: the run is not followed`);
+    page.view.unmount();
+  }
 });
 
 const MAPPING_FAILED = 'signalr.epicMapping.mappingFailed';

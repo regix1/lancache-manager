@@ -79,6 +79,9 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     // the SteamKit2 callbacks only complete or fault them. Everything else calls EnsureSessionAsync.
     private readonly SemaphoreSlim _sessionGate = new(1, 1);
     private long _sessionVersion;
+    // Ends every session request that began before a sign-out, the ones that still wait for the gate included. A
+    // sign-out replaces it under _loginOwnerLock, so a request that begins later is not touched.
+    private CancellationTokenSource _signOut = new();
     // Attempts per session transition. Transient CM failures (TryAnotherCM / dropped auth jobs /
     // mid-handshake disconnects) rotate to a different CM server between attempts - SteamKit2
     // marks the failing endpoint bad, so staying on the same connection would just fail again.
@@ -141,6 +144,9 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     private HashSet<uint> _pendingBefore = [];
     // The undecided depots the depot file lists: those of an earlier run, and from the first save on this scan's own.
     private List<UndecidedDepot> _undecidedInFile = [];
+    // The owners a full scan emptied from the map when it started, without the depots the file lists as undecided under
+    // that owner. Only compared with; empty in an incremental scan.
+    private Dictionary<uint, uint> _storedOwners = [];
     private readonly TimeSpan _textRetryPause = TimeSpan.FromSeconds(30);
 
     // Task completion sources for async operations
@@ -233,28 +239,36 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     /// </summary>
     public async Task ClearAllSteamAuthAsync()
     {
-        await using var release = await _steamAuthRepository.BeginIntegrationReleaseAsync();
-        // Capture API key status BEFORE clearing
-        var hadWebApiKey = !string.IsNullOrWhiteSpace(_steamAuthRepository.GetAuthData().SteamApiKey);
-
-        // Only here, not in the sign-out: an on-demand prefill session signs in with an account of its own.
-        using (IServiceScope scope = _scopeFactory.CreateScope())
+        try
         {
-            SteamDaemonService? daemon = scope.ServiceProvider.GetService<SteamDaemonService>();
-            if (daemon is not null)
-                await daemon.TerminateAllSessionsAsync("Steam PICS authentication logged out", includePersistent: false);
+            await using IntegrationLease release = await _steamAuthRepository.BeginIntegrationReleaseAsync();
+            // Capture API key status BEFORE clearing
+            bool hadWebApiKey = !string.IsNullOrWhiteSpace(_steamAuthRepository.GetAuthData().SteamApiKey);
+
+            // Only here, not in the sign-out: an on-demand prefill session signs in with an account of its own.
+            using (IServiceScope scope = _scopeFactory.CreateScope())
+            {
+                SteamDaemonService? daemon = scope.ServiceProvider.GetService<SteamDaemonService>();
+                if (daemon is not null)
+                    await daemon.TerminateAllSessionsAsync("Steam PICS authentication logged out", includePersistent: false);
+            }
+
+            await LogoutAsync(release);
+            _steamAuthRepository.ClearAuthData();
+            _logger.LogInformation("Cleared Steam PICS auth data");
+
+            if (hadWebApiKey)
+            {
+                _steamWebApiService.RemoveApiKey(accountId: null);
+                _logger.LogInformation("Cleared Steam Web API key");
+                // Not awaited: this method holds the Steam sign-in lock, and a slow window must not keep it.
+                _notifications.NotifyAllFireAndForget(SignalREvents.SteamWebApiKeyChanged);
+            }
         }
-
-        await LogoutAsync(release);
-        _steamAuthRepository.ClearAuthData();
-        _logger.LogInformation("Cleared Steam PICS auth data");
-
-        if (hadWebApiKey)
+        finally
         {
-            _steamWebApiService.RemoveApiKey(accountId: null);
-            _logger.LogInformation("Cleared Steam Web API key");
-            // Not awaited: this method holds the Steam sign-in lock, and a slow window must not keep it.
-            _notifications.NotifyAllFireAndForget(SignalREvents.SteamWebApiKeyChanged);
+            // The release has ended here, so a window that reads the status on this event may sign in again.
+            await _notifications.NotifyAdminAsync(SignalREvents.SteamAuthStatusChanged);
         }
     }
 
@@ -423,6 +437,11 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         finally
         {
             _cancellationTokenSource.Dispose();
+            lock (_loginOwnerLock)
+            {
+                _signOut.Dispose();
+                _emailSignIn = null;
+            }
         }
 
         base.Dispose();
@@ -547,15 +566,29 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     /// </summary>
     private HashSet<uint> UnreadApps() => [.. _askedApps.Except(_scannedApps)];
 
-    /// <summary>The depots the owner rule could not decide about in this scan.</summary>
+    /// <summary>
+    /// The depots the owner rule could not decide about in this scan. One game lists such a depot, and either the app
+    /// that lends it or another app, which may list it too, could not be read. That other app holds no depot back when an
+    /// earlier scan could not read it either, and a depot the table held under the lending app or the game stays there.
+    /// </summary>
     private List<UndecidedDepot> UndecidedDepots()
     {
         HashSet<uint> unreadApps = UnreadApps();
+        HashSet<uint> newlyUnreadApps = [.. unreadApps.Except(_pendingBefore)];
         return _scanDepotListings
-            .Where(depot => depot.Value is { FirstGameAppId: not 0, HasMultipleGames: false }
-                && unreadApps.Contains(depot.Value.DefiningOwnerAppId))
+            .Where(depot => depot.Value is { DefiningOwnerAppId: not 0, FirstGameAppId: not 0, HasMultipleGames: false }
+                && (unreadApps.Contains(depot.Value.DefiningOwnerAppId) || WaitsForAnotherApp(depot.Key, depot.Value)))
             .Select(depot => new UndecidedDepot(depot.Key, depot.Value.DefiningOwnerAppId, depot.Value.FirstGameAppId))
             .ToList();
+
+        bool WaitsForAnotherApp(uint depotId, ScanDepotListing listing)
+        {
+            uint storedOwner = _storedOwners.GetValueOrDefault(depotId);
+            return !KeepsLentDepots(listing.DefiningOwnerAppId)
+                && storedOwner != listing.DefiningOwnerAppId
+                && storedOwner != listing.FirstGameAppId
+                && newlyUnreadApps.Any(appId => appId != listing.FirstGameAppId);
+        }
     }
 
     /// <summary>
@@ -686,8 +719,8 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
             catch (Exception ex) when (ex is SteamConnectionLostException or AsyncJobFailedException)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                // A Steam sign-in replaces the session this request shares at each of its steps (a new client for each
-                // credentials poll, a fresh logon after it), so a connection it dropped is not this request's failure
+                // A Steam sign-in replaces the session this request shares at each of its steps (a new client or a new
+                // connection for a credentials poll, a fresh logon after it), so a connection it dropped is not this request's failure
                 // and spends none of its attempts; the retries it causes end when the sign-in does.
                 var signInActive = Volatile.Read(ref _loginActive) == 1;
                 if (!signInActive && attempt >= MaxBatchConnectionRetries) throw;
@@ -722,7 +755,8 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     }
 
     /// <summary>
-    /// Gets the current PICS change number from Steam.
+    /// Gets the current PICS change number from Steam. An answer of 0 names none, so it is asked for again as a
+    /// dropped request is.
     /// Requires an active connection (_steamApps must be non-null).
     /// </summary>
     private async Task<uint> GetPicsChangeNumberAsync(CancellationToken cancellationToken)
@@ -731,6 +765,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         {
             var job = _steamApps!.PICSGetChangesSince(0, false, false);
             SteamApps.PICSChangesCallback changes = await WaitForCallbackAsync(job, cancellationToken);
+            if (changes.CurrentChangeNumber == 0) throw new AsyncJobFailedException("Steam named no change number");
             return changes.CurrentChangeNumber;
         }, "PICS change number check", cancellationToken);
     }

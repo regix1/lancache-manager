@@ -1,10 +1,14 @@
 import React, { useId } from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { Alert } from '@components/ui/Alert';
 import Badge from '@components/ui/Badge';
 import { Button } from '@components/ui/Button';
 import { Modal } from '@components/ui/Modal';
 import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
+import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
+import { useMockMode } from '@contexts/useMockMode';
 import { useTranslation } from 'react-i18next';
+import type { FailureAttempt } from '@utils/failureAttempt';
 import { formatCount } from '@utils/formatters';
 import '@components/features/management/managementSectionContent.css';
 
@@ -18,6 +22,9 @@ interface FullScanRequiredModalProps {
   showDownloadOption?: boolean;
   isSteamWebApiAvailable?: boolean;
   isDownloading?: boolean;
+  isStartingScan?: boolean;
+  /** Why the last click started nothing. The two choices are the way to try again. */
+  failure?: (FailureAttempt & { title?: string }) | null;
 }
 
 export const FullScanRequiredModal: React.FC<FullScanRequiredModalProps> = ({
@@ -29,9 +36,13 @@ export const FullScanRequiredModal: React.FC<FullScanRequiredModalProps> = ({
   onDownloadFromGitHub,
   showDownloadOption = true,
   isSteamWebApiAvailable = false,
-  isDownloading = false
+  isDownloading = false,
+  isStartingScan = false,
+  failure = null
 }) => {
   const { t } = useTranslation();
+  const { mockMode } = useMockMode();
+  const demoReason = mockMode ? t('management.sections.settings.mockModeActive') : '';
   const webApiNoteId = useId();
 
   return (
@@ -84,16 +95,24 @@ export const FullScanRequiredModal: React.FC<FullScanRequiredModalProps> = ({
                     {t('modals.fullScan.github.summary')}
                   </p>
                 </div>
-                <Button
-                  onClick={onDownloadFromGitHub}
-                  variant="filled"
-                  color="run"
-                  loading={isDownloading}
-                  aria-busy={isDownloading}
+                <DisabledActionGate
+                  disabled={mockMode}
+                  reason={demoReason}
+                  label={t('modals.fullScan.github.downloadButton')}
                   className="full-scan-modal-choice-action"
                 >
-                  {t('modals.fullScan.github.downloadButton')}
-                </Button>
+                  <Button
+                    onClick={onDownloadFromGitHub}
+                    variant="filled"
+                    color="run"
+                    loading={isDownloading}
+                    disabled={mockMode || isStartingScan}
+                    aria-busy={isDownloading}
+                    fullWidth
+                  >
+                    {t('modals.fullScan.github.downloadButton')}
+                  </Button>
+                </DisabledActionGate>
               </div>
             )}
 
@@ -122,17 +141,32 @@ export const FullScanRequiredModal: React.FC<FullScanRequiredModalProps> = ({
                   </p>
                 )}
               </div>
-              <Button
-                onClick={onConfirm}
-                variant="default"
-                disabled={!isSteamWebApiAvailable || isDownloading}
-                aria-describedby={isSteamWebApiAvailable ? undefined : webApiNoteId}
+              <DisabledActionGate
+                disabled={mockMode}
+                reason={demoReason}
+                label={t('modals.fullScan.full.startButton')}
                 className="full-scan-modal-choice-action"
               >
-                {t('modals.fullScan.full.startButton')}
-              </Button>
+                <Button
+                  onClick={onConfirm}
+                  variant="default"
+                  loading={isStartingScan}
+                  disabled={mockMode || !isSteamWebApiAvailable || isDownloading}
+                  aria-busy={isStartingScan}
+                  aria-describedby={isSteamWebApiAvailable ? undefined : webApiNoteId}
+                  fullWidth
+                >
+                  {t('modals.fullScan.full.startButton')}
+                </Button>
+              </DisabledActionGate>
             </div>
           </div>
+
+          {failure !== null && (
+            <Alert key={failure.attempt} color="error" icon={null} title={failure.title}>
+              {failure.text}
+            </Alert>
+          )}
         </div>
       </ModalScrollLayout>
     </Modal>

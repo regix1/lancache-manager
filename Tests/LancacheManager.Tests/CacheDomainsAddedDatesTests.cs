@@ -135,6 +135,49 @@ public sealed class CacheDomainsAddedDatesTests : IDisposable
     }
 
     [Fact]
+    public async Task WhileDockerIsUnread_NoDateIsShownAndNothingIsAskedAsync()
+    {
+        _environment.UnreadKeys.Add("NOFETCH");
+
+        CacheDomainsService service = NewService();
+        Dictionary<string, DateTime> dates = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+
+        Assert.Empty(dates);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("""{"sha":"bad","commit":null}""")]
+    [InlineData("""{"sha":"bad","commit":{"committer":null}}""")]
+    [InlineData("""{"sha":"bad","commit":{"committer":{"date":5}}}""")]
+    public async Task OneWrongCommitAmongThree_LeavesTheDatesOfTheOtherTwoAsync(string wrongCommit)
+    {
+        _handler.Answers[$"{CommitsUrl}?sha=master"] = "["
+            + JsonSerializer.Serialize(Commit("c298", "2026-10-30T18:31:41Z")) + ","
+            + wrongCommit + ","
+            + JsonSerializer.Serialize(Commit("c299", "2026-10-30T17:55:58Z")) + ","
+            + JsonSerializer.Serialize(Commit("c296", "2026-10-12T11:05:57Z")) + "]";
+
+        CacheDomainsService service = NewService();
+        Dictionary<string, DateTime> dates = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi", _xboxAdded[0]], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+
+        Assert.Equal(_blurAddedUtc, dates["blur-updates.lanparty.fyi"]);
+        Assert.Equal(_nintendoAddedUtc, dates[_xboxAdded[0]]);
+    }
+
+    [Fact]
+    public async Task OneWrongFileInACommit_LeavesTheDatesOfTheOtherFilesAsync()
+    {
+        _handler.Answers[$"{CommitsUrl}/c298"] = """{"files":[null,{"filename":"blur.txt","patch":"@@ -0,0 +1 @@\n+blur-updates.lanparty.fyi"}]}""";
+
+        CacheDomainsService service = NewService();
+        Dictionary<string, DateTime> dates = await service.GetAddedDatesAsync(["blur-updates.lanparty.fyi"], [KnownXboxName], service.GetCurrentSource(), CancellationToken.None);
+
+        Assert.Equal(_blurAddedUtc, dates["blur-updates.lanparty.fyi"]);
+    }
+
+    [Fact]
     public async Task RateLimitedLookup_GivesNoDateAndWaitsBeforeAskingAgain()
     {
         _handler.Status = HttpStatusCode.Forbidden;

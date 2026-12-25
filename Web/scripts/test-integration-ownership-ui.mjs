@@ -1856,7 +1856,7 @@ test(
                       locale === 'en'
                         ? 'A very long city and region description'
                         : '一个非常长的城市和地区描述',
-                    when: t('activeSessions.labels.lastSeenShort')
+                    when: t('user.panes.time.justNow')
                   }),
                   selected: false,
                   onSelect: noop

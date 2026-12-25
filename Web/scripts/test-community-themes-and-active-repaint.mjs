@@ -243,6 +243,7 @@ test('replacing or refreshing the active theme file repaints the page across upl
           uploads += 1;
           servedToml = newOceanToml;
           servedVersion = 'v2';
+          globalThis.window.dispatchEvent(new CustomEvent('themes-changed'));
           return reply(200, {
             success: true,
             themeId: 'ocean',
@@ -263,6 +264,7 @@ test('replacing or refreshing the active theme file repaints the page across upl
         selectedTheme: 'ocean',
         onLoadThemes: () => loadThemesFromService()
       });
+      page.themeService.setupPreferenceListeners();
 
       try {
         await quietConsole(async () => {
@@ -318,6 +320,7 @@ test('replacing or refreshing the active theme file repaints the page across upl
           const file = options.body?.get('file');
           servedToml = await file.text();
           servedVersion = 'v2';
+          globalThis.window.dispatchEvent(new CustomEvent('themes-changed'));
           return reply(200, {
             success: true,
             themeId: 'sage-wood',
@@ -338,6 +341,7 @@ test('replacing or refreshing the active theme file repaints the page across upl
         selectedTheme: 'sage-wood',
         onLoadThemes: () => loadThemesFromService()
       });
+      page.themeService.setupPreferenceListeners();
       const importer = mountImporter(page.themeService);
       const importerProps = () => ofType(manager.drawn(), 'CommunityThemeImporter')[0].props;
 

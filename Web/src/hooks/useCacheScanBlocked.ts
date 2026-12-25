@@ -51,10 +51,10 @@ export function useCacheScanBlocked(): CacheScanGate {
   // The mount, a push and a reconnect can overlap; only the newest read writes the gate.
   const scanRequestRef = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (changedAt: number) => {
     const request = ++scanRequestRef.current;
     try {
-      const result = await ApiService.getCacheScanBlocked();
+      const result = await ApiService.getCacheScanBlocked(changedAt);
       if (request !== scanRequestRef.current) return;
       setAnswer(result.blocked ? 'blocked' : 'clear');
       setBlockedReason(result.reason ?? '');
@@ -68,12 +68,14 @@ export function useCacheScanBlocked(): CacheScanGate {
   }, []);
 
   useEffect(() => {
-    void refresh();
+    // A read still out from a page that was left may be older than a change this page never heard
+    // of. Sections that mount together still share one.
+    void refresh(performance.now());
   }, [refresh]);
 
   useEffect(() => {
     const handleChanged = () => {
-      void refresh();
+      void refresh(performance.now());
     };
     on('CacheScanBlockedChanged', handleChanged);
     return () => {
@@ -83,7 +85,7 @@ export function useCacheScanBlocked(): CacheScanGate {
 
   // The event carries no payload, so one missed while the socket was down leaves this stale.
   useReconnectRefetch(isConnected, () => {
-    void refresh();
+    void refresh(performance.now());
   });
 
   let tooltip = '';

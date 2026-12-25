@@ -36,9 +36,16 @@ export const NO_DETECTION = {
 
 /**
  * A dashboard batch with every section answered from what the server holds: `scanStale` is its
- * outdated mark, `clients` the clients its downloads list, `detection` its game detection.
+ * outdated mark, `clients` the clients its downloads list, `clientOptions` and `recentDownloads` the
+ * client filter and the newest downloads, `detection` its game detection.
  */
-const batchFor = ({ scanStale, clients = [], detection = NO_DETECTION }) => ({
+const batchFor = ({
+  scanStale,
+  clients = [],
+  clientOptions = [],
+  recentDownloads = { groups: [], rows: [] },
+  detection = NO_DETECTION
+}) => ({
   cache: { totalCacheSize: 8192, usedCacheSize: 4096, hasCacheScan: true, scanStale },
   clients,
   services: [],
@@ -46,8 +53,8 @@ const batchFor = ({ scanStale, clients = [], detection = NO_DETECTION }) => ({
   downloadTotals: {},
   filteredDownloadTotals: {},
   serviceOptions: [],
-  clientOptions: [],
-  recentDownloads: { groups: [], rows: [] },
+  clientOptions,
+  recentDownloads,
   detection,
   sparklines: {},
   hourlyActivity: {},
@@ -55,12 +62,14 @@ const batchFor = ({ scanStale, clients = [], detection = NO_DETECTION }) => ({
 });
 
 /**
- * The shipped provider in `range`. `server` is what the next batch answers with; the returned
+ * The shipped provider in `range`. `server` is what the next batch answers with. A batch sent while
+ * `server.refused` is true fails, one sent while `server.held` is a promise answers once that
+ * resolves, and `authMode` is the kind of viewer. `reconnect` runs the read after a reconnect; the returned
  * `cacheInfo` reads what the provider hands `useStats`, which both cards read, and `frames` holds
  * every value the provider handed its children, one per draw. The live refresh throttle runs its
  * callback on the next timer pass, as the refresh-rate interval would.
  */
-export const mountDashboard = (range, server) => {
+export const mountDashboard = (range, server, authMode = 'authenticated') => {
   const signalR = eventHub();
   const timers = [];
   const setTimeout = (run) => {
@@ -72,6 +81,7 @@ export const mountDashboard = (range, server) => {
     if (timer) timer.done = true;
   };
   let batches = 0;
+  let reconnect = null;
   const timeFilter = {
     getTimeRangeParams: () => RANGES[range],
     timeRange: range,
@@ -98,7 +108,11 @@ export const mountDashboard = (range, server) => {
       ApiService: {
         getDashboardBatch: async () => {
           batches += 1;
-          return batchFor(server);
+          const batch = batchFor(server);
+          const refused = server.refused === true;
+          await server.held;
+          if (refused) throw new Error('HTTP 503');
+          return batch;
         },
         getEvents: async () => []
       },
@@ -114,9 +128,11 @@ export const mountDashboard = (range, server) => {
       useRefreshRate: () => refreshRate,
       useRefreshThrottle: () => scheduleLiveRefresh,
       useSignalR: () => signalR,
-      useAuth: () => ({ hasSession: true, isLoading: false }),
+      useAuth: () => ({ hasSession: true, authMode, isLoading: false }),
       useConnectionLost: () => false,
-      useReconnectRefetch: () => undefined,
+      useReconnectRefetch: (_connected, onReconnect) => {
+        reconnect = onReconnect;
+      },
       // The clear's repair runs on for the whole case: the outdated mark must not wait for its end.
       useRepairEnd: () => undefined,
       useTimezone: () => undefined,
@@ -150,8 +166,10 @@ export const mountDashboard = (range, server) => {
     settle,
     fire: signalR.deliver,
     events: signalR.events,
+    reconnect: () => reconnect(),
     cacheInfo: () => value.cacheInfo,
     clientStats: () => value.clientStats,
+    value: () => value,
     frames: () => frames,
     batches: () => batches
   };
@@ -162,8 +180,8 @@ export const mountDashboard = (range, server) => {
  * dashboard lists that client before `before` happens, so a case that goes on to remove it proves
  * something, and returns the dashboard with the number of batches it read so far.
  */
-export const mountListingOneClient = async (range, server, before) => {
-  const dashboard = mountDashboard(range, server);
+export const mountListingOneClient = async (range, server, before, authMode) => {
+  const dashboard = mountDashboard(range, server, authMode);
   dashboard.draw();
   await dashboard.settle();
   assert.equal(

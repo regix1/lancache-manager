@@ -27,8 +27,11 @@ export interface CacheRemovalTarget {
 export const CACHED_DETECTION_RELOAD_DELAY_MS = 500;
 export const LOADED_RESULTS_SESSION_KEY = 'gameCacheDetector_loadedNotificationShown';
 
-export const loadCachedDetectionSnapshot = async (): Promise<CachedDetectionSnapshot> => {
-  const result = await ApiService.getCachedGameDetection();
+/** `changedAt` is the `performance.now()` of the change this read is asked for, if there was one. */
+export const loadCachedDetectionSnapshot = async (
+  changedAt?: number
+): Promise<CachedDetectionSnapshot> => {
+  const result = await ApiService.getCachedGameDetection(changedAt);
 
   return {
     hasCachedResults: result.hasCachedResults,

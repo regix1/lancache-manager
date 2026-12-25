@@ -282,7 +282,9 @@ public sealed class LiveLogMonitorMountStallIsolationTests
             UnreadLogCountAnswerTests.WriteChild(
                 child,
                 $"printf '%s\\n' \"$@\" > '{argsFile}'\n" +
-                "printf '{\"is_processing\":false,\"status\":\"completed\",\"lines_processed\":6,\"files_processed\":1,\"bytes_deleted\":0,\"source_line_counts\":{\"access.log\":6},\"source_lines_since\":{\"access.log\":3}}' > \"$3\"\n");
+                "printf '%s\\n' '" + LogsControllerRustFileOperationsTests.CompletedEvent(
+                    "\"linesProcessed\":6,\"filesProcessed\":1,\"bytesDeleted\":0,\"sourceLineCounts\":{\"access.log\":6},"
+                    + "\"fileLineCounts\":{\"access.log\":6},\"sourceLinesSince\":{\"access.log\":3}") + "'\n");
             IPathResolver pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
             ((PathResolverProxy)(object)pathResolver).Root = root;
             using var processManager = new ProcessManager(NullLogger<ProcessManager>.Instance);

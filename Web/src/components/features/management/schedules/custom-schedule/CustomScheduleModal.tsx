@@ -361,6 +361,7 @@ function CustomScheduleModal({
 
   const {
     save: saveRefused,
+    latest,
     refusal,
     putBack,
     startOver
@@ -641,9 +642,16 @@ function CustomScheduleModal({
     setSaving(true);
     try {
       const result = await saveRefused(openedVersion);
-      if (result.status === 'saved') {
+      if (result.status === 'stale') return;
+      if (isSameSchedule(latest.current.candidate, candidate)) {
         onClose();
+        return;
       }
+      // The fields stay editable while the save runs; an edit made meanwhile stays on screen,
+      // unsaved, beside the schedule stored just now.
+      setOpenedVersion((opening) => ({ ...opening, customSchedule: candidate }));
+      setSaveError(null);
+      setSaveUnanswered(false);
     } catch (failure: unknown) {
       if (isUnansweredError(failure)) setSaveUnanswered(true);
       setSaveError(

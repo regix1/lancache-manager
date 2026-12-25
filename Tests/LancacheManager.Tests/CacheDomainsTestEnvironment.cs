@@ -21,8 +21,21 @@ internal sealed class CacheDomainsTestEnvironment : ILancacheEnvironmentSource
 
     public string? LateKey { get; set; }
 
+    /// <summary>The keys Docker was not read for; one that has a value stands in the .env file and is known.</summary>
+    public HashSet<string> UnreadKeys { get; } = [];
+
+    /// <summary>The keys that were read with the order to ask Docker again after a failed read.</summary>
+    public List<string> RereadKeys { get; } = [];
+
     public Task<EnvValueResult> GetValueAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken)
-        => GetValueAsync(key, cancellationToken);
+    {
+        if (rereadAfterFailure)
+        {
+            RereadKeys.Add(key);
+        }
+
+        return GetValueAsync(key, cancellationToken);
+    }
 
     public async Task<EnvValueResult> GetValueAsync(string key, CancellationToken cancellationToken)
     {
@@ -40,26 +53,30 @@ internal sealed class CacheDomainsTestEnvironment : ILancacheEnvironmentSource
             }
         }
 
+        string? value = key switch
+        {
+            "NOFETCH" => NoFetch,
+            "CACHE_DOMAINS_REPO" => Repo,
+            "CACHE_DOMAINS_BRANCH" => Branch,
+            _ => null
+        };
         return new EnvValueResult
         {
-            Value = key switch
-            {
-                "NOFETCH" => NoFetch,
-                "CACHE_DOMAINS_REPO" => Repo,
-                "CACHE_DOMAINS_BRANCH" => Branch,
-                _ => null
-            },
-            Source = EnvValueSource.EnvFile
+            Value = value,
+            Source = EnvValueSource.EnvFile,
+            DockerUnread = value is null && UnreadKeys.Contains(key)
         };
     }
 
     /// <summary>A service that keeps its data under <paramref name="rootDirectory"/>, reads this
-    /// environment and sends every request to <paramref name="handler"/>.</summary>
+    /// environment, or <paramref name="source"/> when the test gives one, and sends every request to
+    /// <paramref name="handler"/>.</summary>
     public CacheDomainsService NewService(
         string rootDirectory,
         HttpMessageHandler handler,
         CapturingLogger<CacheDomainsService> logger,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        ILancacheEnvironmentSource? source = null)
     {
         IPathResolver paths = CacheScanGateHarness.CreateProxy<IPathResolver>((method, _) =>
             method.Name == nameof(IPathResolver.GetDataDirectory) ? rootDirectory : null);
@@ -68,7 +85,7 @@ internal sealed class CacheDomainsTestEnvironment : ILancacheEnvironmentSource
             logger,
             paths,
             DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>(),
-            this,
+            source ?? this,
             new SingleHandlerHttpClients(handler),
             DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             clock ?? TimeProvider.System);

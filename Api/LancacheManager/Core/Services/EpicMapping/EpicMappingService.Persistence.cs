@@ -1,6 +1,5 @@
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Hubs;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Middleware;
 using Microsoft.EntityFrameworkCore;
@@ -20,12 +19,30 @@ public partial class EpicMappingService
         ("UnrealEngineLauncher", "Epic Games Launcher", "/Builds/UnrealEngineLauncher/")
     };
 
+    // Serializes the three methods that read the stored names or paths and then add the missing ones. Two at once would
+    // both add the same row, and the second save would break on the unique index and lose its whole set. It does not let
+    // its holder in twice, so none of the three may call another.
+    private static readonly SemaphoreSlim _mergeGate = new(1, 1);
+
     /// <summary>
     /// Ensure well-known non-game Epic CDN patterns exist in the DB. The Epic catalog API
     /// never publishes these (the launcher isn't a game), so we seed them locally.
     /// Idempotent - safe to call on every resolve.
     /// </summary>
     public async Task EnsureWellKnownPatternsAsync(CancellationToken cancellationToken = default)
+    {
+        await _mergeGate.WaitAsync(cancellationToken);
+        try
+        {
+            await EnsureWellKnownPatternsCoreAsync(cancellationToken);
+        }
+        finally
+        {
+            _mergeGate.Release();
+        }
+    }
+
+    private async Task EnsureWellKnownPatternsCoreAsync(CancellationToken cancellationToken)
     {
         using var db = _dbContextFactory.CreateDbContext();
         var now = DateTime.UtcNow;
@@ -83,6 +100,20 @@ public partial class EpicMappingService
         string sessionIdHash,
         string source = "prefill-login",
         CancellationToken cancellationToken = default)
+    {
+        await _mergeGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await MergeOwnedGamesCoreAsync(games, sessionIdHash, source, cancellationToken);
+        }
+        finally
+        {
+            _mergeGate.Release();
+        }
+    }
+
+    private async Task<MergeResult> MergeOwnedGamesCoreAsync(
+        List<OwnedGame> games, string sessionIdHash, string source, CancellationToken cancellationToken)
     {
         using var db = _dbContextFactory.CreateDbContext();
 
@@ -196,7 +227,7 @@ public partial class EpicMappingService
     /// Re-fetches catalog metadata for all known Epic games and updates ImageUrl if changed.
     /// Called during periodic catalog refresh to keep images current.
     /// </summary>
-    public async Task<int> PropagateGameImagesAsync(string accessToken, CancellationToken cancellationToken = default)
+    public async Task<int> PropagateGameImagesAsync(CancellationToken cancellationToken = default)
     {
         using var db = _dbContextFactory.CreateDbContext();
 
@@ -281,56 +312,46 @@ public partial class EpicMappingService
     /// when another login replaced this one during the token refresh. A failed read and a refused saved
     /// login throw, so the caller can warn.
     /// </returns>
-    public async Task<int> RefreshImagesAsync(CancellationToken cancellationToken = default)
+    /// <param name="onLoginWait">
+    /// Told true when the expired token has to wait for a container that uses the login, and false once the wait is over.
+    /// </param>
+    /// <param name="cancellationToken">Ends the refresh; a token request that was sent is still answered and stored first.</param>
+    public async Task<int> RefreshImagesAsync(Func<bool, Task>? onLoginWait = null, CancellationToken cancellationToken = default)
     {
-        if (!_isAuthenticated || _currentTokens == null)
+        // Kept for the whole run, so a sign-out during the library read does not take the token from under it.
+        EpicOAuthTokens? tokens = _currentTokens;
+        if (!_isAuthenticated || tokens is null)
         {
             _logger.LogWarning("Cannot refresh image URLs - not authenticated");
             return 0;
         }
 
         // Refresh token if expired
-        if (_currentTokens.ExpiresAt <= DateTime.UtcNow)
+        if (tokens.ExpiresAt <= DateTime.UtcNow)
         {
             _logger.LogInformation("Access token expired, refreshing before image URL update...");
-            // Read before the token it guards: a login saved after this line moves the version, so a refusal of the older
-            // token never clears it.
-            long version = _authStorage.GetIntegrationSnapshot().Version;
-            // The release check refuses the write once a logout began, so a cleared record never gets a refresh token back.
-            var releaseVersion = _authStorage.IntegrationReleaseVersion;
-            var refreshedAccountId = _currentTokens.AccountId;
             try
             {
-                EpicOAuthTokens tokens = await _epicApiClient.RefreshTokenAsync(_currentTokens.RefreshToken, cancellationToken);
-                _authStorage.UpdateAuthData(stored =>
-                {
-                    // a sign-in saved a different login during the token call; its tokens stay
-                    if (stored.AccountId != refreshedAccountId) IntegrationLease.Refuse("login-in-progress");
-                    stored.RefreshToken = tokens.RefreshToken;
-                    stored.DisplayName = tokens.DisplayName;
-                    stored.AccountId = tokens.AccountId;
-                    stored.LastAuthenticated = DateTime.UtcNow;
-                }, expectedReleaseVersion: releaseVersion);
-                _currentTokens = tokens;
-                _logger.LogInformation("Token refreshed successfully");
+                tokens = await TakeLoginAndRenewAsync(
+                    _authStorage.IntegrationReleaseVersion,
+                    _authStorage.GetIntegrationSnapshot().Auth.AccountId,
+                    onLoginWait ?? (static _ => Task.CompletedTask),
+                    null,
+                    cancellationToken);
             }
             catch (ValidationException ex)
             {
                 _logger.LogWarning(ex, "Saved Epic refresh token was rejected during image URL refresh");
-                bool signedOut = _authStorage.TryInvalidateAuth(version, DropSignIn);
-                if (signedOut) await _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged);
                 throw;
             }
-            // the write was refused because another login or a logout replaced this one; its tokens stay
-            catch (ConflictException)
-            {
-                return 0;
-            }
+            // another login or a logout replaced this one; its tokens stay
+            if (tokens is null) return 0;
+            _logger.LogInformation("Token refreshed successfully");
         }
 
         // Re-fetch owned games (this calls GetBestImageUrl which selects correct landscape images)
         _logger.LogInformation("Fetching owned games from Epic catalog...");
-        (List<OwnedGame> games, int failedGames) = await _epicApiClient.GetOwnedGamesAsync(_currentTokens.AccessToken, static (_, _) => Task.CompletedTask, cancellationToken);
+        (List<OwnedGame> games, int failedGames) = await _epicApiClient.GetOwnedGamesAsync(tokens.AccessToken, static (_, _) => Task.CompletedTask, cancellationToken);
         _logger.LogInformation("Got {Count} games from Epic catalog", games.Count);
 
         if (games.Count == 0)
@@ -353,7 +374,7 @@ public partial class EpicMappingService
             result.NewGames, result.UpdatedGames, result.UnchangedGames);
 
         // Also propagate to Downloads table
-        int imageUpdates = await PropagateGameImagesAsync(_currentTokens.AccessToken, cancellationToken);
+        int imageUpdates = await PropagateGameImagesAsync(cancellationToken);
         _logger.LogInformation("Propagated {Count} image URLs to Downloads table", imageUpdates);
 
         var totalUpdated = result.NewGames + result.UpdatedGames;
@@ -400,6 +421,19 @@ public partial class EpicMappingService
     {
         if (cdnInfos.Count == 0) return;
 
+        await _mergeGate.WaitAsync(cancellationToken);
+        try
+        {
+            await MergeCdnPatternsCoreAsync(cdnInfos, cancellationToken);
+        }
+        finally
+        {
+            _mergeGate.Release();
+        }
+    }
+
+    private async Task MergeCdnPatternsCoreAsync(List<CdnInfo> paths, CancellationToken cancellationToken)
+    {
         using var db = _dbContextFactory.CreateDbContext();
         var now = DateTime.UtcNow;
 
@@ -410,9 +444,9 @@ public partial class EpicMappingService
         var updatedCount = 0;
         var skippedCount = 0;
 
-        foreach (var info in cdnInfos)
+        foreach (CdnInfo path in paths)
         {
-            if (string.IsNullOrWhiteSpace(info.ChunkBaseUrl)) continue;
+            if (string.IsNullOrWhiteSpace(path.ChunkBaseUrl)) continue;
 
             // An empty AppId is not an Epic identity. GamesOnDiskCalculator.GetDownloadGameKey
             // buckets an empty EpicAppId as a named game, while the detection and persistence
@@ -421,33 +455,33 @@ public partial class EpicMappingService
             // chunk URL with no app attached, so drop the entry here: a pattern with no id
             // resolves to no game mapping anyway, and letting it through stamps the empty value
             // onto every download whose URL it matches.
-            if (string.IsNullOrWhiteSpace(info.AppId))
+            if (string.IsNullOrWhiteSpace(path.AppId))
             {
                 skippedCount++;
                 continue;
             }
 
-            if (existingPatterns.TryGetValue(info.ChunkBaseUrl, out var existing))
+            if (existingPatterns.TryGetValue(path.ChunkBaseUrl, out EpicCdnPattern? existing))
             {
                 existing.LastSeenAtUtc = now;
-                if (!string.IsNullOrWhiteSpace(info.Name))
-                    existing.Name = info.Name;
+                if (!string.IsNullOrWhiteSpace(path.Name))
+                    existing.Name = path.Name;
                 updatedCount++;
             }
             else
             {
                 var newPattern = new EpicCdnPattern
                 {
-                    AppId = info.AppId,
+                    AppId = path.AppId,
                     // the daemon sends no title for a game Epic no longer lists; the Epic id stands in
-                    Name = string.IsNullOrWhiteSpace(info.Name) ? info.AppId : info.Name,
-                    CdnHost = info.CdnHost,
-                    ChunkBaseUrl = info.ChunkBaseUrl,
+                    Name = string.IsNullOrWhiteSpace(path.Name) ? path.AppId : path.Name,
+                    CdnHost = path.CdnHost,
+                    ChunkBaseUrl = path.ChunkBaseUrl,
                     DiscoveredAtUtc = now,
                     LastSeenAtUtc = now
                 };
                 db.EpicCdnPatterns.Add(newPattern);
-                existingPatterns[info.ChunkBaseUrl] = newPattern;
+                existingPatterns[path.ChunkBaseUrl] = newPattern;
                 newCount++;
             }
         }

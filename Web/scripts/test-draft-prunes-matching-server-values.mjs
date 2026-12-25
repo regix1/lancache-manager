@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { eventHub, hookStore, turn } from './component-hooks.mjs';
+import { eventHub, hookStore, quietConsole, turn } from './component-hooks.mjs';
 import { elementsIn, inert } from './component-tree.mjs';
 import { guestPane, guestProps } from './guest-pane.mjs';
 import {
@@ -9,6 +9,7 @@ import {
   PREFILL_SERVICES,
   mountSessionPreferencesPane
 } from './session-preferences-pane.mjs';
+import { reply } from './sign-out-auth-service.mjs';
 
 /**
  * When an admin drafts an edit in `SessionPreferences` or `GuestConfiguration` and a server read or
@@ -257,3 +258,199 @@ test('SessionPreferences and GuestConfiguration prune draft entries when a serve
     `draft entries whose values matched newly stored server values stayed dirty on SaveBar: ${wrong.join('; ')}`
   );
 });
+
+const SESSION_LENGTH = 'user.panes.prefs.sessionLength';
+
+/**
+ * The Guest access pane on `props`, which a test changes as the page around it would, with `fetch`
+ * answering its requests. `deliver` hands it a server push and `reconnect` runs its read after a
+ * reconnect. `row` finds the control `type` of the row `label`, and `save` the Save bar.
+ */
+const mountGuestPane = (props, fetch) => {
+  const store = hookStore();
+  const Row = inert('PaneSettingRow');
+  const Bar = inert('SaveBar');
+  const Dropdown = inert('EnhancedDropdown');
+  const Formats = inert('MultiSelectDropdown');
+  const Button = inert('Button');
+  const socket = eventHub();
+  let reconnect;
+  const Pane = guestPane(store.hooks, (key) => key, {
+    useSignalR: () => socket,
+    useReconnectRefetch: (_connected, onReconnect) => {
+      reconnect = onReconnect;
+    },
+    PaneSettingRow: Row,
+    SaveBar: Bar,
+    EnhancedDropdown: Dropdown,
+    MultiSelectDropdown: Formats,
+    Button,
+    fetch
+  });
+  const draw = () => store.draw(() => Pane(props));
+  const settle = async () => {
+    for (let step = 0; step < 8; step += 1) {
+      await turn();
+      draw();
+    }
+  };
+  const row = (label, type) =>
+    elementsIn(
+      elementsIn(draw()).find((element) => element.type === Row && element.props.label === label)
+    ).find((element) => element.type === type)?.props;
+  return {
+    settle,
+    unmount: store.unmount,
+    deliver: socket.deliver,
+    reconnect: () => reconnect(),
+    length: () => row(SESSION_LENGTH, Dropdown),
+    reset: () => row(SESSION_LENGTH, Button),
+    formats: () => elementsIn(draw()).find((element) => element.type === Formats)?.props,
+    save: () =>
+      elementsIn(draw()).find(
+        (element) => element.type === Bar && element.props.label === 'common.save'
+      ).props
+  };
+};
+
+const LOST_ANSWERS = {
+  'its time ran out': () => new DOMException('The operation timed out.', 'TimeoutError'),
+  'the connection dropped': () => new TypeError('Failed to fetch')
+};
+const prefillAnswer = { enabledByDefault: false, durationHours: 2, maxThreadCount: null };
+
+test('a waiting Reset of the guest length names a default the server changed meanwhile', async () => {
+  const props = guestProps({ durationHours: 12, source: 'ui', envVarValue: 6 });
+  const pane = mountGuestPane(props, async () => reply(200, prefillAnswer));
+  await pane.settle();
+  pane.reset().onClick();
+  assert.equal(pane.length().value, '6');
+  props.guestDuration = { durationHours: 12, source: 'ui', envVarValue: 24 };
+  await pane.settle();
+  assert.equal(pane.length().value, '24');
+  assert.equal(pane.save().dirty, true, 'the Reset still waits for Save');
+  pane.unmount();
+});
+
+for (const [how, lost] of Object.entries(LOST_ANSWERS)) {
+  test(`a Reset of the guest length whose answer was lost (${how}) but which was stored leaves nothing unsaved and no failure`, async () => {
+    const props = guestProps({ durationHours: 12, source: 'ui', envVarValue: 6 });
+    props.onDurationChange = async () => {
+      throw lost();
+    };
+    const pane = mountGuestPane(props, async () => reply(200, prefillAnswer));
+    await pane.settle();
+    pane.reset().onClick();
+    pane.save().onSave();
+    await pane.settle();
+    assert.equal(pane.save().dirty, true, 'nothing shows yet that the Reset was stored');
+    assert.ok(pane.save().failure, 'the lost answer is told');
+
+    for (const source of ['default', 'config']) {
+      props.guestDuration = { durationHours: 6, source, envVarValue: 6 };
+      await pane.settle();
+      assert.equal(pane.save().dirty, false, `${source}: the stored Reset still shows as unsaved`);
+      assert.ok(!pane.save().failure, `${source}: the failure text stays`);
+    }
+    pane.unmount();
+  });
+
+  test(`allowed formats whose answer was lost (${how}) but which were stored move the default clock and leave nothing unsaved`, async () => {
+    const DEFAULTS = '/api/system/default-guest-preferences';
+    const stored = {
+      useLocalTimezone: true,
+      useUtcTimezone: false,
+      use24HourFormat: false,
+      sharpCorners: false,
+      disableTooltips: false,
+      showDatasourceLabels: true,
+      showClientNicknames: false,
+      allowedTimeFormats: ['local-12h', 'utc']
+    };
+    const fetch = async (url, options) => {
+      if (url === DEFAULTS) return reply(200, { ...stored });
+      if (url === `${DEFAULTS}/allowed-time-formats`) {
+        stored.allowedTimeFormats = JSON.parse(options.body).formats;
+        throw lost();
+      }
+      if (url === `${DEFAULTS}/clock`) {
+        const clock = JSON.parse(options.body);
+        Object.assign(stored, clock);
+        return reply(200, { clock });
+      }
+      return reply(200, prefillAnswer);
+    };
+    const pane = mountGuestPane(
+      guestProps({ durationHours: 6, source: 'default', envVarValue: 6 }),
+      fetch
+    );
+    await pane.settle();
+    pane.formats().onChange(['utc']);
+    pane.save().onSave();
+    await pane.settle();
+    assert.equal(stored.useUtcTimezone, true, 'the default clock is one of the allowed ones');
+    assert.equal(pane.save().dirty, false, 'the stored formats still show as unsaved');
+    assert.ok(!pane.save().failure, 'the failure text stays');
+    pane.unmount();
+  });
+}
+
+/** How the pane learns that the list was stored after its own read could not show it. */
+const LEARNS_LATER = {
+  'a read after a reconnect': (pane) => pane.reconnect(),
+  'the push of the late save': (pane) =>
+    pane.deliver('AllowedTimeFormatsChanged', { formats: ['utc'] })
+};
+
+for (const [how, learn] of Object.entries(LEARNS_LATER)) {
+  test(`allowed formats whose answer was lost and which only ${how} shows as stored move the default clock`, async () => {
+    const DEFAULTS = '/api/system/default-guest-preferences';
+    const stored = {
+      useLocalTimezone: true,
+      useUtcTimezone: false,
+      use24HourFormat: false,
+      sharpCorners: false,
+      disableTooltips: false,
+      showDatasourceLabels: true,
+      showClientNicknames: false,
+      allowedTimeFormats: ['local-12h', 'utc']
+    };
+    let connectionLost = false;
+    let clockSaves = 0;
+    const pane = mountGuestPane(
+      guestProps({ durationHours: 6, source: 'default', envVarValue: 6 }),
+      async (url, options) => {
+        if (url === `${DEFAULTS}/allowed-time-formats`) {
+          connectionLost = true;
+          stored.allowedTimeFormats = JSON.parse(options.body).formats;
+        }
+        if (connectionLost) throw new TypeError('Failed to fetch');
+        if (url === DEFAULTS) return reply(200, { ...stored });
+        if (url === `${DEFAULTS}/clock`) {
+          clockSaves += 1;
+          const clock = JSON.parse(options.body);
+          Object.assign(stored, clock);
+          return reply(200, { clock });
+        }
+        return reply(200, prefillAnswer);
+      }
+    );
+    await pane.settle();
+    pane.formats().onChange(['utc']);
+    await quietConsole(async () => {
+      pane.save().onSave();
+      await pane.settle();
+    });
+    assert.ok(pane.save().failure, 'the lost answer is told');
+    assert.equal(clockSaves, 0, 'nothing shows yet that the list was stored');
+
+    connectionLost = false;
+    learn(pane);
+    await pane.settle();
+    assert.equal(stored.useUtcTimezone, true, 'the default clock is one of the allowed ones');
+    assert.equal(clockSaves, 1);
+    assert.equal(pane.save().dirty, false, 'the stored formats still show as unsaved');
+    assert.ok(!pane.save().failure, 'the failure text stays');
+    pane.unmount();
+  });
+}

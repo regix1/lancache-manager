@@ -5,6 +5,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -193,18 +194,7 @@ public class PrefillLoginRunTests
     public async Task ARefreshAfterADropAppliesLoggedInToAnAlwaysOnPlatformSessionAsync(
         PrefillPlatform platform, string reply, bool signedIn)
     {
-        var contexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"prefill_login_refresh_{Guid.NewGuid():N}")
-            .Options);
-        var deps = new DaemonDeps(
-            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
-            new ConfigurationBuilder().Build(),
-            (IPathResolver)DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
-            (IStateService)DispatchProxy.Create<IStateService, NullReturningProxy>(),
-            new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance),
-            new PrefillCacheService(contexts, NullLogger<PrefillCacheService>.Instance),
-            new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()),
-            (ILancacheServerLocator)DispatchProxy.Create<ILancacheServerLocator, NullReturningProxy>());
+        DaemonDeps deps = NewDeps();
         DaemonStatus status = RunClient.Capabilities(Guid.NewGuid().ToString());
         status.Status = reply;
         var session = new DaemonSession
@@ -350,6 +340,528 @@ public class PrefillLoginRunTests
 
         Assert.Null(session.LastLoginFailureKey);
         Assert.Null(session.LastLoginFailure);
+    }
+
+    // A container that cannot read its saved login says so beside the error code. The sign-in ends on that reason, also
+    // while "Use my saved login" suppresses the prompts.
+    [Theory]
+    [InlineData(PrefillPlatform.Steam, "login-failed", false)]
+    [InlineData(PrefillPlatform.Steam, "auth-lost", false)]
+    [InlineData(PrefillPlatform.Epic, "login-failed", false)]
+    [InlineData(PrefillPlatform.Xbox, "login-failed", false)]
+    [InlineData(PrefillPlatform.Steam, "login-failed", true)]
+    [InlineData(PrefillPlatform.Steam, "auth-lost", true)]
+    [InlineData(PrefillPlatform.Epic, "login-failed", true)]
+    [InlineData(PrefillPlatform.Xbox, "login-failed", true)]
+    public async Task APushedUnreadableLoginFileEndsTheSignInWithThatReasonAsync(
+        PrefillPlatform platform, string errorCode, bool promptsSuppressed)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (DaemonSession session, SocketDaemonClient client, Guid operationId) = await StartSignInOnSocketClientAsync(platform, tracker);
+        session.SuppressLoginChallengePublication = promptsSuppressed;
+
+        client.ProcessMessage(FailedSignInPush(errorCode, """, "reasonCode": "login-file-unreadable" """));
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => session.LastLoginEnding is not null);
+
+        PrefillLoginEnding ending = Assert.IsType<PrefillLoginEnding>(session.LastLoginEnding);
+        Assert.Equal(OperationStatus.Failed, ending.Status);
+        Assert.Equal("errors.prefill.loginFileUnreadable", ending.StageKey);
+        Assert.Equal(session.LoginAttempt, ending.LoginAttempt);
+        OperationInfo operation = tracker.GetOperation(operationId)!;
+        Assert.Equal(OperationStatus.Failed, operation.Status);
+        Assert.Equal("errors.prefill.loginFileUnreadable", operation.FailureReason?.StageKey);
+        Assert.Contains(tracker.GetRuns().Runs, row => row.OperationId == operationId && row.Retained);
+        Assert.NotNull(session.LastLoginFailureMessage);
+        Assert.Null(session.PendingLoginChallenge);
+    }
+
+    // Both dialogs read the ending, the card reads the operation, and the Log in that still waits throws the failure.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APushOfTooManyAttemptsEndsTheSignInWithThatReasonAsync(bool promptsSuppressed)
+    {
+        const string stageKey = "errors.steam.tooManyAttempts";
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (DaemonSession session, SocketDaemonClient client, Guid operationId) =
+            await StartSignInOnSocketClientAsync(PrefillPlatform.Steam, tracker);
+        session.SuppressLoginChallengePublication = promptsSuppressed;
+
+        client.ProcessMessage(FailedSignInPush("login-failed", """, "reasonCode": "too-many-attempts" """));
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => session.LastLoginEnding is not null);
+
+        Assert.Equal(OperationStatus.Failed, session.LastLoginEnding?.Status);
+        Assert.Equal(stageKey, session.LastLoginEnding?.StageKey);
+        Assert.Equal(stageKey, tracker.GetOperation(operationId)!.FailureReason?.StageKey);
+        Assert.Equal(stageKey, session.LastLoginFailureKey);
+        Assert.Null(session.PendingLoginChallenge);
+        Assert.True(LocaleKeys.TranslatedInBothLocales(stageKey));
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam, "login-failed", "", "prefill.auth.signInRefused")]
+    [InlineData(PrefillPlatform.Steam, "auth-lost", "", "errors.steam.connectionFailed")]
+    [InlineData(PrefillPlatform.Epic, "login-failed", "", "prefill.auth.signInRefused")]
+    [InlineData(PrefillPlatform.Xbox, "login-failed", "", "prefill.auth.signInRefused")]
+    [InlineData(PrefillPlatform.Steam, "login-failed", """, "reasonCode": "something-newer" """, "prefill.auth.signInRefused")]
+    [InlineData(PrefillPlatform.Steam, "auth-lost", """, "reasonCode": "something-newer" """, "errors.steam.connectionFailed")]
+    [InlineData(PrefillPlatform.Epic, "login-failed", """, "reasonCode": "something-newer" """, "prefill.auth.signInRefused")]
+    [InlineData(PrefillPlatform.Xbox, "login-failed", """, "reasonCode": "something-newer" """, "prefill.auth.signInRefused")]
+    [InlineData(PrefillPlatform.Steam, "login-failed", """, "reasonCode": 7 """, "prefill.auth.signInRefused")]
+    public async Task APushWithoutAKnownReasonKeepsTheEndingOfItsErrorCodeAsync(
+        PrefillPlatform platform, string errorCode, string reasonField, string stageKey)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (DaemonSession session, SocketDaemonClient client, Guid operationId) = await StartSignInOnSocketClientAsync(platform, tracker);
+
+        client.ProcessMessage(FailedSignInPush(errorCode, reasonField));
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => session.LastLoginEnding is not null);
+
+        Assert.Equal(OperationStatus.Failed, session.LastLoginEnding?.Status);
+        Assert.Equal(stageKey, session.LastLoginEnding?.StageKey);
+        Assert.Equal(stageKey, tracker.GetOperation(operationId)!.FailureReason?.StageKey);
+    }
+
+    [Fact]
+    public async Task AnUnreadableLoginFilePushedDuringACancelLeavesTheSignInCanceledAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (DaemonSession session, SocketDaemonClient client, Guid operationId) =
+            await StartSignInOnSocketClientAsync(PrefillPlatform.Steam, tracker);
+        session.LoginCanceling = true;
+
+        client.ProcessMessage(FailedSignInPush("auth-lost", """, "reasonCode": "login-file-unreadable" """));
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => session.LastLoginEnding is not null);
+
+        Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)!.Status);
+        Assert.Equal(OperationStatus.Canceled, session.LastLoginEnding?.Status);
+        Assert.Equal("errors.integration.attemptExpired", session.LastLoginEnding?.StageKey);
+        Assert.Null(session.LastLoginFailureKey);
+    }
+
+    // A refused sign-in pushed while a Cancel is out ends as canceled, also when the container sends nothing after it: the
+    // Cancel is answered as canceled then too, and the next Log in can start.
+    [Theory]
+    [InlineData("login-file-unreadable", true)]
+    [InlineData("login-file-unreadable", false)]
+    [InlineData("too-many-attempts", true)]
+    [InlineData("too-many-attempts", false)]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    public async Task ARefusalPushedDuringACancelLeavesTheSignInCanceledAsync(string? reasonCode, bool cancelAnswered)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        var client = (ScriptedLoginDaemonClient)session.Client;
+        client.HoldCancelLogin = true;
+        client.CancelAcknowledged = cancelAnswered;
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+        await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, session.UserId);
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        session.AuthState = DaemonAuthState.UsernameRequired;
+
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await client.RaiseStatusAsync(new DaemonStatus
+        {
+            Status = "awaiting-login",
+            Message = "Login failed: refused",
+            ErrorCode = "login-failed",
+            ReasonCode = reasonCode
+        });
+        PrefillLoginEnding? endingAtPush = session.LastLoginEnding;
+        client.ReleaseCancelLogin.SetResult();
+
+        Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(OperationStatus.Canceled, endingAtPush?.Status);
+        Assert.Equal("errors.integration.attemptExpired", endingAtPush?.StageKey);
+        Assert.Same(endingAtPush, session.LastLoginEnding);
+        Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)?.Status);
+        Assert.Null(session.LastLoginFailureKey);
+        Assert.Null(session.LastLoginFailureMessage);
+        Assert.False(session.LoginCanceling);
+        Assert.True(session.LoginSettled);
+        Assert.Null(session.LoginOperationId);
+        Assert.Null(session.PendingLoginChallenge);
+        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+
+        client.HoldCancelLogin = false;
+        Assert.NotNull(await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, session.UserId));
+        Assert.Equal(2, client.StartLoginCallCount);
+    }
+
+    // The Log in reads the container's status last, and a refusal pushed during that read is not its answer once a
+    // Cancel is out.
+    [Fact]
+    public async Task ARefusalPushedDuringTheLastStatusReadOfACanceledLogInIsNotItsAnswerAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new ScriptedLoginDaemonClient { NeverAuthenticates = true, HoldCancelLogin = true };
+        client.StatusHandler = async _ =>
+        {
+            if (client.StartLoginCallCount > 0)
+            {
+                readEntered.TrySetResult();
+                await releaseRead.Task;
+            }
+            return new DaemonStatus { Type = "status", Status = "awaiting-login" };
+        };
+        session.Client = client;
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+
+        Task<CredentialChallenge?> logIn = daemon.StartPersistentLoginAsync(session.Id, null, () => { }, session.UserId);
+        await readEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await client.RaiseStatusAsync(new DaemonStatus
+        {
+            Status = "awaiting-login",
+            Message = "Login failed: refused",
+            ErrorCode = "login-failed"
+        });
+        releaseRead.SetResult();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => logIn.WaitAsync(TimeSpan.FromSeconds(10)));
+        client.ReleaseCancelLogin.SetResult();
+        await cancel.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)?.Status);
+        Assert.Equal(OperationStatus.Canceled, session.LastLoginEnding?.Status);
+        Assert.Null(session.LastLoginFailureMessage);
+        Assert.False(session.LoginCanceling);
+        Assert.True(session.LoginSettled);
+    }
+
+    // A sign-in whose request went away has ended as canceled, but the container may still work on its login. A Cancel the
+    // container leaves unanswered is canceled all the same, the log names what may still run, and nothing the container
+    // sends later brings the sign-in back.
+    [Fact]
+    public async Task LatePushesAfterAnUnansweredCancelDoNotBringTheCanceledSignInBackAsync()
+    {
+        var logger = new CapturingLogger();
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) =
+            CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true, logger: logger);
+        var client = new ScriptedLoginDaemonClient { HoldStartLogin = true, CancelAcknowledged = false };
+        session.Client = client;
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+        using var request = new CancellationTokenSource();
+        Task<CredentialChallenge?> logIn = daemon.StartPersistentLoginAsync(
+            session.Id, null, () => { }, session.UserId, cancellationToken: request.Token);
+        await client.StartLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        await request.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => logIn.WaitAsync(TimeSpan.FromSeconds(10)));
+        PrefillLoginEnding ending = Assert.IsType<PrefillLoginEnding>(session.LastLoginEnding);
+        Assert.Equal(OperationStatus.Canceled, ending.Status);
+        Assert.True(session.LoginLeftRunning);
+
+        Assert.True(await daemon.CancelLoginAsync(session.Id).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning
+            && entry.Message.Contains("may still work on that login", StringComparison.Ordinal));
+        await daemon.InvokeOnCredentialChallengeAsync(session, new CredentialChallenge
+        {
+            ChallengeId = "late-question",
+            CredentialType = "username",
+            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
+        });
+        await client.RaiseStatusAsync(new DaemonStatus { Status = "awaiting-login", Message = "Login failed: refused", ErrorCode = "login-failed" });
+        await client.RaiseStatusAsync(new DaemonStatus { Status = "logged-in" });
+
+        Assert.Same(ending, session.LastLoginEnding);
+        Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)?.Status);
+        Assert.Null(session.LoginOperationId);
+        Assert.Null(session.PendingLoginChallenge);
+        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+        Assert.False(session.LoginCanceling);
+        Assert.True(session.LoginLeftRunning);
+    }
+
+    // The container answers the login command itself with an error code while a Cancel is out.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALoginCommandRefusedDuringACancelLeavesTheSignInCanceledAsync(bool cancelAnswered)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        var client = new ScriptedLoginDaemonClient
+        {
+            NeverAuthenticates = true,
+            HoldStartLogin = true,
+            HoldCancelLogin = true,
+            CancelAcknowledged = cancelAnswered
+        };
+        session.Client = client;
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+        Task<CredentialChallenge?> logIn = daemon.StartPersistentLoginAsync(session.Id, null, () => { }, session.UserId);
+        await client.StartLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        client.LoginSendFailure = new DaemonCommandException("login-in-progress");
+        client.ReleaseStartLogin.SetResult();
+        await Record.ExceptionAsync(() => logIn.WaitAsync(TimeSpan.FromSeconds(10)));
+        client.ReleaseCancelLogin.SetResult();
+
+        Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(10)));
+        AssertCanceled(tracker, session, operationId);
+    }
+
+    // "Use my saved login" is refused by the container while a Cancel is out.
+    [Fact]
+    public async Task ASavedLoginRefusedDuringACancelLeavesTheSignInCanceledAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (_, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        using var daemon = new PrefillContainerOrchestrationTests.TestSteamDaemon(NewDeps(tracker), new RecordingContainerGateway())
+        {
+            HeldSavedLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var client = new ScriptedLoginDaemonClient { NeverAuthenticates = true };
+        session.Client = client;
+        daemon.InjectSession(session);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+        Task<CredentialChallenge?> logIn = DaemonTestMethods.StartSavedLoginAsync(daemon, session);
+        await daemon.SavedLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+
+        client.HoldCancelLogin = true;
+        int cancelsBefore = client.CancelLoginCallCount;
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => client.CancelLoginCallCount > cancelsBefore);
+        daemon.HeldSavedLogin.SetException(new DaemonCommandException("prefill-active"));
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => session.LastLoginEnding is not null);
+        client.ReleaseCancelLogin.SetResult();
+        await Record.ExceptionAsync(() => logIn.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(10)));
+        AssertCanceled(tracker, session, operationId);
+    }
+
+    // "Use my saved login" first cancels what the container still runs. A second one the container leaves unanswered
+    // fails the sign-in, but not one the person canceled meanwhile.
+    [Fact]
+    public async Task ASavedLoginCanceledBeforeItsCommandEndsCanceledAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (_, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        using var daemon = new PrefillContainerOrchestrationTests.TestSteamDaemon(NewDeps(tracker), new RecordingContainerGateway())
+        {
+            HeldSavedLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var client = new ScriptedLoginDaemonClient { NeverAuthenticates = true, HoldCancelLogin = true, CancelAcknowledged = false };
+        session.Client = client;
+        session.LoginCancelUnconfirmed = true;
+        daemon.InjectSession(session);
+        var ended = new List<OperationInfo>();
+        tracker.OperationCompleting += ended.Add;
+        Guid loginId = Guid.NewGuid();
+        Task<CredentialChallenge?> logIn = daemon.ReusePersistentIntegrationLoginAsync(
+            session.Id, null, () => { }, Guid.NewGuid(), new IntegrationLease(daemon, 0, null, () => { }, () => { }), loginId);
+        await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await daemon.CancelLoginAsync(session.Id, loginId: loginId);
+        client.ReleaseCancelLogin.SetResult();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => logIn.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(OperationStatus.Canceled, Assert.Single(ended).Status);
+        Assert.Null(session.LastLoginFailureMessage);
+        Assert.Null(session.LastLoginFailureKey);
+        Assert.False(daemon.SavedLoginEntered.Task.IsCompleted);
+    }
+
+    // The container goes away while a Cancel is out.
+    [Fact]
+    public async Task AContainerLostDuringACancelLeavesTheSignInCanceledAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        var client = (ScriptedLoginDaemonClient)session.Client;
+        client.HoldCancelLogin = true;
+        client.CancelAcknowledged = false;
+        await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, session.UserId);
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        session.AuthState = DaemonAuthState.UsernameRequired;
+
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "FailLostSessionAsync", session, client);
+        client.ReleaseCancelLogin.SetResult();
+
+        Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(10)));
+        AssertCanceled(tracker, session, operationId);
+        Assert.Equal(DaemonSessionStatus.Failed, session.Status);
+    }
+
+    // The session runs out, or the app stops, while a Cancel is out. The end of the session ends the run, so it needs no
+    // answer to the Cancel.
+    [Theory]
+    [InlineData("expiry", true)]
+    [InlineData("expiry", false)]
+    [InlineData("shutdown", true)]
+    [InlineData("shutdown", false)]
+    public async Task ASessionTheAppEndsDuringACancelLeavesTheSignInCanceledAsync(string endedBy, bool cancelAnswered)
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false);
+        var client = (ScriptedLoginDaemonClient)session.Client;
+        client.HoldCancelLogin = true;
+        client.CancelAcknowledged = cancelAnswered;
+        await daemon.StartLoginAsync(session.Id);
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        if (endedBy == "expiry")
+        {
+            session.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+            await daemon.ProcessSessionExpiryAsync(DateTime.UtcNow).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        else
+        {
+            await daemon.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        OperationInfo atSessionEnd = Assert.IsType<OperationInfo>(tracker.GetOperation(operationId));
+        Assert.Equal(OperationStatus.Canceled, atSessionEnd.Status);
+        Assert.Empty(atSessionEnd.Warnings);
+        client.ReleaseCancelLogin.SetResult();
+        Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(10)));
+        AssertCanceled(tracker, session, operationId);
+    }
+
+    // The database refuses the session's row while a Cancel is out, so the session leaves the list.
+    [Fact]
+    public async Task ASessionTakenOffTheListDuringACancelLeavesTheSignInCanceledAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        var client = (ScriptedLoginDaemonClient)session.Client;
+        client.HoldCancelLogin = true;
+        await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, session.UserId);
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "UnlistSessionAsync", session);
+
+        Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)?.Status);
+        client.ReleaseCancelLogin.SetResult();
+        Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(10)));
+        AssertCanceled(tracker, session, operationId);
+    }
+
+    // The answer with a banned name meets a Cancel that is already out. The name is still refused.
+    [Fact]
+    public async Task ABannedNameTypedDuringACancelLeavesTheSignInCanceledAsync()
+    {
+        const string bannedName = "banneduser";
+        var contexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"banned_name_cancel_{Guid.NewGuid():N}")
+            .Options);
+        await new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance).BanUserAsync(bannedName, "blocked account");
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        CredentialChallenge prompt = PersistentLoginSessionPinningTests.NewChallenge("name-prompt", "username");
+        var client = new ScriptedLoginDaemonClient(challengeOnLogin: prompt) { HoldCancelLogin = true };
+        (TestableSteamDaemonService daemon, DaemonSession session) = TestableSteamDaemonService.CreateSessionWithClient(
+            client, isPersistent: true, contexts: contexts, operationTracker: tracker);
+        using TestableSteamDaemonService ownedDaemon = daemon;
+        await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, Guid.NewGuid());
+        Guid operationId = Assert.IsType<Guid>(session.LoginOperationId);
+        Task<bool> cancel = daemon.CancelLoginAsync(session.Id);
+        await client.CancelLoginEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        ForbiddenException refusal = await Assert.ThrowsAsync<ForbiddenException>(
+            () => daemon.ProvideCredentialAsync(session.Id, prompt, bannedName));
+        client.ReleaseCancelLogin.SetResult();
+
+        Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("errors.prefill.banned", refusal.StageKey);
+        AssertCanceled(tracker, session, operationId);
+    }
+
+    private static void AssertCanceled(UnifiedOperationTracker tracker, DaemonSession session, Guid operationId)
+    {
+        Assert.Equal("errors.integration.attemptExpired", session.LastLoginEnding?.StageKey);
+        Assert.Equal(OperationStatus.Canceled, session.LastLoginEnding?.Status);
+        Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)?.Status);
+        Assert.Null(session.LastLoginFailureKey);
+        Assert.Null(session.LastLoginFailureMessage);
+        Assert.Null(session.LoginOperationId);
+        Assert.False(session.LoginCanceling);
+    }
+
+    // The automatic sign-in suppresses the prompts too and has no operation, so it records and shows nothing.
+    [Fact]
+    public async Task AnUnreadableLoginFileDuringTheAutomaticSignInStaysSilentAsync()
+    {
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (TestableSteamDaemonService daemon, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        session.AuthState = DaemonAuthState.LoggingIn;
+        session.SuppressLoginChallengePublication = true;
+
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ApplyStatusAsync", session,
+            new DaemonStatus { Status = "awaiting-login", ErrorCode = "auth-lost", ReasonCode = "login-file-unreadable" }, null);
+
+        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+        Assert.Null(session.LastLoginFailureKey);
+        Assert.Null(session.LastLoginEnding);
+        Assert.Empty(tracker.GetRuns().Runs);
+    }
+
+    // "Use my saved login" waits up to 2 minutes for the container's answer. An unreadable login file is that answer.
+    [Theory]
+    [InlineData("login-failed")]
+    [InlineData("auth-lost")]
+    public async Task ASavedLoginEndsAtOnceWhenTheContainerCannotReadItsLoginFileAsync(string errorCode)
+    {
+        TimeSpan endLimit = TimeSpan.FromSeconds(10);
+        var tracker = new UnifiedOperationTracker(null!, NullLogger<UnifiedOperationTracker>.Instance);
+        (_, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: true);
+        using var daemon = new PrefillContainerOrchestrationTests.TestSteamDaemon(NewDeps(tracker), new RecordingContainerGateway())
+        {
+            HeldSavedLogin = new TaskCompletionSource(),
+            SavedLoginAccepted = true
+        };
+        daemon.HeldSavedLogin.SetResult();
+        var readAfterLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new ScriptedLoginDaemonClient
+        {
+            StatusHandler = _ =>
+            {
+                if (daemon.SavedLoginEntered.Task.IsCompleted) readAfterLogin.TrySetResult();
+                return Task.FromResult<DaemonStatus?>(new DaemonStatus { Status = "not-logged-in" });
+            }
+        };
+        session.Client = client;
+        daemon.InjectSession(session);
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+
+        Task<CredentialChallenge?> login = DaemonTestMethods.StartSavedLoginAsync(daemon, session);
+        await readAfterLogin.Task.WaitAsync(endLimit);
+        Assert.NotNull(session.LoginOperationId);
+        await client.RaiseStatusAsync(new DaemonStatus
+        {
+            Status = "awaiting-login",
+            Message = "The container text.",
+            ErrorCode = errorCode,
+            ReasonCode = "login-file-unreadable"
+        });
+
+        Assert.True(await Task.WhenAny(login, Task.Delay(endLimit)) == login,
+            "The saved login still waits 10 seconds after the container said it cannot read its login file.");
+        Assert.Null(await login);
+        Assert.Equal(OperationStatus.Failed, session.LastLoginEnding?.Status);
+        Assert.Equal("errors.prefill.loginFileUnreadable", session.LastLoginEnding?.StageKey);
+        (_, ErrorResponse? refusal) = await daemon.ResolveStartWithoutChallengeAsync(session, loginCommandDispatched: true);
+        Assert.Equal("errors.prefill.loginFileUnreadable", refusal?.StageKey);
     }
 
     /// <summary>
@@ -927,7 +1439,8 @@ public class PrefillLoginRunTests
 
     /// <summary>
     /// A start while the previous sign-in still runs with its prompt answered ends that sign-in first, so the
-    /// daemon's late refusal (it names no attempt) ends the sign-in it belongs to and never the new one.
+    /// daemon's late refusal (it names no attempt) meets that sign-in's cancel, leaves it canceled and never ends the
+    /// new one.
     /// </summary>
     [Fact]
     public async Task ANewStartEndsTheUnfinishedSignInBeforeItTakesItsAttempt()
@@ -964,9 +1477,10 @@ public class PrefillLoginRunTests
         }
 
         var firstEnding = Assert.IsType<PrefillLoginEnding>(daemon.GetLoginEnding(session, firstAttempt));
-        Assert.Equal(OperationStatus.Failed, firstEnding.Status);
-        Assert.Equal("prefill.auth.signInRefused", firstEnding.StageKey);
+        Assert.Equal(OperationStatus.Canceled, firstEnding.Status);
+        Assert.Equal("errors.integration.attemptExpired", firstEnding.StageKey);
         Assert.Null(daemon.GetLoginEnding(session, firstAttempt + 1));
+        Assert.Null(session.LastLoginFailureMessage);
         Assert.NotEqual(firstRunId, session.LoginOperationId);
         Assert.Equal(1, client.CancelLoginCallCount);
     }
@@ -1419,6 +1933,59 @@ public class PrefillLoginRunTests
             SessionType = SessionType.Admin
         };
         return controller;
+    }
+
+    /// <summary>The socket text of a failed sign-in. <paramref name="reasonField"/> goes in as written, so it can be missing.</summary>
+    private static string FailedSignInPush(string errorCode, string reasonField)
+        => $$$"""{"type":"auth-state","data":{"state":"awaiting-login","message":"The container text.","errorCode":"{{{errorCode}}}"{{{reasonField}}}}}""";
+
+    /// <summary>
+    /// Starts a sign-in that waits at a question, then puts a client in place that reads raw socket text and hands each
+    /// status push to the session.
+    /// </summary>
+    private static async Task<(DaemonSession Session, SocketDaemonClient Client, Guid OperationId)> StartSignInOnSocketClientAsync(
+        PrefillPlatform platform, IUnifiedOperationTracker tracker)
+    {
+        (TestableSteamDaemonService steam, DaemonSession session) = CreateSessionWithClient(tracker, Guid.NewGuid(), isPersistent: false);
+        PrefillDaemonServiceBase daemon = steam;
+        if (platform == PrefillPlatform.Epic)
+        {
+            var epic = new TestEpicDaemon(NewDeps(tracker), new RecordingContainerGateway());
+            epic.InjectSession(session);
+            daemon = epic;
+        }
+        else if (platform == PrefillPlatform.Xbox)
+        {
+            var xbox = new TestXboxDaemon(NewDeps(tracker), new RecordingContainerGateway());
+            xbox.InjectSession(session);
+            daemon = xbox;
+        }
+        session.Platform = platform.ToString();
+
+        CredentialChallenge? question = await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, session.UserId);
+        session.PendingLoginChallenge = question;
+        session.AuthState = DaemonAuthState.LoggingIn;
+        SocketDaemonClient client = DaemonTestMethods.NewSocketClient();
+        session.Client = client;
+        DaemonTestMethods.ApplyStatusPushes(daemon, session);
+        return (session, client, Assert.IsType<Guid>(session.LoginOperationId));
+    }
+
+    internal static DaemonDeps NewDeps(IUnifiedOperationTracker? tracker = null, ISignalRNotificationService? notifications = null)
+    {
+        var contexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"prefill_login_deps_{Guid.NewGuid():N}")
+            .Options);
+        return new DaemonDeps(
+            notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            new ConfigurationBuilder().Build(),
+            DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
+            DispatchProxy.Create<IStateService, NullReturningProxy>(),
+            new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance),
+            new PrefillCacheService(contexts, NullLogger<PrefillCacheService>.Instance),
+            new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()),
+            DispatchProxy.Create<ILancacheServerLocator, NullReturningProxy>(),
+            OperationTracker: tracker);
     }
 
     internal static (TestableSteamDaemonService Daemon, DaemonSession Session) CreateSessionWithClient(

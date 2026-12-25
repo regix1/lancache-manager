@@ -1,4 +1,5 @@
 import React from 'react';
+import { Alert } from '@components/ui/Alert';
 import { Modal } from '@components/ui/Modal';
 import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { Button } from '@components/ui/Button';
@@ -27,6 +28,8 @@ interface XboxAuthModalState {
   error: string | null;
   /** Persistent-container flow only: the i18n key of what the Log in waits for before it starts. */
   loginWaitKey?: string | null;
+  /** Persistent-container flow only: Xbox refused the saved account, so this device code is a new one. */
+  accountRefused?: boolean;
 }
 
 interface XboxAuthModalActions {
@@ -274,57 +277,66 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
 
           {/* Device-code state - show the user code + verification URL */}
           {shown.needsDeviceCode && (
-            <>
-              <h3 className="text-base font-semibold text-themed-primary">
-                {t('modals.xboxAuth.enterCodeTitle')}
-              </h3>
-              <div className="login-task">
-                {shown.deviceUserCode && (
-                  <div className="well-surface flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-                    <span className="font-mono text-xl font-bold tracking-widest text-themed-primary select-all break-all">
-                      {shown.deviceUserCode}
-                    </span>
-                    <span className="caps-label">{t('modals.xboxAuth.yourCode')}</span>
-                  </div>
-                )}
+            <h3 className="text-base font-semibold text-themed-primary">
+              {t('modals.xboxAuth.enterCodeTitle')}
+            </h3>
+          )}
 
-                {/* Copy and open share one width, so the copied/failed feedback never moves them.
-                    They stack below 640px: at 390px half the row is narrower than "Open
-                    Microsoft page" on one line. */}
-                <div className="flex flex-col gap-3 sm:flex-row">
-                  {shown.deviceUserCode && (
-                    <Button
-                      variant="default"
-                      onClick={handleCopyCode}
-                      disabled={shown.canAuthenticate === false}
-                      className="sm:w-48 min-h-[44px] sm:min-h-10"
-                    >
-                      {copied
-                        ? t('modals.xboxAuth.codeCopied')
-                        : copyFailed
-                          ? t('modals.xboxAuth.copyFailed')
-                          : t('modals.xboxAuth.copyCode')}
-                    </Button>
-                  )}
-                  {shown.deviceVerificationUri && (
-                    <Button
-                      variant="default"
-                      onClick={handleOpenVerificationUrl}
-                      disabled={shown.canAuthenticate === false}
-                      className="sm:w-48 min-h-[44px] sm:min-h-10"
-                    >
-                      {t('modals.xboxAuth.openVerification')}
-                    </Button>
-                  )}
+          {/* Rendered in every state, like the strip above: a live region announces only what comes
+            into it after the page has it. Empty, it takes no gap. */}
+          <div className="login-task" role="status">
+            {shown.accountRefused && (
+              <Alert color="warning">{t('prefill.auth.xboxAccountRefused')}</Alert>
+            )}
+          </div>
+
+          {shown.needsDeviceCode && (
+            <div className="login-task">
+              {shown.deviceUserCode && (
+                <div className="well-surface flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                  <span className="font-mono text-xl font-bold tracking-widest text-themed-primary select-all break-all">
+                    {shown.deviceUserCode}
+                  </span>
+                  <span className="caps-label">{t('modals.xboxAuth.yourCode')}</span>
                 </div>
+              )}
 
-                <ol className="list-decimal pl-5 text-sm text-themed-secondary">
-                  <li>{t('modals.xboxAuth.instructions.open')}</li>
-                  <li>{t('modals.xboxAuth.instructions.approve')}</li>
-                  <li>{t('modals.xboxAuth.instructions.closes')}</li>
-                </ol>
+              {/* Copy and open share one width, so the copied/failed feedback never moves them.
+                  They stack below 640px: at 390px half the row is narrower than "Open
+                  Microsoft page" on one line. */}
+              <div className="flex flex-col gap-3 sm:flex-row">
+                {shown.deviceUserCode && (
+                  <Button
+                    variant="default"
+                    onClick={handleCopyCode}
+                    disabled={shown.canAuthenticate === false}
+                    className="sm:w-48 min-h-[44px] sm:min-h-10"
+                  >
+                    {copied
+                      ? t('modals.xboxAuth.codeCopied')
+                      : copyFailed
+                        ? t('modals.xboxAuth.copyFailed')
+                        : t('modals.xboxAuth.copyCode')}
+                  </Button>
+                )}
+                {shown.deviceVerificationUri && (
+                  <Button
+                    variant="default"
+                    onClick={handleOpenVerificationUrl}
+                    disabled={shown.canAuthenticate === false}
+                    className="sm:w-48 min-h-[44px] sm:min-h-10"
+                  >
+                    {t('modals.xboxAuth.openVerification')}
+                  </Button>
+                )}
               </div>
-            </>
+
+              <ol className="list-decimal pl-5 text-sm text-themed-secondary">
+                <li>{t('modals.xboxAuth.instructions.open')}</li>
+                <li>{t('modals.xboxAuth.instructions.approve')}</li>
+                <li>{t('modals.xboxAuth.instructions.closes')}</li>
+              </ol>
+            </div>
           )}
         </div>
       </ModalScrollLayout>

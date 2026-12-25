@@ -966,7 +966,7 @@ public sealed class SpeedActivityTests
     internal static Task BeginChildAsync(RustSpeedTrackerService tracker, Guid runId, DatasourceService datasources) =>
         (Task)typeof(RustSpeedTrackerService)
             .GetMethod("BeginRunAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(tracker, [runId, CacheScanGateHarness.CaptureRoots(datasources), Now, CancellationToken.None])!;
+            .Invoke(tracker, [runId, CacheScanGateHarness.CaptureRoots(datasources), CancellationToken.None])!;
 
     private static DownloadSpeedSnapshot QuietFrame(long revision) => new()
     {

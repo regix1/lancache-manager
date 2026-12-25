@@ -8,7 +8,8 @@ import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
 import { useManagerLoading } from '@hooks/useManagerLoading';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
+import { ownCreateIn, type UnansweredCreate } from '@utils/ownCreate';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { API_BASE } from '@utils/constants';
 import type { SaveResult } from '@/types';
@@ -25,8 +26,14 @@ export interface UserAccountsState {
   /** True once one load finished without error; a later failure never clears it. */
   loaded: boolean;
   reload: () => Promise<void>;
-  /** Creates (editor.account null) or edits an account. Throws the server's refusal. */
-  saveAccount: (editor: AccountEditor) => Promise<SaveResult<UserAccount, UserAccount>>;
+  /**
+   * Creates (editor.account null) or edits an account. Throws the server's refusal. A create that
+   * gets no answer is added to `unansweredCreates`, which the open form keeps for its next save.
+   */
+  saveAccount: (
+    editor: AccountEditor,
+    unansweredCreates: UnansweredCreate<AccountEditor, string>[]
+  ) => Promise<SaveResult<UserAccount, UserAccount>>;
   /** Reports its own failure; a repeat call for an account whose request is out is ignored. */
   setAccountDisabled: (account: UserAccount, disabled: boolean) => void;
   /** Throws the server's refusal. */
@@ -146,7 +153,7 @@ export const useUserAccounts = (): UserAccountsState => {
 
   const reload = useCallback(() => loadAccounts(true), [loadAccounts]);
 
-  const saveAccount = async (
+  const sendAccount = async (
     open: AccountEditor
   ): Promise<SaveResult<UserAccount, UserAccount>> => {
     const url = open.account ? `${API_BASE}/accounts/${open.account.id}` : `${API_BASE}/accounts`;
@@ -176,12 +183,82 @@ export const useUserAccounts = (): UserAccountsState => {
 
     accountsWriteRef.current += 1;
     setAccounts((prev: UserAccount[]) =>
-      (open.account
-        ? prev.map((account: UserAccount) => (account.id === saved.id ? saved : account))
-        : [...prev.filter((account: UserAccount) => account.id !== saved.id), saved]
-      ).sort((a: UserAccount, b: UserAccount) => a.username.localeCompare(b.username))
+      [...prev.filter((account: UserAccount) => account.id !== saved.id), saved].sort(
+        (a: UserAccount, b: UserAccount) => a.username.localeCompare(b.username)
+      )
     );
     return { status: 'saved', saved };
+  };
+
+  /**
+   * Saves `open` on the account that one of `unansweredCreates` stored; null when the list holds
+   * none. No id came back and the create request carries none, so the name it sent is all there is
+   * to look by. Another admin can have made an account under that name, so the first edit repeats
+   * what the create sent, with a fingerprint no account has: the server then takes it only when
+   * the name and the password are the stored ones. The newer text goes out after that.
+   */
+  const saveOwnCreate = async (
+    open: AccountEditor,
+    unansweredCreates: UnansweredCreate<AccountEditor, string>[]
+  ): Promise<SaveResult<UserAccount, UserAccount> | null> => {
+    if (unansweredCreates.length === 0) return null;
+    const response = await fetch(
+      `${API_BASE}/accounts`,
+      ApiService.getFetchOptions({ signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) })
+    );
+    const listed = await ApiService.handleResponse<UserAccount[]>(response);
+
+    let refused: SaveResult<UserAccount, UserAccount> | null = null;
+    // The newest first: it holds the text sent last.
+    for (const create of [...unansweredCreates].reverse()) {
+      const { sent, knownIds } = create;
+      const own = ownCreateIn(
+        listed,
+        [create],
+        (one: UserAccount, values: AccountEditor) => one.username === values.username.trim()
+      );
+      if (!own) continue;
+      const answer = await sendAccount({ ...sent, account: { ...own, fingerprint: '' } });
+      if (answer.status === 'stale') {
+        // Somebody else holds that name, so this create stored nothing and is not looked for again.
+        unansweredCreates.splice(unansweredCreates.indexOf(create), 1);
+        refused = answer;
+        continue;
+      }
+      if (open.username.trim() === sent.username.trim() && open.password === sent.password) {
+        return answer;
+      }
+      try {
+        return await sendAccount({ ...open, account: answer.saved });
+      } catch (err: unknown) {
+        if (isUnansweredError(err)) unansweredCreates.push({ sent: open, knownIds });
+        throw err;
+      }
+    }
+    return refused;
+  };
+
+  const saveAccount = async (
+    open: AccountEditor,
+    unansweredCreates: UnansweredCreate<AccountEditor, string>[]
+  ): Promise<SaveResult<UserAccount, UserAccount>> => {
+    if (open.account) return sendAccount(open);
+    const stored = await saveOwnCreate(open, unansweredCreates);
+    if (stored) return stored;
+    const knownIds = new Set(accounts.map((account: UserAccount) => account.id));
+    try {
+      return await sendAccount(open);
+    } catch (err: unknown) {
+      if (isUnansweredError(err)) {
+        unansweredCreates.push({ sent: open, knownIds });
+        throw err;
+      }
+      // An earlier create can land after the read above, and then this one is refused for the name
+      // the form itself took.
+      const landed = await saveOwnCreate(open, unansweredCreates);
+      if (!landed) throw err;
+      return landed;
+    }
   };
 
   const setAccountDisabled = async (account: UserAccount, disabled: boolean): Promise<void> => {

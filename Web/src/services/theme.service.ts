@@ -13,8 +13,16 @@ import { assertOk } from './apiError';
 import { getErrorMessage } from '@utils/error';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import i18n from '@/i18n';
-import { APP_EVENTS } from '@utils/constants';
+import { APP_EVENTS, PREVIEW_THEME_ID } from '@utils/constants';
 import type { OptimisticToggleKey } from '@/types/userPreferences';
+
+/** The display switches this service keeps a copy of. */
+type SwitchKey =
+  | 'sharpCorners'
+  | 'disableFocusOutlines'
+  | 'disableTooltips'
+  | 'picsAlwaysVisible'
+  | 'disableStickyNotifications';
 
 interface ThemeMeta {
   id: string;
@@ -85,6 +93,14 @@ class ThemeService {
   // Numbers each paint of the stored theme choice (a push, a reset, the read after sign-in). They
   // answer out of order, so only the newest one paints or reports a failure
   private storedThemeRequest = 0;
+  // Numbers each repaint of an edited theme, apart from the number above: a repaint must not end the
+  // load of a stored choice
+  private repaintRequest = 0;
+  // The switches announced in this window: the session each belongs to, and the number of the newest
+  // read after sign-in that was out by then. That read, or an older one, never saw the change.
+  private announcedSwitches = new Map<string, { sessionId: string | null; read: number }>();
+  private switchReadSent = 0;
+  private switchReadLanded = 0;
 
   // Store preference values locally - updated via preference-changed events
   // This ensures themeService doesn't depend on preferencesService cache being in sync
@@ -118,6 +134,10 @@ class ThemeService {
       // A save of this switch still out reads the server again when it is refused; this push is newer
       const run = this.switchSaves.get(key as OptimisticToggleKey);
       if (run) run.pushes += 1;
+      this.announcedSwitches.set(key, {
+        sessionId: authService.sessionId,
+        read: this.switchReadSent
+      });
 
       // Apply preference changes without showing notifications
       try {
@@ -195,6 +215,8 @@ class ThemeService {
         notifyThemeError('management.themes.notifications.preferenceChangeFailed');
       }
     });
+
+    window.addEventListener(APP_EVENTS.THEMES_CHANGED, () => void this.repaintThemeInUse());
 
     // Listen for preferences reset event
     window.addEventListener(APP_EVENTS.PREFERENCES_RESET, async (event: Event) => {
@@ -1976,7 +1998,56 @@ class ThemeService {
     return true;
   }
 
+  // Paints the theme on screen again when its stored file was replaced. An editor's draft has no
+  // file, and a built-in theme comes with the app.
+  async repaintThemeInUse(): Promise<void> {
+    const themeId = this.getCurrentThemeId();
+    if (
+      themeId === PREVIEW_THEME_ID ||
+      this.getBuiltInThemes().some((t) => t.meta.id === themeId)
+    ) {
+      return;
+    }
+    const request = ++this.repaintRequest;
+    let theme: Theme | null = null;
+    try {
+      theme = await this.getTheme(themeId);
+    } catch (error) {
+      console.error('[ThemeService] Failed to read the edited theme:', error);
+    }
+    // A theme painted during the download (another window's choice, an editor's draft) is newer, and
+    // so is the read of a later edit
+    if (request !== this.repaintRequest || this.getCurrentThemeId() !== themeId) return;
+    if (!theme) {
+      notifyThemeError('management.themes.notifications.updateFailed');
+      return;
+    }
+    // Do not overwrite the saved theme cache when repainting a live preview
+    this.applyTheme(theme, { persist: this.getPreviewTheme() !== themeId });
+  }
+
   // Removed old API methods - now using preferencesService instead
+
+  // The switches announced in the session signed in now, as the page shows them: the row that `read`
+  // answered can be older. Those `read` was sent after are settled by it and forgotten; what another
+  // session announced is ignored.
+  private takeAnnouncedSwitches(read: number): Partial<Record<SwitchKey, boolean>> {
+    const shown: Record<SwitchKey, boolean> = {
+      sharpCorners: this._sharpCorners,
+      disableFocusOutlines: this._disableFocusOutlines,
+      disableTooltips: this._disableTooltips,
+      picsAlwaysVisible: this._picsAlwaysVisible,
+      disableStickyNotifications: this._disableStickyNotifications
+    };
+    const kept: Partial<Record<SwitchKey, boolean>> = {};
+    for (const key of Object.keys(shown) as SwitchKey[]) {
+      const announced = this.announcedSwitches.get(key);
+      if (!announced) continue;
+      if (announced.sessionId === authService.sessionId) kept[key] = shown[key];
+      if (announced.read < read) this.announcedSwitches.delete(key);
+    }
+    return kept;
+  }
 
   // Called after authentication to reload theme from server
   async reloadThemeAfterAuth(hasSession: boolean): Promise<void> {
@@ -1985,8 +2056,13 @@ class ThemeService {
     const request = ++this.storedThemeRequest;
     // Reload preferences from API and reinitialize local state. A failed read does not say what the
     // account chose, so the switches stay as they are and nothing is stored below
+    const read = ++this.switchReadSent;
     const prefs = await preferencesService.readPreferences();
-    if (prefs !== null) this.initializePreferences(prefs);
+    // An older read that answers after a newer one says nothing new about the switches
+    if (prefs !== null && read > this.switchReadLanded) {
+      this.switchReadLanded = read;
+      this.initializePreferences({ ...prefs, ...this.takeAnnouncedSwitches(read) });
+    }
 
     // A theme preview survives the page reload the Preview button triggers -
     // it must win over the real saved preference until the preview is toggled off.

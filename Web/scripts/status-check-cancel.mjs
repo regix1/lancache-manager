@@ -12,6 +12,18 @@ import { bindLifted, liftHookCallback } from './transpile-module.mjs';
 const SECTION = 'src/components/features/management/status-check/StatusCheckSection.tsx';
 const keys = 'management.sections.statusCheck';
 
+/** The shipped status read, which asks again while a newer state was applied, on the caller's refs. */
+export const statusRead = ({ ApiService, statusVersionRef, savedModeRef }) =>
+  bindLifted(liftHookCallback(SECTION, 'useCallback', 'let asked'), {
+    ApiService,
+    statusVersionRef,
+    savedModeRef
+  });
+
+/** The server's refusal of a request. */
+export const refusal = () =>
+  new ApiError({ message: 'refused', status: 500, kind: 'http', body: null });
+
 /** Lets every reply already released run its continuation. */
 export const flush = () => turns(10);
 
@@ -40,7 +52,10 @@ export const openPage = ({ getStatusCheck, getCacheDomains } = {}) => {
     finishedOperationIdsRef: { current: new Set() },
     statusVersionRef: { current: 0 },
     domainsRequestRef: { current: 0 },
-    domainsShownRef: { current: 0 }
+    domainsShownRef: { current: 0 },
+    savedModeRef: { current: { mode: 'auto' } },
+    savingModeRef: { current: null },
+    keepPickedMode: (current) => current
   };
   const ignore = () => undefined;
   const setStatus = (value) => {
@@ -128,6 +143,7 @@ export const openPage = ({ getStatusCheck, getCacheDomains } = {}) => {
     ApiService,
     ApiError,
     clearCancel,
+    readCurrentStatus: statusRead({ ...refs, ApiService }),
     keys,
     setRunError: ignore,
     setIsRunning,

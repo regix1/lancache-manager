@@ -33,6 +33,16 @@ public sealed class FullLogsDiskTests
     }
 
     [Fact]
+    public async Task DeletingALogFileNeedsNoFileInTheOperationsFolderAsync()
+    {
+        var (answer, deletes) = await DeleteWithLogsAccessAsync(DirectoryWriteAccess.DiskFull, operationsFolderRefusesFiles: true);
+
+        Assert.True(answer is OkObjectResult,
+            $"deleting a log file while the operations folder takes no file answered {FullDiskDeleteRoutesTests.Describe(answer)}");
+        Assert.Single(deletes);
+    }
+
+    [Fact]
     public async Task APermissionDenialStillRefusesTheLogFileDeleteAsync()
     {
         var (answer, deletes) = await DeleteWithLogsAccessAsync(DirectoryWriteAccess.ReadOnlyMount);
@@ -98,7 +108,6 @@ public sealed class FullLogsDiskTests
                 datasources,
                 stateRepository: null!,
                 nginxLogRotationService: null!,
-                conflictChecker: null!,
                 operationQueue: null!,
                 repairHarness.Owner,
                 cacheManagement,
@@ -120,7 +129,9 @@ public sealed class FullLogsDiskTests
         }
     }
 
-    private static async Task<(IActionResult Answer, List<string> Deletes)> DeleteWithLogsAccessAsync(DirectoryWriteAccess logsAccess)
+    private static async Task<(IActionResult Answer, List<string> Deletes)> DeleteWithLogsAccessAsync(
+        DirectoryWriteAccess logsAccess,
+        bool operationsFolderRefusesFiles = false)
     {
         LogsControllerRustFileOperationsTests.ReopenWaitingNginx? nginx = null;
         using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(
@@ -135,6 +146,12 @@ public sealed class FullLogsDiskTests
         // The write probe's answer as the datasource refresh stores it.
         var datasource = fixture.Datasources.GetDatasource("alpha")!;
         datasource.LogsWriteAccess = logsAccess;
+        if (operationsFolderRefusesFiles)
+        {
+            // A file in the folder's place refuses every new file, on each system and for each user.
+            Directory.Delete(fixture.OperationsPath, recursive: true);
+            await File.WriteAllTextAsync(fixture.OperationsPath, string.Empty);
+        }
 
         var answer = await fixture.Controller.DeleteLogFileAsync("alpha").WaitAsync(Wait);
         return (answer, fixture.RustHelper.DeleteRequests.ToList());

@@ -340,6 +340,7 @@ const SCREENS = {
         loadGenerations: { current: new Map() },
         loadedIds: { current: new Set() },
         failedIds: { current: new Set() },
+        rereadIds: { current: new Set() },
         initialLoadDone: { current: true }
       },
       rereads: ['loadSessionPreferences'],
@@ -383,7 +384,8 @@ const windowPreferencesAfterFailedReset = async () => {
   // event names are their own keys: whatever name either service uses, the other hears it.
   const constants = moduleUrl(
     `export const API_BASE = '/api';
-     export const APP_EVENTS = new Proxy({}, { get: (_target, key) => String(key) });`
+     export const APP_EVENTS = new Proxy({}, { get: (_target, key) => String(key) });
+     export const PREVIEW_THEME_ID = 'theme-draft-preview';`
   );
   const sharedConstants = { '../utils/constants': constants, '@utils/constants': constants };
   const preferencesUrl = await preferencesServiceUrl(sharedConstants);

@@ -125,6 +125,7 @@ function createEditor({
     }),
     ApiService: { getEvents: getEvents ?? (async () => []) },
     SAVE_TIMEOUT_MS: 30000,
+    ownCreateIn: make('src/utils/ownCreate.ts', 'ownCreateIn', {}),
     isTimeoutError,
     isUnansweredError,
     useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', {
@@ -282,6 +283,15 @@ test('both date pickers stay rendered with opened false until their field is cli
   );
 });
 
+/** The event the server stores when `editor` creates it. */
+const createdFrom = (editor) => ({
+  id: 8,
+  name: editor.nameValue(),
+  startTimeUtc: editor.startValue().toISOString(),
+  endTimeUtc: editor.endValue().toISOString(),
+  colorIndex: editor.colorValue()
+});
+
 test('Cancel stays enabled but leaves the editor open while a create runs', async () => {
   const held = deferred();
   const editor = createEditor({ createEvent: () => held.promise });
@@ -295,7 +305,7 @@ test('Cancel stays enabled but leaves the editor open while a create runs', asyn
   cancel.props.onClick();
   assert.deepEqual(editor.closed, []);
 
-  held.resolve();
+  held.resolve(createdFrom(editor));
   await settle();
   assert.deepEqual(editor.saved, [true]);
   assert.deepEqual(editor.closed, []);
@@ -315,7 +325,7 @@ test('Escape, a backdrop click and the X leave the editor open while a create ru
     assert.deepEqual(editor.closed, [], `${dismissal} closed the editor during the create`);
   }
 
-  held.resolve();
+  held.resolve(createdFrom(editor));
   await settle();
   editor.draw();
   editor.modal().props.onClose();
@@ -340,7 +350,7 @@ test('a failed save keeps its error on screen while the retry runs', async () =>
   editor.submit();
   editor.draw();
   assert.equal(textOf(editor.alerts()[0]), 'server refused');
-  held.resolve();
+  held.resolve(createdFrom(editor));
   await settle();
   assert.deepEqual(editor.saved, [true]);
 });
@@ -576,7 +586,7 @@ test('a refused save stays open with the newer version, restores typed values, a
         ? { status: 'stale', current: newer }
         : {
             status: 'saved',
-            saved: { ...newer, name: request.name, updatedAtUtc: '2026-12-04T09:00:00.111111Z' }
+            saved: { ...opened, name: request.name, updatedAtUtc: '2026-12-04T09:00:00.111111Z' }
           };
     }
   });
@@ -1262,5 +1272,97 @@ test('EventContext.createEvent resolves while list reads stay held and adds the 
     );
   } finally {
     page.unmount();
+  }
+});
+
+test('text typed while an event is being saved stays, and the next Save stores it on the same event', async () => {
+  const day = new Date();
+  day.setDate(day.getDate() + 1);
+  day.setHours(10, 0, 0, 0);
+  for (const mode of ['edit', 'create']) {
+    for (const typing of [true, false]) {
+      const label = `${mode}, ${typing ? 'typed during the save' : 'nothing typed'}`;
+      const stored = new Map();
+      const saves = [];
+      const store = (id, request) => {
+        const event = {
+          id,
+          name: request.name,
+          description: request.description,
+          startTimeUtc: new Date(request.startTime * 1000).toISOString(),
+          endTimeUtc: new Date(request.endTime * 1000).toISOString(),
+          colorIndex: request.colorIndex,
+          createdAtUtc: savedEvent.createdAtUtc,
+          updatedAtUtc: `2026-12-02T09:00:0${saves.length}Z`
+        };
+        stored.set(id, event);
+        return event;
+      };
+      // Each save stores at once and answers when the test says so.
+      const answerLater = (value) => {
+        const answer = deferred();
+        saves.push(() => answer.resolve(value));
+        return answer.promise;
+      };
+      const opened =
+        mode === 'edit'
+          ? store(7, {
+              name: 'Winter LAN',
+              startTime: day.getTime() / 1000,
+              endTime: day.getTime() / 1000 + 3600,
+              colorIndex: 2
+            })
+          : null;
+      const editor = createEditor({
+        event: opened,
+        initialStart: day,
+        createEvent: (request) => answerLater(store(10 + stored.size, request)),
+        updateEvent: (id, request) => {
+          const current = stored.get(id);
+          return answerLater(
+            request.expectedUpdatedAtUtc === (current.updatedAtUtc ?? current.createdAtUtc)
+              ? { status: 'saved', saved: store(id, request) }
+              : { status: 'stale', current }
+          );
+        }
+      });
+
+      editor.typeName('First name');
+      editor.draw();
+      const first = editor.submit();
+      editor.draw();
+      if (typing) {
+        editor.typeName('Second name');
+        editor.draw();
+        editor.typeDescription('Hall B');
+        editor.draw();
+      }
+      saves[0]();
+      await first;
+      editor.draw();
+      if (!typing) {
+        assert.deepEqual(editor.saved, [true], `${label}: the dialog did not close`);
+        continue;
+      }
+
+      assert.deepEqual(editor.saved, [], `${label}: the dialog closed over the newer text`);
+      assert.equal(editor.nameValue(), 'Second name', label);
+      assert.equal(editor.descriptionValue(), 'Hall B', label);
+      const save = editor.button('events.modal.actions.saveChanges');
+      assert.ok(save, `${label}: the dialog does not edit the stored event`);
+      assert.equal(save.props.loading, false, label);
+
+      const second = editor.submit();
+      saves[1]();
+      await second;
+      editor.draw();
+      assert.deepEqual(editor.saved, [true], `${label}: the second save did not close the dialog`);
+      assert.equal(editor.changedAlerts().length, 0, label);
+      assert.deepEqual(
+        [...stored.values()].map(({ name, description }) => [name, description]),
+        [['Second name', 'Hall B']],
+        `${label}: the server does not hold the one event with the newer text`
+      );
+    }
   }
 });

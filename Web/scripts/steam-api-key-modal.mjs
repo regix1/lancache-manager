@@ -6,6 +6,9 @@ import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.m
 
 const MODAL_FILE = 'src/components/modals/setup/SteamWebApiKeyModal.tsx';
 const SAVE_LABEL = 'modals.steamWebApi.actions.saveApiKey';
+const STEP_FILE = 'src/components/initialization/steps/SteamApiKeyStep.tsx';
+const STEP_SAVE_LABEL = 'initialization.steamWebApiKey.saveAndContinue';
+const STEP_TEST_LABEL = 'initialization.steamWebApiKey.testConnection';
 
 const harness = {
   saves: [],
@@ -30,11 +33,11 @@ const { useSteamApiKey } = await import(
 const state = globalThis.__steamKeyCloseState;
 export default {
   testSteamApiKey: (...args) => state.testReply(...args),
-  saveSteamApiKey: () => {
+  saveSteamApiKey: (key) => {
     let resolve;
     let reject;
     const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
-    state.saves.push({ resolve, reject });
+    state.saves.push({ key, resolve, reject });
     return promise;
   }
 };`),
@@ -76,7 +79,12 @@ export const useNotifications = () => notifications;
   })
 );
 
+/**
+ * The key dialog, or with `step` the setup wizard's key step, on the shipped hook. `closed` counts
+ * how often the dialog closed or the wizard went on.
+ */
 const mountKeyModal = (options = {}) => {
+  const saveLabel = options.step ? STEP_SAVE_LABEL : SAVE_LABEL;
   harness.saves = [];
   harness.cards = new Map();
   harness.nextCardId = 1;
@@ -84,10 +92,11 @@ const mountKeyModal = (options = {}) => {
   harness.testReply = options.testReply ?? (async () => ({ valid: true }));
   let closed = 0;
   const component = createComponent();
-  const Modal = make(
-    MODAL_FILE,
-    'SteamWebApiKeyModal',
-    withStubs(MODAL_FILE, {
+  const file = options.step ? STEP_FILE : MODAL_FILE;
+  const Form = make(
+    file,
+    options.step ? 'SteamApiKeyStep' : 'SteamWebApiKeyModal',
+    withStubs(file, {
       React: { ...React, useEffect: forwarded.useEffect, useRef: forwarded.useRef },
       useEffect: forwarded.useEffect,
       useRef: forwarded.useRef,
@@ -96,33 +105,54 @@ const mountKeyModal = (options = {}) => {
       ModalScrollLayout: ({ children, actions }) =>
         React.createElement('div', null, children, actions),
       FormField: passThrough,
+      storage: { removeItem: () => undefined },
       useSteamApiKey
     })
   );
+  const countEnd = () => {
+    closed += 1;
+  };
   const render = () =>
     component.render(() =>
-      Modal({
-        isOpen: true,
-        statusNotifications: true,
-        onClose: () => {
-          closed += 1;
-        }
-      })
+      Form({ isOpen: true, statusNotifications: true, onClose: countEnd, onComplete: countEnd })
     );
-  const startSave = async () => {
-    const input = elementsIn(render(), {}).find((el) => el.type === 'input');
-    assert.ok(input, 'API key input was not drawn');
-    input.props.onChange({ target: { value: 'KEY' } });
+  const input = () => {
+    const field = elementsIn(render(), {}).find((el) => el.type === 'input');
+    assert.ok(field, 'API key input was not drawn');
+    return field;
+  };
+  const type = (value) => {
+    input().props.onChange({ target: { value } });
     render();
-    const saveButton = buttonLabeled(render(), SAVE_LABEL);
-    assert.ok(saveButton, 'Save button was not drawn');
-    const pending = saveButton.props.onClick();
+  };
+  const saveButton = () => {
+    const button = buttonLabeled(render(), saveLabel);
+    assert.ok(button, 'Save button was not drawn');
+    return button;
+  };
+  const save = async () => {
+    const before = harness.saves.length;
+    // The wizard offers Save only for a key its Test called valid.
+    if (options.step) {
+      await buttonLabeled(render(), STEP_TEST_LABEL).props.onClick();
+      await turn();
+    }
+    const button = saveButton();
+    assert.equal(button.props.disabled || button.props.loading, false, 'Save is off');
+    const pending = button.props.onClick();
     await turn();
-    assert.equal(harness.saves.length, 1, 'saveSteamApiKey was not called');
+    assert.equal(harness.saves.length, before + 1, 'saveSteamApiKey was not called');
     return { pending };
+  };
+  const startSave = () => {
+    type('KEY');
+    return save();
   };
   return {
     render,
+    input,
+    type,
+    save,
     startSave,
     saves: harness.saves,
     unmount: component.unmount,

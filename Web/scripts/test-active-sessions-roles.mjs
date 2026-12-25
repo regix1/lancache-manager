@@ -154,6 +154,64 @@ test('the safe account identity is nullable and the account id is optional', () 
   assert.ok(properties.get('accountId')?.questionToken, 'accountId must tolerate being omitted');
 });
 
+const EQUALITY = new Set([
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken
+]);
+
+/** Whether `node` reads a user name, also one that is trimmed, changed in case or given a default. */
+const readsUserName = (node) => {
+  if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node))
+    return readsUserName(node.expression);
+  if (ts.isBinaryExpression(node)) return readsUserName(node.left);
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression))
+    return readsUserName(node.expression.expression);
+  return (ts.isPropertyAccessExpression(node) ? node.name : node).text === 'username';
+};
+
+/** Every comparison of a user name in a source file, as text. */
+const userNameComparisons = (fileName, text) => {
+  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
+  return collect(
+    sourceFile,
+    (node) =>
+      ts.isBinaryExpression(node) &&
+      EQUALITY.has(node.operatorToken.kind) &&
+      (readsUserName(node.left) || readsUserName(node.right))
+  ).map((node) => node.getText(sourceFile));
+};
+
+/**
+ * The only comparisons of a user name the folder may hold; none of them reads a session. Two ask
+ * whether the text of one form changed since it was sent. The third looks for the account of a
+ * create that got no answer: no id came back and the request carries none, so the name it sent is
+ * all there is to look by. The server then takes a save on that account only with the same password.
+ */
+const FORM_TEXT_COMPARISONS = {
+  'AccountDialogs.tsx': ['username.trim() === open.username.trim()'],
+  'useUserAccounts.ts': [
+    'one.username === values.username.trim()',
+    'open.username.trim() === sent.username.trim()'
+  ]
+};
+
+test('the search for user name comparisons finds a session matched by its name', () => {
+  for (const comparison of [
+    'session.username === account.username',
+    'account.username !== session.username',
+    'session.username?.trim() === account.username.trim()',
+    "(session.username ?? '').toLowerCase() == name",
+    'username === session.username'
+  ])
+    assert.deepEqual(
+      userNameComparisons('a.ts', `const own = sessions.filter((session) => ${comparison});`),
+      [comparison]
+    );
+  assert.deepEqual(userNameComparisons('a.ts', 'const empty = form.username.length === 0;'), []);
+});
+
 test('a session belongs to an account by its account id, never by its user name', () => {
   const sessions = [
     { id: 'own', accountId: 'account-a', username: 'alice' },
@@ -168,9 +226,9 @@ test('a session belongs to an account by its account id, never by its user name'
 
   const userFolder = new URL('../src/components/features/user/', import.meta.url);
   for (const file of readdirSync(userFolder).filter((name) => /\.tsx?$/.test(name))) {
-    assert.doesNotMatch(
-      readFileSync(new URL(file, userFolder), 'utf8'),
-      /\busername\s*[!=]==|[!=]==\s*[\w.?]*\busername\b/,
+    assert.deepEqual(
+      userNameComparisons(file, readFileSync(new URL(file, userFolder), 'utf8')),
+      FORM_TEXT_COMPARISONS[file] ?? [],
       `${file} compares a user name`
     );
   }

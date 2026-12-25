@@ -1,13 +1,16 @@
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -63,6 +66,83 @@ public sealed class ThemeDeleteTests : IDisposable
         Assert.Single(sent, item => item.EventName == "ThemesChanged");
     }
 
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task ADeleteWhoseChoicesCannotBeStoredChangesNothingAsync(
+        bool cleanup, bool refuseState, bool refuseDatabase)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        UserPreferencesService preferences = new(NullLogger<UserPreferencesService>.Instance, database.Factory);
+        Guid chose = await SessionWithThemeAsync(database, preferences, "mine");
+        StateService state = StateTestMethods.CreateStateService(_root);
+        state.SetDefaultGuestTheme("mine");
+        ISignalRNotificationService notifications =
+            DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>();
+        // UTF-16 with its byte order mark: a file written again from its text would not have the same bytes.
+        byte[] mine = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes("name = \"Mine\"")];
+        await File.WriteAllBytesAsync(PathOf("mine.toml"), mine);
+        if (cleanup) await StoreAsync("other.json");
+        string[] stored = Directory.GetFiles(_themes.ThemesDirectory).Order().ToArray();
+        ThemeController controller = _themes.Themes(state, notifications, database.Factory);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        ActionResult Send() => cleanup ? controller.CleanupThemes().Result! : controller.DeleteTheme("mine").Result!;
+
+        // A save of the state writes this file first, and a folder of its name refuses the write.
+        string stateWrite = Assert.Single(Directory.GetFiles(_root, "state.json", SearchOption.AllDirectories)) + ".tmp";
+        if (refuseState) Directory.CreateDirectory(stateWrite);
+        if (refuseDatabase) await RefuseChoiceWritesAsync(database.Factory);
+
+        ObjectResult refused = Assert.IsType<ObjectResult>(Send());
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, refused.StatusCode);
+        Assert.Equal("errors.themes.deleteFailed", Assert.IsType<ErrorResponse>(refused.Value).StageKey);
+        Assert.Equal(stored, Directory.GetFiles(_themes.ThemesDirectory).Order());
+        Assert.Equal(mine, await File.ReadAllBytesAsync(PathOf("mine.toml")));
+        Assert.Equal("mine", preferences.GetPreferences(chose)!.SelectedTheme);
+        Assert.Equal("mine", state.GetDefaultGuestTheme());
+        IReadOnlyList<CapturedEvent> sent = ((RecordingNotifications)(object)notifications).Events;
+        Assert.Empty(sent);
+
+        if (refuseState) Directory.Delete(stateWrite);
+        if (refuseDatabase) await AllowChoiceWritesAsync(database.Factory);
+
+        Assert.IsType<OkObjectResult>(Send());
+
+        Assert.Empty(Directory.GetFileSystemEntries(_themes.ThemesDirectory));
+        Assert.Equal("dark-default", preferences.GetPreferences(chose)!.SelectedTheme);
+        Assert.Equal("dark-default", state.GetDefaultGuestTheme());
+        Assert.Equal(
+            [SignalREvents.UserPreferencesUpdated, SignalREvents.DefaultGuestThemeChanged, SignalREvents.ThemesChanged],
+            sent.Select(item => item.EventName));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileLeftByAStoppedDeleteIsNoThemeAndGoesWithTheNextDeleteAsync(bool cleanup)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        ThemeController controller = _themes.Themes(contexts: database.Factory);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        string left = PathOf(".deleted");
+        Directory.CreateDirectory(left);
+        await File.WriteAllTextAsync(Path.Combine(left, "mine.toml"), "name = \"Older\"");
+
+        ActionResult<List<ThemeInfo>> listed = await controller.GetThemesAsync();
+        Assert.Empty(Assert.IsType<List<ThemeInfo>>(Assert.IsType<OkObjectResult>(listed.Result).Value));
+        ActionResult<ThemeUploadResponse> saved = await controller.UploadThemeAsync(
+            ThemeConcurrentSaveTests.Form("mine.toml", "name = \"Mine\""), createOnly: true);
+        Assert.Equal("mine", Assert.IsType<ThemeUploadResponse>(Assert.IsType<OkObjectResult>(saved.Result).Value).ThemeId);
+        Assert.IsType<OkObjectResult>(cleanup ? controller.CleanupThemes().Result : controller.DeleteTheme("mine").Result);
+
+        Assert.Empty(Directory.GetFileSystemEntries(_themes.ThemesDirectory));
+    }
+
     [Fact]
     public async Task ACustomFileWithABuiltInIdLeavesTheBuiltInChosenAsync()
     {
@@ -94,16 +174,17 @@ public sealed class ThemeDeleteTests : IDisposable
     [InlineData("json", "mine.toml")]
     public async Task ADeleteLeavesTheOtherThemeOfTheIdAsync(string? format, string kept)
     {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
         await StoreAsync("mine.toml");
         await StoreAsync("mine.json");
 
-        Assert.IsType<OkObjectResult>(Delete("mine", format));
+        Assert.IsType<OkObjectResult>(Delete("mine", format, contexts: database.Factory));
         Assert.Equal([PathOf(kept)], Directory.GetFiles(_themes.ThemesDirectory));
 
         // A repeat after a lost answer names the format again and finds nothing more to delete.
         if (format is not null)
         {
-            Assert.IsType<NotFoundObjectResult>(Delete("mine", format));
+            Assert.IsType<NotFoundObjectResult>(Delete("mine", format, contexts: database.Factory));
             Assert.Equal([PathOf(kept)], Directory.GetFiles(_themes.ThemesDirectory));
         }
     }
@@ -118,6 +199,28 @@ public sealed class ThemeDeleteTests : IDisposable
 
     private Task StoreAsync(string file) => File.WriteAllTextAsync(PathOf(file), "name = \"Mine\"");
 
+    /// <summary>The database refuses every change of a stored choice until <see cref="AllowChoiceWritesAsync"/>; reads go on.</summary>
+    internal static async Task RefuseChoiceWritesAsync(TestDbContextFactory contexts)
+    {
+        await using AppDbContext context = contexts.CreateDbContext();
+        await context.Database.ExecuteSqlRawAsync(
+            """
+            CREATE FUNCTION refuse_choice_write() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'the choice write was refused';
+            END
+            $$;
+            CREATE TRIGGER refuse_choice_write BEFORE UPDATE ON "UserPreferences"
+                FOR EACH ROW EXECUTE FUNCTION refuse_choice_write();
+            """);
+    }
+
+    internal static async Task AllowChoiceWritesAsync(TestDbContextFactory contexts)
+    {
+        await using AppDbContext context = contexts.CreateDbContext();
+        await context.Database.ExecuteSqlRawAsync("DROP TRIGGER refuse_choice_write ON \"UserPreferences\"");
+    }
+
     private static async Task<Guid> SessionWithThemeAsync(
         TestDatabase database, UserPreferencesService preferences, string themeId)
     {
@@ -128,9 +231,10 @@ public sealed class ThemeDeleteTests : IDisposable
     }
 
     // Bound by name, as ASP.NET binds the route and the query.
-    private ActionResult Delete(string id, string? format, IStateService? state = null)
+    private ActionResult Delete(
+        string id, string? format, IStateService? state = null, IDbContextFactory<AppDbContext>? contexts = null)
     {
-        ThemeController controller = _themes.Themes(state);
+        ThemeController controller = _themes.Themes(state, contexts: contexts);
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         MethodInfo action = typeof(ThemeController).GetMethod(nameof(ThemeController.DeleteTheme))!;
         object?[] arguments = action.GetParameters()

@@ -49,37 +49,14 @@ public partial class EpicMappingService
         // A caller-passed lease skips the check in AcquireIntegrationLoginAsync.
         if (_processingLogin is not null) IntegrationLease.Refuse("login-in-progress");
         await _sessionLock.WaitAsync(cancellationToken);
-        bool signedOut = false;
         try
         {
             // A sign-in can start while this request waits for the lock; refusing inside the try releases the lock.
             if (_processingLogin is not null) IntegrationLease.Refuse("login-in-progress");
             var savedAuth = _authStorage.GetIntegrationLogin(lease);
-            var version = _authStorage.GetIntegrationSnapshot().Version;
             if (string.IsNullOrWhiteSpace(savedAuth.RefreshToken)) IntegrationLease.Refuse("no-saved-login");
-            EpicOAuthTokens tokens;
-            try
-            {
-                tokens = await _epicApiClient.RefreshTokenAsync(savedAuth.RefreshToken!, cancellationToken);
-                cancellationToken.ThrowIfCancellationRequested();
-                var updated = _authStorage.TryUpdateAuth(version, auth =>
-                {
-                    auth.RefreshToken = tokens.RefreshToken;
-                    auth.DisplayName = tokens.DisplayName;
-                    auth.AccountId = tokens.AccountId;
-                    auth.LastAuthenticated = DateTime.UtcNow;
-                }, () =>
-                {
-                    _currentTokens = tokens;
-                    _displayName = tokens.DisplayName;
-                }, lease);
-                if (updated is null) throw new OperationCanceledException();
-            }
-            catch (ValidationException)
-            {
-                signedOut = _authStorage.TryInvalidateAuth(version, DropSignIn, lease);
-                throw;
-            }
+            EpicOAuthTokens tokens = await RenewTokensAsync(lease, null, cancellationToken)
+                ?? throw new OperationCanceledException();
             var exchangeCode = await _epicApiClient.GetExchangeCodeAsync(tokens.AccessToken, cancellationToken);
             lease.Validate();
             var tokensForPrefill = await _epicApiClient.ExchangeCodeAsync(exchangeCode, cancellationToken);
@@ -90,17 +67,89 @@ public partial class EpicMappingService
         finally
         {
             _sessionLock.Release();
-            if (signedOut) PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged));
+        }
+    }
+
+    /// <summary>
+    /// Sends the saved login for new tokens and puts them in force. The caller holds the login and the session lock, so no
+    /// other request sends the same token. <paramref name="signedIn"/> runs with the new tokens, also when their save fails.
+    /// Null when a sign-out or another account replaced the login. A refused token ends the saved login.
+    /// </summary>
+    private async Task<EpicOAuthTokens?> RenewTokensAsync(
+        IntegrationLease lease, Action? signedIn, CancellationToken cancellationToken)
+    {
+        using IServiceScope scope = _scopeFactory.CreateScope();
+        long version = _authStorage.IntegrationVersion;
+        try
+        {
+            return await _authStorage.RenewIntegrationLoginAsync(
+                lease,
+                scope.ServiceProvider.GetService<IHostApplicationLifetime>(),
+                auth => auth.AccountId,
+                (auth, cancellationToken) => _epicApiClient.RefreshTokenAsync(auth.RefreshToken!, cancellationToken),
+                (stored, tokens) =>
+                {
+                    stored.RefreshToken = tokens.RefreshToken;
+                    stored.DisplayName = tokens.DisplayName;
+                    stored.AccountId = tokens.AccountId;
+                    stored.LastAuthenticated = DateTime.UtcNow;
+                },
+                tokens =>
+                {
+                    _currentTokens = tokens;
+                    _displayName = tokens.DisplayName;
+                    signedIn?.Invoke();
+                },
+                cancellationToken);
+        }
+        catch (ValidationException)
+        {
+            if (_authStorage.TryInvalidateAuth(version, DropSignIn, lease))
+                PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged));
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The app's own renewal. It takes the login first and then the session lock, the order of a container's request and a
+    /// sign-out, and gives both back before the caller reads the library. Null when the login was signed out since
+    /// <paramref name="releaseVersion"/> or belongs to another account than <paramref name="accountId"/>, and refused while
+    /// a sign-in is pending or maps its games.
+    /// </summary>
+    private async Task<EpicOAuthTokens?> TakeLoginAndRenewAsync(
+        long releaseVersion, string? accountId, Func<bool, Task> onLoginWait, Action? signedIn, CancellationToken cancellationToken)
+    {
+        await using IntegrationLease lease = await _authStorage.WaitForIntegrationLoginAsync(onLoginWait, cancellationToken);
+        (long Version, EpicAuthData Auth) snapshot = _authStorage.GetIntegrationSnapshot();
+        if (_authStorage.IntegrationReleaseVersion != releaseVersion || snapshot.Auth.AccountId != accountId) return null;
+        // A container or a sign-in that had the login before can have brought a good token.
+        if (_currentTokens is { } current && current.ExpiresAt > DateTime.UtcNow)
+        {
+            signedIn?.Invoke();
+            return current;
+        }
+        // A sign-in holds the session lock until its mapping ends, and the login must not be held that long. One saved since
+        // the snapshot moved the version, and one saved before it still shows here.
+        if (_processingLogin is not null || !_authStorage.IsIntegrationCurrent(snapshot.Version))
+            IntegrationLease.Refuse("login-in-progress");
+        await _sessionLock.WaitAsync(cancellationToken);
+        try
+        {
+            return await RenewTokensAsync(lease, signedIn, cancellationToken);
+        }
+        finally
+        {
+            _sessionLock.Release();
         }
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
     public async Task<EpicLoginUrlResponse> GetAuthorizationUrl(
-        IntegrationCaller caller, Guid? attemptId = null, bool recover = false)
+        IntegrationCaller caller, Guid? attemptId = null, bool recover = false, CancellationToken cancellationToken = default)
     {
         // Refused before the store is touched, so the attempt id is not spent and the store's version does not move.
         if (_processingLogin is not null) throw AuthInProgress();
-        var login = await _authStorage.BeginIntegrationLoginAsync(caller, attemptId, recover);
+        IntegrationLogin login = await _authStorage.BeginIntegrationLoginAsync(caller, attemptId, recover, cancellationToken);
         var signInRunning = false;
         var started = _authStorage.RunIntegrationLogin(login, () =>
         {
@@ -500,8 +549,8 @@ public partial class EpicMappingService
     }
 
     // Writes the merged count to the stored sign-in; the tokens come from the stored record. A complete mapping also
-    // sets the collection time. A release since the save (a logout or an account reset) refuses the write, and the
-    // mapping goes on to its end.
+    // sets the collection time. A release since the save (a logout or an account reset) refuses the write and ends the
+    // mapping as canceled, since the account it counts for is gone.
     private void StoreMappedCount(MergeResult? merge, bool complete, long releaseVersion)
     {
         try
@@ -526,6 +575,7 @@ public partial class EpicMappingService
         catch (ConflictException)
         {
             _logger.LogInformation("Epic sign-in was released during its mapping; the stored count was not written");
+            throw new OperationCanceledException();
         }
     }
 
@@ -615,25 +665,32 @@ public partial class EpicMappingService
                 // A sign-in that ended between the read and the cancel has nothing left to stop.
             }
         }
-        await using var release = await _authStorage.BeginIntegrationReleaseAsync(caller);
-        await _sessionLock.WaitAsync();
+        IntegrationLease release = await _authStorage.BeginIntegrationReleaseAsync(caller);
         try
         {
-            // The process signs out even when the file write fails, so a kept file never keeps the old
-            // account collecting until a restart.
-            try
+            await using (release)
             {
-                _authStorage.CompleteIntegrationRelease(release);
+                await _sessionLock.WaitAsync();
+                try
+                {
+                    // The process signs out even when the file write fails, so a kept file never keeps the old
+                    // account collecting until a restart.
+                    try
+                    {
+                        _authStorage.CompleteIntegrationRelease(release);
+                    }
+                    finally
+                    {
+                        ClearSession();
+                    }
+                    _logger.LogInformation("Epic mapping session logged out and credentials cleared");
+                }
+                finally { _sessionLock.Release(); }
             }
-            finally
-            {
-                ClearSession();
-            }
-            _logger.LogInformation("Epic mapping session logged out and credentials cleared");
         }
         finally
         {
-            _sessionLock.Release();
+            // Sent once the release has ended, so a page that reads the status on it finds the sign-out over.
             await _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged);
         }
     }
@@ -670,56 +727,53 @@ public partial class EpicMappingService
 
     private async Task<RunWarning?> TryAutoReconnectAsync(CancellationToken cancellationToken)
     {
-        await _sessionLock.WaitAsync(cancellationToken);
+        long releaseVersion = _authStorage.IntegrationReleaseVersion;
+        (long Version, EpicAuthData Auth) snapshot = _authStorage.GetIntegrationSnapshot();
+        if (string.IsNullOrEmpty(snapshot.Auth.RefreshToken) || !_authStorage.IsIntegrationCurrent(snapshot.Version)) return null;
         bool statusChanged = false;
         try
         {
-            // Read inside the try: a login file that cannot be read throws, and the lock must still be released.
-            (long Version, EpicAuthData Auth) snapshot = _authStorage.GetIntegrationSnapshot();
-            if (string.IsNullOrEmpty(snapshot.Auth.RefreshToken) || !_authStorage.IsIntegrationCurrent(snapshot.Version)) return null;
-            try
-            {
-                var tokens = await _epicApiClient.RefreshTokenAsync(snapshot.Auth.RefreshToken, cancellationToken);
-                cancellationToken.ThrowIfCancellationRequested();
-                statusChanged = _authStorage.TryUpdateAuth(snapshot.Version, auth =>
+            await TakeLoginAndRenewAsync(
+                releaseVersion,
+                snapshot.Auth.AccountId,
+                waits =>
                 {
-                    auth.RefreshToken = tokens.RefreshToken;
-                    auth.DisplayName = tokens.DisplayName;
-                    auth.AccountId = tokens.AccountId;
-                    auth.LastAuthenticated = DateTime.UtcNow;
-                }, () =>
+                    if (waits) _logger.LogInformation("The Epic reconnect waits for another process that uses the saved login");
+                    return Task.CompletedTask;
+                },
+                () =>
                 {
-                    _currentTokens = tokens;
+                    statusChanged = true;
                     _isAuthenticated = true;
-                    _displayName = tokens.DisplayName;
-                    _gamesDiscovered = snapshot.Auth.GamesDiscovered;
+                    _gamesDiscovered = _authStorage.GetAuthData().GamesDiscovered;
                     _lastCollectionUtc = _stateService.GetEpicMappingCollectedAt();
-                }) is not null;
-                return null;
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (ValidationException ex)
+                },
+                cancellationToken);
+            return null;
+        }
+        catch (OperationCanceledException) { throw; }
+        // A sign-in is pending or maps its games; it brings its own tokens.
+        catch (ConflictException) { return null; }
+        catch (ValidationException ex)
+        {
+            _logger.LogWarning(ex, "Epic refresh token was rejected");
+            return RefusalReason(ex);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to refresh Epic mapping session");
+            // Kept tokens whose save failed moved the version, so they stay in force here.
+            statusChanged |= _authStorage.RunIfCurrent(snapshot.Version, () =>
             {
-                _logger.LogWarning(ex, "Epic refresh token was rejected");
-                statusChanged = _authStorage.TryInvalidateAuth(snapshot.Version, DropSignIn);
-                return RefusalReason(ex);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to refresh Epic mapping session");
-                statusChanged = _authStorage.RunIfCurrent(snapshot.Version, () =>
-                {
-                    _isAuthenticated = false;
-                    _currentTokens = null;
-                });
-                return RefusalReason(ex) ?? new RunWarning(
-                    "signalr.epicMapping.failed",
-                    new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
-            }
+                _isAuthenticated = false;
+                _currentTokens = null;
+            });
+            return RefusalReason(ex) ?? new RunWarning(
+                "signalr.epicMapping.failed",
+                new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
         }
         finally
         {
-            _sessionLock.Release();
             if (statusChanged) PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged));
         }
     }

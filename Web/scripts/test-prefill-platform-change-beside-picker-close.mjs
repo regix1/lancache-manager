@@ -99,6 +99,9 @@ test('the Games row counts by the new platforms when the picker closes during th
         await page.settle();
         await page.propsOf('GameSelectionModal').onSave(['1']);
         await page.settle();
+        // The picker closes itself once its save is stored.
+        steps.close();
+        await page.settle();
         assert.equal(page.propsOf('GameSelectionModal').opened, false);
         assert.equal(cachedOnCard(page), 1, 'the game is not cached on Windows');
 

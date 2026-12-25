@@ -205,7 +205,28 @@ public abstract partial class PrefillDaemonServiceBase
                     // instead of resuming a dead prompt.
                     if (newAuthState == DaemonAuthState.NotAuthenticated)
                     {
-                        if (TryGetLoginFailureMessage(status, out string failureMessage))
+                        // A daemon that cannot read its own saved login says so beside either error code, and that reason
+                        // names what to repair. It also counts while a person's "Use my saved login" suppresses prompts,
+                        // because the daemon reads its own file first. The Steam daemon names too many attempts the same
+                        // way. The automatic sign-in has no operation and stays silent, and a cancel owns its own Canceled
+                        // ending.
+                        string? reasonKey = status.ReasonCode switch
+                        {
+                            "login-file-unreadable" => "errors.prefill.loginFileUnreadable",
+                            "too-many-attempts" => "errors.steam.tooManyAttempts",
+                            _ => null
+                        };
+                        if (reasonKey is not null
+                            && session.LoginOperationId is not null
+                            && !session.LoginCanceling)
+                        {
+                            session.LastLoginFailure = RunWarning.FromKey(reasonKey);
+                            session.LastLoginFailureMessage = session.LastLoginFailureKey;
+                            ClearPendingLoginChallenge(session);
+                        }
+                        // A refusal pushed while a cancel is out records nothing either: the state change below ends the
+                        // run as canceled.
+                        else if (!session.LoginCanceling && TryGetLoginFailureMessage(status, out string failureMessage))
                         {
                             session.LastLoginFailureMessage = failureMessage;
                             ClearPendingLoginChallenge(session);
@@ -537,12 +558,20 @@ public abstract partial class PrefillDaemonServiceBase
             // at a Failed session's sign-in, so it ends here as a failure.
             if (session.LoginOperationId is not null)
             {
-                session.LastLoginFailureMessage = failure.Message;
-                // A tracked sign-in that suppresses challenges is a person's saved sign-in: the automatic try suppresses
-                // them too but never raises an operation. It names the drop as a saved sign-in does.
-                session.LastLoginFailure = session.SuppressLoginChallengePublication
-                    ? RunWarning.FromKey("prefill.persistent.loginDisconnected")
-                    : ScheduledServiceBase.RefusalReason(failure);
+                if (session.LoginCanceling)
+                {
+                    // A cancel owns its Canceled ending, and no daemon is left that could still sign in.
+                    session.AuthState = DaemonAuthState.NotAuthenticated;
+                }
+                else
+                {
+                    session.LastLoginFailureMessage = failure.Message;
+                    // A tracked sign-in that suppresses challenges is a person's saved sign-in: the automatic try
+                    // suppresses them too but never raises an operation. It names the drop as a saved sign-in does.
+                    session.LastLoginFailure = session.SuppressLoginChallengePublication
+                        ? RunWarning.FromKey("prefill.persistent.loginDisconnected")
+                        : ScheduledServiceBase.RefusalReason(failure);
+                }
                 CompleteLoginOperation(session);
             }
             await ReportPlatformActivityAsync();

@@ -118,12 +118,6 @@ public partial class SteamKit2Service
     private async Task ResolveOrphanDepotsAsync(List<uint> askedOrphanDepots, CancellationToken cancellationToken)
     {
         // Deliberately separate from UnknownGameResolutionService: this is PICS-time depot ownership recovery, not runtime cache-detection resolution.
-        if (_steamApps == null || !_isLoggedOn)
-        {
-            _logger.LogDebug("Skipping orphan depot resolution - not connected to Steam");
-            return;
-        }
-
         using var scopedDb = _scopeFactory.CreateScopedDbContext();
 
         // Every depot the logs have seen. Ownership, not the download's SteamAppId, decides what
@@ -176,6 +170,8 @@ public partial class SteamKit2Service
             return;
         }
 
+        // The connection can be lost by now. Without a new one the whole lookup counts as one failure.
+        await EnsureSessionAsync(cancellationToken);
         askedOrphanDepots.AddRange(orphanDepotIds);
         _logger.LogInformation("Querying PICS for {Count} candidate parent app(s) for orphan depots", candidates.Count);
 

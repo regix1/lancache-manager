@@ -372,14 +372,17 @@ public partial class XboxScheduledRefreshProgressTests
             StateTestMethods.SignIn(harness.Service);
             var pending = scheduled ? harness.Service.RefreshNowAsync() : Reconnect(harness.Service);
             await auth.Reached.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            await using (var release = await harness.AuthStorage.BeginIntegrationReleaseAsync())
-                harness.AuthStorage.CompleteIntegrationRelease(release);
+            // The sign-out waits for the answer, which is kept first; a refresh whose login it removed ends as canceled.
+            Task signOut = harness.Service.LogoutAsync();
             auth.Release.TrySetResult();
-            await pending;
+            Exception? ended = await Record.ExceptionAsync(() => pending.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(ended is null || (scheduled && ended is OperationCanceledException), $"it ended with {ended}");
+            await signOut.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Null(harness.AuthStorage.GetAuthData().OwnerAccountId);
             Assert.Null(harness.AuthStorage.GetAuthData().RefreshToken);
+            Assert.False(harness.Service.IsAuthenticated);
+            // The token requests only: the handler refuses every other address before it counts.
             Assert.Equal(1, auth.Calls);
-            Assert.Empty(harness.Notifications.EventsFor("XboxAuthStatusChanged"));
         }
 
         private static Task Reconnect(XboxCatalogMappingService service) => (Task)typeof(XboxCatalogMappingService)

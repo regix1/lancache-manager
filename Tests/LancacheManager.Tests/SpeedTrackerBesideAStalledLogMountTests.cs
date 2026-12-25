@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using static LancacheManager.Tests.CacheScanGateHarness;
@@ -233,7 +234,8 @@ public sealed class SpeedTrackerBesideAStalledLogMountTests
                 clock.Advance(TimeSpan.FromSeconds(60));
             }
 
-            if (!SpinWait.SpinUntil(() => tracker.ReadUnfilteredState().UnreportedSinceUtc is not null, TimeSpan.FromSeconds(5)))
+            // In the rejoin variant the loop first stands in the stall its own log line makes, for the mount's whole limit.
+            if (!SpinWait.SpinUntil(() => tracker.ReadUnfilteredState().UnreportedSinceUtc is not null, LogMount.AnswerLimit + TimeSpan.FromSeconds(5)))
             {
                 return $"({variant}) no-source branch left UnreportedSinceUtc null and the old run active";
             }

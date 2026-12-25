@@ -1,7 +1,13 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.Versioning;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -127,5 +133,55 @@ public sealed class LogRouteCountSilenceLimitTests
             mountAnswers.TrySetResult();
             await Record.ExceptionAsync(() => delete.WaitAsync(ActionWindow));
         }
+    }
+
+    /// <summary>
+    /// On Linux the CPU time of a child comes from its /proc entry, which is gone once the child has ended. The
+    /// child here runs on, but its CPU time is read under an id no process has, so the read fails every time.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    [LinuxFact]
+    public async Task AChildWhoseCpuTimeCannotBeReadGivesItsOwnResultAsync()
+    {
+        using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(includeBeta: false);
+        IUnifiedOperationTracker tracker = CacheScanGateHarness.CreateProxy<IUnifiedOperationTracker>((method, args) =>
+        {
+            if (method.Name == nameof(IUnifiedOperationTracker.AssociateProcess))
+            {
+                var child = (Process)args![1]!;
+                typeof(Process)
+                    .GetField("_processId", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(child, int.MaxValue);
+                Assert.Throws<Win32Exception>(() => { _ = child.TotalProcessorTime; });
+            }
+            return null;
+        });
+        var helper = new RustProcessHelper(
+            NullLogger<RustProcessHelper>.Instance,
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            fixture.PathResolver,
+            tracker)
+        {
+            OomGroupPath = Path.Combine(fixture.OperationsPath, "memory.oom.group")
+        };
+        var start = new ProcessStartInfo("/bin/sh")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("sleep 1; echo counted; exit 3");
+        RustProcessHelper.ChildSilenceLimit.Value = TimeSpan.FromSeconds(30);
+
+        ProcessExecutionResult result = await helper.ExecuteTrackedProcessWithProgressEventsAsync(
+            start,
+            operationId: Guid.NewGuid(),
+            onProgressEvent: null,
+            "count",
+            CancellationToken.None);
+
+        Assert.Equal(3, result.ExitCode);
+        Assert.Equal("counted", result.Output);
     }
 }

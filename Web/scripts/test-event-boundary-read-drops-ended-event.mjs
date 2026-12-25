@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { quietConsole } from './component-hooks.mjs';
+import { hookStore, quietConsole } from './component-hooks.mjs';
 import { mountEvents } from './reset-readers.mjs';
 import { compileTree, make, ordersOf } from './transpile-module.mjs';
 
@@ -108,4 +108,51 @@ test('an event that ended on the browser clock does not stay active after the en
     }
   }
   assert.deepEqual(wrong, [], wrong.join('\n'));
+});
+
+/**
+ * Draws the shipped hook for an end `endsInMs` away, again after every state write, as React does.
+ * `drawTakesMs` passes on the clock between the first draw and its effect.
+ */
+const drawExpiry = (t, endsInMs, drawTakesMs) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: STARTED_MS });
+  const store = hookStore();
+  let writes = 0;
+  const useActiveExpiry = make('src/hooks/useActiveExpiry.ts', 'useActiveExpiry', {
+    ...store.hooks,
+    useState: (initial) => {
+      const [value, set] = store.hooks.useState(initial);
+      return [
+        value,
+        (next) => {
+          writes += 1;
+          set(next);
+        }
+      ];
+    }
+  });
+  const end = new Date(STARTED_MS + endsInMs).toISOString();
+  const shown = [];
+  try {
+    do {
+      const first = shown.length === 0;
+      store.draw(() => {
+        shown.push(useActiveExpiry(end, true));
+        if (first) t.mock.timers.tick(drawTakesMs);
+      });
+    } while (writes >= shown.length && shown.length < 10);
+    return { shown, end };
+  } finally {
+    store.unmount();
+    t.mock.timers.reset();
+  }
+};
+
+test('an end that passes between the draw and its effect is drawn as ended without another event', (t) => {
+  const { shown, end } = drawExpiry(t, 5, 10);
+  assert.deepEqual(shown, [end, null]);
+});
+
+test('an end that already passed is not drawn again and again', (t) => {
+  assert.deepEqual(drawExpiry(t, -1000, 10).shown, [null]);
 });

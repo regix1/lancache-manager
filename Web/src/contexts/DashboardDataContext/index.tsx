@@ -90,7 +90,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
   } = useTimeFilter();
   const { getRefreshInterval } = useRefreshRate();
   const signalR = useSignalR();
-  const { hasSession, isLoading: authLoading } = useAuth();
+  const { hasSession, authMode, isLoading: authLoading } = useAuth();
   const hasAccess = hasSession;
   const connectionLost = useConnectionLost();
 
@@ -216,6 +216,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
   const setTimeRangeRef = useRef(setTimeRange);
   const authLoadingRef = useRef(authLoading);
   const hasAccessRef = useRef(hasAccess);
+  const authModeRef = useRef(authMode);
   const downloadFiltersRef = useRef<DownloadFilters>(downloadFilters);
   const slicesRef = useRef<DashboardSlices>({
     cacheInfo,
@@ -242,6 +243,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
   setTimeRangeRef.current = setTimeRange;
   authLoadingRef.current = authLoading;
   hasAccessRef.current = hasAccess;
+  authModeRef.current = authMode;
   downloadFiltersRef.current = downloadFilters;
   slicesRef.current = {
     cacheInfo,
@@ -346,7 +348,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
           setLoading(true);
         }
 
-        const timeout = 10000;
+        const timeout = 15000;
         timeoutId = setTimeout(() => {
           timedOut = true;
           requestController.abort();
@@ -432,7 +434,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
               return; // A newer request has started, don't touch state
             }
             // Could not confirm either way, an abort included. The id check above already handled
-            // supersession, so an abort here is this request's own 10s timeout or the initial-load
+            // supersession, so an abort here is this request's own 15s timeout or the initial-load
             // cleanup, neither of which claims a new id. Leaving missingEventConfirmed false routes
             // the original 404 into the normal error path rather than dropping it silently.
           }
@@ -454,9 +456,9 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
             return;
           }
         }
-        // Its own 10s timeout aborts too, and an API that never answers is not a cancellation.
+        // Its own 15s timeout aborts too, and an API that never answers is not a cancellation.
         if (!isAbortError(err) || timedOut) {
-          // The batch's own 10s limit ends the request with an abort, whose text would read as a
+          // The batch's own 15s limit ends the request with an abort, whose text would read as a
           // cancellation, so that case gets the timeout sentence.
           setError(timedOut ? i18n.t('errors.http.timeout') : getErrorMessage(err));
           // Figures for the range already displayed are kept, so a blip does not blank a working
@@ -650,12 +652,19 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       ClientGroupsCleared: () => handleForcedRefreshEvent('ClientGroupsCleared'),
       // The server writes the nicknames and host names into the client rows of every range, so a
       // change of the lookup, or of what a guest may see, leaves the names on screen wrong.
-      ClientHostnamesChanged: () => handleForcedRefreshEvent('ClientHostnamesChanged'),
+      // The event does not say whether a guest lost the right to see them, so for a guest a failed
+      // read after it keeps nothing.
+      ClientHostnamesChanged: () => {
+        if (authModeRef.current === 'guest') handleRowsDeletedEvent('ClientHostnamesChanged');
+        else handleForcedRefreshEvent('ClientHostnamesChanged');
+      },
       // An import adds download rows to every time range, not just 'live'.
       LogProcessingComplete: () => handleForcedRefreshEvent('LogProcessingComplete'),
       DefaultGuestPreferencesChanged: (event: DefaultGuestPreferencesChangedEvent) => {
         if (event.key !== 'showClientNicknames') return;
-        handleForcedRefreshEvent('DefaultGuestPreferencesChanged');
+        if (authModeRef.current === 'guest' && !event.value)
+          handleRowsDeletedEvent('DefaultGuestPreferencesChanged');
+        else handleForcedRefreshEvent('DefaultGuestPreferencesChanged');
       },
       // A depot mapping or a removal fires once, right after an action the user just took, and
       // changes which rows exist in every time range — a removed game stays on screen on 24h or
@@ -891,6 +900,8 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
   // tab takes.
   useReconnectRefetch(signalR.isConnected, () => {
     if (mockMode || !hasAccess) return;
+    // A guest may have lost the right to see names meanwhile, so a failed read keeps nothing.
+    if (authModeRef.current === 'guest') appliedRangeKeyRef.current = null;
     fetchAllData({
       showLoading: false,
       forceRefresh: true,

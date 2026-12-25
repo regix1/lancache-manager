@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using static LancacheManager.Tests.SteamAppTextsTests;
 
 namespace LancacheManager.Tests;
 
@@ -40,5 +42,28 @@ public sealed class DepotOwnerUnknownTypeTests
         await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
         SteamDepotMapping owner = await db.SteamDepotMappings.SingleAsync(row => row.DepotId == 101 && row.IsOwner);
         Assert.Equal(500L, owner.AppId);
+    }
+
+    [Fact]
+    public async Task AConnectionLostBeforeTheOwnersAreRead_IsMadeAgainAsync()
+    {
+        await using DepotImportTests.Fixture fixture = await CreateFixtureAsync();
+        var steam = new SteamWithTexts();
+        steam.Texts[100] = DepotImportTests.AppText(100, "Game X", "game", Lists(Depot, owner: 500));
+        steam.Texts[500] = DepotImportTests.AppText(500, "Tool T", "tool", Lists(Depot));
+        steam.Attach(fixture.Service);
+        DepotImportTests.Set(fixture.Service, "_lastChangeNumberSeen", 200u);
+        // The owner has a name, so only the look at its type is left for the end of the scan.
+        DepotImportTests.Get<ConcurrentDictionary<uint, string>>(fixture.Service, "_appNames")[500] = "Tool T";
+        using var source = new CancellationTokenSource();
+        await using MappingOperationReporter reporter = await DepotImportTests.StartReporterAsync(fixture, source);
+
+        await (Task)DepotImportTests.Invoke(fixture.Service, "ProcessAppBatchesAsync", new List<uint> { 100 }, reporter.Token)!;
+        DepotImportTests.Set(fixture.Service, "_isLoggedOn", false);
+        await (Task)DepotImportTests.Invoke(fixture.Service, "FinalizeAndNotifyAsync", true, reporter.Token)!;
+
+        Assert.Single(steam.LogonsAfterApps);
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture);
     }
 }

@@ -25,12 +25,7 @@ public class LancacheEnvironmentSourceCancelTests
     public async Task CanceledDockerRead_EndsCanceled_AndTheNextLookupStillReadsDocker()
     {
         await using var docker = await FakeDockerEngine.StartAsync();
-        var source = new LancacheEnvironmentSource(
-            NullLogger<LancacheEnvironmentSource>.Instance,
-            DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>());
-        typeof(LancacheEnvironmentSource)
-            .GetField("_dockerClient", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .SetValue(source, new DockerClientConfiguration(docker.Address).CreateClient());
+        LancacheEnvironmentSource source = NewSource(new DockerClientConfiguration(docker.Address).CreateClient());
 
         using var cts = new CancellationTokenSource();
         var canceledRead = source.GetValueAsync("DISABLE_STEAM", cts.Token);
@@ -51,6 +46,18 @@ public class LancacheEnvironmentSourceCancelTests
 
         Assert.True(next.Value == "true", $"the next lookup must read Docker (engine read: {docker.Received})");
         Assert.Equal(EnvValueSource.DockerInspect, next.Source);
+    }
+
+    /// <summary>An environment source that reads Docker through the given client; its .env file is empty unless one is given.</summary>
+    internal static LancacheEnvironmentSource NewSource(DockerClient? dockerClient, ILancacheEnvFileReader? envFile = null)
+    {
+        var source = new LancacheEnvironmentSource(
+            NullLogger<LancacheEnvironmentSource>.Instance,
+            envFile ?? DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>());
+        typeof(LancacheEnvironmentSource)
+            .GetField("_dockerClient", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(source, dockerClient);
+        return source;
     }
 
     /// <summary>

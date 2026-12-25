@@ -67,6 +67,24 @@ public sealed class NginxWriterProofTests : IDisposable
         proof.Dispose();
     }
 
+    /// <summary>
+    /// The system refuses to open a folder as a log, and refuses the lease on a device, for every user.
+    /// </summary>
+    [LinuxTheory]
+    [InlineData("a folder", "Permission denied")]
+    [InlineData("/dev/null", "Invalid argument")]
+    public void TryAcquire_NamesTheReasonTheSystemGave(string refused, string reason)
+    {
+        string target = refused == "a folder" ? _root : refused;
+
+        bool acquired = NginxWriterProbe.TryAcquire([target], out IReadOnlyList<NginxHeldProof> proofs, out string? error);
+
+        Assert.False(acquired);
+        Assert.Empty(proofs);
+        Assert.Contains(target, error, StringComparison.Ordinal);
+        Assert.Contains(reason, error, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task MixedCheck_InvalidHeldProofFailsValidationAndReleasesOnDisposeAsync()
     {

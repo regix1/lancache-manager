@@ -173,12 +173,16 @@ public partial class SteamDaemonService : PrefillDaemonServiceBase
                 session.Client.ClearPendingChallenges();
 
                 // Record the banned refusal before pushing the auth-state change so the run ending and
-                // the pushed update both carry errors.prefill.banned instead of expiring as canceled.
+                // the pushed update both carry errors.prefill.banned instead of expiring as canceled. A cancel already
+                // out owns its Canceled ending.
                 lock (session.PrefillLock)
                 {
                     session.AuthState = DaemonAuthState.NotAuthenticated;
-                    session.LastLoginFailure = RunWarning.FromKey("errors.prefill.banned");
-                    session.LastLoginFailureMessage = "This Steam account has been banned from using prefill.";
+                    if (!session.LoginCanceling)
+                    {
+                        session.LastLoginFailure = RunWarning.FromKey("errors.prefill.banned");
+                        session.LastLoginFailureMessage = "This Steam account has been banned from using prefill.";
+                    }
                 }
                 await NotifyAuthStateChangeAsync(session);
 

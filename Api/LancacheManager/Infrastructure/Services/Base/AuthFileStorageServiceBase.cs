@@ -131,6 +131,10 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     /// <summary>How long a sign-in attempt stays open.</summary>
     internal TimeSpan IntegrationLoginWindow { get; set; } = TimeSpan.FromMinutes(15);
 
+    /// <summary>How long a login renewal that was sent may still take once the app stops. The services that stop the
+    /// prefill containers come later on the same stop token, so the wait must leave them time.</summary>
+    internal TimeSpan RenewalStopLimit { get; } = TimeSpan.FromSeconds(5);
+
     public IntegrationAccess GetIntegrationAccess(IntegrationCaller caller)
     {
         if (!caller.AuthenticationEnabled) caller = new(null, null, false);
@@ -336,10 +340,73 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         {
             if (!IsIntegrationCurrent(expectedVersion) || (_dispatching && lease is null)) return null;
             if (lease is not null) ValidateIntegrationLease(lease);
-            UpdateAuthData(updater);
+            TAuthData updated = GetAuthData();
+            updater(updated);
+            try
+            {
+                SaveAuthData(updated);
+            }
+            catch when (lease is not null)
+            {
+                // Under a lease the update is the answer to a request that spent the login in the file, so it stays in
+                // force without the file and the next save writes it.
+                _cachedData = Snapshot(updated);
+                _version++;
+                committed?.Invoke();
+                throw;
+            }
             committed?.Invoke();
             return _version;
         }
+    }
+
+    /// <summary>
+    /// Sends the saved login for a new one and keeps the answer, for a caller that holds this login and then its service's
+    /// session lock. The saved token is spent once the request is out, so <paramref name="cancellationToken"/> ends the call
+    /// before the request or after the answer is kept, never between them; a stop of the app leaves the request
+    /// <see cref="RenewalStopLimit"/>. Null when nothing was kept: a sign-in is pending, or a sign-out or another
+    /// <paramref name="account"/> replaced the login.
+    /// </summary>
+    public async Task<TAnswer?> RenewIntegrationLoginAsync<TAnswer>(
+        IntegrationLease lease,
+        IHostApplicationLifetime? lifetime,
+        Func<TAuthData, string?> account,
+        Func<TAuthData, CancellationToken, Task<TAnswer>> send,
+        Action<TAuthData, TAnswer> updater,
+        Action<TAnswer> committed,
+        CancellationToken cancellationToken)
+        where TAnswer : class
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lifetime?.ApplicationStopping.ThrowIfCancellationRequested();
+        TAuthData login;
+        string? sentAccount;
+        long releaseVersion;
+        lock (_lock)
+        {
+            // One that ran out since the lease was taken counts too: its end would void the lease before the answer is kept.
+            if (_pendingLogin is not null) return null;
+            ValidateIntegrationLease(lease);
+            TAuthData active = GetAuthData();
+            login = lease.Caller is null ? active : GetIntegrationLogin(lease);
+            if (!HasCredentials(login)) return null;
+            sentAccount = account(active);
+            releaseVersion = _releaseVersion;
+        }
+
+        using var limit = new CancellationTokenSource();
+        using CancellationTokenRegistration? stopping =
+            lifetime?.ApplicationStopping.Register(() => limit.CancelAfter(RenewalStopLimit));
+        TAnswer answer = await send(login, limit.Token);
+        lock (_lock)
+        {
+            // A count written beside the request only moved the version, so the current one is used here.
+            if (_releaseVersion != releaseVersion || account(GetAuthData()) != sentAccount
+                || TryUpdateAuth(_version, stored => updater(stored, answer), () => committed(answer), lease) is null)
+                return null;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return answer;
     }
 
     public bool RunIfCurrent(long expectedVersion, Action action, IntegrationLease? lease = null)
@@ -383,8 +450,9 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         }
     }
 
+    /// <summary>A null caller is reserved for the app's own work, which <see cref="GetIntegrationLoginReason"/> does not judge.</summary>
     public async Task<IntegrationLease> AcquireIntegrationLoginAsync(
-        IntegrationCaller caller, CancellationToken cancellationToken = default)
+        IntegrationCaller? caller, CancellationToken cancellationToken = default)
     {
         if (caller is { AuthenticationEnabled: false }) caller = new(null, null, false);
         await _admissionGate.WaitAsync(cancellationToken);
@@ -392,7 +460,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         {
             lock (_lock)
             {
-                var reason = GetIntegrationLoginReason(caller);
+                string? reason = caller is null ? null : GetIntegrationLoginReason(caller);
                 if (reason is not null) IntegrationLease.Refuse(reason);
                 if (_pendingLogin is { } expired && expired.ExpiresAtUtc <= DateTime.UtcNow)
                     FinishIntegrationLogin(expired);
@@ -403,7 +471,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     lock (_lock)
                     {
                         if (_generation != generation || _releasing) IntegrationLease.Refuse("attempt-expired");
-                        var currentReason = GetIntegrationLoginReason(caller);
+                        string? currentReason = caller is null ? null : GetIntegrationLoginReason(caller);
                         if (currentReason is not null) IntegrationLease.Refuse(currentReason);
                     }
                 }, () =>
@@ -414,6 +482,30 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             }
         }
         catch { _admissionGate.Release(); throw; }
+    }
+
+    /// <summary>
+    /// The login for the app's own work. When it is not free at once, <paramref name="onWait"/> is told true, and false once
+    /// the wait is over.
+    /// </summary>
+    public async Task<IntegrationLease> WaitForIntegrationLoginAsync(Func<bool, Task> onWait, CancellationToken cancellationToken)
+    {
+        Task<IntegrationLease> login = AcquireIntegrationLoginAsync(null, cancellationToken);
+        if (login.IsCompleted) return await login;
+        Task told = onWait(true);
+        IntegrationLease lease = await login;
+        try
+        {
+            await told;
+            await onWait(false);
+            return lease;
+        }
+        catch
+        {
+            // A report ends with the run's cancel, and the login must not stay taken then.
+            lease.Dispose();
+            throw;
+        }
     }
 
     public TAuthData GetIntegrationLogin(IntegrationLease lease)

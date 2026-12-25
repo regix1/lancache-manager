@@ -376,36 +376,23 @@ public partial class EpicMappingService
             _logger.LogInformation("Access token expired, refreshing before catalog update...");
             try
             {
-                var tokens = await _epicApiClient.RefreshTokenAsync(
-                    snapshot.Auth.RefreshToken!,
-                    cancellationToken);
-                EnsureCurrent();
-                var updated = _authStorage.TryUpdateAuth(version, auth =>
-                {
-                    auth.RefreshToken = tokens.RefreshToken;
-                    auth.DisplayName = tokens.DisplayName;
-                    auth.AccountId = tokens.AccountId;
-                    auth.LastAuthenticated = DateTime.UtcNow;
-                }, () =>
-                {
-                    _currentTokens = tokens;
-                    _displayName = tokens.DisplayName;
-                });
-                if (updated is null) throw new OperationCanceledException();
-                version = updated.Value;
-                activeTokens = tokens;
+                activeTokens = await TakeLoginAndRenewAsync(
+                    releaseVersion,
+                    snapshot.Auth.AccountId,
+                    waits => reporter.ReportAsync(
+                        0,
+                        waits ? "common.notifications.operationWaiting" : "signalr.epicMapping.starting",
+                        CreateEpicContext()),
+                    null,
+                    cancellationToken) ?? throw new OperationCanceledException();
             }
-            catch (OperationCanceledException)
+            catch (ConflictException)
             {
-                throw;
+                // A sign-in started meanwhile; it brings its own tokens and maps its games itself.
+                throw new OperationCanceledException();
             }
-            catch (ValidationException ex)
+            catch (ValidationException ex) when (ex.StageKey is null)
             {
-                _authStorage.TryInvalidateAuth(version, DropSignIn);
-                if (ex.StageKey is not null)
-                {
-                    throw;
-                }
                 throw new InvalidOperationException("Epic access token refresh failed", ex);
             }
         }

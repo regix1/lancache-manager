@@ -11,6 +11,7 @@ import { useHeldValue } from '@hooks/useHeldValue';
 import { useRefusedSave } from '@hooks/useRefusedSave';
 import { getChangeErrorMessage } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import type { UnansweredCreate } from '@utils/ownCreate';
 import type { AccountConfirmation, AccountEditor, UserAccount } from './types';
 import type { UserAccountsState } from './useUserAccounts';
 
@@ -48,10 +49,19 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   // True while the delete dialog's request is out, so a repeat confirm sends nothing.
   const deleteInProgressRef = useRef(false);
   const usernameRef = useRef<HTMLInputElement>(null);
+  // Creates of this opening that got no answer. Each may have been stored, so the next Save looks
+  // for it before it sends another.
+  const unansweredCreatesRef = useRef<UnansweredCreate<AccountEditor, string>[]>([]);
 
-  const { save, refusal, putBack, startOver } = useRefusedSave({
+  const { save, latest, refusal, putBack, startOver } = useRefusedSave<
+    AccountEditor,
+    UserAccount,
+    UserAccount,
+    UserAccount | null
+  >({
     values: shownEditor ?? { account: null, username: '', password: '' },
-    send: (values: AccountEditor, from: UserAccount) => saveAccount({ ...values, account: from }),
+    send: (values: AccountEditor, from: UserAccount | null) =>
+      saveAccount({ ...values, account: from }, unansweredCreatesRef.current),
     landed: (current: UserAccount, sent: AccountEditor) => {
       const { username: storedName } = current;
       const sentName = sent.username.trim();
@@ -61,7 +71,9 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
       onEditorChange({ account: current, username: current.username, password: '' }),
     giveBack: (typed: AccountEditor) => {
       if (shownEditor) {
-        onEditorChange({ ...shownEditor, username: typed.username, password: typed.password });
+        // The text of a create goes back into a create: on the account shown now, which another
+        // admin made, the next Save would replace that admin's password.
+        onEditorChange({ ...typed, account: typed.account && shownEditor.account });
       }
     }
   });
@@ -71,6 +83,8 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   const [editorOpen, setEditorOpen] = useState(false);
   if ((editor !== null) !== editorOpen) {
     setEditorOpen(editor !== null);
+    // They hold a password, and a later opening must not take their account for its own.
+    unansweredCreatesRef.current = [];
     if (editor !== null) {
       setFormError(null);
       startOver();
@@ -85,12 +99,21 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   const submitEditor = async (open: AccountEditor) => {
     try {
       setSaving(true);
-      const answer = open.account ? await save(open.account) : await saveAccount(open);
+      const answer = await save(open.account);
       if (answer.status === 'stale') {
         setFormError(null);
         return;
       }
-      onEditorClose();
+      // The fields stay editable while the save runs; text typed meanwhile keeps the form open, on
+      // the stored account. An empty password there keeps the one that was just stored.
+      const { username, password } = latest.current;
+      const samePassword = password === open.password;
+      if (samePassword && username.trim() === open.username.trim()) {
+        onEditorClose();
+        return;
+      }
+      setFormError(null);
+      onEditorChange({ account: answer.saved, username, password: samePassword ? '' : password });
     } catch (err: unknown) {
       // Shown in the form rather than as a notification: the refusal names the field the user is
       // looking at ("that username is already taken"), and the form stays open to be corrected.

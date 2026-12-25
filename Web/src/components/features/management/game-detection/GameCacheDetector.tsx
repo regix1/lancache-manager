@@ -383,11 +383,15 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   const syncCachedDetection = useCallback(
     async (
       errorContext: string,
-      options?: { invalidateImages?: boolean; onError?: (error: unknown) => void }
+      options?: {
+        invalidateImages?: boolean;
+        onError?: (error: unknown) => void;
+        changedAt?: number;
+      }
     ) => {
       const request = ++cachedDetectionRequestRef.current;
       try {
-        const snapshot = await loadCachedDetectionSnapshot();
+        const snapshot = await loadCachedDetectionSnapshot(options?.changedAt);
 
         // A superseded read still answers its caller, but the newer read owns the list.
         if (request === cachedDetectionRequestRef.current) {
@@ -429,8 +433,12 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
 
   const scheduleCachedDetectionSync = useCallback(
     (errorContext: string, invalidateImages = false) => {
+      // Taken now and not in the timer: Evicted Items hears the same event and reads from a timer
+      // of its own, and the two reads share one request.
+      const changedAt = performance.now();
       scheduleCachedDetectionReload(() => {
         void syncCachedDetection(errorContext, {
+          changedAt,
           invalidateImages,
           onError: (error) => setLoadError(getErrorMessage(error))
         });
@@ -473,6 +481,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       setIsLoadingInitialCache(true);
       try {
         const snapshot = await syncCachedDetection('Failed to load cached games and services', {
+          // Also for the first read: one still out from a page that was left may hold what was true
+          // before a change this page never heard of.
+          changedAt: performance.now(),
           onError: (error) => setLoadError(getErrorMessage(error))
         });
         if (!snapshot?.hasCachedResults) {
@@ -510,6 +521,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   useReconnectRefetch(isConnected, () => {
     if (!mockMode) {
       void syncCachedDetection('Failed to refresh cached results after reconnect', {
+        changedAt: performance.now(),
         invalidateImages: true,
         onError: (error) => setLoadError(getErrorMessage(error))
       });
@@ -544,6 +556,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
       if (mockMode || !failedResetIncludes(event, SHOWN_TABLES)) return;
       void syncCachedDetection('Failed to refresh cached results after a database reset', {
+        changedAt: performance.now(),
         onError: (error) => setLoadError(getErrorMessage(error))
       });
     };

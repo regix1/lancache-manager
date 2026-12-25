@@ -289,6 +289,11 @@ public partial class SteamKit2Service
                 return true;
             }
             _logger.LogError(ex, "[GitHub Mode] Error downloading depot mappings");
+            if (RefusalReason(ex) is { } reason)
+            {
+                await reporter.CompleteFailedAsync(reason, CreateDepotContext());
+                return false;
+            }
             return await FailAsync("signalr.depotMapping.github.failed");
         }
         finally
@@ -402,6 +407,11 @@ public partial class SteamKit2Service
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error importing local depot mappings");
+            if (RefusalReason(ex) is { } reason)
+            {
+                await reporter.CompleteFailedAsync(reason, CreateDepotContext());
+                throw;
+            }
             await reporter.CompleteAsync(
                 success: false,
                 error: "signalr.depotMapping.github.failed",

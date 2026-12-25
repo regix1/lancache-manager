@@ -42,6 +42,7 @@ import ApiService, {
 import type { PrefillSessionStatus } from '@/types/operations';
 import { GAME_SERVICES, type GameServiceId } from '@/types/gameService';
 import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { formatBytes } from '@utils/formatters';
 import { shownGameName } from '@utils/shownGameName';
@@ -881,7 +882,11 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
 
   // Modal states
   const [terminateAllConfirm, setTerminateAllConfirm] = useState(false);
-  const [banConfirm, setBanConfirm] = useState<{ sessionId: string; reason: string } | null>(null);
+  const [banConfirm, setBanConfirm] = useState<{
+    sessionId: string;
+    reason: string;
+    error?: FailureAttempt & { title?: string };
+  } | null>(null);
   const [liftBanConfirm, setLiftBanConfirm] = useState<BannedPrefillUserDto | null>(null);
 
   // Prefill history states
@@ -1313,8 +1318,13 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       onSuccess(t('management.prefillSessions.actions.banUser'));
       setBanConfirm(null);
     } catch (error: unknown) {
-      if (isTimeoutError(error)) onError(t('common.errors.changeNoAnswer'));
-      else onError(t('management.prefillSessions.errors.banUser'), error);
+      const failure = isTimeoutError(error)
+        ? { text: t('common.errors.changeNoAnswer') }
+        : {
+            title: t('management.prefillSessions.errors.banUser'),
+            text: getErrorMessage(error)
+          };
+      setBanConfirm((open) => open && { ...open, error: failedWith(failure)(open.error ?? null) });
     } finally {
       await Promise.all([loadSessions(), loadBans()]);
       setBanningSession(null);
@@ -1858,10 +1868,16 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
             type="text"
             value={banConfirm?.reason || ''}
             onChange={(e) => banConfirm && setBanConfirm({ ...banConfirm, reason: e.target.value })}
+            readOnly={banningSession !== null}
             placeholder={t('management.prefillSessions.modals.ban.reasonPlaceholder')}
             className="focus-ring prefill-input"
           />
         </div>
+        {banConfirm?.error && (
+          <Alert key={banConfirm.error.attempt} color="error" title={banConfirm.error.title}>
+            {banConfirm.error.text}
+          </Alert>
+        )}
         <Alert color="error" icon={null}>
           <p className="text-sm">{t('management.prefillSessions.modals.ban.warning')}</p>
         </Alert>

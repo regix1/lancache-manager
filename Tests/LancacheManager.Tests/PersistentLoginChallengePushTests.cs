@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
@@ -65,7 +66,41 @@ public class PersistentLoginChallengePushTests
         Assert.Single(recorder.AdminCalls);
     }
 
-    private sealed record HubCall(string Group, string EventName, string SessionId, string ChallengeId);
+    // The Xbox container names why it asks with a new code. The pages get that reason with the pushed question, and again
+    // when they read the question after a reload.
+    [Theory]
+    [InlineData(""", "reasonCode": "account-refused" """, "account-refused")]
+    [InlineData(""", "reasonCode": "something-newer" """, "something-newer")]
+    [InlineData("", null)]
+    public async Task AnXboxCodeReachesThePagesWithTheReasonTheContainerSentAsync(string reasonField, string? reason)
+    {
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>();
+        var recorder = (RecordingNotificationsProxy)(object)notifications;
+        using SocketDaemonClient client = DaemonTestMethods.NewSocketClient();
+        (_, DaemonSession session) = TestableSteamDaemonService.CreateSessionWithClient(client);
+        session.Platform = nameof(PrefillPlatform.Xbox);
+        session.AuthState = DaemonAuthState.LoggingIn;
+        using var daemon = new TestXboxDaemon(
+            PrefillLoginRunTests.NewDeps(notifications: notifications), new RecordingContainerGateway());
+        daemon.InjectSession(session);
+        client.OnCredentialChallenge += challenge =>
+            DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "OnCredentialChallengeAsync", session, challenge);
+
+        client.ProcessMessage(
+            """{"type":"credential-challenge","data":{"challengeId":"new-code","credentialType":"device-code","userCode":"WXYZ-9876","expiresAt":"2099-01-01T00:00:00Z" """
+            + reasonField + "}}");
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => recorder.AdminCalls.Count > 0);
+
+        HubCall pushed = Assert.Single(recorder.AdminCalls);
+        Assert.Equal(SignalREvents.XboxCredentialChallenge, pushed.EventName);
+        Assert.Equal("new-code", pushed.ChallengeId);
+        Assert.Equal(reason, pushed.ReasonCode);
+        (CredentialChallenge? reread, _) = await daemon.ReadLoginChallengeAsync(session, session.LoginAttempt);
+        Assert.Equal("new-code", reread?.ChallengeId);
+        Assert.Equal(reason, JsonSerializer.SerializeToElement(reread).GetProperty("reasonCode").GetString());
+    }
+
+    private sealed record HubCall(string Group, string EventName, string SessionId, string ChallengeId, string? ReasonCode);
 
     private sealed record RawClientSend(string ConnectionId, string EventName);
 
@@ -88,7 +123,7 @@ public class PersistentLoginChallengePushTests
                 object? body = args[2];
                 var sessionId = body?.GetType().GetProperty("sessionId")?.GetValue(body) as string ?? string.Empty;
                 var challenge = body?.GetType().GetProperty("challenge")?.GetValue(body) as CredentialChallenge;
-                AdminCalls.Add(new HubCall(args[0] as string ?? string.Empty, eventName, sessionId, challenge?.ChallengeId ?? string.Empty));
+                AdminCalls.Add(new HubCall(args[0] as string ?? string.Empty, eventName, sessionId, challenge?.ChallengeId ?? string.Empty, challenge?.ReasonCode));
             }
             else if (targetMethod?.Name == nameof(ISignalRNotificationService.SendToPrefillClientRawAsync) && args is { Length: >= 2 })
             {

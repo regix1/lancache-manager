@@ -5,6 +5,8 @@
 
 #[cfg(target_os = "linux")]
 mod deny_open;
+#[cfg(target_os = "linux")]
+mod program_events;
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -16,21 +18,17 @@ fn line_count_does_not_leave_out_a_log_whose_status_cannot_be_read() {
     let temp = tempfile::tempdir().unwrap();
     let shim = deny_open::compile_open_deny_shim(temp.path());
     let count = |logs: &Path, failing: Option<&Path>| {
-        let progress = temp.path().join("progress.json");
         let mut command = Command::new(env!("CARGO_BIN_EXE_log_service_manager"));
         command
             .arg("count-lines")
             .arg(logs)
-            .arg(&progress)
+            .arg("--progress")
             .env("LD_PRELOAD", &shim);
         if let Some(path) = failing {
             command.env("LANCACHE_TEST_STATUS_ERROR_PATH", path);
         }
         let output = command.output().unwrap();
-        let written: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&progress).unwrap()).unwrap();
-        fs::remove_file(&progress).unwrap();
-        (output.status.success(), written)
+        (output.status.success(), program_events::last_event(&output))
     };
 
     let mut wrong = Vec::new();
@@ -61,18 +59,18 @@ fn line_count_does_not_leave_out_a_log_whose_status_cannot_be_read() {
 
         let (_, answered) = count(&logs, None);
         assert_eq!(
-            answered["lines_processed"], all_lines,
+            answered["context"]["linesProcessed"], all_lines,
             "{name}: the logs were not counted while every file answers, so the test proves nothing: {answered}"
         );
 
         let (succeeded, refused) = count(&logs, Some(&logs.join(failing)));
-        let counted_whole = refused["lines_processed"] == all_lines;
-        let names_unreadable = refused["unreadable_sources"]
+        let counted_whole = refused["context"]["linesProcessed"] == all_lines;
+        let names_unreadable = refused["context"]["unreadableSources"]
             .as_array()
             .is_some_and(|sources| !sources.is_empty());
         // A rotated log that cannot be read is reported as a file with an error, and the count goes on.
         let reports_rotated =
-            failing.ends_with(".1") && refused["files_with_errors"].as_u64() == Some(1);
+            failing.ends_with(".1") && refused["context"]["filesWithErrors"].as_u64() == Some(1);
         if succeeded
             && refused["status"] == "completed"
             && !counted_whole
@@ -81,7 +79,7 @@ fn line_count_does_not_leave_out_a_log_whose_status_cannot_be_read() {
         {
             wrong.push(format!(
                 "{name}: completed with {} of {all_lines} lines and no word about {failing}",
-                refused["lines_processed"]
+                refused["context"]["linesProcessed"]
             ));
         }
     }

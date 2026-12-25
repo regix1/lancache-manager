@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { eventHub, heldPage, hookStore, readsSentBy, turn, turns } from './component-hooks.mjs';
 import { elementsIn, inert, ofType, passThrough, withStubs } from './component-tree.mjs';
-import { ApiError, failedAttempt } from './failure-attempt.mjs';
+import { ApiError, failedAttempt, isTimeoutError } from './failure-attempt.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { compileTree, make, operationBusyFor } from './transpile-module.mjs';
@@ -49,6 +49,14 @@ export const heldTimers = () => {
       held.clear();
       timers.forEach(({ callback }) => callback());
     },
+    /** Fires the timer that comes due first; false when none is armed. */
+    fireNext: () => {
+      const [first] = [...held.entries()].sort(([, a], [, b]) => a.delay - b.delay);
+      if (!first) return false;
+      held.delete(first[0]);
+      first[1].callback();
+      return true;
+    },
     fireDueBy: (elapsed) => {
       const due = [...held.entries()]
         .filter(([, { delay }]) => delay <= elapsed)
@@ -76,6 +84,7 @@ export const bindingsOn = (hooks, timers) => ({
   getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
   getChangeErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
   isAbortError: (error) => error?.name === 'AbortError',
+  isTimeoutError,
   formatCount: String,
   formatServiceLabel: (service) => service,
   getNginxReopenGate: () => ({ available: true, reason: '' }),

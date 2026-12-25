@@ -156,7 +156,7 @@ function createCacheRemovalsRecoveryFunction(
         // existing signalr.namedRemove.* family (already wired into GamesController's
         // Started/Complete events for this same path) - AppID-free, matches epicRemove shape.
         const kind = classifyRemovalKind(op);
-        const stageKey = removalStageKey(kind, 'starting');
+        const stageKey = removalStageKey(kind);
         const context = withRemovalIdentity(
           { gameName: op.gameName ?? '' },
           kind,

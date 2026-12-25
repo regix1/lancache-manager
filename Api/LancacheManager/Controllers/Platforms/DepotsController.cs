@@ -56,7 +56,15 @@ public class DepotsController : ControllerBase
     [ProducesResponseType(typeof(DepotFullStatusResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<DepotFullStatusResponse>> GetDepotStatusAsync(CancellationToken cancellationToken = default)
     {
-        var picsData = await _picsDataService.LoadFromJsonAsync();
+        PicsJsonData? picsData = null;
+        try
+        {
+            picsData = await _picsDataService.LoadFromJsonAsync();
+        }
+        catch (ServiceUnavailableException)
+        {
+            // The depot file service has already logged the reason; the database figures still answer.
+        }
         var dbMappingCount = await _steamKit2Service.GetDepotMappingCountAsync(cancellationToken);
 
         return Ok(new DepotFullStatusResponse

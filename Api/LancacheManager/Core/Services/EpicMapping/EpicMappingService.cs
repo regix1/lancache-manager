@@ -145,7 +145,7 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
         return Task.CompletedTask;
     }
 
-    protected override Task CleanupAsync(CancellationToken cancellationToken)
+    protected override async Task CleanupAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("EpicMappingService stopping...");
         Volatile.Write(ref _isRunning, 0);
@@ -160,7 +160,15 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
 
         _startupAutoReconnectCompleted.TrySetResult(true);
 
-        return Task.CompletedTask;
+        // A login renewal that was sent keeps its answer before the app is gone; the session lock is free once it ended.
+        try
+        {
+            if (await _sessionLock.WaitAsync(_authStorage.RenewalStopLimit, cancellationToken)) _sessionLock.Release();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The host's time for the stop is used up.
+        }
     }
 
     /// <summary>

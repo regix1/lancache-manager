@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Models.ApiRequests;
 using Microsoft.AspNetCore.Http;
@@ -33,6 +34,9 @@ public sealed class SetupStepWireContractTests : IDisposable
     // a persisted state file. Adding it to the union is a fine change to make - it just has to come
     // off this list in the same commit.
     private static readonly SetupStep[] _stepsAbsentFromClientUnion = [SetupStep.DepotMapping];
+
+    // The platforms as the client serializes them; the server stores the text as it is.
+    private const string Platforms = """{"steam":"github","epic":true,"xbox":false}""";
 
     private readonly string _root;
 
@@ -91,13 +95,71 @@ public sealed class SetupStepWireContractTests : IDisposable
         Assert.NotNull(request);
         Assert.Equal(SetupStep.AdminAccount, request.CurrentSetupStep);
 
+        ActionResult<SetupUpdateResponse> result =
+            CreateController(CreateStateService(_root)).UpdateSetupStatus(request);
+
+        Assert.IsType<OkObjectResult>(result.Result);
+    }
+
+    [Theory]
+    // The page leaves a platform by sending the data source as null and nothing else.
+    [InlineData("""{"dataSourceChoice":null}""", SetupStep.PlatformSetup, null, Platforms)]
+    [InlineData("""{"currentSetupStep":null}""", null, DataSourceChoice.Epic, Platforms)]
+    [InlineData("""{"completedPlatforms":null}""", SetupStep.PlatformSetup, DataSourceChoice.Epic, null)]
+    [InlineData("""{"dataSourceChoice":null,"completedPlatforms":null}""", SetupStep.PlatformSetup, null, null)]
+    [InlineData("""{"currentSetupStep":"log-processing","dataSourceChoice":null}""", SetupStep.LogProcessing, null, Platforms)]
+    [InlineData("""{"currentSetupStep":null,"dataSourceChoice":null,"completedPlatforms":null}""", null, null, null)]
+    [InlineData("{}", null, null, null)]
+    [InlineData("""{"dataSourceChoice":"xbox"}""", SetupStep.PlatformSetup, DataSourceChoice.Xbox, Platforms)]
+    [InlineData("""{"completed":true}""", null, null, null)]
+    [InlineData("""{"completed":true,"currentSetupStep":"log-processing"}""", null, null, null)]
+    public void ASetupPatchStoresEveryFieldItsBodyHoldsAndLeavesTheRest(
+        string body,
+        SetupStep? expectedStep,
+        DataSourceChoice? expectedChoice,
+        string? expectedPlatforms)
+    {
+        StateService stateService = CreateStateService(_root);
+        stateService.UpdateState(state =>
+        {
+            state.CurrentSetupStep = SetupStep.PlatformSetup;
+            state.DataSourceChoice = DataSourceChoice.Epic;
+            state.CompletedPlatforms = Platforms;
+        });
+
+        ActionResult<SetupUpdateResponse> result = CreateController(stateService)
+            .UpdateSetupStatus(JsonSerializer.Deserialize<UpdateSetupStatusRequest>(body)!);
+
+        Assert.IsType<OkObjectResult>(result.Result);
+        AppState stored = stateService.GetState();
+        Assert.Equal(expectedStep, stored.CurrentSetupStep);
+        Assert.Equal(expectedChoice, stored.DataSourceChoice);
+        Assert.Equal(expectedPlatforms, stored.CompletedPlatforms);
+    }
+
+    [Fact]
+    public void AnUnknownStepIsRefusedAndChangesNothing()
+    {
+        StateService stateService = CreateStateService(_root);
+        stateService.UpdateState(state => state.CurrentSetupStep = SetupStep.PlatformSetup);
+
+        ActionResult<SetupUpdateResponse> result = CreateController(stateService)
+            .UpdateSetupStatus(JsonSerializer.Deserialize<UpdateSetupStatusRequest>(
+                """{"currentSetupStep":"no-such-step","dataSourceChoice":null}""")!);
+
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+        Assert.Equal(SetupStep.PlatformSetup, stateService.GetState().CurrentSetupStep);
+    }
+
+    private SystemController CreateController(StateService stateService)
+    {
         var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)pathResolver).Root = _root;
 
-        // Only the state service is reached by a body that carries nothing but a step: the Steam
-        // service is touched only on a data-source choice and the rest on other actions.
-        var controller = new SystemController(
-            CreateStateService(_root),
+        // Only the state service is reached by these bodies: the Steam service is touched only on a
+        // Steam or GitHub choice and the rest on other actions.
+        return new SystemController(
+            stateService,
             new ConfigurationBuilder().Build(),
             NullLogger<SystemController>.Instance,
             pathResolver,
@@ -114,10 +176,6 @@ public sealed class SetupStepWireContractTests : IDisposable
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
-
-        var result = controller.UpdateSetupStatus(request);
-
-        Assert.IsType<OkObjectResult>(result.Result);
     }
 
     private static HashSet<string> ReadClientInitStepUnion()

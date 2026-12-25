@@ -27,7 +27,8 @@ export const DISPLAY_EVENTS = moduleUrl(
     TOOLTIPS_CHANGE: 'tooltipschange',
     NOTIFICATION_VISIBILITY_CHANGE: 'notificationvisibilitychange',
     STICKY_NOTIFICATIONS_CHANGE: 'stickynotificationschange'
-  };`
+  };
+  export const PREVIEW_THEME_ID = 'theme-draft-preview';`
 );
 
 /** The row the server holds: every switch at its default. */

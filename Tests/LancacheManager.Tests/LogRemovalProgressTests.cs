@@ -865,6 +865,84 @@ public class LogRemovalProgressTests
         Assert.Equal("common.notifications.warnings.nginxReopenFailed", Assert.Single(repair.Warnings!).StageKey);
     }
 
+    // Every start checks and takes the busy flag under the start lock, so an ending that frees its state
+    // without that lock can clear what the next removal has set by then.
+    [Fact]
+    public async Task ARemovalThatStartsWhileAnotherOneEndsKeepsItsOwnRunAsync()
+    {
+        TimeSpan limit = TimeSpan.FromSeconds(10);
+        await using LogStepHarness harness = await LogStepHarness.CreateAsync();
+        RustLogRemovalService removal = harness.Removal;
+        var firstChild = new LogRemovalQuietStretchTests.QuietAfterReports(harness.Rust, [], TimeSpan.Zero);
+        var secondChild = new LogRemovalQuietStretchTests.QuietAfterReports(
+            harness.Rust,
+            [
+                new LogRemovalProgress
+                {
+                    PercentComplete = 10, Status = "running", StageKey = "signalr.logRemoval.removing",
+                    FilesProcessed = 1, LinesProcessed = 7
+                }
+            ],
+            TimeSpan.Zero);
+        var startLock = (SemaphoreSlim)CacheScanGateHarness.GetField(removal, "_startLock")!;
+        bool lockHeld = false;
+        Task<bool>? second = null;
+
+        CacheScanGateHarness.SetField(removal, "_rustProcessHelper", firstChild);
+        Task<bool> first = harness.RunRemovalAsync();
+        try
+        {
+            await firstChild.QuietStretchEntered.WaitAsync(limit);
+            Guid firstId = removal.CurrentOperationId!.Value;
+            lockHeld = await startLock.WaitAsync(limit);
+            Assert.True(lockHeld);
+            firstChild.Release();
+            await CacheScanDetectionPhaseTests.WaitUntilAsync(
+                () => harness.Tracker.GetOperation(firstId)!.Status.IsTerminal());
+
+            // The first removal's last lines follow its terminal status at once; a second is ample for them.
+            await Task.WhenAny(first, Task.Delay(TimeSpan.FromSeconds(1)));
+            Assert.False(first.IsCompleted, "the removal freed its state without the lock every start takes");
+            Assert.True(removal.IsProcessing);
+            Assert.Equal(firstId, removal.GetRemovalStatus().OperationId);
+
+            CacheScanGateHarness.SetField(removal, "_rustProcessHelper", secondChild);
+            second = harness.RunRemovalAsync();
+            startLock.Release();
+            lockHeld = false;
+            Assert.True(await first.WaitAsync(limit));
+            await secondChild.QuietStretchEntered.WaitAsync(limit);
+
+            LogRemovalStatusResponse status = removal.GetRemovalStatus();
+            Guid secondId = removal.CurrentOperationId!.Value;
+            Assert.NotEqual(firstId, secondId);
+            Assert.True(status.IsProcessing);
+            Assert.Equal(secondId, status.OperationId);
+            Assert.Equal("steam", status.Service);
+            Assert.Equal(7, status.LinesProcessed);
+
+            Assert.Equal(OperationCancelResult.Requested, harness.Tracker.CancelOperation(secondId));
+            Assert.False(await second.WaitAsync(limit));
+            Assert.Equal(OperationStatus.Canceled, harness.Tracker.GetOperation(secondId)!.Status);
+            Assert.False(removal.IsProcessing);
+            Assert.Null(removal.GetRemovalStatus().OperationId);
+        }
+        finally
+        {
+            if (lockHeld)
+            {
+                startLock.Release();
+            }
+            firstChild.Release();
+            secondChild.Release();
+            await first.WaitAsync(limit);
+            if (second is not null)
+            {
+                await second.WaitAsync(limit);
+            }
+        }
+    }
+
     /// <summary>
     /// A per-datasource log removal against a real repair owner, log lock and nginx reopen check,
     /// with a recording child in place of log_service_manager.

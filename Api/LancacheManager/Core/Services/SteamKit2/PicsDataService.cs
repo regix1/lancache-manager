@@ -3,6 +3,8 @@ using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Npgsql;
 using NpgsqlTypes;
@@ -15,6 +17,9 @@ namespace LancacheManager.Core.Services.SteamKit2;
 /// </summary>
 public class PicsDataService
 {
+    /// <summary>The reason a depot file that is there could not be read, named by every run and check that needs it.</summary>
+    internal const string FileUnreadableStageKey = "errors.depot.fileUnreadable";
+
     private static readonly JsonSerializerOptions _writeOptions = new()
     {
         WriteIndented = true,
@@ -295,19 +300,22 @@ public class PicsDataService
 
     /// <summary>
     /// Loads PICS depot mapping data from the JSON file, using the in-memory cache when fresh.
-    /// Returns null both when no file exists yet AND when the load/parse fails (logged as a
-    /// warning/error; a corrupted file is also deleted so it regenerates on the next scan) - the
-    /// cases are indistinguishable to callers by design: absence of mapping data is always
-    /// handled as "not loaded yet", never a silent default for a required value.
+    /// Returns null when no file exists, when it is empty, and when it is damaged (logged as a
+    /// warning; a damaged file is also deleted so it regenerates on the next scan): there is no
+    /// mapping data then. A file that is there but may not be read throws, so no caller takes it
+    /// for a missing one and writes over it.
     /// </summary>
+    /// <exception cref="ServiceUnavailableException">The file could not be read (<see cref="FileUnreadableStageKey"/>).</exception>
     public Task<PicsJsonData?> LoadFromJsonAsync()
     {
         lock (_fileLock)
         {
             try
             {
-                if (!File.Exists(_picsJsonFile))
+                if (!FilePresence.IsThere(_picsJsonFile))
                 {
+                    // The copy of a deleted file must not answer, or the next save would write it back.
+                    _cachedPicsData = null;
                     return Task.FromResult<PicsJsonData?>(null);
                 }
 
@@ -409,10 +417,19 @@ public class PicsDataService
                 }
                 return Task.FromResult<PicsJsonData?>(null);
             }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Deleted between the look at the file and the read.
+                return Task.FromResult<PicsJsonData?>(null);
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error loading PICS data from JSON file");
-                return Task.FromResult<PicsJsonData?>(null);
+                return Task.FromException<PicsJsonData?>(new ServiceUnavailableException(
+                    "The saved depot mappings could not be read. Check the server logs and the permissions on the data directory.", ex)
+                {
+                    StageKey = FileUnreadableStageKey
+                });
             }
         }
     }

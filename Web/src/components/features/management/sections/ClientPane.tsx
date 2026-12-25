@@ -27,6 +27,7 @@ import { noAutofill } from '@utils/autofill';
 import { resolveClientLabel } from '@utils/clientLabel';
 import { getChangeErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith } from '@utils/failureAttempt';
+import { ownCreateIn, type UnansweredCreate } from '@utils/ownCreate';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import AddressPicker from './AddressPicker';
 import RuleRow from './RuleRow';
@@ -172,7 +173,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
   const startedFromRef = useRef<ClientGroup | null>(group);
   // Creates that got no answer. Each may have been stored, so the next Save looks for it before it
   // sends another.
-  const unansweredCreatesRef = useRef<{ sent: NicknameEdit; knownIds: Set<number> }[]>([]);
+  const unansweredCreatesRef = useRef<UnansweredCreate<NicknameEdit, number>[]>([]);
   const [removedIps, setRemovedIps] = useState<string[]>([]);
   const chosen = useSelectionSet<string>();
   const [lookupNames, setLookupNames] = useState<Record<string, string>>({});
@@ -375,12 +376,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
   const findOwnCreate = async (): Promise<ClientGroup | null> => {
     if (unansweredCreatesRef.current.length === 0) return null;
     const listed = await ApiService.getClientGroups(AbortSignal.timeout(SAVE_TIMEOUT_MS));
-    const own = listed.find((one: ClientGroup) =>
-      unansweredCreatesRef.current.some(
-        ({ sent, knownIds }) => !knownIds.has(one.id) && holdsFields(one, sent)
-      )
-    );
-    return own ?? null;
+    return ownCreateIn(listed, unansweredCreatesRef.current, holdsFields) ?? null;
   };
 
   const handleSave = async (): Promise<void> => {

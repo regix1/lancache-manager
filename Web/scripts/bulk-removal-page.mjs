@@ -1,7 +1,7 @@
 import React from 'react';
 import { eventHub, hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
-import { isTimeoutError } from './failure-attempt.mjs';
+import { ApiError, isTimeoutError } from './failure-attempt.mjs';
 import {
   appTranslator,
   bindLifted,
@@ -69,6 +69,7 @@ export const mountBulkRemoval = (apiOverrides = {}, formatServiceLabel = (servic
     'useBatchQueue',
     withStubs(BATCH_QUEUE, {
       ...hooks,
+      ApiError,
       ApiService,
       useNotifications,
       i18n: { t },

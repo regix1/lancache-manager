@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using SteamKit2;
 using SteamKit2.Internal;
+using static LancacheManager.Tests.SteamSilentServerTests;
 
 namespace LancacheManager.Tests;
 
@@ -119,7 +120,40 @@ public sealed class SteamSignInRefusalTests : IDisposable
 
     public void Dispose() => _lifetime.Dispose();
 
-    private static SteamClient AttachConnectedClient(SteamKit2Service service)
+    // Steam answers too many tries with one of two results, to the password or to the logon that follows it.
+    [Theory]
+    [InlineData(EResult.RateLimitExceeded, false)]
+    [InlineData(EResult.AccountLoginDeniedThrottle, false)]
+    [InlineData(EResult.RateLimitExceeded, true)]
+    [InlineData(EResult.AccountLoginDeniedThrottle, true)]
+    public async Task TooManyAttempts_AreSaidAsSuchAsync(EResult refusal, bool atLogon)
+    {
+        using RSA rsa = RSA.Create(2048);
+        using SteamSessionPolicyTests.Fixture fixture = new();
+        using LocalServer server = new("127.0.0.1") { Logon = refusal };
+        await using LocalSteam steam = new(fixture.Service, server);
+        steam.SignIn = new SteamAuthListener(
+            steam.Client,
+            rsa.ExportParameters(false),
+            atLogon ? EResult.OK : refusal,
+            EAuthSessionGuardType.k_EAuthSessionGuardType_None,
+            EResult.OK);
+        IntegrationCaller caller = new(fixture.Owner, Guid.NewGuid(), true);
+
+        SteamKit2Service.AuthenticationResult result = await fixture.Service
+            .AuthenticateAsync("steam-user", "password", caller: caller)
+            // AuthenticateAsync takes no token; WaitAsync bounds the wait.
+            .WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("errors.steam.tooManyAttempts", result.StageKey);
+        IntegrationLoginEnding? ending = fixture.Service.GetIntegrationLoginEnding(caller, Assert.IsType<Guid>(result.AttemptId));
+        Assert.Equal((OperationStatus.Failed, "errors.steam.tooManyAttempts"), (ending!.Status, ending.StageKey));
+        Assert.Equal("token", fixture.Storage.GetSavedLogin(fixture.Owner)?.RefreshToken);
+        Assert.True(LocaleKeys.TranslatedInBothLocales("errors.steam.tooManyAttempts"));
+    }
+
+    internal static SteamClient AttachConnectedClient(SteamKit2Service service)
     {
         SteamConfiguration configuration = SteamConfiguration.Create(config => config.WithDirectoryFetch(false));
         SteamClient client = new(configuration);
@@ -131,14 +165,27 @@ public sealed class SteamSignInRefusalTests : IDisposable
         return client;
     }
 
-    private sealed class SteamAuthListener(
+    /// <summary>
+    /// Steam's side of a sign-in. Each begun session has its own number, and the typed codes are answered with
+    /// <paramref name="answersToCodes"/> in turn; the last one answers every code after it.
+    /// </summary>
+    internal sealed class SteamAuthListener(
         SteamClient client,
         RSAParameters rsaParameters,
         EResult beginResult,
         EAuthSessionGuardType guardType,
         EResult pollResult,
-        EResult guardCodeResult) : IDebugNetworkListener
+        params EResult[] answersToCodes) : IDebugNetworkListener
     {
+        /// <summary>How many sessions a password began. Steam sends one email for each.</summary>
+        public int Sessions { get; private set; }
+
+        /// <summary>Each typed code, the session it went to and the kind of message it left as.</summary>
+        public List<(string Code, ulong Session, EMsg Message)> Codes { get; } = [];
+
+        /// <summary>The session whose poll finds it run out, in place of the common answer to a poll.</summary>
+        public ulong? ExpiredAtPoll { get; set; }
+
         public void OnIncomingNetworkMessage(EMsg msgType, byte[] message)
         {
         }
@@ -171,7 +218,7 @@ public sealed class SteamSignInRefusalTests : IDisposable
                     CAuthentication_BeginAuthSessionViaCredentials_Response beginBody = new();
                     if (beginResult == EResult.OK)
                     {
-                        beginBody.client_id = 1;
+                        beginBody.client_id = (ulong)++Sessions;
                         beginBody.request_id = [1];
                         beginBody.interval = 0.01f;
                         beginBody.steamid = 76561198000000000;
@@ -187,14 +234,22 @@ public sealed class SteamSignInRefusalTests : IDisposable
                     break;
 
                 case "Authentication.PollAuthSessionStatus#1":
-                    Reply(request.SourceJobID, jobName, pollResult, new CAuthentication_PollAuthSessionStatus_Response());
-                    break;
-
-                case "Authentication.UpdateAuthSessionWithSteamGuardCode#1":
+                    ulong polled = new ClientMsgProtobuf<CAuthentication_PollAuthSessionStatus_Request>(request).Body.client_id;
                     Reply(
                         request.SourceJobID,
                         jobName,
-                        guardCodeResult,
+                        polled == ExpiredAtPoll ? EResult.Expired : pollResult,
+                        new CAuthentication_PollAuthSessionStatus_Response { account_name = "steam-user", refresh_token = "new-token" });
+                    break;
+
+                case "Authentication.UpdateAuthSessionWithSteamGuardCode#1":
+                    CAuthentication_UpdateAuthSessionWithSteamGuardCode_Request typed =
+                        new ClientMsgProtobuf<CAuthentication_UpdateAuthSessionWithSteamGuardCode_Request>(request).Body;
+                    Codes.Add((typed.code, typed.client_id, msgType));
+                    Reply(
+                        request.SourceJobID,
+                        jobName,
+                        answersToCodes[Math.Min(Codes.Count, answersToCodes.Length) - 1],
                         new CAuthentication_UpdateAuthSessionWithSteamGuardCode_Response());
                     break;
             }

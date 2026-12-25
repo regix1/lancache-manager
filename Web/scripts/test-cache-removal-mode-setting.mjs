@@ -109,9 +109,9 @@ test(
 
         // Clicking Fast opens confirmation modal and sends no PATCH
         await fast.click();
-        await page.evaluate(settle);
         const dialog = page.locator('[role="dialog"]').first();
         await dialog.waitFor({ state: 'visible', timeout: 5000 });
+        await page.evaluate(settle);
         assert.equal(state.patches.length, 0, 'opening Fast dialog must not PATCH');
         const bulletCount = await dialog.locator('ul li').count();
         assert.equal(bulletCount, 3, `expected 3 warning bullets, found ${bulletCount}`);
@@ -356,6 +356,7 @@ test(
         await group.getByRole('radio', { name: 'Fast', exact: true }).click();
         const dialog = page.locator('[role="dialog"]').first();
         await dialog.waitFor({ state: 'visible', timeout: 5000 });
+        await page.evaluate(settle);
         const dialogMetrics = await dialog.evaluate((el) => {
           const dialogRect = el.getBoundingClientRect();
           const actions = el.querySelector('.confirmation-modal__actions');

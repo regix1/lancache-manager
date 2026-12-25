@@ -153,8 +153,6 @@ export function ScheduledPrefillConfigModal({
   const connectionLost = useConnectionLost();
   const baseKey = 'management.schedules.services.scheduledPrefill.config';
   const [config, setConfig] = useState<ScheduledPrefillSchedule | null>(null);
-  const configRef = useRef(config);
-  configRef.current = config;
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<FailureAttempt | null>(null);
@@ -228,6 +226,7 @@ export function ScheduledPrefillConfigModal({
   };
   const {
     save: saveRefused,
+    latest: configRef,
     refusal,
     putBack,
     startOver
@@ -551,7 +550,7 @@ export function ScheduledPrefillConfigModal({
       })();
       return request.promise;
     },
-    [t]
+    [t, configRef]
   );
 
   useEffect(() => {

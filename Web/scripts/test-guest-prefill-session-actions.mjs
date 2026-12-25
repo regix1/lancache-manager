@@ -3,6 +3,9 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { hookStore, turns } from './component-hooks.mjs';
+import { elementsIn, withStubs } from './component-tree.mjs';
+import { failedWith } from './failure-attempt.mjs';
 import {
   bindLifted,
   collectNodes,
@@ -38,7 +41,8 @@ const pushOrder = {
 const path = 'src/components/features/management/sections/PrefillSessionsSection.tsx';
 const source = parseSource(path, ts.ScriptKind.TSX);
 
-// The popup title each action names when its request fails; the reason rides as its second line.
+// The title each action shows when its request fails, with the reason under it: a ban in its dialog,
+// the other two in a popup.
 const FAILURE_TITLES = {
   handleTerminateSession: 'management.prefillSessions.errors.terminateSession',
   handleTerminateAll: 'management.prefillSessions.errors.terminateAll',
@@ -71,7 +75,13 @@ for (const action of ['handleTerminateSession', 'handleTerminateAll', 'handleBan
         setTerminatingAll: (value) => events.push(['all', value]),
         setBanningSession: (value) => events.push(['banning', value]),
         setTerminateAllConfirm: (value) => events.push(['confirm', value]),
-        setBanConfirm: (value) => events.push(['confirm', value]),
+        setBanConfirm: (value) => {
+          if (typeof value !== 'function') return events.push(['confirm', value]);
+          const { error } = value({ sessionId: 'guest-steam', reason: '' });
+          return events.push(['error', error.title, error.text]);
+        },
+        failedWith,
+        getErrorMessage: (error) => error.message,
         banConfirm: { sessionId: 'guest-steam', reason: '' },
         ApiError: Error,
         ApiService: {
@@ -80,7 +90,7 @@ for (const action of ['handleTerminateSession', 'handleTerminateAll', 'handleBan
           banPrefillUserBySession: request
         },
         onSuccess: (message) => events.push(['success', message]),
-        onError: (message, error) => events.push(['error', message, error]),
+        onError: (message, error) => events.push(['error', message, error.message]),
         isTimeoutError: () => false,
         t: (key) => key,
         loadSessions: async () => {
@@ -103,7 +113,7 @@ for (const action of ['handleTerminateSession', 'handleTerminateAll', 'handleBan
       );
       assert.deepEqual(
         events.filter((event) => Array.isArray(event) && event[0] === 'error'),
-        failed ? [['error', FAILURE_TITLES[action], failure]] : []
+        failed ? [['error', FAILURE_TITLES[action], failure.message]] : []
       );
       assert.equal(
         events.some((event) => Array.isArray(event) && event[0] === 'confirm'),
@@ -781,6 +791,126 @@ test('one failed sessions read shows one box: History shows it only while Live S
 
   assert.equal(shows(true), false, 'the open Live Sessions section already shows the box');
   assert.equal(shows(false), true);
+});
+
+/** The section with one live guest, its ban dialog open and every ban request held. */
+const openBanDialog = async () => {
+  const { hooks, draw, unmount } = hookStore();
+  const bans = [];
+  const popups = [];
+  const Section = make(
+    path,
+    'PrefillSessionsSection',
+    withStubs(path, {
+      React: { ...React, ...hooks },
+      ...hooks,
+      ...pushOrder,
+      useTranslation: () => ({ t: (key) => key }),
+      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
+      useRefreshRate: () => ({ getRefreshInterval: () => 0 }),
+      useRefreshThrottle: () => () => undefined,
+      noAutofill: {},
+      GAME_SERVICES: [],
+      isTimeoutError: (error) => error.name === 'TimeoutError',
+      getErrorMessage: (error) => error.message,
+      failedWith,
+      ApiService: {
+        getPrefillSessions: async () => ({ sessions: [], totalCount: 0 }),
+        getActivePrefillSessions: async () => [{ id: 'guest-1', isPersistent: false }],
+        getPrefillSessionHistory: async () => [],
+        getPrefillBans: async () => [],
+        getPersistentPrefillContainers: async () => [],
+        getScheduledPrefillConfig: async () => ({}),
+        banPrefillUserBySession: (sessionId, reason) => {
+          const answer = Promise.withResolvers();
+          bans.push({ sessionId, reason, ...answer });
+          return answer.promise;
+        }
+      }
+    })
+  );
+  const drawn = () =>
+    elementsIn(
+      draw(() =>
+        Section({
+          isAdmin: true,
+          onError: (message) => popups.push(message),
+          onSuccess: () => undefined
+        })
+      )
+    );
+  const settle = async () => {
+    for (let pass = 0; pass < 4; pass += 1) {
+      await turns(2);
+      drawn();
+    }
+  };
+  const dialog = () =>
+    drawn().find(
+      (element) => element.props.title === 'management.prefillSessions.modals.ban.title'
+    );
+  const inDialog = (name) => elementsIn(dialog()).filter((element) => element.type === name);
+  await settle();
+  drawn()
+    .find((element) => element.type?.name === 'SessionCard')
+    .props.onBan();
+  return {
+    bans,
+    popups,
+    settle,
+    unmount,
+    dialog,
+    field: () => inDialog('input')[0],
+    errors: () =>
+      elementsIn(dialog()).filter(
+        (element) =>
+          element.type?.name === 'Alert' && element.props.color === 'error' && element.key !== null
+      )
+  };
+};
+
+test('the ban reason is held while the ban is sent, and a refused ban keeps it beside its error', async () => {
+  const lost = new DOMException('The operation timed out.', 'TimeoutError');
+  for (const [name, error, title, text] of [
+    [
+      'refused',
+      new Error('cleanup is incomplete'),
+      'management.prefillSessions.errors.banUser',
+      'cleanup is incomplete'
+    ],
+    ['no answer', lost, undefined, 'common.errors.changeNoAnswer']
+  ]) {
+    const page = await openBanDialog();
+    try {
+      assert.equal(Boolean(page.field().props.readOnly), false, `${name}: held before the ban`);
+      page.field().props.onChange({ target: { value: 'shares the login' } });
+      page.dialog().props.onConfirm();
+      await page.settle();
+      assert.equal(page.field().props.readOnly, true, `${name}: editable while the ban is sent`);
+      assert.equal(page.field().props.disabled, undefined, `${name}: a disabled field looks gray`);
+
+      page.bans[0].reject(error);
+      await page.settle();
+      assert.equal(page.dialog().props.opened, true, `${name}: the dialog closed`);
+      assert.equal(page.field().props.value, 'shares the login', `${name}: the reason is gone`);
+      assert.equal(page.field().props.readOnly, false, `${name}: the reason stays held`);
+      const [shown] = page.errors();
+      assert.equal(shown?.props.children, text, `${name}: the dialog shows no reason`);
+      assert.equal(shown.props.title, title, name);
+      assert.deepEqual(page.popups, [], `${name}: a popup repeats the error`);
+
+      page.dialog().props.onConfirm();
+      await page.settle();
+      assert.equal(page.errors()[0]?.key, shown.key, `${name}: the error left at the click`);
+      page.bans[1].resolve({});
+      await page.settle();
+      assert.equal(page.bans[1].reason, 'shares the login', name);
+      assert.equal(page.dialog().props.opened, false, `${name}: the dialog stays open`);
+      assert.deepEqual(page.errors(), [], `${name}: the next ban would open with this error`);
+    } finally {
+      page.unmount();
+    }
+  }
 });
 
 test('the ban warning box carries no icon of its own under the dialog title icon', () => {

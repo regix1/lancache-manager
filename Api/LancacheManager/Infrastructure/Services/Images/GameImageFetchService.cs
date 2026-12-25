@@ -202,7 +202,10 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                     {
                         try
                         {
-                            var refreshedUrls = await epicMapping.RefreshImagesAsync(reporter.Token);
+                            int refreshedUrls = await epicMapping.RefreshImagesAsync(
+                                waits => reporter.ReportAsync(
+                                    0, waits ? "common.notifications.operationWaiting" : $"{StageBase}.starting"),
+                                reporter.Token);
                             _logger.LogInformation(
                                 "[GameImageFetch] Refreshed {Count} Epic image URLs", refreshedUrls);
                         }
@@ -223,9 +226,11 @@ public class GameImageFetchService : ScopedScheduledBackgroundService
                     .Downloads.CountAsync(reporter.Token);
                 end = await FetchImagesAsync(scope.ServiceProvider, reporter, totalDownloads, reporter.Token);
             }
-            catch (OperationCanceledException) when (reporter.Token.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (reporter.Token.IsCancellationRequested || ex.InnerException is not TimeoutException)
             {
-                // DisposeAsync below completes the run as canceled.
+                // DisposeAsync below completes the run as canceled. The stop of the app ends Epic's token request without
+                // canceling this run's own token, so the run is marked here.
+                reporter.RequestCancellation();
             }
             catch (Exception ex)
             {

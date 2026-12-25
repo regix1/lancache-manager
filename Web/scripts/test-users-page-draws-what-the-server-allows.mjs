@@ -22,7 +22,7 @@ const CREATE_ACCOUNT = 'user.accounts.actions.create';
 const USE_DEFAULT = 'actions.useDefault';
 
 const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
-const { getChangeErrorMessage, isTimeoutError } = await import(
+const { getChangeErrorMessage, isTimeoutError, isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', {
     '@/i18n': moduleUrl('export default { t: (key) => key };')
   })
@@ -195,6 +195,7 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
     isTimeoutError,
+    isUnansweredError,
     useReaderClock: () => ({}),
     formatTimestamp: (value) => String(value ?? ''),
     authService: { authMode: 'authenticated' },

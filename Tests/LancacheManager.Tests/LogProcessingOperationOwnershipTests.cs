@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Reflection;
 using System.Text.Json;
+using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
@@ -12,6 +13,7 @@ using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
@@ -75,7 +77,7 @@ public sealed class LogProcessingOperationOwnershipTests
         // path it leaves by, it must not strand the busy flag: the conflict checker reads it, and a
         // stuck one blocks every other heavy operation until the process restarts.
         var started = await fixture.Processor.StartProcessingAsync(
-            fixture.LogFilePath,
+            fixture.LogFolder,
             liveIngest: true);
 
         Assert.False(started);
@@ -103,13 +105,13 @@ public sealed class LogProcessingOperationOwnershipTests
                 && Interlocked.Exchange(ref secondMade, 1) == 0)
             {
                 firstRegistered = (Guid)result!;
-                second = fixture!.Processor.StartInBackgroundAsync(fixture.LogFilePath);
+                second = fixture!.Processor.StartInBackgroundAsync(fixture.LogFolder);
             }
             return result;
         });
         await using var created = fixture = new ProcessorFixture(forwarding);
 
-        var first = await fixture.Processor.StartInBackgroundAsync(fixture.LogFilePath)
+        var first = await fixture.Processor.StartInBackgroundAsync(fixture.LogFolder)
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.NotNull(firstRegistered);
@@ -128,12 +130,205 @@ public sealed class LogProcessingOperationOwnershipTests
         }
     }
 
+    // A run frees the busy flag before its card ends, so the next import can start while the run's own code still
+    // ends. That end must leave the next import its operation id, its busy flag and its cancellation source.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnImportThatStartsWhileAnotherOneEndsKeepsItsOwnRunAsync(bool batch)
+    {
+        TimeSpan limit = TimeSpan.FromSeconds(10);
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            NullLogger<UnifiedOperationTracker>.Instance);
+        using var firstMayEnd = new ManualResetEventSlim();
+        using var secondMayRegister = new ManualResetEventSlim();
+        var firstCompletes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRegisters = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Guid? firstId = null;
+        IUnifiedOperationTracker forwarding = CacheScanGateHarness.CreateProxy<IUnifiedOperationTracker>((method, args) =>
+        {
+            if (method.Name == nameof(IUnifiedOperationTracker.CompleteOperation)
+                && firstId == (Guid)args![0]!
+                && firstCompletes.TrySetResult())
+            {
+                firstMayEnd.Wait(limit);
+            }
+            object? answer = method.Invoke(tracker, args);
+            if (method.Name == nameof(IUnifiedOperationTracker.RegisterOperation)
+                && args![0] is OperationType.LogProcessing)
+            {
+                if (firstId is null)
+                {
+                    firstId = (Guid)answer!;
+                }
+                else
+                {
+                    secondRegisters.TrySetResult((Guid)answer!);
+                    secondMayRegister.Wait(limit);
+                }
+            }
+            return answer;
+        });
+        await using var fixture = new ProcessorFixture(forwarding);
+        Task<bool> StartAsync() => fixture.Track(Task.Run(() => batch
+            ? fixture.Processor.StartProcessingAsync()
+            : fixture.Processor.StartProcessingAsync(fixture.LogFolder)));
+
+        try
+        {
+            // The resolved executable does not exist, so the first import ends right after its start.
+            Task<bool> first = StartAsync();
+            await firstCompletes.Task.WaitAsync(limit);
+            Assert.False(fixture.Processor.IsProcessing);
+            fixture.Messages.Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Messages.Resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            Task<bool> second = StartAsync();
+            Guid secondId = await secondRegisters.Task.WaitAsync(limit);
+            firstMayEnd.Set();
+            // Either the first import ends now, or the second one holds the lock that this end needs.
+            var startLock = (SemaphoreSlim)CacheScanGateHarness.GetField(fixture.Processor, "_startLock")!;
+            await CacheScanDetectionPhaseTests.WaitUntilAsync(() => first.IsCompleted || startLock.CurrentCount == 0);
+            secondMayRegister.Set();
+            Assert.False(await first.WaitAsync(limit));
+            await Task.WhenAny(second, fixture.Messages.Started.Task).WaitAsync(limit);
+
+            Assert.False(second.IsCompleted, "the end of the first import ended the second one with it");
+            Assert.True(fixture.Processor.IsProcessing, "the end of the first import freed the busy flag of the second one");
+            Assert.Equal(secondId, fixture.Processor.CurrentOperationId);
+
+            Assert.Equal(OperationCancelResult.Requested, fixture.Tracker.CancelOperation(secondId));
+            Assert.True(fixture.Processor.IsProcessing, "the busy flag was freed before the canceled import ended");
+            fixture.Messages.Resume.TrySetResult();
+            Assert.False(await second.WaitAsync(limit));
+            Assert.Equal(OperationStatus.Canceled, fixture.Tracker.GetOperation(secondId)!.Status);
+            Assert.False(fixture.Processor.IsProcessing);
+            Assert.Null(fixture.Processor.CurrentOperationId);
+        }
+        finally
+        {
+            firstMayEnd.Set();
+            secondMayRegister.Set();
+        }
+    }
+
+    // The import takes its start position after it has the logs, so the reset that goes first decides where it reads.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AnImportThatWaitsForTheLogsReadsFromThePositionAResetSetAsync(bool batch, bool toEnd)
+    {
+        await using var fixture = new ProcessorFixture(
+            transport: true,
+            prefillSessions: new PrefillSessionService(contextFactory: null!, NullLogger<PrefillSessionService>.Instance));
+        fixture.State.SetLogSourcePositions("alpha", new Dictionary<string, long>
+        {
+            [LogSourceLayout.MonolithicStem] = 5
+        });
+        LogsController controller = fixture.CreateController((_, _) => Task.FromResult(
+            new LogLineCountResult(9, 1, new Dictionary<string, long> { [LogSourceLayout.MonolithicStem] = 9 })));
+        LogFileLock step = await LockStepAsync(fixture);
+        Task<bool> run = fixture.Track(batch
+            ? fixture.Processor.StartProcessingAsync()
+            : fixture.Processor.StartProcessingAsync(fixture.LogFolder));
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(
+            () => (int)CacheScanGateHarness.GetField(fixture.RepairOwner, "_ingestWaiters")! > 0);
+
+        Task<IActionResult> reset = controller.ResetDatasourceLogPositionAsync(
+            "alpha",
+            new UpdateLogPositionRequest { Position = toEnd ? 1 : 0 });
+        Assert.False(reset.IsCompleted);
+        await step.DisposeAsync();
+
+        Assert.IsType<OkObjectResult>(await reset.WaitAsync(TimeSpan.FromSeconds(10)));
+        JsonElement connection = await fixture.Pipe!.ConnectAsync();
+        fixture.AssertConnection(connection, "alpha", toEnd ? 9 : 0);
+        await fixture.Pipe.SendAsync(TerminalProgress(1, 12, "completed", sourcePosition: 12), exitCode: 0);
+        Assert.True(await run.WaitAsync(TimeSpan.FromSeconds(10)));
+        await fixture.Pipe.WaitForExitAsync();
+        Assert.Equal(12, fixture.State.GetLogSourcePositions("alpha")[LogSourceLayout.MonolithicStem]);
+    }
+
+    // log_processor ends "partial" with exit 0 in each of these. Only the runs that read a log and met no database
+    // error count as a pass: the total is saved and the scans that need an import are open.
+    [Theory]
+    [InlineData("oneOfTwoLogs", true)]
+    [InlineData("oneOfTwoLogsWithNothingNew", true)]
+    [InlineData("noLog", false)]
+    [InlineData("noLogBesideTheFallbackLog", false)]
+    [InlineData("databaseError", false)]
+    public async Task APartialImportCountsAsAPassOnlyWhenItReadALogAsync(string ending, bool countsAsPass)
+    {
+        await using var fixture = new ProcessorFixture(transport: true);
+        const string steamStem = "steam-access.log";
+        fixture.State.SetLogTotalLines("alpha", 3);
+        fixture.State.SetLogSourcePositions("alpha", new Dictionary<string, long>
+        {
+            [LogSourceLayout.MonolithicStem] = 5,
+            [steamStem] = 4
+        });
+        string accessLogError = fixture.LogFilePath + ": Failed to open file";
+        string steamLogError = Path.Combine(fixture.LogFolder, steamStem) + ": Failed to open file";
+
+        Task<bool> run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
+        await fixture.Pipe!.ConnectAsync();
+        LogProcessingProgress partial = TerminalProgress(0, 0, "partial", sourcePosition: 5);
+        partial.SourcePositions[steamStem] = 4;
+        partial.FilesWithErrors = [steamLogError];
+        partial.FilesLeftUnread = 1;
+        switch (ending)
+        {
+            case "oneOfTwoLogs":
+                partial.EntriesSaved = 7;
+                partial.LinesParsed = partial.TotalLines = 25;
+                partial.SourcePositions[LogSourceLayout.MonolithicStem] = 25;
+                break;
+            case "oneOfTwoLogsWithNothingNew":
+                partial.LinesParsed = partial.TotalLines = 5;
+                break;
+            case "noLog":
+                partial.FilesWithErrors.Add(accessLogError);
+                partial.FilesLeftUnread = 2;
+                break;
+            case "noLogBesideTheFallbackLog":
+                // The processor never imports the fallback log, so it names no error for one it could not open.
+                partial.FilesWithErrors.Add(accessLogError);
+                partial.FilesLeftUnread = 2;
+                partial.SourcePositions["fallback-access.log"] = 0;
+                break;
+            case "databaseError":
+                partial.EntriesSaved = 7;
+                partial.LinesParsed = partial.TotalLines = 25;
+                partial.SourcePositions[LogSourceLayout.MonolithicStem] = 25;
+                partial.DatabaseError = "pool timed out while waiting for an open connection";
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(ending), ending, null);
+        }
+        await fixture.Pipe.SendAsync(partial, exitCode: 0);
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(countsAsPass, fixture.State.HasProcessedLogs());
+        Assert.Equal(countsAsPass ? partial.TotalLines : 3, fixture.State.GetLogTotalLines("alpha"));
+        // The positions it reached and what it met are saved whether or not it counts.
+        Assert.Equal(
+            partial.SourcePositions[LogSourceLayout.MonolithicStem],
+            fixture.State.GetLogSourcePositions("alpha")[LogSourceLayout.MonolithicStem]);
+        Assert.Equal(4, fixture.State.GetLogSourcePositions("alpha")[steamStem]);
+        LogIngestDiagnostics diagnostics = Assert.IsType<LogIngestDiagnostics>(fixture.State.GetLogIngestDiagnostics("alpha"));
+        Assert.Equal("partial", diagnostics.TerminalStatus);
+        Assert.Equal(partial.FilesWithErrors, diagnostics.FilesWithErrors);
+    }
+
     [Fact]
     public async Task FailedRun_LeavesNoOperationRunningAsync()
     {
         using var fixture = new ProcessorFixture();
 
-        await fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true);
+        await fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true);
 
         var stillRunning = fixture.Tracker.GetActiveOperations()
             .Where(o => o.Type == OperationType.LogProcessing)
@@ -147,7 +342,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         using var fixture = new ProcessorFixture();
 
-        await fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true);
+        await fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true);
 
         var run = Assert.Single(fixture.Tracker.GetRuns().Runs);
         Assert.True(run.LiveIngest);
@@ -162,7 +357,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         using var fixture = new ProcessorFixture();
 
-        await fixture.Processor.StartProcessingAsync(fixture.LogFilePath);
+        await fixture.Processor.StartProcessingAsync(fixture.LogFolder);
 
         var run = Assert.Single(fixture.Tracker.GetRuns().Runs);
         Assert.False(run.LiveIngest);
@@ -203,7 +398,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         using var fixture = new ProcessorFixture();
 
-        await fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true);
+        await fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true);
 
         Assert.DoesNotContain(fixture.Messages.EventNames, name => name.StartsWith("LogProcessing", StringComparison.Ordinal));
     }
@@ -213,7 +408,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         using var fixture = new ProcessorFixture();
 
-        await fixture.Processor.StartProcessingAsync(fixture.LogFilePath);
+        await fixture.Processor.StartProcessingAsync(fixture.LogFolder);
 
         Assert.Contains("LogProcessingStarted", fixture.Messages.EventNames);
         Assert.Contains("DownloadsRefresh", fixture.Messages.EventNames);
@@ -232,7 +427,7 @@ public sealed class LogProcessingOperationOwnershipTests
             [LogSourceLayout.MonolithicStem] = 5
         });
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
@@ -264,7 +459,7 @@ public sealed class LogProcessingOperationOwnershipTests
             fixture.Messages.EventNames.Count(name => name == SignalREvents.DownloadsRefresh));
 
         var liveRun = fixture.Track(fixture.Processor.StartProcessingAsync(
-            fixture.LogFilePath,
+            fixture.LogFolder,
             liveIngest: true));
         connection = await fixture.Pipe.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
@@ -314,7 +509,7 @@ public sealed class LogProcessingOperationOwnershipTests
             await seed.SaveChangesAsync();
         }
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         await fixture.Pipe!.ConnectAsync();
         await fixture.Pipe.SendAsync(TerminalProgress(0, 0, "failed"), exitCode: 1);
         Assert.False(await run.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -359,7 +554,7 @@ public sealed class LogProcessingOperationOwnershipTests
 
         async Task PassAsync()
         {
-            var pass = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+            var pass = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
             await fixture.Pipe!.ConnectAsync();
             await fixture.Pipe.SendAsync(TerminalProgress(0, 0, "completed"), exitCode: 0);
             Assert.True(await pass.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -415,7 +610,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         await using var fixture = new ProcessorFixture(transport: true);
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         await fixture.Pipe!.ConnectAsync();
         var failed = TerminalProgress(0, 0, "failed");
         failed.RiotHostsProcessed = 1;
@@ -440,7 +635,7 @@ public sealed class LogProcessingOperationOwnershipTests
         });
         var before = clock.ActiveTimerCount;
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         // The child writes one checkpoint at start; the stand-in writes none until a step is sent.
@@ -459,7 +654,7 @@ public sealed class LogProcessingOperationOwnershipTests
             5,
             fixture.State.GetLogSourcePositions("alpha")[LogSourceLayout.MonolithicStem]);
 
-        var nextRun = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true));
+        var nextRun = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true));
         connection = await fixture.Pipe.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         await fixture.Pipe.SendAsync(
@@ -477,7 +672,7 @@ public sealed class LogProcessingOperationOwnershipTests
         await using var fixture = new ProcessorFixture(transport: true, clock: clock);
         var before = clock.ActiveTimerCount;
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true));
         var connection = await fixture.Pipe!.ConnectAsync();
         await fixture.Pipe.SendAsync(ProcessingCheckpoint(5000));
         await WaitForCheckpointAsync(connection, 5000);
@@ -507,7 +702,7 @@ public sealed class LogProcessingOperationOwnershipTests
         });
         var before = clock.ActiveTimerCount;
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         await fixture.Pipe.SendAsync(ProcessingCheckpoint(0));
@@ -540,7 +735,7 @@ public sealed class LogProcessingOperationOwnershipTests
         await using var fixture = new ProcessorFixture(transport: true, clock: clock);
         var before = clock.ActiveTimerCount;
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         await fixture.Pipe.SendAsync(ProcessingCheckpoint(0));
         await WaitForCheckpointAsync(connection, 0);
@@ -563,7 +758,7 @@ public sealed class LogProcessingOperationOwnershipTests
         await using var fixture = new ProcessorFixture(transport: true, clock: clock);
         var before = clock.ActiveTimerCount;
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true));
         var connection = await fixture.Pipe!.ConnectAsync();
         var progressPath = connection.GetProperty("progressPath").GetString()!;
         await fixture.Pipe.SendAsync(ProcessingCheckpoint(5000));
@@ -598,7 +793,7 @@ public sealed class LogProcessingOperationOwnershipTests
         await using var fixture = new ProcessorFixture(transport: true, clock: clock);
         var before = clock.ActiveTimerCount;
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest: true));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest: true));
         await fixture.Pipe!.ConnectAsync();
         // The child's own first write failed and it hangs, so every read of its progress file fails.
         await clock.WaitForActiveTimersAsync(before + 1);
@@ -623,7 +818,7 @@ public sealed class LogProcessingOperationOwnershipTests
             [LogSourceLayout.MonolithicStem] = 5
         });
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
@@ -653,7 +848,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         await using var fixture = new ProcessorFixture(transport: true);
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         await fixture.Pipe!.ConnectAsync();
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
         // The Rust log processor writes no stage key into its checkpoint.
@@ -674,7 +869,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         await using var fixture = new ProcessorFixture(transport: true);
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         await fixture.Pipe!.ConnectAsync();
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
         var unversioned = TerminalProgress(0, 0);
@@ -694,7 +889,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         await using var fixture = new ProcessorFixture(transport: true);
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         await fixture.Pipe!.ConnectAsync();
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
         Assert.Equal(OperationCancelResult.Requested, fixture.Tracker.CancelOperation(operationId));
@@ -714,7 +909,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         using var fixture = new ProcessorFixture();
 
-        await fixture.Processor.StartProcessingAsync(fixture.LogFilePath);
+        await fixture.Processor.StartProcessingAsync(fixture.LogFolder);
 
         var complete = Assert.IsType<SignalRNotifications.LogProcessingComplete>(
             Assert.Single(fixture.Messages.Completions));
@@ -867,7 +1062,7 @@ public sealed class LogProcessingOperationOwnershipTests
     {
         await using var fixture = new ProcessorFixture(transport: true);
 
-        Task<bool> run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath, liveIngest));
+        Task<bool> run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder, liveIngest));
         await fixture.Pipe!.ConnectAsync();
         LogProcessingProgress partial = TerminalProgress(0, 4, "partial", sourcePosition: 4);
         partial.FilesWithErrors = ["steam-access.log: Failed to open file"];
@@ -936,7 +1131,7 @@ public sealed class LogProcessingOperationOwnershipTests
 
         var run = fixture.Track(batch
             ? fixture.Processor.StartProcessingAsync()
-            : fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+            : fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
@@ -972,7 +1167,7 @@ public sealed class LogProcessingOperationOwnershipTests
 
         var run = fixture.Track(batch
             ? fixture.Processor.StartProcessingAsync()
-            : fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+            : fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
@@ -1009,7 +1204,7 @@ public sealed class LogProcessingOperationOwnershipTests
 
         var run = fixture.Track(batch
             ? fixture.Processor.StartProcessingAsync()
-            : fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+            : fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
@@ -1265,7 +1460,7 @@ public sealed class LogProcessingOperationOwnershipTests
             [LogSourceLayout.MonolithicStem] = 5
         });
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         var operationId = Assert.IsType<Guid>(fixture.Processor.CurrentOperationId);
@@ -1381,7 +1576,7 @@ public sealed class LogProcessingOperationOwnershipTests
         var step = await LockStepAsync(fixture);
 
         var run = fixture.Track(fixture.Processor.StartProcessingAsync(
-            fixture.LogFilePath,
+            fixture.LogFolder,
             liveIngest: true));
         fixture.State.SetLogSourcePositions("alpha", new Dictionary<string, long>
         {
@@ -1408,7 +1603,7 @@ public sealed class LogProcessingOperationOwnershipTests
             [LogSourceLayout.MonolithicStem] = 5
         });
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         var step = LockStepAsync(fixture);
@@ -1441,7 +1636,7 @@ public sealed class LogProcessingOperationOwnershipTests
             [LogSourceLayout.MonolithicStem] = 5
         });
 
-        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFilePath));
+        var run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
         var connection = await fixture.Pipe!.ConnectAsync();
         fixture.AssertConnection(connection, "alpha", 5);
         var step = LockStepAsync(fixture);
@@ -1472,7 +1667,7 @@ public sealed class LogProcessingOperationOwnershipTests
         using var fixture = new ProcessorFixture(tracker);
 
         var started = await fixture.Processor.StartProcessingAsync(
-            fixture.LogFilePath,
+            fixture.LogFolder,
             liveIngest: true);
 
         Assert.False(started);
@@ -1783,7 +1978,7 @@ public sealed class LogProcessingOperationOwnershipTests
         using var fixture = new ProcessorFixture();
         fixture.Messages.Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Messages.Resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var task = fixture.Processor.StartProcessingAsync(fixture.LogFilePath);
+        var task = fixture.Processor.StartProcessingAsync(fixture.LogFolder);
         await fixture.Messages.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var original = fixture.Processor.CurrentOperationId!.Value;
         var registeredSource = fixture.Tracker.GetOperation(original)!.CancellationTokenSource!;
@@ -2185,12 +2380,29 @@ public sealed class LogProcessingOperationOwnershipTests
         }
 
         public string LogFilePath { get; }
+        public string LogFolder => Path.GetDirectoryName(LogFilePath)!;
         public IUnifiedOperationTracker Tracker { get; }
         public RustLogProcessorService Processor { get; }
         public CompletionMessages Messages { get; }
         public OperationStateService RepairOwner => _repairOwner;
         public OperationRepairTests.FailingStateService State { get; }
         public LogPipe? Pipe { get; }
+
+        /// <summary>The logs controller over this processor, for a position reset beside an import.</summary>
+        public LogsController CreateController(Func<string, CancellationToken, Task<LogLineCountResult>> countLines) =>
+            new(
+                Processor,
+                rustLogRemovalService: null!,
+                NullLogger<LogsController>.Instance,
+                pathResolver: null!,
+                new LogsControllerRustFileOperationsTests.FakeRustProcessHelper(pathResolver: null!) { CountHandler = countLines },
+                _services.GetRequiredService<DatasourceService>(),
+                State,
+                nginxLogRotationService: null!,
+                operationQueue: null!,
+                _repairOwner,
+                cacheManagementService: null!,
+                DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>());
 
         public Task<T> Track<T>(Task<T> run)
         {

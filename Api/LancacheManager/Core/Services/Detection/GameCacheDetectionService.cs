@@ -450,7 +450,7 @@ public partial class GameCacheDetectionService : IDisposable
         }
 
         // Helper to send progress notification
-        async Task SendProgressAsync(string status, string stageKey, int gamesDetected = 0, int servicesDetected = 0, double progressPercent = 0, Dictionary<string, object?>? context = null)
+        async Task SendProgressAsync(string stageKey, int gamesDetected = 0, int servicesDetected = 0, double progressPercent = 0, Dictionary<string, object?>? context = null)
         {
             progressPercent = ClampMonotonic(progressPercent);
             var accepted = false;
@@ -502,7 +502,7 @@ public partial class GameCacheDetectionService : IDisposable
             if (incremental)
             {
                 await PreCheckMappingsAsync(
-                    (stageKey, count) => SendProgressAsync("checking_mappings", stageKey, context: new() { ["count"] = count }),
+                    (stageKey, count) => SendProgressAsync(stageKey, context: new() { ["count"] = count }),
                     () => storedDepotsNamed = true,
                     cancellationToken);
             }
@@ -586,7 +586,8 @@ public partial class GameCacheDetectionService : IDisposable
             // (wrong mount or path); count them so an all-empty scan can refuse to replace a
             // non-empty snapshot instead of silently wiping it.
             var fullScanReports = 0;
-            var emptyIndexFullScanReports = 0;
+            int emptyIndexFullScanReports = 0;
+            var emptyDatasources = new List<ResolvedDatasource>();
             long unreadableCacheItems = 0;
             // The walk totals of the datasources already scanned, so a later walk's live count
             // continues from them instead of starting again at zero.
@@ -765,6 +766,7 @@ public partial class GameCacheDetectionService : IDisposable
                     if (indexedCacheFiles == 0)
                     {
                         emptyIndexFullScanReports++;
+                        emptyDatasources.Add(datasource);
                         _logger.LogWarning(
                             "[GameDetection] Datasource '{DatasourceName}' cache directory {CachePath} exists but contained no cache files; the report is not detection evidence and its empty results are skipped",
                             datasource.Name, cachePath);
@@ -819,7 +821,6 @@ public partial class GameCacheDetectionService : IDisposable
                         lastMatchProgressEmitTicks = matchEmitNowTicks;
                         var gameProgress = gameProcessingStart + ((gameProcessingEnd - gameProcessingStart) * gameIndex / totalGamesInResult);
                         await SendProgressAsync(
-                            "scanning",
                             "signalr.gameDetect.matching.progress",
                             aggregatedGames.Count,
                             aggregatedServices.Count,
@@ -879,6 +880,11 @@ public partial class GameCacheDetectionService : IDisposable
                         $"Game detection indexed zero cache files in every scanned cache directory, but {previousDetections} previously detected entries exist. The previous snapshot was kept; verify the datasource cache paths point at real cache data.");
                 }
             }
+            else if (emptyDatasources.Count > 0)
+            {
+                await KeepRowsOfEmptyFoldersAsync(
+                    operationId, datasources, emptyDatasources, aggregatedGames, aggregatedServices, cancellationToken);
+            }
 
             // Games stored in a cache folder or file the scan could not read show as not cached,
             // so the run says so instead of ending as a clean success.
@@ -891,10 +897,10 @@ public partial class GameCacheDetectionService : IDisposable
             }
 
             // Progress: Datasource scanning complete
-            await SendProgressAsync("processing", "signalr.gameDetect.writing", aggregatedGames.Count, aggregatedServices.Count, 70);
+            await SendProgressAsync("signalr.gameDetect.writing", aggregatedGames.Count, aggregatedServices.Count, 70);
 
             // Send progress for applying depot mappings
-            await SendProgressAsync("applying_mappings", "signalr.gameDetect.db.querying", aggregatedGames.Count, aggregatedServices.Count, 85);
+            await SendProgressAsync("signalr.gameDetect.db.querying", aggregatedGames.Count, aggregatedServices.Count, 85);
 
             // Merge with existing games if this was an incremental scan
             List<GameCacheInfo> finalGames;
@@ -953,7 +959,7 @@ public partial class GameCacheDetectionService : IDisposable
             });
 
             // Send progress for saving to database
-            await SendProgressAsync("saving", "signalr.gameDetect.db.complete", totalGamesDetected, finalServices.Count, 90);
+            await SendProgressAsync("signalr.gameDetect.db.complete", totalGamesDetected, finalServices.Count, 90);
 
             // Save all games (Steam + Epic) to database - Epic games now use actual cache file sizes
             // from the Rust processor, so they can be persisted alongside Steam games.
@@ -1610,6 +1616,148 @@ public partial class GameCacheDetectionService : IDisposable
             // context so mid-run recovery can interpolate placeholder-bearing progress keys.
             Context = metrics?.CompletionContext ?? metrics?.CurrentContext
         };
+    }
+
+    /// <summary>
+    /// A cache folder a full scan finds empty beside a filled one, as when its disk is not mounted, says nothing
+    /// about the games and services stored there. Each one that still has a download with bytes there that is not
+    /// marked evicted stays: with its stored counts when the scan found it nowhere, else as found, with the empty
+    /// folder's datasource added. The app's own Clear marks the downloads of its folder evicted, so nothing of a
+    /// cleared folder stays.
+    /// </summary>
+    /// <param name="emptyDatasources">The scanned datasources whose folder held no cache file.</param>
+    private async Task KeepRowsOfEmptyFoldersAsync(
+        Guid operationId,
+        IReadOnlyList<ResolvedDatasource> datasources,
+        List<ResolvedDatasource> emptyDatasources,
+        List<GameCacheInfo> games,
+        List<ServiceCacheInfo> services,
+        CancellationToken cancellationToken)
+    {
+        // Datasources that share a folder are scanned once, under the first one's name, so a download of any of
+        // them counts for that one. Lowercased, because a download's datasource can differ in case from its name.
+        Dictionary<string, ResolvedDatasource> scannedByName = datasources
+            .Join(
+                emptyDatasources,
+                datasource => datasource.CachePath,
+                empty => empty.CachePath,
+                (datasource, empty) => KeyValuePair.Create(datasource.Name.ToLowerInvariant(), empty))
+            .ToDictionary();
+        List<string> datasourceNames = scannedByName.Keys.ToList();
+
+        await using AppDbContext dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var liveDownloads = await dbContext.Downloads
+            .Where(d => datasourceNames.Contains(d.Datasource.ToLower())
+                && !d.IsEvicted
+                && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0))
+            .Select(d => new
+            {
+                Datasource = d.Datasource.ToLower(),
+                d.SteamAppId,
+                d.DepotId,
+                d.EpicAppId,
+                d.Service,
+                GameKey = d.BattleNetAppId ?? d.RiotAppId ?? d.XboxAppId
+            })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        ILookup<long, ResolvedDatasource> bySteamApp = liveDownloads
+            .Where(d => d.SteamAppId != null)
+            .ToLookup(d => d.SteamAppId!.Value, d => scannedByName[d.Datasource]);
+        ILookup<long, ResolvedDatasource> byDepot = liveDownloads
+            .Where(d => d.DepotId != null)
+            .ToLookup(d => d.DepotId!.Value, d => scannedByName[d.Datasource]);
+        ILookup<string, ResolvedDatasource> byEpicApp = liveDownloads
+            .Where(d => d.EpicAppId != null)
+            .ToLookup(d => d.EpicAppId!, d => scannedByName[d.Datasource]);
+        ILookup<NamedGameKey, ResolvedDatasource> byNamedGame = liveDownloads
+            .Where(d => d.SteamAppId == null && d.EpicAppId == null && d.GameKey != null)
+            .ToLookup(d => NamedGameKey.For(d.Service, d.GameKey!), d => scannedByName[d.Datasource]);
+        ILookup<string, ResolvedDatasource> byService = liveDownloads
+            .Where(d => d.SteamAppId == null && d.EpicAppId == null)
+            .ToLookup(d => d.Service.ToLowerInvariant(), d => scannedByName[d.Datasource]);
+
+        IEnumerable<ResolvedDatasource> WhereStored(GameCacheInfo game)
+        {
+            if (game.EpicAppId != null)
+            {
+                return byEpicApp[game.EpicAppId];
+            }
+
+            string? gameKey = game.BattleNetAppId ?? game.RiotAppId ?? game.XboxAppId;
+            if (game.Service != null && gameKey != null)
+            {
+                return byNamedGame[NamedGameKey.For(game.Service, gameKey)];
+            }
+
+            // An unknown depot carries its depot number as its app id.
+            return game.IsUnresolvedDepot
+                ? byDepot[game.SteamAppId]
+                : bySteamApp[game.SteamAppId].Concat(game.DepotIds.SelectMany(depotId => byDepot[depotId]));
+        }
+
+        var kept = new HashSet<ResolvedDatasource>();
+
+        // The identity key of an unknown depot equals that of an app with the same number.
+        Dictionary<(string Key, bool IsUnresolvedDepot), GameCacheInfo> foundGames =
+            games.ToDictionary(game => (BuildGameIdentityKey(game), game.IsUnresolvedDepot));
+        List<CachedGameDetection> storedGames = await dbContext.CachedGameDetections
+            .Where(g => !g.IsEvicted)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        foreach (GameCacheInfo game in storedGames.Select(_detectionDataService.ToGameCacheInfo))
+        {
+            List<ResolvedDatasource> stored = WhereStored(game).Distinct().ToList();
+            if (stored.Count == 0)
+            {
+                continue;
+            }
+
+            kept.UnionWith(stored);
+            if (foundGames.TryGetValue((BuildGameIdentityKey(game), game.IsUnresolvedDepot), out GameCacheInfo? found))
+            {
+                found.Datasources.AddRange(stored.Select(datasource => datasource.Name));
+            }
+            else
+            {
+                // The scan did look into the filled folders, so the row names the empty ones only.
+                game.Datasources = stored.Select(datasource => datasource.Name).ToList();
+                games.Add(game);
+            }
+        }
+
+        List<CachedServiceDetection> storedServices = await dbContext.CachedServiceDetections
+            .Where(s => !s.IsEvicted)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        foreach (ServiceCacheInfo service in storedServices.Select(_detectionDataService.ToServiceCacheInfo))
+        {
+            List<ResolvedDatasource> stored = byService[service.ServiceName.ToLowerInvariant()].Distinct().ToList();
+            if (stored.Count == 0)
+            {
+                continue;
+            }
+
+            kept.UnionWith(stored);
+            if (services.Find(s => s.ServiceName.Equals(service.ServiceName, StringComparison.OrdinalIgnoreCase)) is { } found)
+            {
+                found.Datasources.AddRange(stored.Select(datasource => datasource.Name));
+            }
+            else
+            {
+                service.Datasources = stored.Select(datasource => datasource.Name).ToList();
+                services.Add(service);
+            }
+        }
+
+        if (kept.Count > 0)
+        {
+            string folders = string.Join(", ", emptyDatasources.Where(kept.Contains).Select(datasource => datasource.CachePath));
+            _logger.LogWarning("[GameDetection] Empty cache folders whose stored games and services were kept: {Folders}", folders);
+            _operationTracker.SetWarning(operationId, new RunWarning(
+                "common.notifications.warnings.cacheFoldersEmpty",
+                new Dictionary<string, object?> { ["folders"] = folders }));
+        }
     }
 
     private Task SaveGamesToDatabaseAsync(

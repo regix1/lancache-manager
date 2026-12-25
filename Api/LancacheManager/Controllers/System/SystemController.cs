@@ -524,9 +524,9 @@ public class SystemController : ControllerBase
         }
 
         var hasCompleted = request.Completed.HasValue;
-        var hasCurrentSetupStep = request.CurrentSetupStep.HasValue;
-        var hasDataSourceChoice = request.DataSourceChoice.HasValue;
-        var hasCompletedPlatforms = request.CompletedPlatforms != null;
+        bool hasCurrentSetupStep = request.CurrentSetupStepSent;
+        bool hasDataSourceChoice = request.SourceChoiceSent;
+        bool hasCompletedPlatforms = request.CompletedPlatformsSent;
 
         // Reject any SetupStep value that deserialized to Unknown - the converter maps
         // unrecognized wire strings to SetupStep.Unknown rather than throwing, so we have
@@ -540,7 +540,7 @@ public class SystemController : ControllerBase
 
         _stateService.UpdateState(state =>
         {
-            // Persist wizard state fields if provided
+            // Store each wizard field the body holds; a null one is cleared.
             if (hasCurrentSetupStep)
             {
                 state.CurrentSetupStep = request.CurrentSetupStep;
@@ -610,12 +610,8 @@ public class SystemController : ControllerBase
             });
         }
 
-        // No fields produced an update - the request is well-formed but every nullable
-        // field is null/absent. Treat this as a valid clear-all-wizard-state no-op,
-        // matching the frontend's clearServerWizardState() semantic. This branch fires
-        // on wizard completion and on mount when setup is already complete (e.g. after
-        // a data restore). Returning 400 here was rejecting a valid intent and triggering
-        // the SetupStatusContext retry loop visible in the browser console.
+        // The body holds none of the fields. That clears the whole wizard state, as the three
+        // nulls of the frontend's clearServerWizardState() do.
         _stateService.UpdateState(state =>
         {
             state.CurrentSetupStep = null;

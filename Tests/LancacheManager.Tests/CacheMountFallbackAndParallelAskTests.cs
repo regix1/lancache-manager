@@ -86,17 +86,7 @@ public sealed class CacheMountFallbackAndParallelAskTests
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
 
-        var mount = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var priorRequest = new CancellationTokenSource();
-        Task<bool> stalled = LogMount.AwaitAsync(() =>
-        {
-            blocked.TrySetResult();
-            return mount.Task;
-        }, mountPath, priorRequest.Token);
-        await blocked.Task.WaitAsync(AnswerWindow);
-        await priorRequest.CancelAsync();
-        await Record.ExceptionAsync(() => stalled.WaitAsync(AnswerWindow));
+        LogMountCanceledAskTests.HeldRead stalled = await LogMountCanceledAskTests.CanceledReadAsync(mountPath);
         try
         {
             ActionResult<CachedDetectionResponse> reply = await games
@@ -109,7 +99,7 @@ public sealed class CacheMountFallbackAndParallelAskTests
         }
         finally
         {
-            mount.TrySetResult(true);
+            stalled.Answer(1);
         }
     }
 
@@ -128,18 +118,7 @@ public sealed class CacheMountFallbackAndParallelAskTests
         {
             if (method == nameof(IPathResolver.GetRustCacheSizePath) && mount is null)
             {
-                var pendingMount = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                using var priorRequest = new CancellationTokenSource();
-                Task<bool> stalled = LogMount.AwaitAsync(() =>
-                {
-                    blocked.TrySetResult();
-                    return pendingMount.Task;
-                }, cachePath, priorRequest.Token);
-                blocked.Task.WaitAsync(AnswerWindow).GetAwaiter().GetResult();
-                priorRequest.Cancel();
-                Record.ExceptionAsync(() => stalled.WaitAsync(AnswerWindow)).GetAwaiter().GetResult();
-                mount = pendingMount;
+                mount = StalledCacheMountReasonTests.StallAsync(cachePath).GetAwaiter().GetResult();
             }
         };
 
@@ -150,7 +129,10 @@ public sealed class CacheMountFallbackAndParallelAskTests
                 .WaitAsync(AnswerWindow);
             Assert.True(operationId.HasValue);
 
-            OperationInfo ended = await harness.WaitForEndAsync(operationId.Value);
+            // The stall holds the scan for the mount's whole limit before the scan asks the folder itself.
+            OperationInfo? ended = await StalledCacheMountReasonTests.EndedAsync(
+                harness.Tracker, operationId.Value, LogMount.AnswerLimit + AnswerWindow);
+            Assert.NotNull(ended);
             Assert.Equal(OperationStatus.Failed, ended.Status);
             Assert.NotNull(ended.FailureReason);
             Assert.Equal(CacheMountNotAnswering, ended.FailureReason!.StageKey);

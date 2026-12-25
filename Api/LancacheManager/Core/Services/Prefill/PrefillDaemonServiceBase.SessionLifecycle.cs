@@ -1876,7 +1876,9 @@ public abstract partial class PrefillDaemonServiceBase
     {
         if (_sessions.TryRemove(new KeyValuePair<string, DaemonSession>(session.Id, session)))
         {
-            session.LoginStopReason ??= "common.notifications.warnings.signInSessionEnded";
+            // A cancel owns its Canceled ending.
+            if (!session.LoginCanceling)
+                session.LoginStopReason ??= "common.notifications.warnings.signInSessionEnded";
             CompleteLoginOperation(session);
             await DisposeClientWithDrainAsync(session, CancellationToken.None);
             await ReportSessionActivityAsync(session, present: false);

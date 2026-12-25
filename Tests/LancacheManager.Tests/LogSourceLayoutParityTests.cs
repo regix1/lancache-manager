@@ -125,7 +125,7 @@ public sealed class LogSourceLayoutParityTests
         AssertOrderedWithin(
             source,
             regionStart: "private void RefreshWriteAccess",
-            regionEnd: "public bool HasMultipleDatasources",
+            regionEnd: "public int DatasourceCount",
             first: "datasource.LogsWriteAccess = ",
             second: "ProbeWriteAccess(_pathResolver, datasource.LogPath)");
     }

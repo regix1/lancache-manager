@@ -34,7 +34,8 @@ import { FullScanRequiredModal } from '@components/modals/setup/FullScanRequired
 import ApiService from '@services/api.service';
 import { useConfig } from '@contexts/useConfig';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
-import { isAbortError, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { ApiError } from '@services/apiError';
 import themeService from '@services/theme.service';
 import preferencesService from '@services/preferences.service';
@@ -114,6 +115,15 @@ const AppContent: React.FC = () => {
   const [_depotInitialized, setDepotInitialized] = useState<boolean | null>(null);
   const [checkingDepotStatus, setCheckingDepotStatus] = useState(true);
   const [showFullScanRequiredModal, setShowFullScanRequiredModal] = useState(false);
+  // The prompt's button whose request is out.
+  const [fullScanAction, setFullScanAction] = useState<'scan' | 'download' | null>(null);
+  // Why the last click in the open prompt started nothing. A prompt that opens anew starts without it.
+  const [fullScanFailure, setFullScanFailure] = useState<
+    (FailureAttempt & { title?: string }) | null
+  >(null);
+  // Read by handlers whose request outlives the render that started them.
+  const fullScanPromptOpenRef = useRef(showFullScanRequiredModal);
+  fullScanPromptOpenRef.current = showFullScanRequiredModal;
   // Both come from the viability check the backend already ran. They stay undefined when the
   // backend sends nothing, which the modal renders as "no figure" rather than a made-up one.
   const [fullScanModalChangeGap, setFullScanModalChangeGap] = useState<number | undefined>(
@@ -125,10 +135,12 @@ const AppContent: React.FC = () => {
   const signalR = useSignalR();
   const newVersionRunning = useAppVersionReload(signalR.isConnected);
   const hydratedThemeSessionRef = useRef<string | null>(null);
-  // True while the scan or download the user picked is still running. The server keeps
-  // reporting that a full scan is needed until that work finishes, so without this the
-  // periodic state check would put the modal straight back on screen.
+  // True from the click on a scan or download until its run has started or its request is
+  // answered, so no schedule read opens or closes the prompt in between.
   const fullScanActionRunningRef = useRef(false);
+  // Set when that work failed: the prompt then comes back even when the schedule read that decides
+  // about it gets no answer, or an event or a new connection replaces that read with another one.
+  const fullScanPromptOwedRef = useRef(false);
   const fullScanRequestRef = useRef<AbortController | null>(null);
 
   // Shared unauthenticated access is not an individual account identity. Keep account preference
@@ -206,9 +218,15 @@ const AppContent: React.FC = () => {
     fullScanRequestRef.current = null;
   }, []);
 
+  const openFullScanPrompt = useCallback(() => {
+    if (!fullScanPromptOpenRef.current) setFullScanFailure(null);
+    setShowFullScanRequiredModal(true);
+  }, []);
+
   const refreshFullScanPrompt = useCallback(
-    async (manual = false) => {
+    async (requested = false) => {
       cancelFullScanCheck();
+      const manual = requested || fullScanPromptOwedRef.current;
       if (
         authMode !== 'authenticated' ||
         fullScanActionRunningRef.current ||
@@ -230,6 +248,7 @@ const AppContent: React.FC = () => {
         ) {
           return;
         }
+        fullScanPromptOwedRef.current = false;
         const schedule = schedules.find((entry) => entry.key === 'depotMapping');
         const requirement = schedule?.pendingFullScan;
         if (!requirement || schedule.isRunning) {
@@ -238,22 +257,31 @@ const AppContent: React.FC = () => {
         }
         setFullScanModalChangeGap(requirement.changeGap);
         setFullScanModalEstimatedApps(requirement.estimatedAppsToScan);
-        setShowFullScanRequiredModal(true);
+        openFullScanPrompt();
       } catch (error: unknown) {
         if (!controller.signal.aborted && fullScanRequestRef.current === controller) {
-          notifyError(t('management.schedules.fetchError'), error, { silent: !manual });
+          if (fullScanPromptOwedRef.current && isTimeoutError(error)) {
+            openFullScanPrompt();
+          } else {
+            // An open prompt already says why its action failed.
+            notifyError(t('management.schedules.fetchError'), error, {
+              silent: !manual || fullScanPromptOpenRef.current
+            });
+          }
         }
       } finally {
         if (fullScanRequestRef.current === controller) fullScanRequestRef.current = null;
       }
     },
-    [authMode, cancelFullScanCheck, notifyError, t, wasModalDismissed]
+    [authMode, cancelFullScanCheck, notifyError, openFullScanPrompt, t, wasModalDismissed]
   );
 
   useEffect(() => {
     cancelFullScanCheck();
     setShowFullScanRequiredModal(false);
     fullScanActionRunningRef.current = false;
+    setFullScanAction(null);
+    fullScanPromptOwedRef.current = false;
   }, [authMode, sessionId, cancelFullScanCheck]);
 
   useEffect(() => {
@@ -268,6 +296,9 @@ const AppContent: React.FC = () => {
     };
     const handleDepotMappingStarted = () => {
       cancelFullScanCheck();
+      // From here on the schedule's isRunning keeps the prompt closed.
+      fullScanActionRunningRef.current = false;
+      fullScanPromptOwedRef.current = false;
       setShowFullScanRequiredModal(false);
     };
     const handleDepotMappingComplete = (event: DepotMappingCompleteEvent) => {
@@ -276,6 +307,7 @@ const AppContent: React.FC = () => {
       if (event.status === 'skipped') return;
       cancelFullScanCheck();
       if (event.success) {
+        fullScanPromptOwedRef.current = false;
         setShowFullScanRequiredModal(false);
       } else {
         void refreshFullScanPrompt();
@@ -297,6 +329,10 @@ const AppContent: React.FC = () => {
     signalR.on('DepotMappingStarted', handleDepotMappingStarted);
     signalR.on('DepotMappingComplete', handleDepotMappingComplete);
     signalR.on('SchedulesUpdated', handleSchedulesUpdated);
+    // Every connection change runs this effect again, and its cleanup ended the read that was out.
+    if (fullScanPromptOwedRef.current && !fullScanRequestRef.current) {
+      void refreshFullScanPrompt();
+    }
     return () => {
       cancelFullScanCheck();
       window.removeEventListener(APP_EVENTS.SHOW_FULL_SCAN_MODAL, handleShowFullScanModal);
@@ -429,94 +465,100 @@ const AppContent: React.FC = () => {
 
   const handleFullScanModalDismiss = () => {
     cancelFullScanCheck();
+    fullScanPromptOwedRef.current = false;
     setShowFullScanRequiredModal(false);
     markModalDismissed(); // Don't show again this session
   };
 
+  // Says why no run started: inside the prompt while it is open, else in a popup.
+  const showFullScanFailure = (error?: unknown) => {
+    const failed = t('management.schedules.runNowFailed', {
+      service: t('management.schedules.services.depotMapping.displayName')
+    });
+    if (fullScanPromptOpenRef.current) {
+      const failure: { text: string; title?: string } =
+        error === undefined
+          ? { text: failed }
+          : isTimeoutError(error)
+            ? { text: t('common.errors.changeNoAnswer') }
+            : { title: failed, text: getErrorMessage(error) };
+      setFullScanFailure(failedWith(failure));
+    } else if (isTimeoutError(error)) {
+      notifyError(t('common.errors.changeNoAnswer'));
+    } else {
+      notifyError(failed, error);
+    }
+  };
+
   const handleRunFullScan = async () => {
     cancelFullScanCheck();
-    // Close the modal and let the scan run in the background. Not marked as dismissed,
-    // so a failure can put it back on screen for a retry. The flag covers only the start
+    // The prompt stays open until the scan has started. The flag covers only the start
     // request: the server registers the run before it answers, and from then on the schedule's
     // isRunning keeps the prompt closed until the run ends, even when its end event is missed.
     fullScanActionRunningRef.current = true;
-    setShowFullScanRequiredModal(false);
+    fullScanPromptOwedRef.current = false;
+    setFullScanAction('scan');
 
     // Trigger full scan via API
     try {
       const response = await ApiService.triggerSteamKitRebuild(false); // false = full scan
       fullScanActionRunningRef.current = false;
-      // Nothing started, so nothing will report back: say so, since the modal is already
-      // closed and the click would otherwise end in silence.
-      if (!response.started) {
-        notifyError(
-          t('management.schedules.runNowFailed', {
-            service: t('management.schedules.services.depotMapping.displayName')
-          })
-        );
+      setFullScanAction(null);
+      if (response.started) {
+        setShowFullScanRequiredModal(false);
+      } else {
+        // Nothing started, so nothing will report back: say so.
+        showFullScanFailure();
       }
     } catch (error) {
-      // Another depot run holds the lock, which may be a stopped run that is still ending and
-      // shows no card. The popup carries the server's reason; the modal stays closed, since a
-      // second click now would be refused the same way.
-      if (error instanceof ApiError && error.kind === 'conflict') {
-        fullScanActionRunningRef.current = false;
-        notifyError(
-          t('management.schedules.runNowFailed', {
-            service: t('management.schedules.services.depotMapping.displayName')
-          }),
-          error
-        );
-        return;
-      }
-
-      if (isTimeoutError(error)) {
-        notifyError(t('common.errors.changeNoAnswer'));
-      } else if (!isAbortError(error)) {
-        notifyError(
-          t('management.schedules.runNowFailed', {
-            service: t('management.schedules.services.depotMapping.displayName')
-          }),
-          error
-        );
-      }
-      console.error('Failed to trigger full scan:', error);
       fullScanActionRunningRef.current = false;
+      setFullScanAction(null);
+      if (!isAbortError(error)) showFullScanFailure(error);
+      // Another depot run holds the lock, which may be a stopped run that is still ending and
+      // shows no card. Only a retry can tell when it is free.
+      if (error instanceof ApiError && error.kind === 'conflict') return;
+      console.error('Failed to trigger full scan:', error);
+      // A prompt the person closed while the request was out stays closed.
+      if (wasModalDismissed()) return;
+      fullScanPromptOwedRef.current = true;
       await refreshFullScanPrompt(true);
     }
   };
 
   const handleDownloadFromGitHub = async () => {
     cancelFullScanCheck();
-    // Close the modal and let the download run in the background. Not marked as
-    // dismissed, so a failure can put it back on screen for a retry. The request answers only
-    // once the import has ended, so its answer frees the flag even when the end event is missed.
+    // The prompt stays open until the import's start event closes it. The request answers only
+    // once the import has ended, so its answer closes the prompt and frees the flag even when the
+    // events are missed.
     fullScanActionRunningRef.current = true;
-    setShowFullScanRequiredModal(false);
+    fullScanPromptOwedRef.current = false;
+    setFullScanAction('download');
 
     // Trigger download from GitHub
     try {
       await ApiService.downloadPrecreatedDepotData();
       fullScanActionRunningRef.current = false;
+      setFullScanAction(null);
+      setShowFullScanRequiredModal(false);
     } catch (error) {
-      // Another depot run holds the lock, which may be a stopped run that is still ending and
-      // shows no card. The popup carries the server's reason; the modal stays closed, since a
-      // second click now would be refused the same way.
-      if (error instanceof ApiError && error.kind === 'conflict') {
-        fullScanActionRunningRef.current = false;
-        notifyError(
-          t('management.schedules.runNowFailed', {
-            service: t('management.schedules.services.depotMapping.displayName')
-          }),
-          error
-        );
-        return;
-      }
-
+      // The start and end events of a run free the flag, and the run's own card says how it ended.
+      const announced = !fullScanActionRunningRef.current;
       fullScanActionRunningRef.current = false;
+      setFullScanAction(null);
+      const conflict = error instanceof ApiError && error.kind === 'conflict';
+      if (conflict || (!isAbortError(error) && (!announced || fullScanPromptOpenRef.current))) {
+        showFullScanFailure(error);
+      }
+      // Another depot run holds the lock, which may be a stopped run that is still ending and
+      // shows no card. Only a retry can tell when it is free.
+      if (conflict) return;
+
       // Don't log abort errors (user canceled)
       if (!isAbortError(error)) {
         console.error('Failed to download from GitHub:', error);
+        // A prompt the person closed while the request was out stays closed.
+        if (wasModalDismissed()) return;
+        fullScanPromptOwedRef.current = true;
         await refreshFullScanPrompt(true);
       }
     }
@@ -779,6 +821,9 @@ const AppContent: React.FC = () => {
         onConfirm={handleRunFullScan}
         onDownloadFromGitHub={handleDownloadFromGitHub}
         showDownloadOption={true}
+        isDownloading={fullScanAction === 'download'}
+        isStartingScan={fullScanAction === 'scan'}
+        failure={fullScanFailure}
         isSteamWebApiAvailable={steamApiStatus?.isFullyOperational ?? false}
         changeGap={fullScanModalChangeGap}
         estimatedApps={fullScanModalEstimatedApps}

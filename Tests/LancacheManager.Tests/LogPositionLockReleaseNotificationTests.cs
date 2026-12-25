@@ -118,7 +118,6 @@ public sealed class LogPositionLockReleaseNotificationTests
             fixture.Datasources,
             fixture.State,
             nginxLogRotationService: null!,
-            fixture.Checker,
             operationQueue: null!,
             fixture.RepairOwner,
             fixture.CacheManagement,

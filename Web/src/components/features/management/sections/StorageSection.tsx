@@ -233,52 +233,57 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // The refresh-key effect, the scan and removal completions and the reconnect read can overlap;
   // only the newest one writes.
   const evictedItemsRequestRef = useRef(0);
-  const fetchEvictedItems = useCallback(async () => {
-    const request = ++evictedItemsRequestRef.current;
-    // The generated detection carries no evicted entries, so mock mode has an empty list to show
-    // and no reason to ask the server for a real one.
-    if (mockMode) {
-      setEvictedGames([]);
-      setEvictedServices([]);
-      setEvictedItemsError(null);
-      hasLoadedEvictedItemsRef.current = true;
-      setEvictedItemsLoading(false);
-      setEvictedItemsRetrying(false);
-      return;
-    }
-    if (!hasLoadedEvictedItemsRef.current) {
-      setEvictedItemsLoading(true);
-    }
-    try {
-      const snapshot = await loadCachedDetectionSnapshot();
-      if (request !== evictedItemsRequestRef.current) return;
-      const games = getEvictedGames(snapshot.games);
-      const services = getEvictedServices(snapshot.services);
-      setEvictedGames(games);
-      setEvictedServices(services);
-      setEvictedItemsError(null);
-    } catch (err) {
-      if (request !== evictedItemsRequestRef.current) return;
-      // The Evicted Items section shows this failure in its own box; the silent line keeps the
-      // console record.
-      setEvictedItemsError(getErrorMessage(err));
-      notifyError(t('management.storage.errors.fetchEvictedItems'), err, {
-        silent: true,
-        logLabel: 'Failed to fetch evicted items'
-      });
-    } finally {
-      hasLoadedEvictedItemsRef.current = true;
-      if (request === evictedItemsRequestRef.current) {
+  const fetchEvictedItems = useCallback(
+    async (changedAt?: number) => {
+      const request = ++evictedItemsRequestRef.current;
+      // The generated detection carries no evicted entries, so mock mode has an empty list to show
+      // and no reason to ask the server for a real one.
+      if (mockMode) {
+        setEvictedGames([]);
+        setEvictedServices([]);
+        setEvictedItemsError(null);
+        hasLoadedEvictedItemsRef.current = true;
         setEvictedItemsLoading(false);
         setEvictedItemsRetrying(false);
+        return;
       }
-    }
-  }, [mockMode, notifyError, t]);
+      if (!hasLoadedEvictedItemsRef.current) {
+        setEvictedItemsLoading(true);
+      }
+      try {
+        const snapshot = await loadCachedDetectionSnapshot(changedAt);
+        if (request !== evictedItemsRequestRef.current) return;
+        const games = getEvictedGames(snapshot.games);
+        const services = getEvictedServices(snapshot.services);
+        setEvictedGames(games);
+        setEvictedServices(services);
+        setEvictedItemsError(null);
+      } catch (err) {
+        if (request !== evictedItemsRequestRef.current) return;
+        // The Evicted Items section shows this failure in its own box; the silent line keeps the
+        // console record.
+        setEvictedItemsError(getErrorMessage(err));
+        notifyError(t('management.storage.errors.fetchEvictedItems'), err, {
+          silent: true,
+          logLabel: 'Failed to fetch evicted items'
+        });
+      } finally {
+        hasLoadedEvictedItemsRef.current = true;
+        if (request === evictedItemsRequestRef.current) {
+          setEvictedItemsLoading(false);
+          setEvictedItemsRetrying(false);
+        }
+      }
+    },
+    [mockMode, notifyError, t]
+  );
 
   // Sync from API when refresh key changes - but NOT during active removal, once the list was read
   useEffect(() => {
     if (isAnyEvictedRemovalRunning && hasLoadedEvictedItemsRef.current) return;
-    void fetchEvictedItems();
+    // Also for the first read: one still out from a page that was left may hold what was true before
+    // a change this page never heard of.
+    void fetchEvictedItems(performance.now());
   }, [fetchEvictedItems, gameCacheRefreshKey, isAnyEvictedRemovalRunning]);
 
   // StorageSection owns independent evictedGames/evictedServices state from
@@ -297,7 +302,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       if (isSkippedRun(event) || isAnyEvictedRemovalRunning) return;
       // Small delay so the backend finishes its post-scan recovery + cache
       // invalidation before we refetch. The hook owns cleanup on unmount.
-      scheduleEvictedItemsRefresh(() => void fetchEvictedItems());
+      const changedAt = performance.now();
+      scheduleEvictedItemsRefresh(() => void fetchEvictedItems(changedAt));
     };
     on('CacheClearingComplete', handleScanDone);
     on('EvictionScanComplete', handleScanDone);
@@ -325,7 +331,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     ],
     () => {
       if (isAnyEvictedRemovalRunning) return;
-      scheduleEvictedItemsRefresh(() => void fetchEvictedItems());
+      const changedAt = performance.now();
+      scheduleEvictedItemsRefresh(() => void fetchEvictedItems(changedAt));
     }
   );
 
@@ -342,7 +349,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     setEvictedItemsRetrying(false);
     setEvictedItemsError(null);
     if (!isAnyEvictedRemovalRunningRef.current || !hasLoadedEvictedItemsRef.current) {
-      scheduleEvictedItemsRefresh(() => void fetchEvictedItems());
+      const changedAt = performance.now();
+      scheduleEvictedItemsRefresh(() => void fetchEvictedItems(changedAt));
     }
   }, [fetchEvictedItems, scheduleEvictedItemsRefresh]);
 
@@ -827,7 +835,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // A dropped socket can swallow a scan/clear completion event; refresh the data when the
   // connection returns.
   useReconnectRefetch(isConnected, () => {
-    if (!isAnyEvictedRemovalRunning) void fetchEvictedItems();
+    if (!isAnyEvictedRemovalRunning) void fetchEvictedItems(performance.now());
     void fetchOrphanedDownloads();
   });
 

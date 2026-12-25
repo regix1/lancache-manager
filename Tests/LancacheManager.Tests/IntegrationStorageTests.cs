@@ -1,8 +1,12 @@
+using System.Reflection;
+using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -553,6 +557,117 @@ public sealed class IntegrationStorageTests
         Assert.Null(fixture.Storage.TryUpdateAuth(snapshot.Version, auth => auth.RefreshToken = "late"));
         Assert.Null(fixture.Storage.GetAuthData().OwnerAccountId);
         Assert.Equal("token", fixture.Storage.GetSavedLogin(fixture.Owner.AccountId!.Value).RefreshToken);
+    }
+
+    [Fact]
+    public async Task OnlyASaveUnderALeaseKeepsTheNewLoginWhenItsFileCannotBeWritten()
+    {
+        using var fixture = new IntegrationFixture();
+        fixture.Seed();
+        long version = fixture.Storage.IntegrationVersion;
+        fixture.Storage.FailActiveWrite = true;
+
+        Assert.Throws<IOException>(() => fixture.Storage.TryUpdateAuth(version, auth => auth.RefreshToken = "without-lease"));
+        Assert.Equal("token", fixture.Storage.GetAuthData().RefreshToken);
+        Assert.Equal(version, fixture.Storage.IntegrationVersion);
+
+        await using (IntegrationLease lease = await fixture.Storage.AcquireIntegrationLoginAsync(fixture.Owner))
+        {
+            bool committed = false;
+            Assert.Throws<IOException>(() => fixture.Storage.TryUpdateAuth(
+                version, auth => auth.RefreshToken = "under-lease", () => committed = true, lease));
+            Assert.True(committed);
+        }
+        Assert.Equal("under-lease", fixture.Storage.GetAuthData().RefreshToken);
+        Assert.False(fixture.Storage.IsIntegrationCurrent(version));
+        Assert.Equal("token", fixture.FreshStorage().GetAuthData().RefreshToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASignInWhoseLoginFileCannotBeWrittenLeavesNoNewLogin(bool overAnOldLogin)
+    {
+        using var fixture = new IntegrationFixture();
+        if (overAnOldLogin) fixture.Seed();
+        IntegrationLogin login = await fixture.Storage.BeginIntegrationLoginAsync(fixture.Owner);
+        fixture.Storage.FailActiveWrite = true;
+
+        Assert.Throws<IOException>(() => fixture.Storage.CompleteIntegrationLogin(login, fixture.Credentials("new-token")));
+
+        string? expected = overAnOldLogin ? "token" : null;
+        Assert.Equal(expected, fixture.Storage.GetAuthData().RefreshToken);
+        Assert.Equal(expected, fixture.FreshStorage().GetAuthData().RefreshToken);
+    }
+
+    /// <summary>A page reads the status when the event arrives, so the sign-out has to be over by then.</summary>
+    [Fact]
+    public async Task AnEpicSignOutIsOverWhenItsStatusEventArrives()
+    {
+        using var fixture = new IntegrationFixture();
+        fixture.Epic.SaveAuthData(new EpicAuthData { OwnerAccountId = fixture.Owner.AccountId, RefreshToken = "epic" });
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var recorder = (RecordingNotificationProxy)(object)notifications;
+        using var http = new HttpClient();
+        await using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+        using var epic = new EpicMappingService(
+            NullLogger<EpicMappingService>.Instance,
+            new EpicApiDirectClient(http, NullLogger<EpicApiDirectClient>.Instance),
+            fixture.Epic, notifications, null!,
+            DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
+            services.GetRequiredService<IServiceScopeFactory>(), fixture.State);
+        IntegrationAccess? atSend = null;
+        recorder.OnInvoked = (_, _) => atSend = epic.GetIntegrationAccess(fixture.Owner);
+
+        await epic.LogoutAsync(fixture.Owner);
+
+        Assert.Equal("EpicAuthStatusChanged", Assert.Single(recorder.Invocations).Args[0]);
+        Assert.NotNull(atSend);
+        Assert.Null(atSend.OwnershipReason);
+        Assert.True(atSend.CanSignIn);
+    }
+
+    [Fact]
+    public async Task AnEpicSignInRequestThatIsCanceledWhileItWaitsLeavesNoAttempt()
+    {
+        using var rig = new EpicSignInMappingTests.Rig();
+        rig.Fixture.Epic.SaveAuthData(new EpicAuthData { OwnerAccountId = rig.Fixture.Owner.AccountId, RefreshToken = "epic" });
+        IntegrationLease container = await rig.Fixture.Epic.AcquireIntegrationLoginAsync(rig.Fixture.Owner);
+        using var request = new CancellationTokenSource();
+        Guid attempt = Guid.NewGuid();
+        Task waiting = rig.Service.GetAuthorizationUrl(rig.Fixture.Owner, attempt, cancellationToken: request.Token);
+        Assert.False(waiting.IsCompleted);
+
+        await request.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+        await container.DisposeAsync();
+        IntegrationAccess access = rig.Fixture.Epic.GetIntegrationAccess(rig.Fixture.Owner);
+        Assert.Null(access.AttemptId);
+        Assert.True(access.CanSignIn);
+        // The attempt id was not spent either.
+        EpicLoginUrlResponse again = await rig.Service.GetAuthorizationUrl(rig.Fixture.Owner, attempt);
+        Assert.Equal(attempt, again.AttemptId);
+    }
+
+    [Fact]
+    public async Task ASteamSignInRequestThatIsCanceledWhileItWaitsLeavesNoAttempt()
+    {
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        var owner = new IntegrationCaller(fixture.Owner, Guid.NewGuid(), true);
+        IntegrationLease container = await fixture.Storage.AcquireIntegrationLoginAsync(owner);
+        using var request = new CancellationTokenSource();
+        Task waiting = fixture.Service.AuthenticateAsync("user", "password", caller: owner, attemptId: Guid.NewGuid(),
+            cancellationToken: request.Token);
+        Assert.False(waiting.IsCompleted);
+
+        await request.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+        await container.DisposeAsync();
+        IntegrationAccess access = fixture.Storage.GetIntegrationAccess(owner);
+        Assert.Null(access.AttemptId);
+        Assert.True(access.CanSignIn);
     }
 }
 

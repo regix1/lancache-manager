@@ -74,6 +74,8 @@ public class ErrorStageKeyResponseTests
             new UnauthorizedAccessException("/data/cache is not writable by uid 1000"),
             new ArgumentException("appId must be a positive number"),
             new InvalidOperationException("the reader was disposed"),
+            new BadHttpRequestException("Request body too large.", StatusCodes.Status413PayloadTooLarge),
+            new BadHttpRequestException("Unexpected end of request content.", StatusCodes.Status400BadRequest),
             new IOException("the cache volume went away"),
             new TaskCanceledException("the depot request ran long", new TimeoutException()),
             new NotSupportedException("nothing catches this one by type")
@@ -91,6 +93,8 @@ public class ErrorStageKeyResponseTests
             (StatusCodes.Status403Forbidden, "Access denied", "errors.http.accessDenied"),
             (StatusCodes.Status400BadRequest, "Invalid request parameters", "errors.http.invalidParameters"),
             (StatusCodes.Status500InternalServerError, "An unexpected error occurred", "errors.http.unexpected"),
+            (StatusCodes.Status413PayloadTooLarge, "The upload is larger than the server accepts.", "errors.http.tooLarge"),
+            (StatusCodes.Status500InternalServerError, "A file system error occurred", "errors.http.fileSystem"),
             (StatusCodes.Status500InternalServerError, "A file system error occurred", "errors.http.fileSystem"),
             (StatusCodes.Status408RequestTimeout, "Request timed out", "errors.http.timeout"),
             (StatusCodes.Status500InternalServerError, "An unexpected error occurred", "errors.http.unexpected")

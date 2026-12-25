@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
+import { ApiError } from './failure-attempt.mjs';
 import { source, startWizard } from './log-processing-step.mjs';
 import { findSoleNode } from './transpile-module.mjs';
 
@@ -158,6 +159,80 @@ test('a cancel that finds the run already gone shows no error', async () => {
   assert.equal(wizard.view().spinner, false, 'the watchdog ends the step');
   wizard.dispose();
 });
+
+const NO_ANSWER = 'common.errors.changeNoAnswer';
+const lostAnswers = {
+  'a time-out': () => new DOMException('The operation timed out.', 'TimeoutError'),
+  'a lost connection': () => new TypeError('Failed to fetch'),
+  'a proxy 502': () =>
+    new ApiError({ status: 502, kind: 'http', body: null, message: 'HTTP 502: Bad Gateway' })
+};
+for (const [name, lost] of Object.entries(lostAnswers)) {
+  test(`a cancel that got no answer (${name}) says so and can be pressed again`, async () => {
+    const wizard = await startWizard({ lostStop: lost() });
+    await wizard.forceStop();
+    const view = wizard.view();
+    assert.ok(view.texts.includes(NO_ANSWER), `shown: ${JSON.stringify(view.texts)}`);
+    assert.equal(view.spinner, true, 'the pass runs on');
+    assert.deepEqual(wizard.cancelButton(), { loading: false }, 'Cancel cannot be pressed');
+
+    await wizard.forceStop();
+    assert.deepEqual(wizard.server.killed, ['op', 'op'], 'the second press sends no stop');
+    wizard.dispose();
+  });
+}
+
+test('a cancel the server refused shows the refusal and no lost answer', async () => {
+  for (const [status, message] of [
+    [500, 'HTTP 500: Internal Server Error'],
+    [401, 'HTTP 401: Unauthorized']
+  ]) {
+    const wizard = await startWizard({
+      lostStop: new ApiError({ status, kind: 'http', body: null, message })
+    });
+    await wizard.forceStop();
+    const { texts } = wizard.view();
+    assert.ok(texts.includes(message) && !texts.includes(NO_ANSWER), JSON.stringify(texts));
+    wizard.dispose();
+  }
+});
+
+const completions = {
+  'the completion event': (wizard) =>
+    wizard.emit('LogProcessingComplete', {
+      operationId: 'op',
+      success: true,
+      canceled: false,
+      entriesProcessed: 5,
+      linesProcessed: 5
+    }),
+  'the completed progress event': (wizard) =>
+    wizard.emit('LogProcessingProgress', {
+      operationId: 'op',
+      status: 'completed',
+      percentComplete: 100,
+      entriesSaved: 5,
+      totalLines: 5
+    }),
+  'the check that replaces a lost event': async (wizard) => {
+    wizard.server.processing = false;
+    wizard.server.runs.set('op', { status: 'completed', endedAt: 0 });
+    // The lost cancel makes the check read within seconds instead of after 30.
+    await wizard.advanceTo(10);
+  }
+};
+for (const [name, complete] of Object.entries(completions)) {
+  test(`the message of a cancel without an answer goes when ${name} reports the completion`, async () => {
+    const wizard = await startWizard({ lostStop: lostAnswers['a time-out']() });
+    await wizard.forceStop();
+    assert.ok(wizard.view().texts.includes(NO_ANSWER), 'the message is not shown');
+    await complete(wizard);
+    const view = wizard.view();
+    assert.equal(view.continueButton, true, 'the step does not show the completion');
+    assert.ok(!view.texts.includes(NO_ANSWER), 'the message stays after the completion');
+    wizard.dispose();
+  });
+}
 
 test('a lost completion event with no force stop shows Continue', async () => {
   const wizard = await startWizard({});

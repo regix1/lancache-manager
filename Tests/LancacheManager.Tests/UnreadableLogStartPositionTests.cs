@@ -1,8 +1,10 @@
 using System.Runtime.Versioning;
 using LancacheManager.Core.Services;
+using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
-using Microsoft.Extensions.Logging.Abstractions;
+using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
 
@@ -14,10 +16,10 @@ public sealed class UnreadableLogStartPositionTests
 {
     private static readonly TimeSpan AnswerWindow = LogMount.AnswerLimit + TimeSpan.FromSeconds(10);
 
-    private const string UnreadableAnswer =
-        "{\"is_processing\":false,\"status\":\"completed\",\"lines_processed\":0,\"files_processed\":1,\"bytes_deleted\":0,"
-        + "\"source_line_counts\":{\"access.log\":0},\"source_lines_since\":{\"access.log\":0},"
-        + "\"files_with_errors\":1,\"unreadable_sources\":[\"access.log\"]}";
+    private static readonly string UnreadableAnswer = LogsControllerRustFileOperationsTests.CompletedEvent(
+        "\"linesProcessed\":0,\"filesProcessed\":1,\"bytesDeleted\":0,"
+        + "\"sourceLineCounts\":{\"access.log\":0},\"sourceLinesSince\":{\"access.log\":0},"
+        + "\"fileLineCounts\":{\"access.log\":0},\"filesWithErrors\":1,\"unreadableSources\":[\"access.log\"]");
 
     [Fact]
     public async Task AFirstStartWhoseLineCountFailsImportsNoOldLineAsync()
@@ -91,6 +93,51 @@ public sealed class UnreadableLogStartPositionTests
         Assert.False(fixture.RepairOwner.IsLogResetRunning);
     }
 
+    /// <summary>
+    /// The folder above can hold the logs of another datasource, so an import that cannot open its own folder must
+    /// end with the reason instead of reading there.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, "errors.logs.directoryMissing")]
+    [InlineData(true, true, "errors.logs.directoryMissing")]
+    [InlineData(false, false, "signalr.logProcessing.failedForDatasourceWithError")]
+    [InlineData(false, true, "signalr.logProcessing.failedForDatasourceWithError")]
+    public async Task AnImportWhoseLogFolderCannotBeOpenedFailsWithItsReasonAsync(bool missing, bool batch, string reason)
+    {
+        await using CacheScanDetectionPhaseTests.RepairRun run =
+            await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(("alpha", ["access.log"], false));
+        string folder = run.Datasources.GetDatasources().Single(source => source.Name == "alpha").LogPath;
+        await File.WriteAllTextAsync(
+            Path.Combine(Path.GetDirectoryName(folder)!, "access.log"), "GET /other HTTP/1.1\n", CancellationToken.None);
+        Directory.Delete(folder, recursive: true);
+        if (!missing)
+        {
+            // Opening a file as a folder is refused on each system and for each user.
+            await File.WriteAllTextAsync(folder, string.Empty, CancellationToken.None);
+        }
+        CapturingLogger<RustLogProcessorService> log = new();
+        CacheScanGateHarness.SetField(run.LogProcessor, "_logger", log);
+
+        bool succeeded = batch
+            ? await run.LogProcessor.StartProcessingAsync()
+            : await run.LogProcessor.StartProcessingAsync(folder, datasourceName: "alpha");
+
+        Assert.False(succeeded);
+        object? sent = await run.Notifications.WaitForAsync(SignalREvents.LogProcessingComplete, _ => true);
+        SignalRNotifications.LogProcessingComplete completed = Assert.IsType<SignalRNotifications.LogProcessingComplete>(sent);
+        Assert.Equal(OperationStatus.Failed, completed.Status);
+        Assert.Equal(reason, completed.Message);
+        Assert.Equal("alpha", completed.Context?["datasource"]);
+        OperationInfo operation = run.Tracker.GetOperation(completed.OperationId!.Value)!;
+        Assert.Equal(reason, operation.FailureReason?.StageKey);
+        // An import writes this file before its child reads the first log.
+        Assert.Empty(Directory.GetFiles(run.Root, "rust_positions_alpha.json", SearchOption.AllDirectories));
+        if (!missing)
+        {
+            Assert.Contains(log.Entries, entry => entry.Exception?.InnerException is IOException);
+        }
+    }
+
     private static async Task<LogsControllerRustFileOperationsTests.ControllerFixture> FirstInstallAsync()
     {
         LogsControllerRustFileOperationsTests.ControllerFixture fixture = new(includeBeta: false);
@@ -140,17 +187,6 @@ public sealed class UnreadableLogStartPositionTests
 
     [SupportedOSPlatform("linux")]
     private static RustProcessHelper AnswerCountsWith(
-        LogsControllerRustFileOperationsTests.ControllerFixture fixture, string answer)
-    {
-        UnreadLogCountAnswerTests.WriteChild(
-            fixture.PathResolver.GetRustLogManagerPath(), $"printf '%s' '{answer}' > \"$3\"\nexit 0\n");
-        return new RustProcessHelper(
-            NullLogger<RustProcessHelper>.Instance,
-            new ProcessManager(NullLogger<ProcessManager>.Instance),
-            fixture.PathResolver,
-            operationTracker: null!)
-        {
-            OomGroupPath = Path.Combine(fixture.OperationsPath, "memory.oom.group")
-        };
-    }
+        LogsControllerRustFileOperationsTests.ControllerFixture fixture, string answer) =>
+        LogsControllerRustFileOperationsTests.WithLogManager(fixture, $"printf '%s\\n' '{answer}'\n");
 }

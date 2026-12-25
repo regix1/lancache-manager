@@ -606,6 +606,11 @@ public partial class SteamKit2Service
             _logger.LogInformation("Starting full PICS generation (will use Web API for app enumeration)");
             _depotToAppMappings.Clear();
             _appNames.Clear();
+            _storedOwners = new Dictionary<uint, uint>(_depotOwners);
+            foreach (UndecidedDepot depot in existingData?.Metadata?.UndecidedDepots ?? [])
+            {
+                if (_storedOwners.GetValueOrDefault(depot.DepotId) == depot.OwnerAppId) _storedOwners.Remove(depot.DepotId);
+            }
             // Owners and depot names are added with TryAdd during the crawl, so a value carried over
             // from the previous catalog would never be replaced and would be written back out as part
             // of the rebuilt mappings.
@@ -619,6 +624,7 @@ public partial class SteamKit2Service
         {
             // For incremental updates, load existing mappings and change number
             _logger.LogInformation("Incremental update mode - loading existing data");
+            _storedOwners = [];
 
             // Load existing mappings from database first
             await LoadDepotMappingsAsync(cancellationToken: cancellationToken);
@@ -949,10 +955,31 @@ public partial class SteamKit2Service
             });
     }
 
+    /// <summary>The lowest game that lists a depot and the lowest app that is named as its owner, each 0 for none.</summary>
     private readonly record struct ScanDepotListing(uint FirstGameAppId, uint DefiningOwnerAppId, bool HasMultipleGames);
 
     private static bool IsGameAppType(string? appType) =>
         string.Equals(appType, "game", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether an app keeps a depot it lends to a single game. A tool, for one, does not.</summary>
+    private bool KeepsLentDepots(uint appId)
+    {
+        _appTypes.TryGetValue(appId, out string? appType);
+        return IsGameAppType(appType)
+            || string.Equals(appType, "dlc", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(appType, "music", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The owner of a new depot after one more app listed it: the app named as its owner, else the lowest game that lists
+    /// it, else the lowest app that does. The published depot list chooses the same way.
+    /// </summary>
+    private static uint SelectListedOwner(ScanDepotListing listing, uint currentOwner, uint appId) => listing switch
+    {
+        { DefiningOwnerAppId: not 0 } => listing.DefiningOwnerAppId,
+        { FirstGameAppId: not 0 } => listing.FirstGameAppId,
+        _ => Math.Min(currentOwner, appId)
+    };
 
     private async Task<bool> FetchSubBatchAsync(List<uint> appsToScan, CancellationToken cancellationToken)
     {
@@ -1025,16 +1052,6 @@ public partial class SteamKit2Service
             foreach (uint[] chunk in missingOwners.Chunk(50))
             {
                 queriedOwners.UnionWith(chunk);
-                if (_steamApps == null || !_isLoggedOn)
-                {
-                    _logger.LogWarning(
-                        "Skipping type lookup for {Count} depot owner app(s) because Steam is not connected",
-                        chunk.Length);
-                    _askedApps.UnionWith(chunk);
-                    _failedOrphanBatches++;
-                    continue;
-                }
-
                 try
                 {
                     if (await FetchSubBatchAsync(chunk.ToList(), cancellationToken)) _failedOrphanBatches++;
@@ -1053,19 +1070,20 @@ public partial class SteamKit2Service
 
         bool updated = false;
         HashSet<uint> unreadApps = UnreadApps();
+        List<UndecidedDepot> undecidedDepots = UndecidedDepots();
+        HashSet<uint> undecidedDepotIds = [.. undecidedDepots.Select(depot => depot.DepotId)];
         foreach ((uint depotId, ScanDepotListing listing) in _scanDepotListings)
         {
             // An unread owner keeps its depot until a scan has read it (UndecidedDepots).
             if (listing.DefiningOwnerAppId == 0 || unreadApps.Contains(listing.DefiningOwnerAppId)) continue;
 
-            _appTypes.TryGetValue(listing.DefiningOwnerAppId, out string? ownerType);
-            bool keepsDefiningOwner =
-                IsGameAppType(ownerType) ||
-                string.Equals(ownerType, "dlc", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(ownerType, "music", StringComparison.OrdinalIgnoreCase);
-            uint desiredOwner = !keepsDefiningOwner && listing.FirstGameAppId != 0 && !listing.HasMultipleGames
-                ? listing.FirstGameAppId
-                : listing.DefiningOwnerAppId;
+            // An unread app may list the depot too, so one the table held under its owner is not taken from it either.
+            bool goesToItsGame = listing.FirstGameAppId != 0 && !listing.HasMultipleGames
+                && !KeepsLentDepots(listing.DefiningOwnerAppId)
+                && !undecidedDepotIds.Contains(depotId)
+                && (_storedOwners.GetValueOrDefault(depotId) != listing.DefiningOwnerAppId
+                    || unreadApps.All(appId => appId == listing.FirstGameAppId));
+            uint desiredOwner = goesToItsGame ? listing.FirstGameAppId : listing.DefiningOwnerAppId;
 
             if (_depotOwners.TryGetValue(depotId, out uint currentOwner) && currentOwner != desiredOwner)
             {
@@ -1075,7 +1093,7 @@ public partial class SteamKit2Service
             }
         }
         // The scan that gives such a depot to its game takes the game's name from this row.
-        foreach (UndecidedDepot depot in UndecidedDepots())
+        foreach (UndecidedDepot depot in undecidedDepots)
         {
             _depotToAppMappings[depot.DepotId].Add(depot.GameAppId);
         }
@@ -1171,22 +1189,19 @@ public partial class SteamKit2Service
                         else if (firstGame != appId)
                         {
                             hasMultipleGames = true;
+                            firstGame = Math.Min(firstGame, appId);
                         }
                     }
 
                     uint newDefiningOwner = existing.DefiningOwnerAppId;
-                    if (newDefiningOwner == 0 && definingOwner != 0
-                        && _depotOwners.TryGetValue(depotId, out uint currentOwner) && currentOwner == definingOwner)
+                    if (definingOwner != 0 && (newDefiningOwner == 0 || definingOwner < newDefiningOwner))
                     {
                         newDefiningOwner = definingOwner;
                     }
 
-                    if (firstGame != existing.FirstGameAppId
-                        || hasMultipleGames != existing.HasMultipleGames
-                        || newDefiningOwner != existing.DefiningOwnerAppId)
-                    {
-                        _scanDepotListings[depotId] = new ScanDepotListing(firstGame, newDefiningOwner, hasMultipleGames);
-                    }
+                    var listing = new ScanDepotListing(firstGame, newDefiningOwner, hasMultipleGames);
+                    _scanDepotListings[depotId] = listing;
+                    _depotOwners[depotId] = SelectListedOwner(listing, _depotOwners[depotId], appId);
                 }
 
                 // Extract and store depot name from PICS (e.g., "Ubisoft Connect PC Client Content")
@@ -1299,13 +1314,7 @@ public partial class SteamKit2Service
 
         _logger.LogInformation("Incremental update from saved change #{FromChange} to #{CurrentChange}", since, currentChangeNumber);
 
-        // Update change number NOW so it gets saved during batch processing
-        if (currentChangeNumber > _lastChangeNumberSeen)
-        {
-            _lastChangeNumberSeen = currentChangeNumber;
-            _logger.LogInformation("Updated change number to {ChangeNumber} for this crawl", _lastChangeNumberSeen);
-        }
-
+        uint? emptySince = null;
         while (since < currentChangeNumber)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1322,6 +1331,7 @@ public partial class SteamKit2Service
             if (!changes.RequiresFullUpdate && changes.RequiresFullAppUpdate)
             {
                 allApps.UnionWith(await GetAppsChangedSinceAsync(currentSince, currentChangeNumber, cancellationToken));
+                since = currentChangeNumber;
                 break;
             }
 
@@ -1345,7 +1355,9 @@ public partial class SteamKit2Service
             {
                 if (changes.AppChanges.Count == 0)
                 {
-                    since += 500;
+                    // Steam can leave changes out of one answer, so only a second empty one lets the scan go on past them.
+                    if (emptySince == since) since += 500;
+                    else emptySince = since;
                     await Task.Delay(100, cancellationToken);
                     continue;
                 }
@@ -1358,6 +1370,14 @@ public partial class SteamKit2Service
                 break;
 
             await Task.Delay(100, cancellationToken);
+        }
+
+        // The next scan starts at this number, so it is the last one read; the step over empty answers can end past the newest.
+        uint lastRead = Math.Min(since, currentChangeNumber);
+        if (lastRead > _lastChangeNumberSeen)
+        {
+            _lastChangeNumberSeen = lastRead;
+            _logger.LogInformation("Updated change number to {ChangeNumber} for this crawl", _lastChangeNumberSeen);
         }
 
         var list = allApps.ToList();

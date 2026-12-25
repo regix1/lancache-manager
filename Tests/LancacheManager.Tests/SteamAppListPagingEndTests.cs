@@ -13,7 +13,7 @@ namespace LancacheManager.Tests;
 /// </summary>
 public sealed class SteamAppListPagingEndTests
 {
-    private const string FirstPage =
+    internal const string FirstPage =
         """{"response":{"apps":[{"appid":10,"name":"Ten"},{"appid":20,"name":"Twenty"}],"have_more_results":true,"last_appid":20}}""";
 
     [Theory]
@@ -47,7 +47,7 @@ public sealed class SteamAppListPagingEndTests
     }
 
     // V2 is down and a key is saved, so the listing reads V1 pages; each page's body comes from the last app id it asks after.
-    private static async Task<List<SteamWebApiService.SteamApp>?> ListAsync(Func<long, string> pageAfter)
+    internal static async Task<List<SteamWebApiService.SteamApp>?> ListAsync(Func<long, string> pageAfter)
     {
         string root = Path.Combine(Path.GetTempPath(), "steam-app-list-paging-end-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);

@@ -26,17 +26,7 @@ public sealed class StalledLogMountServiceCountTests
         ExecutableFile.Write(child, "#!/bin/sh\nexec sleep 600\n");
 
         // Hold an unanswered read on AlphaLogPath so LogMount treats the mount as stalled.
-        var mount = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var priorRequest = new CancellationTokenSource();
-        Task<int> stalledAsk = LogMount.AwaitAsync(() =>
-        {
-            blocked.TrySetResult();
-            return mount.Task;
-        }, fixture.AlphaLogPath, priorRequest.Token);
-        await blocked.Task.WaitAsync(AnswerWindow);
-        await priorRequest.CancelAsync();
-        await Record.ExceptionAsync(() => stalledAsk.WaitAsync(AnswerWindow));
+        TaskCompletionSource<bool> mount = await StalledCacheMountReasonTests.StallAsync(fixture.AlphaLogPath);
 
         using var abort = new CancellationTokenSource();
         Task<Dictionary<string, long>> countTask = Task.Run(
@@ -53,7 +43,7 @@ public sealed class StalledLogMountServiceCountTests
         }
         finally
         {
-            mount.TrySetResult(1);
+            mount.TrySetResult(true);
             await abort.CancelAsync();
             await Task.WhenAny(countTask, Task.Delay(TimeSpan.FromSeconds(10)));
         }
@@ -79,17 +69,7 @@ public sealed class StalledLogMountServiceCountTests
         using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(includeBeta: false);
         fixture.CreateLogManagerBinary();
 
-        var mount = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var priorRequest = new CancellationTokenSource();
-        Task<int> stalledAsk = LogMount.AwaitAsync(() =>
-        {
-            blocked.TrySetResult();
-            return mount.Task;
-        }, fixture.AlphaLogPath, priorRequest.Token);
-        await blocked.Task.WaitAsync(AnswerWindow);
-        await priorRequest.CancelAsync();
-        await Record.ExceptionAsync(() => stalledAsk.WaitAsync(AnswerWindow));
+        TaskCompletionSource<bool> mount = await StalledCacheMountReasonTests.StallAsync(fixture.AlphaLogPath);
 
         try
         {
@@ -99,7 +79,7 @@ public sealed class StalledLogMountServiceCountTests
         }
         finally
         {
-            mount.TrySetResult(1);
+            mount.TrySetResult(true);
         }
     }
 

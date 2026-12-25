@@ -109,6 +109,7 @@ public partial class XboxCatalogMappingService
             // A saved login that cannot be read ends the run as failed with that reason, after the steps that need no
             // account.
             RunWarning? libraryFailure = null;
+            long releaseVersion = _authStorage.IntegrationReleaseVersion;
             bool hasSavedLogin = false;
             try
             {
@@ -146,6 +147,10 @@ public partial class XboxCatalogMappingService
                 {
                     WorkCount library = await HarvestManagerCatalogAsync(
                         reporter.ProgressReport("signalr.xboxMapping.readingLibrary", 20, 45, () => CreateXboxMappingContext()),
+                        waits => reporter.ReportAsync(
+                            20,
+                            waits ? "common.notifications.operationWaiting" : "signalr.xboxMapping.collecting",
+                            CreateXboxMappingContext()),
                         reporter.Token);
                     newPatterns += library.Done;
                     if (library.Failed > 0) failedSteps++;
@@ -226,6 +231,11 @@ public partial class XboxCatalogMappingService
             {
                 await reporter.CompleteFailedAsync(libraryFailure, CreateXboxMappingContext(newPatterns, resolved));
             }
+            else if (_authStorage.IntegrationReleaseVersion != releaseVersion)
+            {
+                // The login was signed out or its account deleted during the run, so there are no games to count.
+                throw new OperationCanceledException();
+            }
             else
             {
                 // Re-read the session after the library read so a login that succeeded with nothing new
@@ -248,8 +258,11 @@ public partial class XboxCatalogMappingService
 
             return new XboxCatalogRefreshResult { NewPatterns = newPatterns, Resolved = resolved };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
+            // A login that was removed ends the run without a cancel of it, and the schedule would record that as a
+            // failure. A request that timed out stays one, so the schedule tries again.
+            if (ex.InnerException is not TimeoutException) reporter.RequestCancellation();
             await reporter.CompleteAsync(
                 success: false,
                 canceled: true,

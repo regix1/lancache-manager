@@ -18,6 +18,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -1056,6 +1057,434 @@ public partial class XboxScheduledRefreshProgressTests
         }
     }
 
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("reconnect")]
+    public async Task ACancelDuringAnXboxRenewalStoresTheNewLoginAndThenEndsTheRunAsCanceledAsync(string place)
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string> run = rig.RunAsync(place);
+        await rig.Handler.Reached.Task.WaitAsync(RenewalRig.Limit);
+
+        await rig.CancelAsync(place);
+        rig.Handler.Hold.TrySetResult();
+
+        Assert.Equal("canceled", await run.WaitAsync(RenewalRig.Limit));
+        Assert.Equal("renewed-1", rig.StoredToken());
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    [Theory]
+    [InlineData("refresh", "failed")]
+    [InlineData("reconnect", "completed")]
+    public async Task AnXboxRenewalWithoutAnAnswerEndsByTheClientsLimitAndGivesTheLoginBackAsync(string place, string expectedEnd)
+    {
+        using var rig = new RenewalRig(authTimeout: TimeSpan.FromMilliseconds(500));
+        rig.Handler.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Assert.Equal(expectedEnd, await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+
+        Assert.Equal("original", rig.StoredToken());
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    [Theory]
+    [InlineData("refresh", false, "warned")]
+    [InlineData("refresh", true, "warned")]
+    [InlineData("reconnect", false, "completed")]
+    [InlineData("reconnect", true, "completed")]
+    public async Task AnXboxRenewalWhoseSaveFailsKeepsTheNewLoginInForceUntilTheNextSaveWritesItAsync(
+        string place, bool accountCopy, string expectedEnd)
+    {
+        using var rig = new RenewalRig();
+        rig.Storage.FailNextSave(accountCopy);
+
+        Assert.Equal(expectedEnd, await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+
+        Assert.True(rig.Service.IsAuthenticated);
+        Assert.Equal("renewed-1", rig.Storage.GetAuthData().RefreshToken);
+        // The account's own copy is written after the main file.
+        Assert.Equal(accountCopy ? "renewed-1" : "original", rig.StoredToken());
+        if (place == "reconnect") Assert.NotEmpty(rig.Harness.Notifications.EventsFor(SignalREvents.XboxAuthStatusChanged));
+
+        // The next run sends the kept token, never the spent one, and its save writes the answer.
+        Assert.Equal("completed", await rig.RunAsync("refresh").WaitAsync(RenewalRig.Limit));
+        Assert.Equal(["original", "renewed-1"], rig.Handler.SentTokens);
+        Assert.Equal("renewed-2", rig.StoredToken());
+    }
+
+    [Theory]
+    [InlineData("refresh", false, "canceled")]
+    [InlineData("refresh", true, "canceled")]
+    [InlineData("reconnect", false, "completed")]
+    [InlineData("reconnect", true, "completed")]
+    public async Task AnXboxLoginThatIsRemovedOrReplacedDuringItsRenewalGetsNothingFromTheAnswerAsync(
+        string place, bool otherAccount, string expectedEnd)
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.OnRenewal = () =>
+        {
+            if (otherAccount) rig.SaveLogin("other", "other-xuid");
+            else rig.Storage.ClearAuthData();
+        };
+
+        Assert.Equal(expectedEnd, await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+
+        Assert.Equal(otherAccount ? "other" : null, rig.StoredToken());
+        Assert.Equal(0, rig.Storage.GetAuthData().GamesDiscovered);
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    /// <summary>The stop is the host's: it announces the end first and then stops the service on its own token.</summary>
+    [Theory]
+    [InlineData("refresh", true)]
+    [InlineData("refresh", false)]
+    [InlineData("reconnect", true)]
+    [InlineData("reconnect", false)]
+    public async Task AStopOfTheAppWaitsAtMostFiveSecondsForAnXboxRenewalAsync(string place, bool answered)
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string>? reconnect = null;
+        if (place == "refresh") await rig.Service.StartAsync(CancellationToken.None);
+        else reconnect = rig.RunAsync(place);
+        await rig.Handler.Reached.Task.WaitAsync(RenewalRig.Limit);
+        using var host = new CancellationTokenSource();
+        host.CancelAfter(TimeSpan.FromSeconds(30));
+        DateTime startedUtc = DateTime.UtcNow;
+
+        rig.Lifetime.StopApplication();
+        Task stop = rig.Service.StopAsync(host.Token);
+        if (answered)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            Assert.False(stop.IsCompleted, "the service stopped without waiting for the answer");
+            rig.Handler.Hold.TrySetResult();
+        }
+        await stop.WaitAsync(RenewalRig.Limit);
+
+        TimeSpan took = DateTime.UtcNow - startedUtc;
+        Assert.True(took < TimeSpan.FromSeconds(9), $"the stop took {took}");
+        Assert.False(host.IsCancellationRequested);
+        Assert.Equal(answered ? "renewed-1" : "original", rig.StoredToken());
+        Assert.Equal("canceled", reconnect is null ? rig.LastRunStatus() : await reconnect.WaitAsync(RenewalRig.Limit));
+    }
+
+    [Fact]
+    public async Task AnXboxRefreshThatWaitsForAContainerSaysSoAndSendsTheTokenTheContainerLeftAsync()
+    {
+        using var rig = new RenewalRig();
+        IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        Task<string> run = rig.RunAsync("refresh");
+        await rig.WaitForTheWaitingTextAsync();
+        Assert.Empty(rig.Handler.SentTokens);
+
+        Assert.NotNull(rig.Storage.TryUpdateAuth(
+            rig.Storage.IntegrationVersion, auth => auth.RefreshToken = "left-by-container", null, container));
+        await container.DisposeAsync();
+
+        Assert.Equal("completed", await run.WaitAsync(RenewalRig.Limit));
+        Assert.Equal(["left-by-container"], rig.Handler.SentTokens);
+        Assert.Equal("renewed-1", rig.StoredToken());
+        Assert.Equal(3, rig.Storage.GetAuthData().GamesDiscovered);
+        Assert.Equal(3, rig.Service.GamesDiscovered);
+        List<ProgressSnapshot> events = rig.Harness.Notifications.XboxLifecycleEvents();
+        int waiting = events.FindIndex(sent => sent.StageKey == RenewalRig.WaitingStage);
+        Assert.Equal(20, events[waiting].PercentComplete);
+        Assert.Equal("signalr.xboxMapping.collecting", events[waiting + 1].StageKey);
+    }
+
+    [Fact]
+    public async Task AContainerThatAsksDuringAnXboxRenewalWaitsAndGetsTheNewLoginWhileTheStatusAnswersAtOnceAsync()
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string> run = rig.RunAsync("refresh");
+        await rig.Handler.Reached.Task.WaitAsync(RenewalRig.Limit);
+
+        Task<IntegrationLease> container = rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        Assert.False(container.IsCompleted);
+        XboxMappingAuthStatus status = await Task.Run(() => rig.Service.GetAuthStatus(rig.Owner)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(status.IsAuthenticated);
+        rig.Handler.Hold.TrySetResult();
+
+        await using (IntegrationLease lease = await container.WaitAsync(RenewalRig.Limit))
+            Assert.Equal("renewed-1", rig.Storage.GetIntegrationLogin(lease).RefreshToken);
+        Assert.Equal("completed", await run.WaitAsync(RenewalRig.Limit));
+    }
+
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("reconnect")]
+    public async Task ACancelEndsTheWaitForTheXboxLoginAsync(string place)
+    {
+        using var rig = new RenewalRig();
+        IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        Task<string> run = rig.RunAsync(place);
+        if (place == "refresh") await rig.WaitForTheWaitingTextAsync();
+        Assert.False(run.IsCompleted);
+
+        await rig.CancelAsync(place);
+
+        Assert.Equal("canceled", await run.WaitAsync(RenewalRig.Limit));
+        Assert.Empty(rig.Handler.SentTokens);
+        await container.DisposeAsync();
+        await rig.AssertLoginIsFreeAsync();
+    }
+
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("reconnect")]
+    public async Task NoXboxTokenIsSentWhileASignInIsPendingAsync(string place)
+    {
+        using var rig = new RenewalRig();
+        IntegrationLogin pending = await rig.Storage.BeginIntegrationLoginAsync(rig.Owner);
+
+        Assert.Equal("completed", await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+
+        Assert.Empty(rig.Handler.SentTokens);
+        Assert.Equal("original", rig.StoredToken());
+        Assert.True(rig.Storage.IsIntegrationLoginCurrent(pending));
+    }
+
+    [Theory]
+    [InlineData("refresh", true, "canceled")]
+    [InlineData("refresh", false, "canceled")]
+    [InlineData("reconnect", true, "completed")]
+    [InlineData("reconnect", false, "completed")]
+    public async Task AnXboxSignOutWhileTheLoginIsWaitedForEndsAndSoDoesTheRunAsync(string place, bool signOutFirst, string expectedEnd)
+    {
+        using var rig = new RenewalRig();
+        IntegrationLease container = await rig.Storage.AcquireIntegrationLoginAsync(rig.Owner);
+        Task? signOut = signOutFirst ? rig.Service.LogoutAsync(rig.Owner) : null;
+        Task<string> run = rig.RunAsync(place);
+        if (place == "refresh") await rig.WaitForTheWaitingTextAsync();
+        signOut ??= rig.Service.LogoutAsync(rig.Owner);
+        await container.DisposeAsync();
+
+        await signOut.WaitAsync(RenewalRig.Limit);
+        Assert.Equal(expectedEnd, await run.WaitAsync(RenewalRig.Limit));
+        // Whoever asked first gets the login first; after the sign-out no token is sent.
+        Assert.Equal(signOutFirst ? 0 : 1, rig.Handler.SentTokens.Count);
+        Assert.Null(rig.StoredToken());
+        Assert.False(rig.Service.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task AnXboxSignInThatEndsDuringARenewalIsOverAtOnceAndItsCountAndTheNewLoginAreBothKeptAsync()
+    {
+        using var rig = new RenewalRig();
+        var titles = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var titlesRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Handler.OnTitles = async () =>
+        {
+            titlesRead.TrySetResult();
+            await titles.Task;
+        };
+        await rig.Service.StartLoginAsync(null, caller: rig.Owner);
+        await titlesRead.Task.WaitAsync(RenewalRig.Limit);
+        rig.Handler.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string> reconnect = rig.RunAsync("reconnect");
+        await rig.Handler.Reached.Task.WaitAsync(RenewalRig.Limit);
+        Assert.Equal(["replacement"], rig.Handler.SentTokens);
+
+        titles.TrySetResult();
+        await rig.Harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitForAsync(() => !rig.Service.GetAuthStatus().LoginInProgress);
+        Assert.False(reconnect.IsCompleted, "the sign-in ended only after Microsoft had answered the renewal");
+        rig.Handler.Hold.TrySetResult();
+
+        Assert.Equal("completed", await reconnect.WaitAsync(RenewalRig.Limit));
+        Assert.Equal("renewed-1", rig.StoredToken());
+        Assert.Equal(3, rig.Storage.GetAuthData().GamesDiscovered);
+        Assert.Equal(3, rig.Service.GamesDiscovered);
+    }
+
+    [Fact]
+    public async Task ACountASignInStoresDuringTheRenewalLetsTheXboxRefreshGoOnAsync()
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.OnRenewal = () => rig.Storage.UpdateAuthData(
+            stored => stored.GamesDiscovered = 7, expectedReleaseVersion: rig.Storage.IntegrationReleaseVersion);
+
+        Assert.Equal("completed", await rig.RunAsync("refresh").WaitAsync(RenewalRig.Limit));
+
+        Assert.Equal("renewed-1", rig.StoredToken());
+        Assert.Equal(3, rig.Storage.GetAuthData().GamesDiscovered);
+    }
+
+    /// <summary>A signed-in Xbox whose reconnect and refresh both renew the saved login.</summary>
+    internal sealed class RenewalRig : IDisposable
+    {
+        public const string WaitingStage = "common.notifications.operationWaiting";
+        public static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+
+        private readonly CancellationTokenSource _cancel = new();
+        private readonly string _deviceKey;
+
+        public RenewalRig(TimeSpan? authTimeout = null)
+        {
+            using (XblRequestSigner signer = XblRequestSigner.CreateNew()) _deviceKey = signer.ExportPkcs8Base64();
+            Harness = new Harness(
+                new StubCatalogHandler(CatalogWithoutBanners),
+                Handler,
+                createStorage: (paths, encryption) =>
+                {
+                    ReadStored = () => new XboxAuthStorageService(
+                        NullLogger<XboxAuthStorageService>.Instance, paths, encryption).GetAuthData().RefreshToken;
+                    return new FailingXboxStorage(paths, encryption);
+                },
+                lifetime: Lifetime,
+                authTimeout: authTimeout);
+            SaveLogin("original", "xuid");
+            Field("_isAuthenticated").SetValue(Service, true);
+        }
+
+        public IntegrationCaller Owner { get; } = new(Guid.NewGuid(), Guid.NewGuid(), true);
+        public XboxRenewalHandler Handler { get; } = new();
+        public OperationRepairTests.HostLifetime Lifetime { get; } = new();
+        public Harness Harness { get; }
+        public XboxCatalogMappingService Service => Harness.Service;
+        public FailingXboxStorage Storage => (FailingXboxStorage)Harness.AuthStorage;
+        private Func<string?>? ReadStored { get; set; }
+
+        /// <summary>The token a new process reads from the login file.</summary>
+        public string? StoredToken() => ReadStored!();
+
+        public void SaveLogin(string refreshToken, string xuid) => Storage.SaveAuthData(new XboxAuthData
+        {
+            OwnerAccountId = Owner.AccountId,
+            RefreshToken = refreshToken,
+            DeviceKeyPkcs8 = _deviceKey,
+            Xuid = xuid
+        });
+
+        /// <summary>Runs one of the two places and says how it ended.</summary>
+        public async Task<string> RunAsync(string place)
+        {
+            try
+            {
+                if (place == "refresh")
+                {
+                    await Service.RefreshNowAsync(cancellationToken: _cancel.Token);
+                    return LastRunStatus();
+                }
+                Field("_isAuthenticated").SetValue(Service, false);
+                await (Task)typeof(XboxCatalogMappingService)
+                    .GetMethod("TryAutoReconnectAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Service, null)!;
+                return "completed";
+            }
+            catch (Exception ex) when (ex is OperationCanceledException)
+            {
+                return place == "refresh" ? LastRunStatus() : "canceled";
+            }
+        }
+
+        /// <summary>The last card's status, or "warned" when it is completed with a warning.</summary>
+        public string LastRunStatus()
+        {
+            OperationRun last = EpicRefusedRequestTests.LastRun(Harness.Tracker);
+            return last.Status == "completed" && last.Warnings.Count > 0 ? "warned" : last.Status;
+        }
+
+        /// <summary>The refresh ends by its own token, the reconnect by the service's stop.</summary>
+        public Task CancelAsync(string place) =>
+            place == "refresh" ? _cancel.CancelAsync() : ((CancellationTokenSource)Field("_shutdownCts").GetValue(Service)!).CancelAsync();
+
+        public Task WaitForTheWaitingTextAsync() =>
+            WaitForAsync(() => Harness.Notifications.XboxLifecycleEvents().Any(sent => sent.StageKey == WaitingStage));
+
+        public async Task AssertLoginIsFreeAsync()
+        {
+            await using IntegrationLease free = await Storage.BeginIntegrationReleaseAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        private static FieldInfo Field(string name) =>
+            typeof(XboxCatalogMappingService).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        public void Dispose()
+        {
+            Handler.Hold?.TrySetResult();
+            Harness.Dispose();
+            _cancel.Dispose();
+        }
+    }
+
+    /// <summary>Answers each renewal with a new token and leaves every other request to a complete account of three games.</summary>
+    internal sealed class XboxRenewalHandler : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker _answers = new(new StubDeviceCodeHandler
+        {
+            TokenBody = ApprovedTokenBody,
+            CompleteHarvest = true,
+            OwnedProductIds = ThreeOwnedTitles
+        });
+
+        public List<string> SentTokens { get; } = [];
+        public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>A renewal waits for this before it is answered, as long as its connection is not given up.</summary>
+        public TaskCompletionSource? Hold { get; set; }
+
+        public Action? OnRenewal { get; set; }
+
+        public Func<Task>? OnTitles { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string url = request.RequestUri!.ToString();
+            if (url.StartsWith(XboxAuthConstants.TitleHubBaseUrl, StringComparison.Ordinal) && OnTitles is not null) await OnTitles();
+            if (url == XboxAuthConstants.TokenUrl)
+            {
+                string body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                if (body.Contains("grant_type=refresh_token", StringComparison.Ordinal))
+                {
+                    SentTokens.Add(body.Split('&').Single(part => part.StartsWith("refresh_token=", StringComparison.Ordinal))["refresh_token=".Length..]);
+                    int renewal = SentTokens.Count;
+                    OnRenewal?.Invoke();
+                    Reached.TrySetResult();
+                    // TaskCompletionSource.Task takes no token
+                    if (Hold is not null) await Hold.Task.WaitAsync(cancellationToken);
+                    return StubHttpMessageHandler.JsonResponse($$"""{"access_token":"access","refresh_token":"renewed-{{renewal}}"}""");
+                }
+            }
+            return await _answers.SendAsync(request, cancellationToken);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            _answers.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    internal sealed class FailingXboxStorage(IPathResolver paths, SecureStateEncryptionService encryption)
+        : XboxAuthStorageService(NullLogger<XboxAuthStorageService>.Instance, paths, encryption)
+    {
+        private bool? _failNext;
+
+        /// <summary>The next write of the main login file, or of the account's own copy, fails once.</summary>
+        public void FailNextSave(bool accountCopy) => _failNext = accountCopy;
+
+        protected override PersistedXboxAuthData SaveFile(string path, XboxAuthData login, bool savedLogin = false)
+        {
+            if (_failNext != savedLogin) return base.SaveFile(path, login, savedLogin);
+            _failNext = null;
+            throw new IOException("Injected write failure");
+        }
+    }
+
+    /// <summary>The schedule loop runs one refresh at once, so a stop meets it the way the host's stop does.</summary>
+    private sealed class OneRunXboxService(
+        IServiceScopeFactory scopes, XboxMappingService mapping, XboxAuthClient client, XboxAuthStorageService storage,
+        ISignalRNotificationService notifications, IUnifiedOperationTracker tracker, IStateService state)
+        : XboxCatalogMappingService(NullLogger<XboxCatalogMappingService>.Instance, scopes, mapping, client, storage, notifications, tracker, state)
+    {
+        protected override Task InitializeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        protected override Task ExecuteAsync(CancellationToken stoppingToken) => ExecuteWorkAsync(stoppingToken);
+    }
+
     internal sealed class Harness : IDisposable
     {
         private readonly string _root;
@@ -1083,16 +1512,22 @@ public partial class XboxScheduledRefreshProgressTests
         /// mapping service. Left null no daemon service is registered.</param>
         /// <param name="createStorage">Makes the store of the saved login, so a test can make its read fail. Left null
         /// it is the app's own.</param>
+        /// <param name="lifetime">The app's lifetime, for a test that stops the app; the service then runs one refresh as
+        /// soon as it is started. Left null none is registered.</param>
+        /// <param name="authTimeout">The limit of a request to Microsoft. Left null it is the client's own.</param>
         public Harness(
             HttpMessageHandler? catalogHandler = null,
             HttpMessageHandler? authHandler = null,
             SaveChangesInterceptor? saveInterceptor = null,
             DbContextOptions<AppDbContext>? database = null,
             Func<XboxMappingService, XboxPrefillDaemonService>? createDaemon = null,
-            Func<IPathResolver, SecureStateEncryptionService, XboxAuthStorageService>? createStorage = null)
+            Func<IPathResolver, SecureStateEncryptionService, XboxAuthStorageService>? createStorage = null,
+            IHostApplicationLifetime? lifetime = null,
+            TimeSpan? authTimeout = null)
         {
             _apiHttp = catalogHandler is null ? new HttpClient() : new HttpClient(catalogHandler);
             _authHttp = authHandler is null ? new HttpClient() : new HttpClient(authHandler);
+            if (authTimeout is { } limit) _authHttp.Timeout = limit;
             _root = Path.Combine(Path.GetTempPath(), $"xbox_sched_{Guid.NewGuid():N}");
             Directory.CreateDirectory(_root);
 
@@ -1135,21 +1570,24 @@ public partial class XboxScheduledRefreshProgressTests
             // Without a daemon the provider stays empty, so ResolveDaemonService returns null.
             var services = new ServiceCollection();
             if (createDaemon is not null) services.AddSingleton(createDaemon(mappingService));
+            if (lifetime is not null) services.AddSingleton(lifetime);
             var scopeFactory = services.BuildServiceProvider()
                 .GetRequiredService<IServiceScopeFactory>();
 
             // Null-returning state proxy: no saved interval / run-on-startup / notification-mode overrides.
             var stateService = DispatchProxy.Create<IStateService, NullStateServiceProxy>();
 
-            Service = new XboxCatalogMappingService(
-                NullLogger<XboxCatalogMappingService>.Instance,
-                scopeFactory,
-                mappingService,
-                authClient,
-                AuthStorage,
-                Notifications,
-                Tracker,
-                stateService);
+            Service = lifetime is null
+                ? new XboxCatalogMappingService(
+                    NullLogger<XboxCatalogMappingService>.Instance,
+                    scopeFactory,
+                    mappingService,
+                    authClient,
+                    AuthStorage,
+                    Notifications,
+                    Tracker,
+                    stateService)
+                : new OneRunXboxService(scopeFactory, mappingService, authClient, AuthStorage, Notifications, Tracker, stateService);
         }
 
         public void Dispose()

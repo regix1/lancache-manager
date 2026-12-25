@@ -125,7 +125,7 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
         return Task.CompletedTask;
     }
 
-    protected override Task CleanupAsync(CancellationToken cancellationToken)
+    protected override async Task CleanupAsync(CancellationToken cancellationToken)
     {
         // Cancel any in-flight on-authentication refresh before we drop the daemon subscription.
         if (!_shutdownCts.IsCancellationRequested)
@@ -133,7 +133,16 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
             _shutdownCts.Cancel();
         }
         UnsubscribeDaemonEvents();
-        return Task.CompletedTask;
+
+        // A login renewal that was sent keeps its answer before the app is gone; the session lock is free once it ended.
+        try
+        {
+            if (await _authSessionLock.WaitAsync(_authStorage.RenewalStopLimit, cancellationToken)) _authSessionLock.Release();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The host's time for the stop is used up.
+        }
     }
 
     /// <summary>

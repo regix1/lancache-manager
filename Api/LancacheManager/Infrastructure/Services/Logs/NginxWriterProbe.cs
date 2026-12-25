@@ -102,15 +102,25 @@ internal static class NginxWriterProbe
                 catch (Exception releaseError)
                 {
                     releaseErrors ??= [];
-                    releaseErrors.Add(releaseError.Message);
+                    releaseErrors.Add(MessageWithReason(releaseError));
                 }
             }
             proofs = Array.Empty<NginxHeldProof>();
             error = releaseErrors is null
-                ? ex.Message
-                : $"{ex.Message}; failed to release proof(s): {string.Join("; ", releaseErrors)}";
+                ? MessageWithReason(ex)
+                : $"{MessageWithReason(ex)}; failed to release proof(s): {string.Join("; ", releaseErrors)}";
             return false;
         }
+    }
+
+    /// <summary>
+    /// The message with the system's own reason, such as "Permission denied", which a failed lease or
+    /// identity read keeps in the innermost error.
+    /// </summary>
+    private static string MessageWithReason(Exception error)
+    {
+        Exception reason = error.GetBaseException();
+        return reason == error ? error.Message : $"{error.Message}: {reason.Message}";
     }
 
     private sealed class LinuxLease : IDisposable

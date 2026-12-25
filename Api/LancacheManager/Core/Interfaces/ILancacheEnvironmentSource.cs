@@ -14,6 +14,10 @@ public sealed class EnvValueResult
 {
     public string? Value { get; init; }
     public EnvValueSource Source { get; init; }
+
+    /// <summary><c>true</c> when Docker could not be read and the <c>.env</c> file does not hold the key either,
+    /// so <see cref="Value"/> is unknown, not unset.</summary>
+    public bool DockerUnread { get; init; }
 }
 
 /// <summary>

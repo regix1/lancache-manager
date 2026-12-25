@@ -152,6 +152,12 @@ public class GlobalExceptionMiddleware
             _logger.LogError(ex, "Invalid operation");
             await WriteErrorAsync(context, ex, HttpStatusCode.InternalServerError, "An unexpected error occurred", "errors.http.unexpected");
         }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            // Above the clause for IOException, which this exception is
+            _logger.LogWarning(ex, "Request body over the size limit");
+            await WriteErrorAsync(context, ex, HttpStatusCode.RequestEntityTooLarge, "The upload is larger than the server accepts.", "errors.http.tooLarge");
+        }
         catch (IOException ex)
         {
             _logger.LogError(ex, "IO error occurred");

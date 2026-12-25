@@ -352,15 +352,20 @@ const sessionPreferenceModules = () =>
   );
 
 /**
- * The session preferences provider for the signed-in admin of `sessionId`, with every preference
- * read held until the test answers it (`reads`, from `heldPage`). `reconnects: true` runs the
- * shipped reconnect hook, so a test that drops `socket.isConnected` and brings it back sees the
- * provider read again.
+ * The session preferences provider for the signed-in admin of `sessionId`, or for its guest with
+ * `guest: true`, with every preference read held until the test answers it (`reads`, from `heldPage`).
+ * A change of a guest default is meant to arrive during a read: no guest default is known before it.
+ * `reconnects: true` runs the shipped reconnect hook, so a test that drops `socket.isConnected` and
+ * brings it back sees the provider read again. A test signs someone else in by changing `viewer`.
  */
-export const mountSessionPreferences = async (sessionId, { reconnects = false } = {}) => {
+export const mountSessionPreferences = async (
+  sessionId,
+  { reconnects = false, guest = false } = {}
+) => {
   const [signalRTypes, pending, guestGate, preferenceTypes] = await sessionPreferenceModules();
   const { hooks, draw, unmount } = hookStore();
   const socket = eventHub();
+  const viewer = { isAdmin: !guest, hasSession: true, sessionId, isLoading: false };
   let page;
   const SessionPreferences = make(
     SESSION_PREFERENCES,
@@ -373,7 +378,7 @@ export const mountSessionPreferences = async (sessionId, { reconnects = false } 
       React: { ...React, ...hooks },
       ...hooks,
       useSignalR: () => socket,
-      useAuth: () => ({ isAdmin: true, hasSession: true, sessionId, isLoading: false }),
+      useAuth: () => viewer,
       useReconnectRefetch: reconnects
         ? make(EDGE_HOOK, 'useReconnectRefetch', hooks)
         : () => undefined,
@@ -381,6 +386,8 @@ export const mountSessionPreferences = async (sessionId, { reconnects = false } 
       assertOk: async (response) => response,
       getErrorMessage: (error) => error.message,
       getCachedDefaultGuestPreferences: () => ({}),
+      applyDefaultGuestPreferencesChange: () => ({ previous: {} }),
+      applyAllowedTimeFormatsChange: () => ({ previous: {} }),
       APP_EVENTS: { PREFERENCE_CHANGED: 'preference-changed' },
       SessionPreferencesContext: { Provider: 'Provider' }
     })
@@ -392,6 +399,7 @@ export const mountSessionPreferences = async (sessionId, { reconnects = false } 
   return {
     ...page,
     socket,
+    viewer,
     shown,
     unmount: () => {
       unmount();

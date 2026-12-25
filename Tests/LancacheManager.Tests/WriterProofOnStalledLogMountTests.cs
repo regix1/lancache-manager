@@ -19,7 +19,7 @@ public sealed class LogLeaseThreadCollection;
 /// A log step's reopen check opens the log files to prove that nothing writes them. On a stalled log mount that
 /// open blocks its thread until the mount answers. Whether the request ends before the open starts, ends while it
 /// blocks, or finds the folder already held by another request's read, an open left blocked on the folder must keep
-/// the folder refused until it ends: a later ask of the folder answers the 503 at once and starts no read of its own.
+/// the folder closed until it ends: a later ask of the folder answers the 503 and starts no read of its own.
 /// </summary>
 [Collection(nameof(LogLeaseThreadCollection))]
 public sealed class WriterProofOnStalledLogMountTests
@@ -434,7 +434,7 @@ public sealed class WriterProofOnStalledLogMountTests
 
     /// <summary>
     /// Leaves a canceled ask's read blocked on <paramref name="folder"/>, as a request that ended while the mount
-    /// stalled does, so the folder is refused until <paramref name="read"/> ends.
+    /// stalled does, so no other read of the folder starts until <paramref name="read"/> ends.
     /// </summary>
     private static void HoldFolderWithAnotherRead(
         string folder,

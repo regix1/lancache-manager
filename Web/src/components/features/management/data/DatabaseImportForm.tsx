@@ -3,7 +3,12 @@ import { useEffect, useRef, useState } from 'react';
 import { CheckCircle, XCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
-import type { DataImportProgressEvent } from '@contexts/SignalRContext/types';
+import type {
+  DataImportCompleteEvent,
+  DataImportProgressEvent
+} from '@contexts/SignalRContext/types';
+import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
 import { Button } from '@components/ui/Button';
 import { Checkbox } from '@components/ui/Checkbox';
 import { Alert } from '@components/ui/Alert';
@@ -12,9 +17,11 @@ import FormField from '@components/ui/FormField';
 import { PostgresConnectionFields } from '@components/ui/PostgresConnectionFields';
 import type { PostgresConnectionField } from '@components/ui/PostgresConnectionFields.types';
 import ApiService from '@services/api.service';
+import { ApiError } from '@services/apiError';
 import { formatCount } from '@utils/formatters';
 import LoadingSpinner from '@components/common/LoadingSpinner';
-import { getErrorMessage } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
+import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import {
   IMPORT_CANCELED_STAGE_KEY,
   type ImportResult,
@@ -22,6 +29,22 @@ import {
   type PostgresConnectionConfig
 } from '@/types/migration';
 import './DatabaseImportForm.css';
+
+// The server answers for an ended run for about 5 minutes, so the reads must come well within that.
+const FOLLOW_READ_MS = 10_000;
+
+/** The import this form started, until it has ended. */
+interface SentImport {
+  /** Null until a progress event or the server's status names the run. */
+  operationId: string | null;
+  /** The ending the server announced while the request could still answer. */
+  ended: DataImportCompleteEvent | null;
+  /** The request ended without an answer, so the run is followed by its events and by reads. */
+  unanswered: boolean;
+}
+
+/** The box above the buttons: a check, or a failed import with the values its own sentence names. */
+type ShownCheck = ValidationResult & Pick<DataImportCompleteEvent, 'context'>;
 
 interface DatabaseImportFormProps {
   onImportComplete: (result: ImportResult) => void;
@@ -54,22 +77,150 @@ export function DatabaseImportForm({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [validating, setValidating] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
+  const [validationResult, setValidationResult] = useState<ShownCheck | null>(null);
   const validationRequestRef = useRef(0);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  // How an import ended when the server gave no counts for it.
+  const [uncountedEnding, setUncountedEnding] = useState<'completed' | 'canceled' | null>(null);
+  const sentImportRef = useRef<SentImport | null>(null);
+  const scheduleRead = useTimeoutCallback(FOLLOW_READ_MS);
   const [progress, setProgress] = useState<{
     processed: number;
     total: number;
     percent: number;
   } | null>(null);
 
+  // Each ending clears the sent import first, so a second report of the same ending finds none.
+  const finishImport = () => {
+    sentImportRef.current = null;
+    setImporting(false);
+  };
+
+  const showImportResult = (result: ImportResult) => {
+    finishImport();
+    setImportResult(result);
+    if (result.stageKey !== IMPORT_CANCELED_STAGE_KEY) onImportComplete(result);
+  };
+
+  const showUncountedEnding = (ending: 'completed' | 'canceled') => {
+    finishImport();
+    setUncountedEnding(ending);
+    if (ending === 'completed') {
+      // The page needs to hear that the import finished; these zeros are never shown.
+      onImportComplete({
+        message: '',
+        stageKey: 'signalr.generic.complete',
+        totalRecords: 0,
+        imported: 0,
+        skipped: 0,
+        errors: 0
+      });
+    }
+  };
+
+  const showImportFailure = (failure: Omit<ShownCheck, 'valid'>) => {
+    finishImport();
+    setValidationResult({ valid: false, ...failure });
+  };
+
+  const showAnnouncedEnding = (event: DataImportCompleteEvent) => {
+    if (!event.success && !event.canceled) {
+      showImportFailure({ message: '', stageKey: event.stageKey, context: event.context });
+      return;
+    }
+    const { recordsImported, recordsSkipped, recordsErrors, totalRecords } = event;
+    if (
+      recordsImported == null ||
+      recordsSkipped == null ||
+      recordsErrors == null ||
+      totalRecords == null
+    ) {
+      showUncountedEnding(event.canceled ? 'canceled' : 'completed');
+      return;
+    }
+    showImportResult({
+      message: '',
+      stageKey: event.canceled ? IMPORT_CANCELED_STAGE_KEY : event.stageKey,
+      totalRecords,
+      imported: recordsImported,
+      skipped: recordsSkipped,
+      errors: recordsErrors
+    });
+  };
+
+  /** Reads how the import `sent` stands, once its request has ended without an answer. */
+  const readImport = async (sent: SentImport): Promise<void> => {
+    if (sentImportRef.current !== sent) return;
+    // Planned before this read is sent, so one that fails or hangs is followed by another.
+    scheduleRead(() => void readImport(sent));
+    try {
+      const status = await ApiService.getDatabaseImportStatus();
+      if (sentImportRef.current !== sent) return;
+      if (status.isProcessing) {
+        sent.operationId ??= status.operationId ?? null;
+        if (sent.operationId === null || status.operationId === sent.operationId) return;
+      }
+      if (
+        sent.ended &&
+        (sent.operationId === null || sent.ended.operationId === sent.operationId)
+      ) {
+        showAnnouncedEnding(sent.ended);
+        return;
+      }
+
+      const run = sent.operationId ? await ApiService.getTrackedOperation(sent.operationId) : null;
+      if (sentImportRef.current !== sent) return;
+      switch (run?.status) {
+        case 'queued':
+        case 'running':
+        case 'canceling':
+          // The run is still saving how it ended.
+          return;
+        case 'completed':
+        case 'canceled':
+          showUncountedEnding(run.status);
+          return;
+        case 'failed':
+          showImportFailure({ message: '', stageKey: 'signalr.dataImport.failed' });
+          return;
+        default:
+          showImportFailure({ message: '', stageKey: 'common.errors.changeNoAnswer' });
+      }
+    } catch (error: unknown) {
+      console.warn('The state of the database import could not be read:', error);
+    }
+  };
+
+  const { on, off, isConnected } = useSignalR();
+
+  // An ending announced while the connection was down is not sent again.
+  useReconnectRefetch(isConnected, () => {
+    const sent = sentImportRef.current;
+    if (sent?.unanswered) void readImport(sent);
+  });
+
+  const handleComplete = (event: DataImportCompleteEvent) => {
+    const sent = sentImportRef.current;
+    if (!sent || (sent.operationId !== null && event.operationId !== sent.operationId)) return;
+    sent.ended = event;
+    // The request still brings the ending itself.
+    if (!sent.unanswered) return;
+    if (sent.operationId === null) void readImport(sent);
+    else showAnnouncedEnding(event);
+  };
+  const handleCompleteRef = useRef(handleComplete);
+  handleCompleteRef.current = handleComplete;
+
   // The import already broadcasts its progress; before this nothing listened, so a long import
   // sat on a spinner telling the user to go and watch the notification bar instead.
-  const { on, off } = useSignalR();
   useEffect(() => {
     if (!importing) return;
 
     const handleProgress = (event: DataImportProgressEvent) => {
+      const sent = sentImportRef.current;
+      if (!sent) return;
+      sent.operationId ??= event.operationId;
+      if (event.operationId !== sent.operationId) return;
       setProgress({
         processed: event.recordsProcessed ?? 0,
         total: event.totalRecords ?? 0,
@@ -77,9 +228,13 @@ export function DatabaseImportForm({
       });
     };
 
+    const onComplete = (event: DataImportCompleteEvent) => handleCompleteRef.current(event);
+
     on('DataImportProgress', handleProgress as (...args: unknown[]) => void);
+    on('DataImportComplete', onComplete as (...args: unknown[]) => void);
     return () => {
       off('DataImportProgress', handleProgress as (...args: unknown[]) => void);
+      off('DataImportComplete', onComplete as (...args: unknown[]) => void);
     };
   }, [importing, on, off]);
 
@@ -141,31 +296,46 @@ export function DatabaseImportForm({
   const handleImport = async () => {
     if (!validationResult?.valid) return;
 
+    const sent: SentImport = { operationId: null, ended: null, unanswered: false };
+    sentImportRef.current = sent;
     setImporting(true);
     setImportResult(null);
+    setUncountedEnding(null);
     // Drop any counts left by a previous run so the bar cannot open on stale numbers.
     setProgress(null);
 
     const cs = getEffectiveConnectionString();
 
     try {
-      const result = await ApiService.importFromLancacheManager(cs, batchSize, overwriteExisting);
-      setImportResult(result);
-      onImportComplete(result);
+      showImportResult(
+        await ApiService.importFromLancacheManager(cs, batchSize, overwriteExisting)
+      );
     } catch (error: unknown) {
-      setValidationResult({
-        valid: false,
-        message: getErrorMessage(error),
-        stageKey: 'initialization.importHistorical.importFailed'
-      });
-    } finally {
-      setImporting(false);
+      const status = error instanceof ApiError ? error.status : null;
+      // The server answered with a refusal, even when its body names no reason.
+      const answered = status !== null && ![502, 503, 504].includes(status);
+      if (answered || !isUnansweredError(error)) {
+        showImportFailure({
+          message: getErrorMessage(error),
+          stageKey: 'initialization.importHistorical.importFailed'
+        });
+        return;
+      }
+      // The import does not stop when its request is lost.
+      sent.unanswered = true;
+      if (sent.ended && sent.ended.operationId === sent.operationId) {
+        showAnnouncedEnding(sent.ended);
+      } else {
+        await readImport(sent);
+      }
     }
   };
 
   const importCanceled = importResult?.stageKey === IMPORT_CANCELED_STAGE_KEY;
   // The setup step moves on by itself after an import, so its form stays locked until then.
-  const setupFinished = showSkipButton && importResult !== null && !importCanceled;
+  const setupFinished =
+    showSkipButton &&
+    ((importResult !== null && !importCanceled) || uncountedEnding === 'completed');
   const isDisabled = disabled || importing || setupFinished;
   const hasValidInput = getEffectiveConnectionString().trim().length > 0;
 
@@ -287,7 +457,10 @@ export function DatabaseImportForm({
             )
           }
         >
-          {t(validationResult.stageKey, { detail: validationResult.message })}
+          {t(validationResult.stageKey, {
+            detail: validationResult.message,
+            ...validationResult.context
+          })}
           {validationResult.recordCount != null &&
             ` ${t('initialization.importHistorical.foundRecords', {
               count: validationResult.recordCount ?? 0,
@@ -357,6 +530,16 @@ export function DatabaseImportForm({
               </span>
             </div>
           </div>
+        </Alert>
+      )}
+
+      {uncountedEnding && (
+        <Alert color={VARIANT_BY_STATUS[uncountedEnding]}>
+          {t(
+            uncountedEnding === 'canceled'
+              ? 'signalr.dataImport.canceled'
+              : 'signalr.generic.complete'
+          )}
         </Alert>
       )}
 

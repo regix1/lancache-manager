@@ -609,10 +609,22 @@ public class NginxLogRotationService
             .ToList();
     }
 
+    public Task<NginxReopenCheck> PrepareReopenCheckAsync(
+        IReadOnlyList<ResolvedDatasource> datasources,
+        IReadOnlyList<string> affectedPaths,
+        bool expectsPublication,
+        CancellationToken cancellationToken = default) =>
+        PrepareReopenCheckAsync(datasources, affectedPaths, expectsPublication, childReadsCheck: true, cancellationToken);
+
+    /// <summary>
+    /// Prepares the check of the writers of <paramref name="affectedPaths"/>. Without a child that gets it through
+    /// <see cref="AttachPublicationCheck"/> no file is written, so the check also works on a full disk.
+    /// </summary>
     public async Task<NginxReopenCheck> PrepareReopenCheckAsync(
         IReadOnlyList<ResolvedDatasource> datasources,
         IReadOnlyList<string> affectedPaths,
         bool expectsPublication,
+        bool childReadsCheck,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -740,12 +752,15 @@ public class NginxLogRotationService
                     pathComparer),
                 logDirectory,
                 cancellationToken);
-            var operationsDirectory = _pathResolver.GetOperationsDirectory();
-            Directory.CreateDirectory(operationsDirectory);
-            var token = Guid.NewGuid().ToString("N");
-            checkPath = Path.Combine(operationsDirectory, $"nginx_log_check_{token}.json");
-            resultPath = Path.Combine(operationsDirectory, $"nginx_log_result_{token}.json");
-            await WritePublicationCheckAsync(checkPath, valid: true, identities, cancellationToken);
+            if (childReadsCheck)
+            {
+                var operationsDirectory = _pathResolver.GetOperationsDirectory();
+                Directory.CreateDirectory(operationsDirectory);
+                var token = Guid.NewGuid().ToString("N");
+                checkPath = Path.Combine(operationsDirectory, $"nginx_log_check_{token}.json");
+                resultPath = Path.Combine(operationsDirectory, $"nginx_log_result_{token}.json");
+                await WritePublicationCheckAsync(checkPath, identities, cancellationToken);
+            }
 
             return new NginxReopenCheck(
                 canonicalNames,
@@ -830,20 +845,6 @@ public class NginxLogRotationService
         process.Environment["LANCACHE_LOG_RESULT"] = check.ResultPath;
     }
 
-    public async Task InvalidateReopenCheckAsync(
-        NginxReopenCheck check,
-        CancellationToken cancellationToken = default)
-    {
-        if (check.CheckPath is not null)
-        {
-            await WritePublicationCheckAsync(
-                check.CheckPath,
-                valid: false,
-                check.OriginalIdentities,
-                cancellationToken);
-        }
-    }
-
     public async Task<LogRotationResult> CompleteReopenCheckAsync(
         NginxReopenCheck check,
         bool physicalChange,
@@ -905,12 +906,11 @@ public class NginxLogRotationService
 
     private async Task WritePublicationCheckAsync(
         string checkPath,
-        bool valid,
         IReadOnlyDictionary<string, NginxFileIdentity> identities,
         CancellationToken cancellationToken)
     {
         var check = new NginxPublicationCheckFile(
-            valid,
+            Valid: true,
             identities.Select(pair => new NginxPublicationExpectation(pair.Key, pair.Value)).ToList());
         var temporaryPath = checkPath + ".new";
         await File.WriteAllTextAsync(

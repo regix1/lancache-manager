@@ -15,6 +15,12 @@ const HIDDEN = `${CARD_TEXT}emptyStates.hiddenScan.title`;
 const NONE = `${CARD_TEXT}emptyStates.noCachedData.title`;
 const STEAM_ROW = `${CARD_TEXT}expandDetails {"service":"steam"}`;
 const NO_SCAN = { hasCachedResults: false };
+const READ_FAILED = 'the saved scan is unreadable';
+/** A saved scan made with the sensitivity the tests pick, so it is drawn after the pick. */
+const PICKED_SCAN = {
+  ...cachedCorruptionScan,
+  settings: { ...cachedCorruptionScan.settings, threshold: 10 }
+};
 
 /** The card with every saved-scan read, scan start and run end held until the test answers it. */
 const mountCard = () => {
@@ -66,6 +72,14 @@ const mountCard = () => {
       for (const read of page.reads.filter(({ api }) => api === 'cached'))
         await page.answer([read], saved);
     },
+    failReads: async (reads) => {
+      for (const read of reads) {
+        page.reads.splice(page.reads.indexOf(read), 1);
+        read.reject(new Error(READ_FAILED));
+      }
+      await page.settle();
+    },
+    errorBox: () => ofType(page.drawOnce(), 'ErrorBlock')[0]?.props,
     emptyTitle: () => ofType(page.drawOnce(), 'EmptyState')[0]?.props.title,
     hasSteamRow: () => elements().some((element) => element.props['aria-label'] === STEAM_ROW),
     removeReasons: () =>
@@ -118,7 +132,7 @@ test('a second picker change in a row still knows the scan the first one hid', a
   }
 });
 
-for (const [name, startRead] of [
+const READS = [
   ['the first read', undefined],
   [
     'the read after a scan',
@@ -133,7 +147,9 @@ for (const [name, startRead] of [
         detectionMethod: 'repeated_miss'
       })
   ]
-])
+];
+
+for (const [name, startRead] of READS)
   test(`a picker change while ${name} is out leaves the card saying what the answer held`, async () => {
     for (const [saved, expected] of [
       [cachedCorruptionScan, HIDDEN],
@@ -155,6 +171,81 @@ for (const [name, startRead] of [
       } finally {
         card.unmount();
       }
+    }
+  });
+
+for (const [name, startRead] of READS) {
+  test(`${name} that fails after a picker change shows the error, and Retry loads`, async () => {
+    const card = mountCard();
+    try {
+      await card.settle();
+      if (startRead) {
+        await card.answerReads(NO_SCAN);
+        startRead(card);
+        await card.settle();
+      }
+      assert.equal(card.reads.length, 1, 'no read is out, so this case proves nothing');
+      await card.pick('sensitivityTitle', '10');
+      await card.failReads([...card.reads]);
+      assert.equal(card.errorBox()?.message, READ_FAILED, 'the card says nothing of the failure');
+      assert.equal(card.errorBox().retrying, false, 'Retry stays busy');
+      assert.equal(card.hasSteamRow(), false, 'the error draws rows');
+
+      const [retry] = await readsSentBy(card, () => void card.errorBox().onRetry());
+      assert.ok(retry, 'Retry sends no read');
+      await card.answer([retry], PICKED_SCAN);
+      assert.equal(card.errorBox(), undefined);
+      assert.equal(card.hasSteamRow(), true, 'Retry loads no saved scan');
+    } finally {
+      card.unmount();
+    }
+  });
+
+  test(`${name} that fails after a newer read answered shows no error`, async () => {
+    const card = mountCard();
+    try {
+      await card.settle();
+      if (startRead) {
+        await card.answerReads(NO_SCAN);
+        startRead(card);
+        await card.settle();
+      }
+      const [older] = card.reads;
+      await card.pick('sensitivityTitle', '10');
+      const [newer] = await readsSentBy(card, () =>
+        card.hub.deliver('CorruptionDetectionComplete', { detectionMethod: 'repeated_miss' })
+      );
+      assert.ok(older && newer, 'two reads are not out, so this case proves nothing');
+      await card.answer([newer], PICKED_SCAN);
+      await card.failReads([older]);
+      assert.equal(card.errorBox(), undefined);
+      assert.equal(card.hasSteamRow(), true, 'the newest answer left the card');
+    } finally {
+      card.unmount();
+    }
+  });
+}
+
+for (const [picker, value] of [
+  ['sensitivityTitle', '10'],
+  ['evidenceLookbackTitle', '7']
+])
+  test(`a failed read keeps its error through a pick of ${picker}, until a read answers`, async () => {
+    const card = mountCard();
+    try {
+      await card.settle();
+      await card.failReads([...card.reads]);
+      await card.pick(picker, value);
+      assert.equal(card.errorBox()?.message, READ_FAILED, 'the pick took the error away');
+      assert.equal(card.emptyTitle(), undefined, 'the card claims that no scan is saved');
+
+      const [retry] = await readsSentBy(card, () => void card.errorBox().onRetry());
+      await card.pick(picker, picker === 'sensitivityTitle' ? '5' : '90');
+      await card.answer([retry], cachedCorruptionScan);
+      assert.equal(card.errorBox(), undefined, 'the answer leaves the error up');
+      assert.equal(card.emptyTitle(), HIDDEN);
+    } finally {
+      card.unmount();
     }
   });
 
@@ -204,6 +295,25 @@ test('the late end of an earlier scan leaves a newer start busy', async () => {
     assert.equal(card.busy(), true, 'the end of the first scan ended the second start');
     await card.endRun('scan-2');
     assert.equal(card.busy(), false);
+  } finally {
+    card.unmount();
+  }
+});
+
+test('a saved-scan read that fails while a new scan runs shows the error until that scan ends', async () => {
+  const card = mountCard();
+  try {
+    await card.settle();
+    assert.equal(await card.scan('scan-1'), 1);
+    assert.equal(card.reads.length, 1, 'no read is out, so this case proves nothing');
+    await card.failReads([...card.reads]);
+    assert.equal(card.errorBox()?.message, READ_FAILED);
+    assert.equal(card.errorBox().retrying, false, 'the failed read left the loading state up');
+
+    card.hub.deliver('CorruptionDetectionComplete', { detectionMethod: 'repeated_miss' });
+    await card.settle();
+    await card.answerReads(NO_SCAN);
+    assert.equal(card.errorBox(), undefined, 'the answer after the scan leaves the old failure up');
   } finally {
     card.unmount();
   }

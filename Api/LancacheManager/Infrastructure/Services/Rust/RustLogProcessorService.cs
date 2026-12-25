@@ -95,6 +95,7 @@ public class RustLogProcessorService
             new ServiceUnavailableException("Failed to start log processing") { StageKey = "errors.logs.startFailed" });
     }
 
+    // The caller holds _startLock, so the run's id, cancellation source and busy flag are set as one step.
     private Guid BeginOperation()
     {
         _cancellationTokenSource = new CancellationTokenSource();
@@ -109,8 +110,8 @@ public class RustLogProcessorService
             onTerminalEmit: BuildTerminalEmit(() => operationId),
             ownerCompletes: true);
         _currentOperationId = operationId;
-        _operationRegisteredTcs.Value?.TrySetResult(operationId);
         IsProcessing = true;
+        _operationRegisteredTcs.Value?.TrySetResult(operationId);
         return operationId;
     }
 
@@ -187,15 +188,32 @@ public class RustLogProcessorService
         };
     }
 
-    private void EndOperation()
+    /// <summary>
+    /// Frees the state a run installed, once its code has ended. A run frees the busy flag before it completes its
+    /// operation, so the next run can hold the state by now; that one keeps it. The busy flag is freed last.
+    /// </summary>
+    private void EndOperation(Guid? ownerOperationId)
     {
-        IsProcessing = false;
-        _currentOperationId = null;
-        _currentDatasourceName = null;
-        _currentProgressPath = null;
-        _currentBatch = null;
-        _cancellationTokenSource?.Dispose();
-        _cancellationTokenSource = null;
+        _startLock.Wait();
+        try
+        {
+            if (!OwnsOperationState(_currentOperationId, ownerOperationId))
+            {
+                return;
+            }
+
+            _currentOperationId = null;
+            _currentDatasourceName = null;
+            _currentProgressPath = null;
+            _currentBatch = null;
+            _cancellationTokenSource?.Dispose();
+            _cancellationTokenSource = null;
+            IsProcessing = false;
+        }
+        finally
+        {
+            _startLock.Release();
+        }
     }
 
     internal static double ScaleBatchProgress(LogProcessingBatchState? batch, double childPercent)
@@ -257,13 +275,7 @@ public class RustLogProcessorService
             return;
         }
 
-        if (_currentOperationId == operationId)
-        {
-            IsProcessing = false;
-            _currentDatasourceName = null;
-            _currentProgressPath = null;
-            _currentBatch = null;
-        }
+        ReleaseProcessingState(operationId);
 
         if (canceled)
         {
@@ -375,6 +387,8 @@ public class RustLogProcessorService
 
         // Same atomic gate the single-datasource path takes: without it the batch could
         // race a live-monitor start and overwrite the singleton's CTS/operation fields.
+        Guid batchOperationId;
+        CancellationToken batchToken;
         await _startLock.WaitAsync();
         try
         {
@@ -383,19 +397,19 @@ public class RustLogProcessorService
                 _logger.LogWarning("Rust log processor is already running; batch start rejected");
                 return false;
             }
-            IsProcessing = true;
+
+            batchOperationId = BeginOperation();
+            batchToken = _cancellationTokenSource!.Token;
         }
         finally
         {
             _startLock.Release();
         }
 
-        var batchOperationId = BeginOperation();
         // Disposed after the finally below runs EndOperation, so a pass waiting on this batch starts once its code ends.
         using var hold = HoldLogRun(batchOperationId);
         var batch = new LogProcessingBatchState { ChildCount = datasources.Count };
         _currentBatch = batch;
-        var batchToken = _operationTracker.GetOperation(batchOperationId)!.CancellationTokenSource!.Token;
         var repairOwner = _serviceProvider.GetRequiredService<OperationStateService>();
         var repairPrepared = false;
         var repairFinished = false;
@@ -527,18 +541,15 @@ public class RustLogProcessorService
                     batchFinished: false);
             }
 
-            if (_currentOperationId == batchOperationId)
-            {
-                EndOperation();
-            }
+            EndOperation(batchOperationId);
         }
     }
 
-    public Task<Guid?> StartInBackgroundAsync(string logFilePath, bool liveIngest = false, string? datasourceName = null)
+    public Task<Guid?> StartInBackgroundAsync(string logDirectory, bool liveIngest = false, string? datasourceName = null)
     {
         var displayedDatasource = datasourceName ?? "default";
         return RunBackgroundAsync(
-            () => StartProcessingAsync(logFilePath, liveIngest, datasourceName),
+            () => StartProcessingAsync(logDirectory, liveIngest, datasourceName),
             $"processing datasource '{displayedDatasource}'",
             new ServiceUnavailableException($"Failed to start log processing for '{displayedDatasource}'")
             {
@@ -942,6 +953,8 @@ public class RustLogProcessorService
         bool canceled,
         string? error)
     {
+        // Freed BEFORE the operation completes so polling can detect completion; the setup wizard's
+        // log processing step waits for exactly this.
         ReleaseProcessingState(operationId);
         var confirmed = metrics;
         await repairOwner.FinishRepairAsync(
@@ -982,15 +995,23 @@ public class RustLogProcessorService
 
     private void ReleaseProcessingState(Guid operationId)
     {
-        if (_currentOperationId != operationId)
+        _startLock.Wait();
+        try
         {
-            return;
-        }
+            if (_currentOperationId != operationId)
+            {
+                return;
+            }
 
-        IsProcessing = false;
-        _currentDatasourceName = null;
-        _currentProgressPath = null;
-        _currentBatch = null;
+            IsProcessing = false;
+            _currentDatasourceName = null;
+            _currentProgressPath = null;
+            _currentBatch = null;
+        }
+        finally
+        {
+            _startLock.Release();
+        }
     }
 
     private static string DatasourceFailureKey(LogProcessingBatchState batch)
@@ -1254,7 +1275,7 @@ public class RustLogProcessorService
     }
 
     public async Task<bool> StartProcessingAsync(
-        string logFilePath,
+        string logDirectory,
         bool liveIngest = false,
         string? datasourceName = null,
         Guid? sharedOperationId = null,
@@ -1266,25 +1287,6 @@ public class RustLogProcessorService
         // line it missed was written after this time, so the next marking pass of this datasource
         // reads runs that ended since.
         var ingestStartedUtc = DateTime.UtcNow;
-        await _startLock.WaitAsync();
-        try
-        {
-            if (IsProcessing && sharedOperationId == null)
-            {
-                _logger.LogWarning("Rust log processor is already running");
-                return false;
-            }
-
-            if (sharedOperationId == null)
-            {
-                IsProcessing = true;
-            }
-        }
-        finally
-        {
-            _startLock.Release();
-        }
-
         datasourceName ??= _datasourceService.GetDefaultDatasource()?.Name ?? "default";
 
         var shouldFinalizeOperation = finalizeOperation;
@@ -1305,46 +1307,70 @@ public class RustLogProcessorService
         // Set only for an interactive run of its own; a batch child and a live pass hold nothing.
         IDisposable? hold = null;
 
+        await _startLock.WaitAsync();
+        if (IsProcessing && sharedOperationId == null)
+        {
+            _startLock.Release();
+            _logger.LogWarning("Rust log processor is already running");
+            return false;
+        }
+
         try
         {
-            if (sharedOperationId != null)
+            CancellationToken processingToken;
+            // The start lock is still held, so the end of an earlier run finds this run's id, busy flag and
+            // cancellation source all set or none of them.
+            try
             {
-                ownerOperationId = sharedOperationId;
-                if (_currentOperationId != sharedOperationId
-                    || _operationTracker.GetOperation(sharedOperationId.Value)?.Status.IsTerminal() != false)
-                    return false;
+                if (sharedOperationId != null)
+                {
+                    ownerOperationId = sharedOperationId;
+                    if (_currentOperationId != sharedOperationId
+                        || _operationTracker.GetOperation(sharedOperationId.Value)?.Status.IsTerminal() != false)
+                        return false;
+                }
+                else
+                {
+                    IsProcessing = true;
+                    _cancellationTokenSource = new CancellationTokenSource();
+                    // The local is assigned in the same breath as the field, with nothing between them
+                    // that can throw. A run that reaches this point always knows its own id, so the
+                    // teardown checks below can never mistake it for a run that installed nothing.
+                    ownerOperationId = _operationTracker.RegisterOperation(
+                        OperationType.LogProcessing,
+                        "Log Processing",
+                        _cancellationTokenSource,
+                        // Live ingest is started by no one, so it runs Hidden and the tracker sends
+                        // nothing for it unless it fails. An interactive run has no notice: a full card.
+                        notice: liveIngest ? new RunNotice(NotificationMode.Hidden, RunTrigger.Scheduled) : null,
+                        liveIngest: liveIngest,
+                        // No terminal cleanup: a force stop ends the card while the pass may still be saving, so the
+                        // busy state is freed only by EndOperation in the finally below, at the end of this run's code.
+                        // Live ingest runs about once a second and every LogProcessingComplete refreshes
+                        // the dashboard, so only interactive runs wire the emitter. The single terminal
+                        // event then fires exactly once from CompleteOperation (success / OCE / force-kill).
+                        onTerminalEmit: liveIngest ? null : BuildTerminalEmit(() => ownerOperationId),
+                        ownerCompletes: true);
+                    _currentOperationId = ownerOperationId;
+                }
+
+                processingToken = _cancellationTokenSource?.Token
+                    ?? _operationTracker.GetOperation(ownerOperationId!.Value)?.CancellationTokenSource?.Token
+                    ?? CancellationToken.None;
             }
-            else
+            finally
             {
-                _cancellationTokenSource = new CancellationTokenSource();
-                // The local is assigned in the same breath as the field, with nothing between them
-                // that can throw. A run that reaches this point always knows its own id, so the
-                // teardown checks below can never mistake it for a run that installed nothing.
-                ownerOperationId = _operationTracker.RegisterOperation(
-                    OperationType.LogProcessing,
-                    "Log Processing",
-                    _cancellationTokenSource,
-                    // Live ingest is started by no one, so it runs Hidden and the tracker sends
-                    // nothing for it unless it fails. An interactive run has no notice: a full card.
-                    notice: liveIngest ? new RunNotice(NotificationMode.Hidden, RunTrigger.Scheduled) : null,
-                    liveIngest: liveIngest,
-                    // No terminal cleanup: a force stop ends the card while the pass may still be saving, so the
-                    // busy state is freed only by EndOperation in the finally below, at the end of this run's code.
-                    // Live ingest runs about once a second and every LogProcessingComplete refreshes
-                    // the dashboard, so only interactive runs wire the emitter. The single terminal
-                    // event then fires exactly once from CompleteOperation (success / OCE / force-kill).
-                    onTerminalEmit: liveIngest ? null : BuildTerminalEmit(() => ownerOperationId),
-                    ownerCompletes: true);
-                _currentOperationId = ownerOperationId;
-                // A live pass takes no hold: a held step carries no live flag, so the queue would answer a full
-                // pass's request as a duplicate of a live pass, which covers only the logs with new lines.
-                if (!liveIngest) hold = HoldLogRun(ownerOperationId.Value);
-                _operationRegisteredTcs.Value?.TrySetResult(ownerOperationId.Value);
+                _startLock.Release();
             }
 
-            var processingToken = _cancellationTokenSource?.Token
-                ?? _operationTracker.GetOperation(ownerOperationId!.Value)?.CancellationTokenSource?.Token
-                ?? CancellationToken.None;
+            if (sharedOperationId == null)
+            {
+                // A live pass takes no hold: a held step carries no live flag, so the queue would answer a full
+                // pass's request as a duplicate of a live pass, which covers only the logs with new lines.
+                if (!liveIngest) hold = HoldLogRun(ownerOperationId!.Value);
+                _operationRegisteredTcs.Value?.TrySetResult(ownerOperationId!.Value);
+            }
+
             riotMappingRun = new RiotMappingRunReporter(
                 _notifications,
                 _operationTracker,
@@ -1366,15 +1392,29 @@ public class RustLogProcessorService
             var rustExecutablePath = _pathResolver.GetRustLogProcessorPath();
             var positionsPath = Path.Combine(operationsDir, $"rust_positions_{datasourceName}.json");
 
-            // Determine if logFilePath is a directory or file path
-            // If it's already a directory, use it directly; otherwise extract directory from file path
-            string logDirectory = await LogMount.AskAsync(
-                () => Directory.Exists(logFilePath),
-                logFilePath,
-                MountKind.Logs,
-                processingToken)
-                ? logFilePath  // It's already a directory
-                : (Path.GetDirectoryName(logFilePath) ?? _pathResolver.GetLogsDirectory());  // Extract from file path
+            // The processor ends well on a missing folder ("no log files") and names no reason for a closed one, and the
+            // folder above can hold another datasource's logs, so a folder that does not open ends the run here.
+            try
+            {
+                if (!await LogMount.AskAsync(() => FilePresence.IsThere(logDirectory), logDirectory, processingToken))
+                {
+                    throw new ValidationException($"Logs directory does not exist for datasource '{datasourceName}'")
+                    {
+                        StageKey = "errors.logs.directoryMissing",
+                        Context = new Dictionary<string, object?> { ["datasource"] = datasourceName }
+                    };
+                }
+                await LogMount.AskAsync(
+                    () => Directory.EnumerateFileSystemEntries(logDirectory).Any(), logDirectory, processingToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new ServiceUnavailableException($"Cannot open the logs directory of datasource '{datasourceName}'", ex)
+                {
+                    StageKey = "signalr.logProcessing.failedForDatasourceWithError",
+                    Context = new Dictionary<string, object?> { ["datasource"] = datasourceName }
+                };
+            }
 
             repairOwner = _serviceProvider.GetRequiredService<OperationStateService>();
             if (!repairPrepared)
@@ -1516,7 +1556,7 @@ public class RustLogProcessorService
 
             var exitCode = await _rustProcessHelper.RunTrackedProcessAsync(
                 startInfo,
-                _currentOperationId,
+                ownerOperationId,
                 async process =>
                 {
                     // log_processor.rs's stdout NDJSON protocol only emits started/complete/failed
@@ -1905,14 +1945,27 @@ public class RustLogProcessorService
                 // reached, so it completes with a warning naming the files that had errors.
                 if (finalProgress!.TerminalStatus == "partial")
                 {
-                    PersistIngestDiagnostics(datasourceName!, finalProgress, startPositions);
+                    // Rust reports what it read for each reached stem. A rotated member error can
+                    // lower that value, while a current-file or database error never publishes a
+                    // value below the pass's start. Saving the map avoids replaying completed files.
                     var mergedPositions = MergedSourcePositions(datasourceName!, finalProgress, completed: false);
-                    if (mergedPositions != null)
+                    // A run that read a log counts as a pass like a completed one; a run that read none, or
+                    // that the database stopped, does not open the scans that need an import.
+                    if (finalProgress.DatabaseError is null && ReadALog(finalProgress, startPositions))
                     {
-                        // Rust reports what it read for each reached stem. A rotated member error can
-                        // lower that value, while a current-file or database error never publishes a
-                        // value below the pass's start. Saving the map avoids replaying completed files.
-                        _stateService.SetLogSourcePositions(datasourceName!, mergedPositions);
+                        _stateService.RecordLogIngestPass(
+                            datasourceName!,
+                            mergedPositions,
+                            mergedPositions is null ? null : finalProgress.TotalLines,
+                            IngestDiagnosticsFor(finalProgress, startPositions));
+                    }
+                    else
+                    {
+                        PersistIngestDiagnostics(datasourceName!, finalProgress, startPositions);
+                        if (mergedPositions != null)
+                        {
+                            _stateService.SetLogSourcePositions(datasourceName!, mergedPositions);
+                        }
                     }
                     await logLock.DisposeAsync();
 
@@ -2079,10 +2132,6 @@ public class RustLogProcessorService
 
                 if (!liveIngest && shouldFinalizeOperation)
                 {
-                    // Set IsProcessing to false BEFORE completing so polling can detect completion
-                    // This is critical for the initialization wizard step 5 to detect completion
-                    if (_currentOperationId == ownerOperationId) IsProcessing = false;
-
                     // Snapshot success metrics for the onTerminalEmit closure (the single terminal
                     // event fires from CompleteOperation below).
                     var finalElapsed = DateTime.UtcNow - startTime;
@@ -2098,16 +2147,10 @@ public class RustLogProcessorService
                         Message: completionMessage,
                         StageKey: "signalr.logProcessing.complete");
                 }
-                else if (shouldFinalizeOperation)
-                {
-                    // A live pass sets IsProcessing to false immediately. No trailing
-                    // refresh here: the committed-boundary DownloadsRefresh already fired, and
-                    // the mapping passes emit their own conditional refreshes when
-                    // they change rows.
-                    if (_currentOperationId == ownerOperationId) IsProcessing = false;
-                }
 
-                // Complete the operation successfully
+                // Complete the operation successfully. No trailing refresh for a live pass: the
+                // committed-boundary DownloadsRefresh already fired, and the mapping passes emit
+                // their own conditional refreshes when they change rows.
                 if (ownerOperationId.HasValue && shouldFinalizeOperation)
                 {
                     terminalMetrics = await FinishProcessingRepairAsync(
@@ -2276,15 +2319,11 @@ public class RustLogProcessorService
 
             if (shouldFinalizeOperation)
             {
-                // Tear down only the state this run installed. A live tick that passed the re-entry
-                // guard during the interactive display window has already registered its own
-                // operation into the field and its own cancellation source; disposing those here
-                // would leave that run with no way to be canceled. When the field no longer holds
-                // this run's id, the newer registration owns them.
-                if (OwnsOperationState(_currentOperationId, ownerOperationId))
-                {
-                    EndOperation();
-                }
+                // Tears down only the state this run installed. A run that passed the re-entry guard
+                // once this one freed the busy flag has registered its own operation and its own
+                // cancellation source; disposing those here would leave that run with no way to be
+                // canceled.
+                EndOperation(ownerOperationId);
             }
             else if (_currentOperationId == ownerOperationId)
             {
@@ -2477,22 +2516,7 @@ public class RustLogProcessorService
         }
 
         var mergedPositions = _stateService.GetLogSourcePositions(datasourceName);
-        // Each entry is "<path>: <message>". The path and the message can both hold ": ", and a folder
-        // name can end on a log file name, so the cut is the last one whose path ends on a log file name.
-        // A message names a path only when it is the same file's own path.
-        var stemsWithFileErrors = new HashSet<string>();
-        foreach (var entry in progress.FilesWithErrors)
-        {
-            for (var cut = entry.LastIndexOf(": ", StringComparison.Ordinal); cut > 0;
-                cut = entry.LastIndexOf(": ", cut - 1, StringComparison.Ordinal))
-            {
-                if (LogSourceLayout.LogicalStem(Path.GetFileName(entry[..cut])) is { } stem)
-                {
-                    stemsWithFileErrors.Add(stem);
-                    break;
-                }
-            }
-        }
+        HashSet<string> stemsWithFileErrors = StemsWithFileErrors(progress);
         foreach (var (stem, offset) in progress.SourcePositions)
         {
             // A pass reports a series once it reaches it, so one at 0 with no file error is empty and
@@ -2509,6 +2533,49 @@ public class RustLogProcessorService
         }
 
         return mergedPositions;
+    }
+
+    private static HashSet<string> StemsWithFileErrors(LogProcessingProgress progress)
+    {
+        // Each entry is "<path>: <message>". The path and the message can both hold ": ", and a folder
+        // name can end on a log file name, so the cut is the last one whose path ends on a log file name.
+        // A message names a path only when it is the same file's own path.
+        var stemsWithFileErrors = new HashSet<string>();
+        foreach (var entry in progress.FilesWithErrors)
+        {
+            for (var cut = entry.LastIndexOf(": ", StringComparison.Ordinal); cut > 0;
+                cut = entry.LastIndexOf(": ", cut - 1, StringComparison.Ordinal))
+            {
+                if (LogSourceLayout.LogicalStem(Path.GetFileName(entry[..cut])) is { } stem)
+                {
+                    stemsWithFileErrors.Add(stem);
+                    break;
+                }
+            }
+        }
+        return stemsWithFileErrors;
+    }
+
+    /// <summary>
+    /// True when a partial run read at least one log. The line count proves nothing: it also holds the records an
+    /// earlier run read from a log that does not open now. A series the run reached has a position even when none
+    /// of its logs opened, and the fallback series, which is never imported, names no error then.
+    /// </summary>
+    private static bool ReadALog(LogProcessingProgress progress, Dictionary<string, long> startPositions)
+    {
+        // Every file with an error that is not left unread was read up to its damaged part.
+        if (progress.EntriesSaved > 0
+            || progress.SavedNothingBesideRefusedLog
+            || progress.FilesLeftUnread < progress.FilesWithErrors.Count)
+        {
+            return true;
+        }
+
+        HashSet<string> stemsWithFileErrors = StemsWithFileErrors(progress);
+        return progress.SourcePositions.Any(source =>
+            source.Key != "fallback-access.log"
+            && (!stemsWithFileErrors.Contains(source.Key)
+                || source.Value > startPositions.GetValueOrDefault(source.Key, 0)));
     }
 
     /// <summary>
@@ -2615,9 +2682,12 @@ public class RustLogProcessorService
                 return;
             }
 
-            // Find Epic downloads that have EpicAppId but missing GameImageUrl
+            // Find Epic downloads that miss the known image of their game. Without the check for a known image,
+            // 100 downloads of games without one would fill every batch and the others would never get theirs.
             var downloadsNeedingImages = await scopedDb.DbContext.Downloads
-                .Where(d => d.EpicAppId != null && string.IsNullOrEmpty(d.GameImageUrl))
+                .Where(d => d.EpicAppId != null
+                    && string.IsNullOrEmpty(d.GameImageUrl)
+                    && scopedDb.DbContext.EpicGameMappings.Any(m => m.AppId == d.EpicAppId && m.ImageUrl != null))
                 .Take(100)
                 .ToListAsync();
 

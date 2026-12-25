@@ -8,7 +8,7 @@ import type { FailureAttempt } from '@utils/failureAttempt';
 import { storage } from '@utils/storage';
 import { isTimeoutError } from '@utils/error';
 import { useErrorHandler } from './useErrorHandler';
-import type { SetupStatus } from '@contexts/SetupStatusContext.types';
+import type { SetupStatus, WizardStateUpdate } from '@contexts/SetupStatusContext.types';
 import type { PicsStatus } from '@/types';
 
 export type InitStep =
@@ -194,6 +194,18 @@ function parseCompletedPlatforms(raw: string | null): CompletedPlatforms {
   return { steam: null, epic: false, xbox: false };
 }
 
+type SetupField = keyof WizardStateUpdate;
+type SetupValues = Required<WizardStateUpdate>;
+
+/** The stored setup fields as the page would send them, so both sides compare. The answer leaves empty ones out. */
+function storedSetupValues(stored: Pick<SetupStatus, SetupField>): SetupValues {
+  return {
+    currentSetupStep: stored.currentSetupStep ?? null,
+    dataSourceChoice: stored.dataSourceChoice ?? null,
+    completedPlatforms: JSON.stringify(parseCompletedPlatforms(stored.completedPlatforms))
+  };
+}
+
 /** Map database-setup and related steps to the correct form for embedded vs external Postgres. */
 function resolveStepForPostgresMode(step: InitStep, setupStatus: SetupStatus): InitStep {
   if (setupStatus.mode === 'external') {
@@ -295,16 +307,17 @@ export function useInitializationFlow({
     mainAdminRecoveryAvailable: setupStatus?.mainAdminRecoveryAvailable === true
   });
 
-  // Track whether we've done the initial hydration from server state
-  const hydratedRef = useRef(false);
+  // True once the first read of the stored setup state has ended; nothing is saved before it.
+  const [hydrated, setHydrated] = useState(false);
 
-  // Track last-persisted values to avoid redundant API calls.
-  // Without these guards, the persistence effects fire even when the value
-  // hasn't changed (e.g., after setupStatus re-renders with the same data),
-  // which could still produce unnecessary PATCH requests.
-  const lastPersistedStep = useRef<string | null>(null);
-  const lastPersistedDataSource = useRef<string | null>(null);
-  const lastPersistedPlatforms = useRef<string | null>(null);
+  // The fields the person changed. The first read can answer after that and must leave them alone,
+  // and a field nobody changed holds what the server gave, so it is never saved.
+  const touchedRef = useRef(new Set<SetupField>());
+
+  // The value each field was last sent with, or read with at the start. Every render of the setup
+  // provider runs the save effects again, and a save that is out or that failed must not be sent
+  // again by a render.
+  const sentRef = useRef<Partial<SetupValues>>({});
 
   // --- State ---
   const [currentStep, setCurrentStep] = useState<InitStep>(() =>
@@ -321,6 +334,15 @@ export function useInitializationFlow({
   const [completedPlatforms, setCompletedPlatforms] = useState<CompletedPlatforms>(() => {
     return parseCompletedPlatforms(setupStatus?.completedPlatforms ?? null);
   });
+
+  // What the page holds now, for a save whose answer comes after the person went on.
+  const heldValues: SetupValues = {
+    currentSetupStep: currentStep,
+    dataSourceChoice,
+    completedPlatforms: JSON.stringify(completedPlatforms)
+  };
+  const heldRef = useRef(heldValues);
+  heldRef.current = heldValues;
 
   const [picsData, setPicsData] = useState<PicsStatus | null>(null);
   const [usingSteamAuth, setUsingSteamAuth] = useState(false);
@@ -339,11 +361,27 @@ export function useInitializationFlow({
     [setupStatusLoading, setupStatus]
   );
 
+  // The person's own changes go through these three.
+  const moveToStep = useCallback((step: InitStep): void => {
+    touchedRef.current.add('currentSetupStep');
+    setCurrentStep(step);
+  }, []);
+
+  const pickSource = useCallback((choice: DataSourceChoice): void => {
+    touchedRef.current.add('dataSourceChoice');
+    setDataSourceChoice(choice);
+  }, []);
+
+  const completePlatform = useCallback((completed: Partial<CompletedPlatforms>): void => {
+    touchedRef.current.add('completedPlatforms');
+    setCompletedPlatforms((prev) => ({ ...prev, ...completed }));
+  }, []);
+
   const goToStep = useCallback(
     (step: InitStep): void => {
-      setCurrentStep(transitionTo(step));
+      moveToStep(transitionTo(step));
     },
-    [transitionTo]
+    [moveToStep, transitionTo]
   );
 
   // --- Helpers ---
@@ -397,42 +435,56 @@ export function useInitializationFlow({
   }, [onInitialized, clearServerWizardState]);
 
   // --- Persist state changes to server ---
-  // Each effect guards against redundant calls by comparing with the last-persisted value.
-  // This prevents feedback loops even if updateWizardState or setupStatus causes re-renders.
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    if (currentStep === lastPersistedStep.current) return;
-    void (async () => {
-      const persisted = await updateWizardState({ currentSetupStep: currentStep });
-      if (persisted) {
-        lastPersistedStep.current = currentStep;
+  // Saves what the page holds in `field`, once per value. A save that got no answer may land after a
+  // newer one, so the stored state is read again then, and the page's value is sent once more when
+  // the server keeps another one.
+  const saveSetupField = useCallback(
+    async (field: SetupField): Promise<void> => {
+      if (!touchedRef.current.has(field) || sentRef.current[field] === heldRef.current[field]) {
+        return;
       }
-    })();
-  }, [currentStep, updateWizardState]);
+      let sentOnceMore = false;
+      for (;;) {
+        const value = heldRef.current[field];
+        sentRef.current[field] = value;
+        if (await updateWizardState({ [field]: value })) {
+          if (heldRef.current[field] === value) return;
+          // The person went on while this save was out, and it may have landed after the newer one.
+          continue;
+        }
+
+        let stored: Pick<SetupStatus, SetupField | 'isCompleted'>;
+        try {
+          stored = await ApiService.getSetupStatus();
+        } catch {
+          // The server is away. The failure stays on the screen, and the next change is sent as always.
+          return;
+        }
+        // A completed setup keeps none of the fields.
+        if (stored.isCompleted) return;
+        if (storedSetupValues(stored)[field] === heldRef.current[field]) {
+          // The save landed after all, and this read takes its failure off the screen.
+          await refreshSetupStatus();
+          return;
+        }
+        if (sentOnceMore) return;
+        sentOnceMore = true;
+      }
+    },
+    [updateWizardState, refreshSetupStatus]
+  );
 
   useEffect(() => {
-    if (!hydratedRef.current) return;
-    const value = dataSourceChoice ?? null;
-    if (value === lastPersistedDataSource.current) return;
-    void (async () => {
-      const persisted = await updateWizardState({ dataSourceChoice: value });
-      if (persisted) {
-        lastPersistedDataSource.current = value;
-      }
-    })();
-  }, [dataSourceChoice, updateWizardState]);
+    if (hydrated) void saveSetupField('currentSetupStep');
+  }, [hydrated, currentStep, saveSetupField]);
 
   useEffect(() => {
-    if (!hydratedRef.current) return;
-    const value = JSON.stringify(completedPlatforms);
-    if (value === lastPersistedPlatforms.current) return;
-    void (async () => {
-      const persisted = await updateWizardState({ completedPlatforms: value });
-      if (persisted) {
-        lastPersistedPlatforms.current = value;
-      }
-    })();
-  }, [completedPlatforms, updateWizardState]);
+    if (hydrated) void saveSetupField('dataSourceChoice');
+  }, [hydrated, dataSourceChoice, saveSetupField]);
+
+  useEffect(() => {
+    if (hydrated) void saveSetupField('completedPlatforms');
+  }, [hydrated, completedPlatforms, saveSetupField]);
 
   // --- Initial setup status check ---
   useEffect(() => {
@@ -441,13 +493,16 @@ export function useInitializationFlow({
         // An installation reopened only to create its first account has finished setup, so the
         // completion check below would close the wizard again before it rendered. It has no wizard
         // state to resume either, and no session: PATCH /api/system/setup requires one
-        // (SystemController.UpdateSetupStateAsync), so the last-persisted values are primed here to keep the
+        // (SystemController.UpdateSetupStatus), so the sent values are primed here to keep the
         // persistence effects from retrying a write that can only 401. The step itself was already
         // chosen by resolveInitialStep.
         if (adminAccountRequired) {
-          lastPersistedStep.current = 'admin-account';
-          lastPersistedDataSource.current = null;
-          lastPersistedPlatforms.current = JSON.stringify(completedPlatforms);
+          sentRef.current = {
+            currentSetupStep: 'admin-account',
+            dataSourceChoice: null,
+            completedPlatforms: JSON.stringify(completedPlatforms)
+          };
+          setHydrated(true);
           return;
         }
 
@@ -463,15 +518,18 @@ export function useInitializationFlow({
           return;
         }
 
+        sentRef.current = storedSetupValues(setupData);
+        setHydrated(true);
+
         const serverStep = normalizeServerStep(setupData.currentSetupStep);
         if (serverStep && serverStep !== 'database-setup') {
           const serverChoice = setupData.dataSourceChoice;
-          if (serverChoice) {
+          if (serverChoice && !touchedRef.current.has('dataSourceChoice')) {
             setDataSourceChoice(serverChoice as DataSourceChoice);
           }
 
           const serverCompleted = setupData.completedPlatforms;
-          if (serverCompleted) {
+          if (serverCompleted && !touchedRef.current.has('completedPlatforms')) {
             setCompletedPlatforms(parseCompletedPlatforms(serverCompleted));
           }
 
@@ -482,20 +540,17 @@ export function useInitializationFlow({
           ) {
             await checkPicsDataStatus();
           }
-          goToStep(serverStep);
-          lastPersistedStep.current = serverStep;
-          lastPersistedDataSource.current = setupData.dataSourceChoice ?? null;
-          lastPersistedPlatforms.current = setupData.completedPlatforms
-            ? JSON.stringify(parseCompletedPlatforms(setupData.completedPlatforms))
-            : JSON.stringify({ steam: null, epic: false, xbox: false });
-          hydratedRef.current = true;
-          setIsCheckingAuth(false);
+          if (!touchedRef.current.has('currentSetupStep')) {
+            setCurrentStep(transitionTo(serverStep));
+          }
           return;
         }
 
         // No stored step - start at the first required wizard step.
         await checkPicsDataStatus();
-        goToStep('database-setup');
+        if (!touchedRef.current.has('currentSetupStep')) {
+          setCurrentStep(transitionTo('database-setup'));
+        }
       } catch (error: unknown) {
         // The startup read answered moments ago and already chose this step, so a failed re-read
         // keeps it; the PICS status still loads for a resumed depot or PICS step.
@@ -503,9 +558,9 @@ export function useInitializationFlow({
           silent: true,
           logLabel: 'checkSetupStatus'
         });
+        setHydrated(true);
         await checkPicsDataStatus();
       } finally {
-        hydratedRef.current = true;
         setIsCheckingAuth(false);
       }
     };
@@ -558,24 +613,24 @@ export function useInitializationFlow({
     (platform: 'github' | 'steam' | 'epic' | 'xbox'): void => {
       switch (platform) {
         case 'github':
-          setDataSourceChoice('github');
+          pickSource('github');
           goToStep('depot-init');
           break;
         case 'steam':
-          setDataSourceChoice('steam');
+          pickSource('steam');
           goToStep('steam-api-key');
           break;
         case 'epic':
-          setDataSourceChoice('epic');
+          pickSource('epic');
           goToStep('epic-auth');
           break;
         case 'xbox':
-          setDataSourceChoice('xbox');
+          pickSource('xbox');
           goToStep('xbox-auth');
           break;
       }
     },
-    [goToStep]
+    [pickSource, goToStep]
   );
 
   const handlePlatformContinue = useCallback((): void => {
@@ -583,33 +638,33 @@ export function useInitializationFlow({
   }, [goToStep]);
 
   const handlePlatformSkip = useCallback((): void => {
-    setDataSourceChoice('skip');
+    pickSource('skip');
     goToStep('log-processing');
-  }, [goToStep]);
+  }, [pickSource, goToStep]);
 
   const handleEpicAuthComplete = useCallback((): void => {
-    setCompletedPlatforms((prev) => ({ ...prev, epic: true }));
-    setDataSourceChoice(null);
+    completePlatform({ epic: true });
+    pickSource(null);
     goToStep('platform-setup');
-  }, [goToStep]);
+  }, [completePlatform, pickSource, goToStep]);
 
   const handleEpicAuthSkip = useCallback((): void => {
     // User skipped Epic auth - return to hub without marking complete
-    setDataSourceChoice(null);
+    pickSource(null);
     goToStep('platform-setup');
-  }, [goToStep]);
+  }, [pickSource, goToStep]);
 
   const handleXboxAuthComplete = useCallback((): void => {
-    setCompletedPlatforms((prev) => ({ ...prev, xbox: true }));
-    setDataSourceChoice(null);
+    completePlatform({ xbox: true });
+    pickSource(null);
     goToStep('platform-setup');
-  }, [goToStep]);
+  }, [completePlatform, pickSource, goToStep]);
 
   const handleXboxAuthSkip = useCallback((): void => {
     // User skipped Xbox auth - return to hub without marking complete
-    setDataSourceChoice(null);
+    pickSource(null);
     goToStep('platform-setup');
-  }, [goToStep]);
+  }, [pickSource, goToStep]);
 
   const handleSteamApiKeyComplete = useCallback(async (): Promise<void> => {
     await checkPicsDataStatus();
@@ -627,15 +682,15 @@ export function useInitializationFlow({
 
   const handleDepotInitComplete = useCallback((): void => {
     if (dataSourceChoice === 'github') {
-      setCompletedPlatforms((prev) => ({ ...prev, steam: 'github' }));
-      setDataSourceChoice(null);
+      completePlatform({ steam: 'github' });
+      pickSource(null);
       goToStep('platform-setup');
     } else {
       // Steam PICS path - depot init done, go to log processing
-      setCompletedPlatforms((prev) => ({ ...prev, steam: 'steam' }));
+      completePlatform({ steam: 'steam' });
       goToStep('log-processing');
     }
-  }, [dataSourceChoice, goToStep]);
+  }, [dataSourceChoice, completePlatform, pickSource, goToStep]);
 
   const handleDepotInitGenerateOwn = useCallback((): void => {
     goToStep('pics-progress');
@@ -646,15 +701,15 @@ export function useInitializationFlow({
   }, [goToStep]);
 
   const handlePicsProgressComplete = useCallback((): void => {
-    setCompletedPlatforms((prev) => ({ ...prev, steam: 'steam' }));
-    setDataSourceChoice(null);
+    completePlatform({ steam: 'steam' });
+    pickSource(null);
     goToStep('platform-setup');
-  }, [goToStep]);
+  }, [completePlatform, pickSource, goToStep]);
 
   const handlePicsProgressCancel = useCallback((): void => {
-    setDataSourceChoice(null);
+    pickSource(null);
     goToStep('platform-setup');
-  }, [goToStep]);
+  }, [pickSource, goToStep]);
 
   const handleLogProcessingComplete = useCallback(async (): Promise<void> => {
     // Depot mappings are already applied during step 4 (GitHub/Steam download)
@@ -680,11 +735,11 @@ export function useInitializationFlow({
       case 'permissions-check': {
         // Intentionally bypass transition guards so "Back" does not bounce forward.
         if (setupStatus && !setupStatus.needsPostgresCredentials) {
-          setCurrentStep('external-db-confirm');
+          moveToStep('external-db-confirm');
         } else if (setupStatus?.mode === 'external') {
-          setCurrentStep('external-db-form');
+          moveToStep('external-db-form');
         } else {
-          setCurrentStep('database-setup');
+          moveToStep('database-setup');
         }
         break;
       }
@@ -722,7 +777,7 @@ export function useInitializationFlow({
       default:
         break;
     }
-  }, [currentStep, dataSourceChoice, goToStep, setupStatus]);
+  }, [currentStep, dataSourceChoice, goToStep, moveToStep, setupStatus]);
 
   // --- Computed ---
   // When setup was already completed (e.g. SQLite migration) and only the credentials

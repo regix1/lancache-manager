@@ -29,7 +29,8 @@ const CONSTANTS = moduleUrl(
      PREFERENCES_RESET: 'preferences-reset',
      THEME_CHANGE: 'themechange',
      THEME_PREVIEW_CHANGE: 'themepreviewchange'
-   };`
+   };
+   export const PREVIEW_THEME_ID = 'theme-draft-preview';`
 );
 
 const READS = [

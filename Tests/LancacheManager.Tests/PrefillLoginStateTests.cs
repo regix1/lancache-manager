@@ -9,7 +9,6 @@ using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using static LancacheManager.Tests.PersistentLoginChallengeResumeTests;
@@ -572,19 +571,7 @@ public sealed class PrefillLoginStateTests
         }
         else
         {
-            var contexts = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
-                .UseInMemoryDatabase($"prefill_login_state_{Guid.NewGuid():N}")
-                .Options);
-            var deps = new DaemonDeps(
-                notifications,
-                new ConfigurationBuilder().Build(),
-                DispatchProxy.Create<IPathResolver, NullReturningProxy>(),
-                DispatchProxy.Create<IStateService, NullReturningProxy>(),
-                new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance),
-                new PrefillCacheService(contexts, NullLogger<PrefillCacheService>.Instance),
-                new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions()),
-                new TestLancacheServerLocator(),
-                OperationTracker: tracker);
+            DaemonDeps deps = PrefillLoginRunTests.NewDeps(tracker, notifications) with { Locator = new TestLancacheServerLocator() };
             session = new DaemonSession
             {
                 Id = Guid.NewGuid().ToString("N")[..16],

@@ -82,6 +82,7 @@ import type {
   CachedCorruptionDetectionResponse,
   CorruptedChunkDetail,
   CorruptionDetectionMethod,
+  CorruptionDetectionSettings,
   CorruptionScanCoverage
 } from '@/types';
 import type { StructuralScanMode } from '@/types/corruptionScan';
@@ -192,12 +193,15 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   const [scanCoverage, setScanCoverage] = useState<CorruptionScanCoverage | null>(null);
   const [hasCachedResults, setHasCachedResults] = useState(false);
   const [scanId, setScanId] = useState<string | null>(null);
-  // The saved scan whose rows a change of the sensitivity or the time span took off the card.
+  // The saved scan whose rows a picked sensitivity or time span keeps off the card.
   const [hiddenScanId, setHiddenScanId] = useState<string | null>(null);
   const [detectionMethod, setDetectionMethod] =
     useState<CorruptionDetectionMethod>('repeated_miss');
   const [missThreshold, setMissThreshold] = useState(3);
   const [lookbackDays, setLookbackDays] = useState(30);
+  // The sensitivity and time span the person picked, until a scan with them is shown or Load is
+  // pressed. A ref, so a pick leaves the saved-scan reads as they are and no effect reads again.
+  const pickedSettingsRef = useRef<CorruptionDetectionSettings | null>(null);
   const [cachedLoadError, setCachedLoadError] = useState<string | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const resultEpochRef = useRef(0);
@@ -398,13 +402,13 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     setServiceRemovalError(null);
     setRemoveAllError(null);
     setRemoveSelectedError(null);
-    setCachedLoadError(null);
     clearSelection();
   }, [clearSelection]);
 
   const applyCachedScan = useCallback(
     (cached: CachedCorruptionDetectionResponse, expectedMethod: CorruptionDetectionMethod) => {
       setHiddenScanId(null);
+      setCachedLoadError(null);
       if (!cached.hasCachedResults) {
         clearLoadedResults();
         return false;
@@ -501,6 +505,18 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       }
 
       clearLoadedResults();
+      const picked = pickedSettingsRef.current;
+      if (cached.detectionMethod === 'repeated_miss' && picked) {
+        // Rows found with other settings never stand beside the picked ones.
+        if (
+          cached.settings!.threshold !== picked.threshold ||
+          cached.settings!.lookbackDays !== picked.lookbackDays
+        ) {
+          setHiddenScanId(cached.scanId);
+          return false;
+        }
+        pickedSettingsRef.current = null;
+      }
       setCorruptionCounts(cached.corruptionCounts);
       setLastDetectionTime(cached.lastDetectionTime ?? null);
       setHasCachedResults(true);
@@ -510,7 +526,6 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         setMissThreshold(cached.settings!.threshold as number);
         setLookbackDays(cached.settings!.lookbackDays as number);
       }
-      setCachedLoadError(null);
       return true;
     },
     [clearLoadedResults, t]
@@ -528,6 +543,9 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       // Capture the selection now; the response is validated against it and a
       // method switch bumps the epoch so a late response can never repaint.
       const method = detectionMethod;
+      // Load asks for the saved scan with its own settings. Forgotten before the request, so a read
+      // that replaces this one, or the Retry of a failed one, shows that scan too.
+      if (showNotification) pickedSettingsRef.current = null;
       // A failure on screen stays until this read answers (`applyCachedScan` writes it then), so
       // its Retry keeps the box.
       beginLoad(showNotification);
@@ -574,10 +592,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         markLoaded();
       } catch (error: unknown) {
         if (read !== cachedReadRef.current) return;
-        if (requestEpoch !== resultEpochRef.current) {
-          markFailed();
-          return;
-        }
+        // Also when the results changed meanwhile: this is the newest read, so nothing else would say
+        // that the saved scan is unread.
         setCachedLoadError(getErrorMessage(error));
         notifyError(t('management.corruption.errors.loadCachedData'), error, {
           silent: true,
@@ -661,10 +677,13 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       const threshold = Number(value);
       if (threshold === missThreshold) return;
       clearLoadedResults();
+      // A pick sends no read, so a failure stays with its Retry unless a read is out to replace it.
+      if (cachedReadPendingRef.current) setCachedLoadError(null);
       setHiddenScanId((current) => scanId ?? current);
       setMissThreshold(threshold);
+      pickedSettingsRef.current = { threshold, lookbackDays };
     },
-    [clearLoadedResults, missThreshold, scanId]
+    [clearLoadedResults, lookbackDays, missThreshold, scanId]
   );
 
   const handleMethodChange = useCallback(
@@ -672,6 +691,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       if (!isCorruptionDetectionMethod(value) || value === detectionMethod) return;
       clearLoadedResults();
       setHiddenScanId(null);
+      setCachedLoadError(null);
       // The first-load effect reads the picked method's saved scan.
       clearLoaded();
       setDetectionMethod(value);
@@ -684,10 +704,13 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       const days = Number(value);
       if (days === lookbackDays) return;
       clearLoadedResults();
+      // A pick sends no read, so a failure stays with its Retry unless a read is out to replace it.
+      if (cachedReadPendingRef.current) setCachedLoadError(null);
       setHiddenScanId((current) => scanId ?? current);
       setLookbackDays(days);
+      pickedSettingsRef.current = { threshold: missThreshold, lookbackDays: days };
     },
-    [clearLoadedResults, lookbackDays, scanId]
+    [clearLoadedResults, lookbackDays, missThreshold, scanId]
   );
 
   const handleCurrentSnapshotDeleted = useCallback(
@@ -889,7 +912,6 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           applyCachedScan(result, detectionMethod);
         } catch (error: unknown) {
           if (read !== cachedReadRef.current) return;
-          if (requestEpoch !== resultEpochRef.current) return;
           setCachedLoadError(getErrorMessage(error));
           notifyError(t('management.corruption.errors.loadCachedData'), error, {
             silent: true,
@@ -943,7 +965,6 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           applyCachedScan(result, detectionMethod);
         } catch (error: unknown) {
           if (read !== cachedReadRef.current) return;
-          if (requestEpoch !== resultEpochRef.current) return;
           setCachedLoadError(getErrorMessage(error));
           notifyError(t('management.corruption.errors.loadCachedData'), error, {
             silent: true,
@@ -1133,6 +1154,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       console.error('[CorruptionManager] Failed to remove service findings:', error);
       if (pendingServiceRemovalRef.current === service) {
         setServiceRemovalError(failedAttempt(getChangeErrorMessage(error)));
+      } else if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
       } else {
         notifyError(
           t('management.corruption.errors.removeCorrupted', {
@@ -1187,6 +1210,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       console.error('[CorruptionManager] Failed to remove all findings:', error);
       if (pendingRemoveAllRef.current) {
         setRemoveAllError(failedAttempt(getChangeErrorMessage(error)));
+      } else if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t('management.corruption.errors.removeAllCorrupted'), error, {
           logLabel: '[CorruptionManager] Failed to remove all findings'
@@ -1211,6 +1236,8 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       console.error('[CorruptionManager] Failed to remove selected findings:', error);
       if (pendingRemoveSelectedRef.current) {
         setRemoveSelectedError(failedAttempt(getChangeErrorMessage(error)));
+      } else if (isTimeoutError(error)) {
+        notifyError(t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t('management.corruption.errors.removeAllCorrupted'), error, {
           logLabel: '[CorruptionManager] Failed to remove selected findings'

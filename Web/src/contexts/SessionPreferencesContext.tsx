@@ -105,8 +105,12 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     Map<string, { clock: ClockPreferences; previousClock: ClockPreferences }[]>
   >(new Map());
   const loadGenerations = useRef<Map<string, number>>(new Map());
-  /** A session's rate an admin set while that session's read was on the wire, laid over its answer. */
-  const pendingRefreshRates = useRef<Map<string, string | null>>(new Map());
+  /** What was pushed for a session while its read was on the wire, laid over that read's answer. */
+  const pushedPreferences = useRef<Map<string, Partial<UserPreferences>>>(new Map());
+  /** The default theme pushed meanwhile. The row of a guest who follows the default holds null. */
+  const pushedThemes = useRef<Map<string, string>>(new Map());
+  /** The sessions `readAgain` reads once more when the read on the wire ends. */
+  const rereadIds = useRef<Set<string>>(new Set());
 
   const { on, off, isConnected } = useSignalR();
   const { isAdmin, hasSession, sessionId: authSessionId, isLoading: authLoading } = useAuth();
@@ -114,6 +118,9 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   const getCurrentSessionId = useCallback((): string | null => {
     return authSessionId ?? null;
   }, [authSessionId]);
+  // A read can end after another tab signed someone else in, so its end reads the session from here.
+  const currentSessionIdRef = useRef(authSessionId);
+  currentSessionIdRef.current = authSessionId;
 
   useEffect(() => {
     preferencesRef.current = preferences;
@@ -126,12 +133,13 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     return generation;
   }, []);
 
-  // Gives up a session's read slot without starting another read. The rate and clocks held for that
-  // read's answer go too, or the session's next read would lay them over a newer answer.
+  // Gives up a session's read slot without starting another read. The changes held for that read's
+  // answer go too, or the session's next read would lay them over a newer answer.
   const dropRead = useCallback((sessionId: string): void => {
     loadingIds.current.delete(sessionId);
     pendingDefaultClocks.current.delete(sessionId);
-    pendingRefreshRates.current.delete(sessionId);
+    pushedPreferences.current.delete(sessionId);
+    pushedThemes.current.delete(sessionId);
   }, []);
 
   const loadSessionPreferences = useCallback(
@@ -178,7 +186,8 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
             failedIds.current.add(sessionId);
             loadedIds.current.add(sessionId);
             pendingDefaultClocks.current.delete(sessionId);
-            pendingRefreshRates.current.delete(sessionId);
+            pushedPreferences.current.delete(sessionId);
+            pushedThemes.current.delete(sessionId);
             return;
           }
 
@@ -188,12 +197,15 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
 
           if (loadGenerations.current.get(sessionId) !== generation) {
             // A write landed while the request was on the wire, so it is newer than this answer. A
-            // reset that took this read's slot also wants the session read again, and the pending
-            // rate and clocks now belong to the read that replaced this one.
+            // reset that took this read's slot also wants the session read again, and the held
+            // changes now belong to the read that replaced this one, or to the one that waits.
             if (loadingIds.current.get(sessionId) === read) {
               loadedIds.current.add(sessionId);
-              pendingDefaultClocks.current.delete(sessionId);
-              pendingRefreshRates.current.delete(sessionId);
+              if (!rereadIds.current.has(sessionId)) {
+                pendingDefaultClocks.current.delete(sessionId);
+                pushedPreferences.current.delete(sessionId);
+                pushedThemes.current.delete(sessionId);
+              }
             }
             return;
           }
@@ -235,24 +247,29 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
           };
 
           const pendingClocks = pendingDefaultClocks.current.get(sessionId) ?? [];
-          const clockSettledPrefs = applyGuestClockChanges(
-            isCurrentSession ? settlePendingToggles(normalizedPrefs) : normalizedPrefs,
-            pendingClocks
-          );
+          const answeredPrefs = isCurrentSession
+            ? settlePendingToggles(normalizedPrefs)
+            : normalizedPrefs;
+          // What was pushed while this read was on the wire is newer than its answer.
+          const settledPrefs: UserPreferences = {
+            ...applyGuestClockChanges(answeredPrefs, pendingClocks),
+            ...pushedPreferences.current.get(sessionId)
+          };
+          const pushedTheme = pushedThemes.current.get(sessionId);
           pendingDefaultClocks.current.delete(sessionId);
-          // A rate an admin set while this read was on the wire is newer than the answer's.
-          const announcedRate = pendingRefreshRates.current.get(sessionId);
-          pendingRefreshRates.current.delete(sessionId);
-          const settledPrefs =
-            announcedRate === undefined
-              ? clockSettledPrefs
-              : { ...clockSettledPrefs, refreshRate: announcedRate };
+          pushedPreferences.current.delete(sessionId);
+          pushedThemes.current.delete(sessionId);
 
           // A read again of this window's own row (a reconnect, a Retry, the card's read after a
           // refused save) can carry a change whose broadcast this window missed or held back, so it
-          // is announced the way a broadcast is. The first read has nothing held to differ from.
+          // is announced the way a broadcast is. The first read has nothing held to differ from, so
+          // only what was laid over its answer is announced.
           const held = preferencesRef.current[sessionId];
-          if (isCurrentSession && held) announceChangedPreferences(held, settledPrefs);
+          if (isCurrentSession && sessionId === currentSessionIdRef.current) {
+            announceChangedPreferences(held ?? answeredPrefs, settledPrefs);
+            if (pushedTheme !== undefined && settledPrefs.selectedTheme === null)
+              dispatchPreferenceChanged('selectedTheme', pushedTheme);
+          }
 
           // Keep the ref and loaded marker in step with the state write. A SignalR callback can run after
           // this function returns but before React commits the update; it must see the settled preferences
@@ -278,8 +295,11 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
           // Mark as loaded to prevent infinite retries on network errors
           if (loadingIds.current.get(sessionId) === read) {
             loadedIds.current.add(sessionId);
-            pendingDefaultClocks.current.delete(sessionId);
-            pendingRefreshRates.current.delete(sessionId);
+            if (!rereadIds.current.has(sessionId)) {
+              pendingDefaultClocks.current.delete(sessionId);
+              pushedPreferences.current.delete(sessionId);
+              pushedThemes.current.delete(sessionId);
+            }
           }
         } finally {
           if (loadingIds.current.get(sessionId) === read) {
@@ -323,13 +343,15 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   /**
    * Reads a session again after a change that a load already on the wire may predate: that load's
    * answer is dropped and the new read starts once it settles, so this request never gets the
-   * older answer.
+   * older answer. What is held for the running load stays held for the new read.
    */
   const readAgain = useCallback(
     (sessionId: string): Promise<void> => {
       const running = loadingIds.current.get(sessionId);
       nextLoadGeneration(sessionId);
+      if (running) rereadIds.current.add(sessionId);
       const read = () => {
+        rereadIds.current.delete(sessionId);
         loadedIds.current.delete(sessionId);
         failedIds.current.delete(sessionId);
         return loadSessionPreferences(sessionId);
@@ -350,7 +372,8 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     if (!hasSession) {
       initialLoadDone.current = false;
       pendingDefaultClocks.current.clear();
-      pendingRefreshRates.current.clear();
+      pushedPreferences.current.clear();
+      pushedThemes.current.clear();
     }
   }, [hasSession]);
 
@@ -428,7 +451,11 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   // was down; its answer takes this rate instead of its own.
   const handleGuestRefreshRateUpdated = useCallback((event: GuestRefreshRateUpdatedEvent) => {
     const { sessionId, refreshRate } = event;
-    if (loadingIds.current.has(sessionId)) pendingRefreshRates.current.set(sessionId, refreshRate);
+    if (loadingIds.current.has(sessionId))
+      pushedPreferences.current.set(sessionId, {
+        ...pushedPreferences.current.get(sessionId),
+        refreshRate
+      });
 
     const existing = preferencesRef.current[sessionId];
     if (!existing) return;
@@ -622,7 +649,12 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   const handleDefaultGuestThemeChanged = useCallback(
     (data: DefaultGuestThemeChangedEvent) => {
       const currentPrefs = isGuestWithLoadedPrefs();
-      if (!currentPrefs) return;
+      if (!currentPrefs) {
+        const sessionId = getCurrentSessionId();
+        if (!isAdmin && hasSession && sessionId && !loadedIds.current.has(sessionId))
+          pushedThemes.current.set(sessionId, data.newThemeId);
+        return;
+      }
 
       // The theme decision reads only whether this session picked a theme of its own, never the
       // snapshot, so how old the cached defaults are cannot change the answer here.
@@ -632,7 +664,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       setOptimisticPreference('selectedTheme', null);
       dispatchPreferenceChanged('selectedTheme', data.newThemeId);
     },
-    [isGuestWithLoadedPrefs, setOptimisticPreference]
+    [isGuestWithLoadedPrefs, setOptimisticPreference, isAdmin, hasSession, getCurrentSessionId]
   );
 
   /**
@@ -660,12 +692,17 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
 
       const currentPrefs = isGuestWithLoadedPrefs();
       if (!currentPrefs) {
-        if (data.key === 'clock' && !isAdmin && hasSession) {
-          const sessionId = getCurrentSessionId();
-          if (sessionId && !loadedIds.current.has(sessionId)) {
+        const sessionId = getCurrentSessionId();
+        if (!isAdmin && hasSession && sessionId && !loadedIds.current.has(sessionId)) {
+          if (data.key === 'clock') {
             const pending = pendingDefaultClocks.current.get(sessionId) ?? [];
             pending.push(data);
             pendingDefaultClocks.current.set(sessionId, pending);
+          } else if (data.key !== 'showClientNicknames') {
+            pushedPreferences.current.set(sessionId, {
+              ...pushedPreferences.current.get(sessionId),
+              [data.key]: data.value
+            });
           }
         }
         return;

@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using LancacheManager.Core.Interfaces;
@@ -54,27 +55,33 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
 
     public async Task<EnvValueResult> GetValueAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken)
     {
-        string? dockerValue = await TryGetFromDockerAsync(key, rereadAfterFailure, cancellationToken);
+        (string? dockerValue, bool readFailed) = await TryGetFromDockerAsync(key, rereadAfterFailure, cancellationToken);
         if (dockerValue != null)
         {
             return new EnvValueResult { Value = dockerValue, Source = EnvValueSource.DockerInspect };
         }
 
-        return new EnvValueResult { Value = _envReader.TryGetValue(key), Source = EnvValueSource.EnvFile };
+        string? fileValue = _envReader.TryGetValue(key);
+        return new EnvValueResult
+        {
+            Value = fileValue,
+            Source = EnvValueSource.EnvFile,
+            DockerUnread = readFailed && fileValue == null
+        };
     }
 
-    private async Task<string?> TryGetFromDockerAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken)
+    private async Task<(string? Value, bool ReadFailed)> TryGetFromDockerAsync(string key, bool rereadAfterFailure, CancellationToken cancellationToken)
     {
         if (_dockerClient == null)
         {
-            return null;
+            return (null, false);
         }
 
-        Dictionary<string, string> env = await GetMergedDockerEnvAsync(rereadAfterFailure, cancellationToken);
-        return env.TryGetValue(key, out var value) ? value : null;
+        (Dictionary<string, string> env, bool readFailed) = await GetMergedDockerEnvAsync(rereadAfterFailure, cancellationToken);
+        return (env.GetValueOrDefault(key), readFailed);
     }
 
-    private async Task<Dictionary<string, string>> GetMergedDockerEnvAsync(bool rereadAfterFailure, CancellationToken cancellationToken)
+    private async Task<(Dictionary<string, string> Env, bool ReadFailed)> GetMergedDockerEnvAsync(bool rereadAfterFailure, CancellationToken cancellationToken)
     {
         await _cacheLock.WaitAsync(cancellationToken);
         try
@@ -82,7 +89,7 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
             if (_cachedDockerEnv != null && DateTime.UtcNow < _cachedDockerEnvExpiresAtUtc
                 && !(rereadAfterFailure && _lastDockerEnvReadFailed))
             {
-                return _cachedDockerEnv;
+                return (_cachedDockerEnv, _lastDockerEnvReadFailed);
             }
 
             var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -109,6 +116,9 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
                 if (dnsContainer != null && !await MergeContainerEnvAsync(merged, dnsContainer.ID, limit.Token))
                 {
                     anyContainerFailed = true;
+                    // The DNS container's values win over the cache container's, so without them the cache
+                    // container's value may be the wrong one.
+                    merged.Clear();
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -118,19 +128,22 @@ public sealed class LancacheEnvironmentSource : ILancacheEnvironmentSource
             }
             catch (Exception ex)
             {
-                // A failed or timed-out read is not the containers' env either: answer from what was read, and keep
-                // it only for the short failure window.
+                // A failed or timed-out read is not the containers' env either: drop what was read, because the
+                // DNS container comes last, and keep the empty answer only for the short failure window. A socket
+                // the manager may not open is an install without Docker, so nothing is left unread there.
+                bool socketRefused = ex is HttpRequestException { InnerException: SocketException { SocketErrorCode: SocketError.AccessDenied } };
                 _logger.LogDebug(ex, "Status Check: failed to read Docker container env for tiered env lookup");
+                merged.Clear();
                 _cachedDockerEnv = merged;
                 _cachedDockerEnvExpiresAtUtc = DateTime.UtcNow + _failedDockerEnvCacheTtl;
-                _lastDockerEnvReadFailed = true;
-                return merged;
+                _lastDockerEnvReadFailed = !socketRefused;
+                return (merged, _lastDockerEnvReadFailed);
             }
 
             _cachedDockerEnv = merged;
             _cachedDockerEnvExpiresAtUtc = DateTime.UtcNow + (anyContainerFailed ? _failedDockerEnvCacheTtl : _dockerEnvCacheTtl);
             _lastDockerEnvReadFailed = anyContainerFailed;
-            return merged;
+            return (merged, anyContainerFailed);
         }
         finally
         {

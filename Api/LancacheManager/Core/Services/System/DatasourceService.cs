@@ -921,11 +921,6 @@ public class DatasourceService
     }
 
     /// <summary>
-    /// Check if multiple datasources are configured.
-    /// </summary>
-    public bool HasMultipleDatasources => _datasources.Count > 1;
-
-    /// <summary>
     /// Get the count of configured datasources.
     /// </summary>
     public int DatasourceCount => _datasources.Count;

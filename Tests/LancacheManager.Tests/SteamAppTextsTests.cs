@@ -28,7 +28,7 @@ namespace LancacheManager.Tests;
 public sealed class SteamAppTextsTests
 {
     // The number is far from every app here, so the lookup of depots without a game never asks for one of them.
-    private const uint Depot = 5101;
+    internal const uint Depot = 5101;
     private const string AddressHost = "clientconfig.akamai.steamstatic.com";
     private const string UnreadWarning = "common.notifications.warnings.orphanDepotsNotResolved";
 
@@ -494,11 +494,114 @@ public sealed class SteamAppTextsTests
 
         await (Task)Invoke(fixture.Service, "ProcessAppBatchesAsync", new List<uint> { 100 }, reporter.Token)!;
         Set(fixture.Service, "_isLoggedOn", false);
+        steam.FailLogon = _ => TimedOut("logon");
         await (Task)Invoke(fixture.Service, "FinalizeAndNotifyAsync", true, reporter.Token)!;
 
         await AssertPendingAsync(fixture, 500);
         await AssertUndecidedAsync(fixture, (Depot, 500, 100));
         Assert.StartsWith("app 500 ", await DescribeDepotAsync(fixture), StringComparison.Ordinal);
+    }
+
+    // The tool and the first game are read. The second game, which lists the depot too, is not.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFullScanWithAnUnreadGame_LeavesAStoredDepotWithItsToolAsync(bool nextIsFull)
+    {
+        await using Fixture fixture = await CreateFixtureAsync();
+        await StoreOwnerAsync(fixture, Depot, appId: 500, "Tool T");
+        await (Task)Invoke(fixture.Service, "LoadDepotMappingsAsync", false, CancellationToken.None)!;
+        await NameDownloadAsync(fixture, 500, "Tool T");
+        SteamWithTexts steam = ToolWithAnUnreadGame(fixture, unreadGameLists: true);
+
+        await ScanAsync(fixture, steam, full: true);
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture, 200);
+        await AssertUndecidedAsync(fixture);
+
+        steam.Address = (_, _) => HttpStatusCode.OK;
+        AssertCompleted(await ScanAsync(fixture, steam, nextIsFull));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture);
+    }
+
+    [Theory]
+    [InlineData(true, "app 500 'Tool T', download 'Tool T'")]
+    [InlineData(false, "app 100 'Game X', download 'Game X'")]
+    public async Task ANewDepotOfATool_WaitsUntilTheUnreadGameIsReadAsync(bool unreadGameLists, string expected)
+    {
+        await using Fixture fixture = await CreateFixtureAsync();
+        SteamWithTexts steam = ToolWithAnUnreadGame(fixture, unreadGameLists);
+
+        await ScanAsync(fixture, steam, full: true);
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture, 200);
+        await AssertUndecidedAsync(fixture, (Depot, 500, 100));
+
+        steam.Address = (_, _) => HttpStatusCode.OK;
+        AssertCompleted(await ScanAsync(fixture, steam));
+        Assert.Equal(expected, await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture);
+    }
+
+    // An app that never answers holds a new depot back for one scan only.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGameThatStaysUnread_HoldsNoDepotBackForGoodAsync(bool depotAlreadyWaits)
+    {
+        await using Fixture fixture = await CreateFixtureAsync();
+        SteamWithTexts steam = ToolWithAnUnreadGame(fixture, unreadGameLists: true);
+        steam.ChangedApps = [200];
+        await ScanAsync(fixture, steam, full: depotAlreadyWaits);
+        if (depotAlreadyWaits) await AssertUndecidedAsync(fixture, (Depot, 500, 100));
+
+        await ScanAsync(fixture, steam, full: true);
+
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture, 200);
+        await AssertUndecidedAsync(fixture);
+    }
+
+    // Steam does not answer for the apps the lookup of depot 9001 asks for, in this scan and in the next one.
+    [Fact]
+    public async Task ALookupThatFailsInEveryScan_HoldsNoDepotBackForGoodAsync()
+    {
+        await using Fixture fixture = await CreateFixtureAsync();
+        await SeedDownloadAsync(fixture, 9001);
+        var steam = new SteamWithTexts
+        {
+            ChangedApps = [100],
+            FailCallback = callback => callback.UnknownApps.Contains(9000u) ? new InvalidOperationException("lookup failed") : null
+        };
+        steam.Texts[100] = AppText(100, "Game X", "game", Lists(Depot, owner: 500));
+        steam.Texts[500] = AppText(500, "Tool T", "tool", Lists(Depot));
+
+        await ScanAsync(fixture, steam);
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture, 8999, 9000, 9001);
+        await AssertUndecidedAsync(fixture, (Depot, 500, 100));
+
+        await ScanAsync(fixture, steam);
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture, 8999, 9000, 9001);
+        await AssertUndecidedAsync(fixture);
+    }
+
+    [Fact]
+    public async Task AFullScanWithAnUnrelatedUnreadApp_LeavesADepotWithItsOnlyGameAsync()
+    {
+        await using Fixture fixture = await CreateFixtureAsync();
+        await StoreOwnerAsync(fixture, Depot, appId: 100, "Game X");
+        await (Task)Invoke(fixture.Service, "LoadDepotMappingsAsync", false, CancellationToken.None)!;
+        await NameDownloadAsync(fixture, 100, "Game X");
+        SteamWithTexts steam = ToolWithAnUnreadGame(fixture, unreadGameLists: false);
+
+        await ScanAsync(fixture, steam, full: true);
+
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        await AssertPendingAsync(fixture, 200);
+        await AssertUndecidedAsync(fixture);
     }
 
     // The tool is known by name and shares the depot with many games. It and one of these games change together, and
@@ -863,7 +966,7 @@ public sealed class SteamAppTextsTests
     }
 
     /// <summary>The depots of an app text, with the app Steam names as their owner when that is another app.</summary>
-    private static string Lists(uint depotId, uint? owner = null) =>
+    internal static string Lists(uint depotId, uint? owner = null) =>
         owner is null ? $"\"{depotId}\" {{ }}" : $"\"{depotId}\" {{ \"depotfromapp\" \"{owner}\" }}";
 
     /// <summary>Game 100 changed and is the only game that lists the depot of app 500, whose text does not come.</summary>
@@ -873,6 +976,20 @@ public sealed class SteamAppTextsTests
         steam.Texts[100] = AppText(100, "Game X", "game", Lists(Depot, owner: 500));
         steam.Texts[500] = AppText(500, ownerType == "tool" ? "Tool T" : "Owner T", ownerType, Lists(Depot));
         steam.Unsent.Add(500);
+        return steam;
+    }
+
+    /// <summary>
+    /// A full scan reads tool 500, which lends the depot, and game 100, which lists it. The text of game 200 does not come.
+    /// </summary>
+    private static SteamWithTexts ToolWithAnUnreadGame(Fixture fixture, bool unreadGameLists)
+    {
+        fixture.Source = """{"applist":{"apps":[{"appid":100,"name":"L"},{"appid":200,"name":"L"},{"appid":400,"name":"L"},{"appid":500,"name":"L"}]}}""";
+        var steam = new SteamWithTexts { Address = (_, _) => HttpStatusCode.NotFound };
+        steam.Texts[100] = AppText(100, "Game X", "game", Lists(Depot, owner: 500));
+        steam.Texts[200] = AppText(200, "Game Z", "game", unreadGameLists ? Lists(Depot, owner: 500) : Lists(5201));
+        steam.Texts[500] = AppText(500, "Tool T", "tool", Lists(Depot));
+        steam.Unsent.Add(200);
         return steam;
     }
 
@@ -888,7 +1005,7 @@ public sealed class SteamAppTextsTests
     }
 
     /// <summary>What the service throws when Steam does not answer a connect or a logon within a minute.</summary>
-    private static Exception TimedOut(string step)
+    internal static Exception TimedOut(string step)
     {
         var timeout = new TimeoutException("Steam did not answer");
         return step == "connect"
@@ -900,7 +1017,7 @@ public sealed class SteamAppTextsTests
             : timeout;
     }
 
-    private static void AssertCompleted(OperationRun run, int unreadApps = 0)
+    internal static void AssertCompleted(OperationRun run, int unreadApps = 0)
     {
         Assert.Equal("completed", run.Status);
         if (unreadApps == 0)
@@ -914,7 +1031,7 @@ public sealed class SteamAppTextsTests
         Assert.Equal(unreadApps, warning.Context["count"]);
     }
 
-    private static bool IsScanStage(string name, JsonElement content, string stageKey) =>
+    internal static bool IsScanStage(string name, JsonElement content, string stageKey) =>
         name == "DepotMappingProgress"
         && content.TryGetProperty("StageKey", out JsonElement stage)
         && stage.GetString() == stageKey;
@@ -924,7 +1041,7 @@ public sealed class SteamAppTextsTests
         if (IsScanStage(name, content, stageKey)) Get<CancellationTokenSource>(fixture.Service, "_currentRebuildCts").Cancel();
     };
 
-    private static async Task<OperationRun> ScanAsync(
+    internal static async Task<OperationRun> ScanAsync(
         Fixture fixture, SteamWithTexts steam, bool full = false, SteamKit2Service? service = null)
     {
         service ??= fixture.Service;
@@ -940,7 +1057,7 @@ public sealed class SteamAppTextsTests
             Get<UnifiedOperationTracker>(service, "_operationTracker").GetRuns().Runs, run => run.OperationId == operationId);
     }
 
-    private static async Task<Fixture> CreateFixtureAsync(bool signedIn = false)
+    internal static async Task<Fixture> CreateFixtureAsync(bool signedIn = false)
     {
         Fixture fixture = await Fixture.CreateAsync();
         await fixture.SeedAsync();
@@ -984,7 +1101,7 @@ public sealed class SteamAppTextsTests
     }
 
     /// <summary>The game the table and the download name for the depot, as the Downloads page shows it.</summary>
-    private static async Task<string> DescribeDepotAsync(Fixture fixture)
+    internal static async Task<string> DescribeDepotAsync(Fixture fixture)
     {
         await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
         SteamDepotMapping? owner = await db.SteamDepotMappings.AsNoTracking()
@@ -1003,7 +1120,7 @@ public sealed class SteamAppTextsTests
     }
 
     /// <summary>Checks which apps the depot file keeps for the next scan. Without such an app no depot waits either.</summary>
-    private static async Task AssertPendingAsync(Fixture fixture, params uint[] apps)
+    internal static async Task AssertPendingAsync(Fixture fixture, params uint[] apps)
     {
         using JsonDocument file = JsonDocument.Parse(await File.ReadAllTextAsync(fixture.MappingFile));
         uint[] kept = file.RootElement.GetProperty("metadata").TryGetProperty("pendingAppIds", out JsonElement pending)
@@ -1037,13 +1154,13 @@ public sealed class SteamAppTextsTests
         return zipped.ToArray();
     }
 
-    private sealed record AppRequest(uint[] Apps, bool HashesOnly);
+    internal sealed record AppRequest(uint[] Apps, bool HashesOnly);
 
     /// <summary>
     /// Steam with the texts it holds and the address it serves them at by their hash. It answers app requests and logons;
     /// every other message goes to the scripted Steam the other scan tests use.
     /// </summary>
-    private sealed class SteamWithTexts : IDebugNetworkListener
+    internal sealed class SteamWithTexts : IDebugNetworkListener
     {
         private readonly ConcurrentDictionary<uint, int> _downloads = new();
         private SteamKit2Service _service = null!;
@@ -1064,6 +1181,8 @@ public sealed class SteamAppTextsTests
         public HashSet<uint> Refused { get; } = [];
         public uint[] ChangedApps { get; set; } = [];
         public uint ChangeNumber { get; set; } = 101;
+        /// <summary>Changes the answer to a question for changes before it goes out.</summary>
+        public Action<CMsgClientPICSChangesSinceResponse>? OnChanges { get; set; }
         public Func<SteamApps.PICSProductInfoCallback, Exception?>? FailCallback { get; set; }
 
         /// <summary>
@@ -1091,6 +1210,7 @@ public sealed class SteamAppTextsTests
             _callbacks = Get<CallbackManager>(service, "_manager");
             _scripted.ChangedApps = ChangedApps;
             _scripted.CurrentChangeNumber = ChangeNumber;
+            _scripted.OnChanges = OnChanges;
             _scripted.FailCallback = FailCallback;
             _client.DebugNetworkListener = this;
             _downloads.Clear();

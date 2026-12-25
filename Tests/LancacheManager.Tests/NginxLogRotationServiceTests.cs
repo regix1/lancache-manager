@@ -3478,6 +3478,57 @@ public sealed class NginxLogRotationServiceTests
         }
     }
 
+    /// <summary>
+    /// A cache removal hands its check to the child although the child publishes no log. A log delete hands it to
+    /// no child, so none is written.
+    /// </summary>
+    [Fact]
+    public async Task PrepareReopenCheckAsync_AChildThatPublishesNothingStillFindsItsCheckAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "nginx-check-file-" + Guid.NewGuid().ToString("N"));
+        string logs = Path.Combine(root, "logs");
+        Directory.CreateDirectory(logs);
+        string target = Path.Combine(logs, "access.log");
+        await File.WriteAllTextAsync(target, "line");
+        TestNginxLogRotationService service = new(
+            NullLogger<NginxLogRotationService>.Instance,
+            new ConfigurationBuilder().Build(),
+            new ProcessManager(NullLogger<ProcessManager>.Instance),
+            new TestPathResolver(NullLogger.Instance) { Root = root },
+            TimeProvider.System)
+        {
+            ProbeHostWriters = false
+        };
+        ResolvedDatasource source = CreateDatasource("default", root, logs, target);
+
+        try
+        {
+            await using (NginxReopenCheck check = await service.PrepareReopenCheckAsync(
+                new[] { source },
+                new[] { target },
+                expectsPublication: false))
+            {
+                var child = new ProcessStartInfo();
+                NginxLogRotationService.AttachPublicationCheck(check, child);
+
+                Assert.True(File.Exists(child.Environment["LANCACHE_LOG_CHECK"]));
+            }
+
+            await using NginxReopenCheck unread = await service.PrepareReopenCheckAsync(
+                new[] { source },
+                new[] { target },
+                expectsPublication: false,
+                childReadsCheck: false);
+
+            Assert.Equal(target, Assert.Single(unread.OriginalIdentities).Key);
+            Assert.Empty(Directory.GetFiles(root, "nginx_log_*", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task PrepareReopenCheckAsync_MountPathWithPipeAndOuterSpacesResolvesExactPathsAsync()
     {

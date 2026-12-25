@@ -335,6 +335,13 @@ public sealed class OperationWaitlistService : IOperationWaitlist
 
             notice?.Attach(_tracker, waitingId);
 
+            // The row can be canceled from its registration on. A cancel whose callback ran before the join above
+            // found no waiter to remove, so nothing else would end the row until its blocker ends.
+            if (cts.IsCancellationRequested && RemoveWaiter(waitingId))
+            {
+                _tracker.CancelParkedOperation(waitingId);
+            }
+
             if (conflict == null)
             {
                 _logger.LogInformation(

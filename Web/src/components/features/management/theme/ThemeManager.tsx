@@ -19,7 +19,7 @@ import { useMockMode } from '@contexts/useMockMode';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import ApiService from '@services/api.service';
 import { assertOk, assertOkOrGone } from '@services/apiError';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
@@ -169,6 +169,19 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   const themeRequest = useRef(0);
   const editSavingRef = useRef(false);
   const createSavingRef = useRef(false);
+  // Another window can choose a theme while a save runs, so the end of a save reads the choice here.
+  const currentThemeRef = useRef(currentTheme);
+  currentThemeRef.current = currentTheme;
+  // The first save of a community theme makes `editingTheme` its copy, while the original stays the
+  // theme in use until the dialog closes.
+  const openedThemeIdRef = useRef<string | null>(null);
+  const [savedForm, setSavedForm] = useState<EditableTheme | null>(null);
+  const [saveUnanswered, setSaveUnanswered] = useState(false);
+  // The fields stay editable while a create runs, so its end compares them with what was sent.
+  const newThemeRef = useRef(newTheme);
+  newThemeRef.current = newTheme;
+  // The theme a create stored while newer text kept its dialog open: the next Save edits it.
+  const createdThemeRef = useRef<{ themeId: string; version: string } | null>(null);
 
   // Get theme preference from SessionPreferencesContext
   const { currentPreferences, setOptimisticPreference, resyncPreferences } =
@@ -257,28 +270,6 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     themeChanges.current = change;
     return change;
   };
-
-  // Paints the theme on screen again when its stored file was replaced. Other themes need no paint.
-  const repaintThemeInUse = (themeId: string): Promise<boolean> =>
-    runInTurn(async (): Promise<boolean> => {
-      if (themeService.getCurrentThemeId() !== themeId) return true;
-      let theme: Theme | null = null;
-      let downloadError: unknown;
-      try {
-        theme = await themeService.getTheme(themeId);
-      } catch (error) {
-        downloadError = error;
-      }
-      // A theme painted during the download (another window's choice, an editor's draft) is newer
-      if (themeService.getCurrentThemeId() !== themeId) return true;
-      if (!theme) {
-        notifyError(t('management.themes.notifications.updateFailed'), downloadError);
-        return false;
-      }
-      // Do not overwrite the saved theme cache when repainting a live preview
-      themeService.applyTheme(theme, { persist: themeService.getPreviewTheme() !== themeId });
-      return true;
-    });
 
   // Runs in the same turn queue as previews. A choice a newer one replaced before its turn is
   // skipped and answers 'failed'.
@@ -442,7 +433,11 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     });
   };
 
-  const { save, refusal, putBack, startOver } = useRefusedSave<EditableTheme, string, ThemeFile>({
+  const { save, latest, refusal, putBack, startOver } = useRefusedSave<
+    EditableTheme,
+    string,
+    ThemeFile
+  >({
     values: editedTheme,
     send: async (values, from) => {
       const target = editingTheme!;
@@ -484,6 +479,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       if (theme) {
         fillEditForm({ ...theme, fileVersion: current.version });
         setEditSaveError(null);
+        setSaveUnanswered(false);
       }
     },
     giveBack: setEditedTheme
@@ -492,19 +488,60 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   const handleEditTheme = (theme: Theme) => {
     startOver();
     setEditSaveError(null);
+    setSavedForm(null);
+    setSaveUnanswered(false);
+    openedThemeIdRef.current = theme.meta.id;
     fillEditForm(theme);
     setEditModalOpen(true);
+  };
+
+  // Ends an edit that stored theme `savedThemeId`: the theme in use is painted as stored, and a copy
+  // takes the place of the community theme it was made from. False when the theme is not in use, or
+  // when a message has to stay on screen instead of the reload.
+  const reloadOnSavedTheme = async (savedThemeId: string): Promise<boolean> => {
+    const openedThemeId = openedThemeIdRef.current;
+    const copied = openedThemeId !== savedThemeId;
+    const chosen = currentThemeRef.current;
+    const previewed = themeService.getPreviewTheme();
+    if (![openedThemeId, savedThemeId].some((id) => id === chosen || id === previewed)) {
+      return false;
+    }
+    if (copied && chosen === openedThemeId) {
+      // The copy has an id of its own, so it becomes the stored choice: the reload paints that one.
+      // A save without an answer keeps its notice on screen instead of reloading over it.
+      const choice = await saveThemeChoice(
+        savedThemeId,
+        'management.themes.notifications.updateFailed'
+      );
+      if (choice !== 'saved') return false;
+    } else {
+      let painted = false;
+      let repaintError: unknown;
+      try {
+        painted = await themeService.setTheme(savedThemeId);
+      } catch (error) {
+        repaintError = error;
+      }
+      // A theme deleted in another window while this save ran answers 404 and paints nothing
+      if (!painted) {
+        notifyError(t('management.themes.notifications.updateFailed'), repaintError);
+        return false;
+      }
+      // The reload paints a running preview, so a copied theme is previewed as its copy. Read now:
+      // another window may have ended the preview.
+      if (copied && themeService.getPreviewTheme() === openedThemeId) {
+        themeService.setPreviewTheme(savedThemeId);
+      }
+    }
+    window.location.reload();
+    return true;
   };
 
   const handleSaveEditedTheme = async () => {
     if (!editingTheme || editSavingRef.current) return;
 
     const savedFromTheme = editingTheme;
-    const isCommunityTheme = savedFromTheme.meta.isCommunityTheme === true;
     const written = themeFromEdit(savedFromTheme, editedTheme);
-    const newThemeId = written.meta.id;
-    const wasActive =
-      currentTheme === savedFromTheme.meta.id || previewTheme === savedFromTheme.meta.id;
 
     editSavingRef.current = true;
     setEditSaving(true);
@@ -515,6 +552,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         content: themeService.exportTheme(savedFromTheme)
       });
     } catch (error) {
+      if (isUnansweredError(error)) setSaveUnanswered(true);
       setEditSaveError(failedAttempt(saveFailureText(error)));
       notifyError(t('management.themes.notifications.updateFailed'), error, {
         silent: true,
@@ -531,46 +569,33 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     const savedTheme: Theme = { ...written, fileVersion: answer.saved };
     setThemes((listed) => putTheme(listed, savedTheme));
     setEditSaveError(null);
-    setEditModalOpen(false);
-    setEditingTheme(null);
+    setSaveUnanswered(false);
 
-    if (wasActive) {
-      if (isCommunityTheme && currentTheme === savedFromTheme.meta.id) {
-        // The copy has an id of its own, so it becomes the stored choice: the reload paints that one.
-        // A save without an answer keeps its notice on screen instead of reloading over it.
-        const choice = await saveThemeChoice(
-          newThemeId,
-          'management.themes.notifications.updateFailed'
-        );
-        if (choice !== 'saved') {
-          await loadThemes();
-          return;
-        }
-      } else {
-        let painted = false;
-        let repaintError: unknown;
-        try {
-          painted = await themeService.setTheme(newThemeId);
-        } catch (error) {
-          repaintError = error;
-        }
-        // A theme deleted in another window while this save ran answers 404 and paints nothing
-        if (!painted) {
-          notifyError(t('management.themes.notifications.updateFailed'), repaintError);
-          await loadThemes();
-          return;
-        }
-        // The reload paints a running preview, so a copied theme is previewed as its copy. Read now:
-        // another window may have ended the preview.
-        if (isCommunityTheme && themeService.getPreviewTheme() === savedFromTheme.meta.id) {
-          themeService.setPreviewTheme(newThemeId);
-        }
-      }
-      window.location.reload();
+    // The fields stay editable while the save runs; an edit made meanwhile stays on screen, unsaved,
+    // and the next Save changes the theme stored just now.
+    const typed = themeFromEdit(savedFromTheme, latest.current);
+    if (themeService.exportTheme(typed) !== themeService.exportTheme(written)) {
+      const { name } = savedTheme.meta;
+      setEditingTheme(savedTheme);
+      setSavedForm({ ...editedTheme, name });
+      // A copy is stored under a name of its own, which a name typed meanwhile replaces
+      setEditedTheme((form) => (form.name === editedTheme.name ? { ...form, name } : form));
+      await loadThemes();
       return;
     }
 
+    setEditModalOpen(false);
+    setEditingTheme(null);
+    if (await reloadOnSavedTheme(written.meta.id)) return;
     await loadThemes();
+  };
+
+  const handleCloseEditor = async () => {
+    setEditModalOpen(false);
+    setEditingTheme(null);
+    // Newer text kept the dialog open after a community theme was stored as a copy
+    const storedCopy = editingTheme !== null && editingTheme.meta.id !== openedThemeIdRef.current;
+    if (storedCopy) await reloadOnSavedTheme(editingTheme.meta.id);
   };
 
   const handleCreateTheme = async () => {
@@ -585,15 +610,19 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         return;
       }
 
-      // Generate a safe ID from the theme name
-      const themeId = trimmedName
-        .toLowerCase()
-        .replace(/[^a-z0-9-_]/g, '-')
-        .slice(0, MAX_THEME_ID_LENGTH);
+      const stored = createdThemeRef.current;
+      // Generate a safe ID from the theme name; a theme this dialog stored already keeps its own
+      const themeId =
+        stored?.themeId ??
+        trimmedName
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]/g, '-')
+          .slice(0, MAX_THEME_ID_LENGTH);
 
       theme = toTheme(themeId, { ...newTheme, name: trimmedName });
       const body = uploadBody(themeService.exportTheme(theme), `${themeId}.toml`);
-      body.append('createOnly', 'true');
+      if (stored) body.append('expectedVersion', stored.version);
+      else body.append('createOnly', 'true');
 
       createSavingRef.current = true;
       setCreateSaving(true);
@@ -607,6 +636,10 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         })
       );
 
+      // Another admin edited the theme this dialog stored, and that edit is not written over
+      if (stored && (await ApiService.readRefusedSave<ThemeFile>(response))) {
+        throw new Error(t('common.changedElsewhere.title'));
+      }
       await assertOk(response);
       saved = (await response.json()) as { themeId: string; version: string };
     } catch (error) {
@@ -629,6 +662,16 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     };
     setThemes((listed) => putTheme(listed, created));
     setCreateSaveError(null);
+
+    // The fields stay editable while the save runs; an edit made meanwhile stays on screen, unsaved
+    const { current: typed } = newThemeRef;
+    const typedTheme = toTheme(theme.meta.id, { ...typed, name: typed.name.trim() });
+    if (themeService.exportTheme(typedTheme) !== themeService.exportTheme(theme)) {
+      createdThemeRef.current = saved;
+      await loadThemes();
+      return;
+    }
+
     setCreateModalOpen(false);
     setNewTheme({
       name: '',
@@ -816,10 +859,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       );
 
       await assertOk(response);
-      const { themeId } = (await response.json()) as { themeId: string };
 
       notifySuccess(t('management.themes.notifications.uploadSuccess'));
-      void repaintThemeInUse(themeId);
       await loadThemes();
     } catch (error: unknown) {
       if (isTimeoutError(error)) {
@@ -864,6 +905,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         customCSS: ''
       });
     }
+    createdThemeRef.current = null;
     setCreateSaveError(null);
     setCreateModalOpen(true);
   };
@@ -965,11 +1007,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
               icon={<RefreshCw className="w-3.5 h-3.5" />}
               disabled={isLoading}
               onClick={() => {
-                // The file of the theme in use may have been replaced in the themes folder
-                const themeInUse = themeService.getCurrentThemeId();
-                if (!isSystemTheme(themeInUse)) {
-                  void repaintThemeInUse(themeInUse);
-                }
+                // A file replaced in the themes folder is announced by nobody
+                void themeService.repaintThemeInUse();
                 void loadThemes();
                 close();
               }}
@@ -1245,10 +1284,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
           <CommunityThemeImporter
             isAdmin={isAdmin}
-            onThemeImported={(themeId) => {
-              if (themeId) void repaintThemeInUse(themeId);
-              return loadThemes();
-            }}
+            onThemeImported={() => loadThemes()}
             installedThemes={themes}
             autoCheckUpdates={true}
           />
@@ -1368,17 +1404,15 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
       <EditThemeModal
         opened={editModalOpen}
-        onClose={() => {
-          setEditModalOpen(false);
-          setEditingTheme(null);
-          setEditSaveError(null);
-        }}
+        onClose={handleCloseEditor}
         onSave={handleSaveEditedTheme}
         isAdmin={isAdmin}
         editingTheme={editingTheme}
         editedTheme={editedTheme}
         setEditedTheme={setEditedTheme}
         refusal={refusal}
+        savedForm={savedForm}
+        saveUnanswered={saveUnanswered}
         onPutBack={putBack}
         loading={editSaving}
         saveError={editSaveError}

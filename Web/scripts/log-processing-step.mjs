@@ -3,7 +3,11 @@ import React from 'react';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
-import { isTimeoutError } from './failure-attempt.mjs';
+import {
+  ApiError as ShippedApiError,
+  isTimeoutError,
+  isUnansweredError
+} from './failure-attempt.mjs';
 import { bindLifted, compileToUrl, findSoleNode, make, parseSource } from './transpile-module.mjs';
 
 const { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } = await import(
@@ -168,10 +172,9 @@ const mount = (name, extra) => {
 // drop, and after that GET /api/operations/{id} answers 200 with no status (OperationsController.cs); POST /api/operations/{id}/force-kill answers 404 "Operation not found or already
 // completed" once the run is gone (OperationsController.cs, OperationCancellationService.cs). The real ApiError
 // carries the HTTP status (apiError.ts).
-class ApiError extends Error {
+class ApiError extends ShippedApiError {
   constructor(status, message) {
-    super(message);
-    this.status = status;
+    super({ status, message, kind: 'http', body: { error: message } });
   }
 }
 
@@ -214,7 +217,7 @@ export async function startWizard(overrides) {
         : fallbackKey;
     },
     datasourceFailureValues: (datasource) => (datasource ? { datasource } : undefined),
-    ApiError,
+    ApiError: ShippedApiError,
     ApiService: {
       getProcessingStatus: () => {
         server.statusReads += 1;
@@ -263,6 +266,8 @@ export async function startWizard(overrides) {
       },
       forceKillOperation: (id) => {
         server.killed.push(id);
+        // The stop never reached the server, so the pass runs on.
+        if (server.lostStop) return Promise.reject(server.lostStop);
         if (server.forceKillError) {
           server.processing = false;
           const status = server.endingOnForceStop;
@@ -292,6 +297,7 @@ export async function startWizard(overrides) {
     },
     getErrorMessage: (error) => error.message,
     isTimeoutError,
+    isUnansweredError,
     formatCount: String,
     Button: 'Button',
     ProgressBar: 'ProgressBar',
@@ -337,6 +343,13 @@ export async function startWizard(overrides) {
           .flatMap((node) => node.props.children)
           .filter((child) => typeof child === 'string')
       };
+    },
+    /** The Cancel button's `loading`, or undefined when the step draws none. */
+    cancelButton: () => {
+      const button = elements(runner.tree).find(
+        (node) => node.type === 'Button' && node.props.color === 'stop'
+      );
+      return button && { loading: button.props.loading };
     },
     forceStop: async () => {
       runner.event(() =>

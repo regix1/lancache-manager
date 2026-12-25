@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import typescript from 'typescript';
+import { ApiError, isUnansweredError } from './failure-attempt.mjs';
 import {
   bindLifted,
   findSoleNode,
@@ -66,8 +67,16 @@ const buildForm = ({ connectionString, api }) => {
       stageKey: 'management.database.import.connected'
     },
     ApiService: api,
-    getErrorMessage: (error) => error.message
+    ApiError,
+    isUnansweredError,
+    getErrorMessage: (error) => error.message,
+    sentImportRef: { current: null },
+    setUncountedEnding: () => undefined,
+    IMPORT_CANCELED_STAGE_KEY: 'management.database.import.canceledWithCount'
   };
+  // The shipped helpers the handler ends an import through, each bound to the ones before it.
+  for (const name of ['finishImport', 'showImportResult', 'showImportFailure'])
+    bindings[name] = bindLifted(liftConstArrow(componentPath, name), bindings);
   return {
     state,
     validate: bindLifted(liftConstArrow(componentPath, 'handleValidate'), bindings),

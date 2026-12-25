@@ -4,12 +4,17 @@
 
 #[cfg(target_os = "linux")]
 mod deny_open;
+#[cfg(target_os = "linux")]
+mod log_manager_run;
+#[cfg(target_os = "linux")]
+mod program_events;
 
 #[cfg(target_os = "linux")]
 #[test]
 fn counts_go_on_while_the_fallback_log_is_refused() {
+    use std::ffi::OsStr;
     use std::fs;
-    use std::process::{Command, Output};
+    use std::process::Command;
 
     let temp = tempfile::tempdir().unwrap();
     let shim = deny_open::compile_open_deny_shim(temp.path());
@@ -19,36 +24,47 @@ fn counts_go_on_while_the_fallback_log_is_refused() {
     let refused = logs.join("fallback-access.log");
     fs::write(&refused, "one line\n".repeat(3)).unwrap();
 
+    let environment: [(&str, &OsStr); 2] = [
+        ("LD_PRELOAD", shim.as_os_str()),
+        ("LANCACHE_TEST_DENY_PATH", refused.as_os_str()),
+    ];
+    let (services_output, services) = log_manager_run::run_log_manager(
+        &["count".as_ref(), logs.as_os_str()],
+        &temp.path().join("count.json"),
+        &environment,
+    );
+    let lines_output = Command::new(env!("CARGO_BIN_EXE_log_service_manager"))
+        .arg("count-lines")
+        .arg(&logs)
+        .arg("--progress")
+        .envs(environment)
+        .output()
+        .unwrap();
+    let lines = program_events::last_event(&lines_output);
+
     let mut wrong = Vec::new();
-    for (count, counts_field, steam_key) in [
-        ("count", "service_counts", "steam"),
-        ("count-lines", "source_line_counts", "steam-access.log"),
+    for (count, exit, status, steam_lines, unreadable_logs) in [
+        (
+            "count",
+            services_output.status,
+            &services["status"],
+            &services["service_counts"]["steam"],
+            &services["unreadable_sources"],
+        ),
+        (
+            "count-lines",
+            lines_output.status,
+            &lines["status"],
+            &lines["context"]["sourceLineCounts"]["steam-access.log"],
+            &lines["context"]["unreadableSources"],
+        ),
     ] {
-        let progress = temp.path().join(format!("{count}.json"));
-        let output: Output = Command::new(env!("CARGO_BIN_EXE_log_service_manager"))
-            .arg(count)
-            .arg(&logs)
-            .arg(&progress)
-            .env("LD_PRELOAD", &shim)
-            .env("LANCACHE_TEST_DENY_PATH", &refused)
-            .output()
-            .unwrap();
-        let written: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&progress).unwrap()).unwrap();
-        let unreadable = written["unreadable_sources"]
+        let unreadable = unreadable_logs
             .as_array()
             .map_or(0, |sources| sources.len());
-        if !output.status.success()
-            || written["status"] != "completed"
-            || written[counts_field][steam_key] != 2
-            || unreadable != 0
-        {
+        if !exit.success() || status != "completed" || steam_lines != 2 || unreadable != 0 {
             wrong.push(format!(
-                "{count}: exit {}, status {}, steam lines {}, unreadable logs {}",
-                output.status,
-                written["status"],
-                written[counts_field][steam_key],
-                written["unreadable_sources"]
+                "{count}: exit {exit}, status {status}, steam lines {steam_lines}, unreadable logs {unreadable_logs}"
             ));
         }
     }

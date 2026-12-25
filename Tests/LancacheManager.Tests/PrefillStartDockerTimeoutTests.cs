@@ -1,4 +1,3 @@
-using System.Reflection;
 using Docker.DotNet;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.StatusCheck;
@@ -46,17 +45,9 @@ public sealed class PrefillStartDockerTimeoutTests
         using DockerClient? envDockerClient = path == "dockerInspectEnv"
             ? new DockerClientConfiguration(docker.Address).CreateClient()
             : null;
-        ILancacheEnvironmentSource? environmentSource = null;
-        if (envDockerClient is not null)
-        {
-            var envSource = new LancacheEnvironmentSource(
-                Microsoft.Extensions.Logging.Abstractions.NullLogger<LancacheEnvironmentSource>.Instance,
-                DispatchProxy.Create<ILancacheEnvFileReader, NullReturningProxy>());
-            typeof(LancacheEnvironmentSource)
-                .GetField("_dockerClient", BindingFlags.NonPublic | BindingFlags.Instance)!
-                .SetValue(envSource, envDockerClient);
-            environmentSource = envSource;
-        }
+        ILancacheEnvironmentSource? environmentSource = envDockerClient is null
+            ? null
+            : LancacheEnvironmentSourceCancelTests.NewSource(envDockerClient);
 
         LancacheServerLocator locator = LancacheServerLocatorDockerLimitTests.CreateLocator(
             dockerClient,

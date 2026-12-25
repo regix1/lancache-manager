@@ -90,9 +90,7 @@
     "addressHelp": "Local address help",
     "advanced": "Advanced settings",
     "advancedHint": "The account used to test this connection is linked to the primary administrator automatically.",
-    "additionalUsers": "Allow additional SSO users",
     "allowedSubjects": "Allowed subjects (optional)",
-    "oidcSafety": "Your connection is tested before activation. A failed test keeps the current sign-in settings.",
     "acknowledge": "I understand that anyone who can reach this app will have management access without signing in, and that every account is deleted.",
     "wipeConfirm": {
       "title": "Delete every account",
@@ -126,12 +124,10 @@
     "cancel": "Cancel",
     "continue": "Continue",
     "save": "Save access settings",
-    "saveAndTest": "Save and test SSO",
     "done": "Done",
     "sso": "single sign-on",
     "signInSso": "Continue with {{name}}",
     "change": "Change",
-    "signInMethod": "Sign-in method",
     "ownerServiceHeading": "Sign in with",
     "localPasswordHeading": "Create a local password",
     "localPasswordDescription": "Your administrator account was created by single sign-on and has no password yet. Set one now so you can still sign in after the change.",
@@ -263,7 +259,6 @@
     "confirm": "Confirm",
     "save": "Save",
     "delete": "Delete",
-    "edit": "Edit",
     "close": "Close",
     "dismiss": "Dismiss",
     "help": "Help",
@@ -353,7 +348,6 @@
       "pm": "PM",
       "selectedLabel": "Selected:",
       "timeLabel": "Time:",
-      "title": "Select Date & Time",
       "weekDays": ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     },
     "languageSelector": {
@@ -437,6 +431,7 @@
         "cacheFoldersNotCleared": "Cache folders not cleared because the disk they link to could not be reached: {{folders}}. Their files are still there; everything else was cleared.",
         "logFilesSkipped": "Log files with errors were skipped: {{fileNames}}. {{entriesSaved}} entries from the other files were saved.",
         "cacheFoldersUnchecked": "Cache folders not checked, so nothing in them was marked evicted: {{folders}}. Each was missing, held no cache files or could not be fully read; the rest of the cache was checked.",
+        "cacheFoldersEmpty": "These cache folders held no files, so their games and services were kept from the last scan: {{folders}}. Check that each disk is mounted.",
         "logFoldersMissing": "The downloads were removed, but their log lines stay in these datasources because the log folder is missing: {{datasources}}. Reading those logs again from the start can bring them back.",
         "logLinesKept": "The downloads were removed, but some of their log lines stay in these datasources because a log file could not be changed (permission denied): {{datasources}}. Reading those logs again from the start can bring them back.",
         "datasourcesNotRepaired": "The repair finished but skipped these datasources because they were removed or their folders changed: {{datasources}}.",
@@ -659,7 +654,6 @@
       "pm": "PM"
     },
     "notAvailable": "N/A",
-    "unknown": "Unknown",
     "errors": {
       "serverUnreachable": "Could not reach the LANCache Manager server.",
       "requestFailed": "The server could not complete the request.",
@@ -694,7 +688,6 @@
     "cacheMissesDesc": "Data downloaded from internet"
   },
   "status": {
-    "connectedTooltip": "API Status: Connected - All backend services are responding normally",
     "disconnectedTooltip": "API Status: Disconnected - Unable to connect to backend services",
     "reconnectingTooltip": "API Status: Reconnecting - Attempting to restore connection to backend services",
     "staleDataTooltip": "Some dashboard data could not be refreshed. Showing the last good values.",
@@ -898,7 +891,6 @@
       "loadFailed": "Failed to load recent downloads",
       "recent": "Recent",
       "active": "Active",
-      "inProgress": "In progress",
       "allServices": "All services",
       "allClients": "All clients",
       "hitRate": "hit rate",
@@ -1226,7 +1218,6 @@
   },
   "user": {
     "accounts": {
-      "title": "User Accounts",
       "mainAdmin": "Primary admin",
       "roles": {
         "user": "User"
@@ -1296,9 +1287,7 @@
         "SLOW": "Slow (60s)"
       },
       "timeFormats": {
-        "title": "Allowed Time Formats",
         "placeholder": "Allowed formats",
-        "note": "If the current default is removed from this list, the first remaining format becomes the default for guests",
         "server24h": {
           "label": "Server (24h)",
           "description": "Server timezone, 24-hour format"
@@ -1322,12 +1311,10 @@
       },
       "preferences": {
         "sharpCorners": {
-          "label": "Sharp corners",
-          "description": "Square instead of rounded"
+          "label": "Sharp corners"
         },
         "datasourceLabels": {
-          "label": "Datasource labels",
-          "description": "Show in multi-source mode"
+          "label": "Datasource labels"
         },
         "clientNicknames": {
           "label": "Client nicknames",
@@ -1341,31 +1328,11 @@
       },
       "prefill": {
         "existingGuestsNote": "Turning a service on also grants access to guests who are already logged in and have no unexpired grant for it; turning it off, or changing the duration or thread limit, affects new guest sessions only. To revoke or change access for a guest who is already logged in, pick that guest in the list.",
-        "warning": "Security risk: every guest, including those already logged in, will be able to trigger prefills. Consider keeping this off and granting access per-session instead.",
-        "services": {
-          "help": {
-            "aboutTitle": "About"
-          },
-          "steamDescription": "Prefills the LAN cache with selected, recent, top, or all games from a Steam account.",
-          "epicDescription": "Prefills the LAN cache with selected, top, or all games from an Epic Games account.",
-          "battlenetDescription": "Prefills the LAN cache with selected games or the full public Battle.net catalog.",
-          "riotDescription": "Prefills the LAN cache with selected titles or all public Riot CDN content.",
-          "xboxDescription": "Prefills the LAN cache with selected, recent, top, or all Xbox and Microsoft Store games from an account."
-        },
-        "enableByDefault": {
-          "label": "Enable by Default",
-          "description": "New guests automatically get prefill access"
-        },
-        "duration": {
-          "label": "Permission Duration",
-          "description": "How long prefill access lasts after being granted. This also caps how long that service's guest containers can run before being stopped; a change here does not affect containers that are already running."
-        },
         "errors": {
           "loadConfig": "Failed to load prefill configuration",
           "update": "Failed to update prefill configuration"
         },
         "maxThreads": {
-          "label": "Max Download Threads",
           "noLimit": "No limit",
           "threadsCount": "{{count}} thread",
           "threadsCount_other": "{{count}} threads"
@@ -1543,7 +1510,6 @@
     "sharedAccess": "Shared access",
     "initialLoadFailed": "Failed to load sessions",
     "accountFilter": "Accounts",
-    "title": "Active Sessions",
     "device": {
       "unknownDevice": "Unknown device",
       "unknownBrowser": "Unknown",
@@ -1555,19 +1521,12 @@
       "inactive": "Inactive",
       "revoked": "Revoked"
     },
-    "history": {
-      "summary": "Sessions that signed out or expired."
-    },
     "labels": {
       "sessionId": "Session ID",
       "sessionIdWithValue": "Session ID: {{id}}",
-      "lastSeenShort": "Last Seen",
       "theme": "Theme"
     },
     "currentSessionShort": "you",
-    "empty": {
-      "title": "No active sessions"
-    },
     "filters": {
       "guest": "Guest"
     },
@@ -1577,30 +1536,6 @@
     "sessionTypes": {
       "accountSession": "account session",
       "guestSession": "guest session"
-    },
-    "help": {
-      "sessionTypes": {
-        "title": "Session Types",
-        "authenticated": {
-          "label": "Authenticated",
-          "description": "Full access to all features. Session lasts 30 days and renews on activity."
-        },
-        "guest": {
-          "label": "Guest",
-          "description": "View-only access. Expires after {{hours}} hours."
-        }
-      },
-      "actions": {
-        "title": "Actions",
-        "revoke": {
-          "label": "Revoke",
-          "description": "Immediately ends a guest's session and logs them out"
-        },
-        "delete": {
-          "label": "Delete",
-          "description": "Removes the device from the session history list"
-        }
-      }
     },
     "access": {
       "title": "Guest access"
@@ -1626,14 +1561,8 @@
     "preferencesModal": {
       "tooltips": "Tooltips",
       "stickyNotifications": {
-        "title": "Sticky notifications",
-        "description": "Keep notification bar fixed at top when scrolling"
-      },
-      "staticNotifications": {
-        "title": "Keep Notifications Visible",
-        "description": "Disable auto-dismiss for all notifications until manually closed"
-      },
-      "save": "Save Preferences"
+        "title": "Sticky notifications"
+      }
     },
     "prefill": {
       "title": "Prefill access",
@@ -1648,8 +1577,7 @@
       "savePreferences": "Failed to save preferences",
       "logout": "Failed to log out"
     },
-    "searchPlaceholder": "Search name, device or IP",
-    "summary": "Devices signed in right now and their preferences."
+    "searchPlaceholder": "Search name, device or IP"
   },
   "downloads": {
     "provisional": {
@@ -1664,9 +1592,6 @@
       "inferenceHelp": "Current activity is inferred from completed cache requests. Quiet sessions can show zero speed. History filters do not change this current view."
     },
     "header": {
-      "historical": {
-        "title": "Historical View"
-      },
       "transferSpeed": "Current speed",
       "activeGames": "{{count}} download",
       "activeGames_other": "{{count}} downloads",
@@ -2993,7 +2918,6 @@
       "title": "Corruption Detection and Removal",
       "titleShort": "Corruption",
       "summary": "Find structurally invalid cache files or repeated-MISS flagged files, then remove only exact paths verified by the saved scan.",
-      "scanningMessage": "Scanning logs for repeated cache misses on files still present on disk… This may take several minutes for large log files.",
       "scanningRepeatedMissMessage": "Scanning logs for repeated cache misses on files still present on disk… This may take several minutes for large log files.",
       "scanningStructuralMessage": "Checking nginx cache headers, payload offsets, and authoritative payload lengths… Only proven structural failures are flagged.",
       "loadingCachedData": "Loading cached scan data…",
@@ -3002,7 +2926,6 @@
       "removalActive": "Unavailable while {{operation}} is running or waiting. Try again once it finishes.",
       "nothingSelected": "Select at least one service first.",
       "loadingDetails": "Loading stored evidence…",
-      "removeAllServices": "Remove All",
       "removeAllInvalid": "Remove All Invalid Files",
       "removeAllSuspects": "Remove All Flagged Files",
       "removeSelectedInvalid": "Remove Selected Invalid Files",
@@ -3010,8 +2933,6 @@
       "removeInvalid": "Remove invalid files",
       "removeSuspect": "Remove flagged files",
       "removing": "Removing…",
-      "runScan": "Run scan",
-      "runAgain": "Run again",
       "fullScan": "Full Scan",
       "incrementalScan": "Incremental Scan",
       "structuralScanHelp": "Full Scan re-reads every cache file. Incremental Scan re-reads only the files whose size or timestamp changed, and reads everything once when there is no baseline yet.",
@@ -3031,8 +2952,6 @@
       "repeatedMissBadge": "Repeated MISS",
       "observedAt": "Observed:",
       "observedWindow": "{{first}}–{{last}}",
-      "suspectCount": "{{formattedCount}} flagged file",
-      "suspectCount_other": "{{formattedCount}} flagged files",
       "flaggedCount": "{{formattedCount}} flagged file",
       "flaggedCount_other": "{{formattedCount}} flagged files",
       "expandDetails": "Show flagged files for {{service}}",
@@ -3170,16 +3089,12 @@
       },
       "modal": {
         "title": "Remove Flagged Cache Files",
-        "confirmRemove": "Remove the exact cache paths verified by this scan for {{service}}?",
         "removalSummaryStructural": "Deletes the matching cache files and their saved scan records. Files that changed since the scan are skipped, and this cannot be undone.",
         "removalSummaryRepeatedMiss": "Deletes the matching cache files along with their log and database records. Files already gone are skipped, and this cannot be undone.",
         "removalScopeService": "Removes up to {{count}} files for {{service}}.",
         "removalScopeAllServices": "Runs across every affected service in turn.",
-        "deleteCacheAndLogs": "Delete Cache & Logs",
-        "removeAllTitle": "Remove All Flagged Cache Files",
         "confirmRemoveAll": "Remove {{candidates}} flagged cache files across {{services}} services?",
         "confirmRemoveSelected": "Remove {{candidates}} flagged cache files across {{services}} selected services?",
-        "removeAllConfirm": "Remove All Flagged Files",
         "structuralTitle": "Remove Invalid Cache Files",
         "repeatedMissTitle": "Remove Repeated-MISS Flagged Files",
         "confirmRemoveStructural": "Remove the invalid cache files found for {{service}}?",
@@ -4178,14 +4093,10 @@
               "duplicate": "Duplicate",
               "enable": "Enable",
               "disable": "Disable",
-              "enableSchedule": "Enable",
-              "disableSchedule": "Disable",
               "delete": "Delete",
               "deleteTitle": "Delete {{service}} schedule “{{name}}”?",
               "deleteBody": "Deletes this saved schedule. It does not stop or delete the service container.",
-              "lastRecord": "Keep at least one schedule for this service.",
               "missing": "This schedule no longer exists. Close this dialog and refresh the schedules.",
-              "saveAs": "Copy",
               "copySuffix": "copy",
               "nameRequired": "Enter a schedule name before saving.",
               "nameTaken": "A schedule named \"{{name}}\" already exists for {{service}}. Choose a different name.",
@@ -4199,19 +4110,12 @@
             "enabled": "Enabled",
             "service": "Service",
             "preset": "Preset",
-            "presetAll": "All",
-            "presetRecent": "Recent",
-            "presetTop": "Top {{count}}",
             "topCount": "Top count",
-            "targetPlatforms": "Target platforms",
             "force": "Force re-download",
-            "maxConcurrencyAuto": "Auto",
-            "maxConcurrencyFixed": "Fixed",
             "authStatus": "Auth status",
             "authenticatedAs": "Logged in as {{name}}",
             "loginRequired": "Login required",
             "loginPending": "Login pending",
-            "anonymousReady": "No login required",
             "logIn": "Log in",
             "loginToSteam": "Log in to Steam",
             "loginToEpic": "Log in to Epic Games",
@@ -4220,15 +4124,12 @@
             "saving": "Saving schedule...",
             "saveFailed": "Failed to save the schedule",
             "loadFailed": "Failed to load scheduled prefill schedules",
-            "lastSaved": "Last saved {{time}}",
             "title": "Scheduled Prefill schedules",
             "loading": "Loading schedules...",
             "loadError": "Failed to load schedules: {{error}}",
             "saveError": "Failed to save schedule: {{error}}",
             "empty": "No saved schedules are available.",
             "label": "Scheduled prefill",
-            "authWarning": "{{services}} needs login before scheduled prefill can run for this service.",
-            "authWarning_other": "{{services}} need login before scheduled prefill can run for these services.",
             "zeroEnabledWarning": "No schedules are enabled. Scheduled prefill will not download anything until at least one schedule is enabled.",
             "bulkToggle": {
               "label": "All schedules",
@@ -4260,23 +4161,13 @@
             "persistentContainer": {
               "help": "Long-lived container for game library, login, and downloads. The current Steam container runs one prefill at a time and downloads games sequentially. Connections controls requests for the current game.",
               "error": "Persistent prefill container action failed: {{error}}",
-              "downloadNow": "Run this schedule",
-              "cancelDownload": "Cancel download",
-              "downloadRequiresAuth": "Log in to the persistent container before downloading.",
-              "downloadRequiresSelection": "Select at least one game before downloading.",
-              "downloadProgress": "Downloading {{game}}. {{bytes}} transferred.",
-              "downloadProgressGeneric": "Downloading. {{bytes}} transferred."
+              "downloadRequiresAuth": "Log in to the persistent container before downloading."
             },
             "persistentContainers": {
               "loadingStatus": "Loading container status...",
-              "manualLogin": "Log in manually",
               "reuseIntegrationLogin": "Use my saved login",
               "savedLoginChecking": "Checking your saved login...",
-              "savedLoginAccountRequired": "Sign in with your own LANCache account to use a saved login.",
-              "savedLoginMissing": "No usable login is saved for this LANCache account. Sign in again in Integrations, or log in manually here.",
-              "savedLoginUnknown": "Your saved login could not be checked. Reopen this setup to try again, or log in manually here.",
               "savedLoginAvailable": "Saved login: {{account}}.",
-              "pipelineLabel": "Container status",
               "steps": {
                 "container": "Container",
                 "account": "Account",
@@ -4285,12 +4176,8 @@
                 "idle": "Idle",
                 "downloading": "Downloading"
               },
-              "stats": {
-                "gamesSelected": "Games selected"
-              },
               "workflow": {
                 "stopped": "Start the shared service container, then sign in to choose games for this schedule.",
-                "stoppedAnonymous": "Start the shared service container to choose games for this schedule.",
                 "needsLogin": "Sign in to the shared service container to choose games for this schedule.",
                 "selectGames": "Choose games for this schedule, then save it.",
                 "ready": "The shared service container is ready. Save this schedule before running it."
@@ -4322,14 +4209,10 @@
               "partialSave": "Some settings were saved. Retry the fields that still show an error.",
               "loading": "Loading settings...",
               "error": "Could not read the persistent container login validity, so that field stays locked: {{error}}",
-              "sharedContainerSettings": "Login & restart",
               "persistentValidityLabel": "Login duration (days)",
-              "persistentValidityHelp": "Allowed range: {{min}}-{{max}} days.",
               "persistenceModeLabel": "After a restart",
-              "persistenceModeHelp": "Full persistence also restores logins after power loss.",
               "persistenceModeWarning": "Full persistence keeps login tokens on this server's storage so they survive restarts and power loss. Anyone with access to the server can use them. Use the other modes if this server is shared.",
               "persistenceMode": {
-                "useGlobal": "Use global setting",
                 "killOnRestart": "Stop and log out",
                 "keepAcrossRestart": "Keep running",
                 "fullPersistence": "Full persistence"
@@ -4353,7 +4236,6 @@
             },
             "platforms": {
               "description": "Pick a platform to configure everything for that service in one view.",
-              "navLabel": "Prefill platforms",
               "nav": {
                 "loginRequired": "Login required"
               },
@@ -4369,9 +4251,7 @@
                 "disabled": "Disabled",
                 "on": "On",
                 "off": "Off",
-                "containerReady": "Container logged in",
                 "containerRunning": "Container needs login",
-                "containerShort": "Container",
                 "loggedIn": "Logged in",
                 "loginRequired": "Login required",
                 "visible": "Visible",
@@ -4400,9 +4280,7 @@
               "notifications": "When to show",
               "notificationsHelp": "Choose which runs show download progress.",
               "notificationStyle": "Style",
-              "notificationStyleHelp": "Compact bars expand to show details.",
-              "persistenceModeOverride": "After a restart",
-              "persistenceModeOverrideHelp": "Overrides the global \"After a restart\" setting for this platform only. Leave as \"Use global setting\" to follow the default above."
+              "notificationStyleHelp": "Compact bars expand to show details."
             },
             "presets": {
               "all": "All",
@@ -4432,13 +4310,7 @@
               "maxConcurrency": "{{service}} connections must be between {{min}} and {{max}}.",
               "unsupportedPreset": "{{service}} does not support the {{preset}} preset. Choose a different preset."
             },
-            "auth": {
-              "authPathsBattleNet": "Battle.net does not use scheduled authentication. Runs are anonymous. Configure presets in the Battle.net schedule section.",
-              "authPathsRiot": "Riot does not use scheduled authentication. Runs are anonymous. Configure presets in the Riot schedule section.",
-              "authPathsPersistent": "Persistent containers are used for library browse and game selection on every platform. Starting the container and logging in there is the only login scheduled prefill needs."
-            },
             "errors": {
-              "recordAction": "Could not update this schedule.",
               "sharedSettings": "Could not save the shared container settings."
             },
             "runAll": "Run all",
@@ -4530,12 +4402,7 @@
             "serviceProgress": "{{service}}: {{message}}",
             "downloadedOfTotal": "{{downloaded}} of {{total}} ({{percent}})"
           },
-          "runService": "Run",
-          "runServiceTooltip": "Run this service now",
-          "runServiceStarted": "{{service}} started",
-          "runNowNoSchedule": "Enable a prefill schedule to run it",
-          "cancelService": "Cancel",
-          "cancelServiceTooltip": "Stop this service's run"
+          "runNowNoSchedule": "Enable a prefill schedule to run it"
         },
         "epicMapping": {
           "displayName": "Epic Game Mapping",
@@ -5067,11 +4934,6 @@
     "endSession": "End Session",
     "persistent": {
       "stopped": "Stopped",
-      "savedSchedule": {
-        "title": "Use a saved schedule",
-        "cancel": "Cancel run"
-      },
-      "logIn": "Log in",
       "logOut": "Log out",
       "finishingSavedSignIn": "Finishing the saved sign-in first. This can take a few minutes.",
       "sessionReplaced": "This login session was replaced by a newer one. Please try logging in again.",
@@ -5091,10 +4953,8 @@
         "riot": "Riot"
       },
       "status": {
-        "running": "Container running",
         "stopped": "Container stopped",
-        "loggedIn": "Logged in",
-        "notLoggedIn": "Not logged in"
+        "loggedIn": "Logged in"
       },
       "reloginRequiredBy": "Re-login required by",
       "timeRemaining": "{{time}} remaining",
@@ -5157,6 +5017,7 @@
       "approvalTimedOut": "The sign-in ran out of time waiting for your approval.",
       "signInRefused": "That sign-in did not go through. Check your details and try again.",
       "deviceCodeExpired": "That sign-in code ran out before it was approved.",
+      "xboxAccountRefused": "Xbox refused the saved Microsoft account. Enter the new code and sign in with an account that Xbox accepts.",
       "errors": {
         "twoFactorRequired": "Please enter your 2FA code",
         "emailCodeRequired": "Please enter your email verification code",
@@ -5220,7 +5081,6 @@
       "downloading": "Downloading",
       "reconnecting": "Reconnecting...",
       "reconnectingMessage": "Prefill in progress. Reconnecting to get current status...",
-      "appId": "App {{id}}",
       "elapsed": "elapsed",
       "preparingOperation": "Preparing prefill operation...",
       "gameXofN": "Game {{current}} of {{total}}",
@@ -5250,7 +5110,6 @@
       "utilitiesActions": "Utilities actions"
     },
     "settings": {
-      "targetPlatforms": "Target Platforms",
       "downloadThreads": "Connections",
       "os": {
         "windows": {
@@ -5344,7 +5203,6 @@
         "label": "Clear Database",
         "description": "Remove cache records"
       },
-      "prefillSelectedCount": "Prefill Selected ({{count}})",
       "selectGamesFirst": "Select games first",
       "calculatingSize": "Calculating download size...",
       "estimatedSizeValue": "Estimated size: {{size}}",
@@ -5477,7 +5335,6 @@
       "help": "Incremental downloads only what changed since the last complete prefill. Any cache clear or removal starts it over."
     },
     "gameSelection": {
-      "lastKnownCached": "Previously cached",
       "updateAvailable": "Update available",
       "updateAvailableWithSize": "Update available · {{size}}",
       "loadingLibrary": "Loading your library…",
@@ -7067,7 +6924,6 @@
       "checking": "Checking...",
       "writable": "Read/Write",
       "readOnly": "Read-only",
-      "notAccessible": "Not accessible",
       "notFound": "Not found",
       "available": "Available",
       "notAvailable": "Not available",
@@ -7179,7 +7035,6 @@
       "canSkip": "You can skip this and process logs later from the Management tab.",
       "percentComplete": "{{percent}}% complete",
       "status": "Status",
-      "processing": "Processing...",
       "lines": "Lines",
       "entries": "Entries",
       "data": "Data",
@@ -7618,7 +7473,6 @@
       "removingCacheFiles": "Removing {{totalFiles}} flagged cache files",
       "removingCacheFile": "Removing verified cache file {{fileIndex}}/{{totalFiles}}",
       "deletingDb": "Deleting database records attached to removed flagged files",
-      "scanningFiles": "Scanning {{totalFiles}} log files for flagged cache files…",
       "complete": "Removed {{count}} flagged cache files for {{service}} ({{files}} cache files deleted, {{logLines}} log lines removed, {{downloads}} downloads deleted, {{logEntries}} log entries deleted)",
       "completeStructural": "Processed {{count}} invalid cache files for {{service}} ({{files}} deleted, {{alreadyMissing}} already missing, {{healed}} now valid)",
       "success": "Successfully removed verified flagged cache files for {{service}}",
@@ -7695,7 +7549,6 @@
       "completed": "Steam game mapping complete",
       "failed": "Steam game mapping failed",
       "mappingWriteBusy": "Another Steam game mapping write is still running, so this one stopped. Try again once it finishes.",
-      "skippedSetupIncomplete": "Steam game mapping did not run: setup is not finished yet",
       "skippedSteamUnreachable": "Steam game mapping did not run: could not reach Steam",
       "scan": {
         "skippedFullRequired": "Scheduled scan skipped - full scan required"
@@ -7803,9 +7656,6 @@
       },
       "dirs": {
         "cleaning": "Cleaning up empty directories"
-      },
-      "logs": {
-        "removing": "Removing log entries"
       }
     },
     "namedRemove": {
@@ -7906,7 +7756,6 @@
         "incremental": "Starting incremental scan (new games and services only)...",
         "full": "Starting full scan (all games and services)..."
       },
-      "resuming": "Resuming game cache detection...",
       "complete": {
         "default": "Detection complete",
         "newGames": "Incremental scan complete. {{newGamesCount}} new game(s) found ({{totalGamesDetected}} total on disk)",
@@ -7989,8 +7838,7 @@
         "cleaning": "Cleaning up empty directories"
       },
       "logs": {
-        "removing": "Removing log entries",
-        "fileProgress": "Removing log entries, file {{n}} of {{total}}"
+        "removing": "Removing log entries"
       }
     },
     "logProcessing": {
@@ -8070,7 +7918,6 @@
       "noLogNeedsCount": "This service has no logged address. Open its Remove dialog, let the count finish, then remove.",
       "countChanged": "This service changed since its count. Close this dialog and open Remove again to count it again.",
       "loggedWhileQueued": "This service was logged while the removal waited. Open Remove again to count it with its logged addresses.",
-      "complete": "Removed {{files}} cache files ({{gb}} GB), {{logEntries}} log entries, {{dbRecords}} database records for service '{{service}}'",
       "finalizing": "Finalizing removal...",
       "success": "Successfully removed {{name}} service from cache",
       "canceled": "Service removal for {{name}} was canceled.",
@@ -8125,7 +7972,6 @@
       "skippedNothingToDownload": "Nothing to download for this selection.",
       "needsPersistentContainer": "No running persistent container. Start and log in the persistent container before scheduling.",
       "needsPersistentLogin": "The persistent container is running but not logged in. Log in, then run again, or wait for the next scheduled attempt.",
-      "reusingContainer": "Reusing persistent container",
       "failedToStart": "Prefill failed to start",
       "starting": "Starting scheduled prefill",
       "preparing": "Preparing prefill",
@@ -8319,6 +8165,7 @@
     },
     "depot": {
       "mappingInProgress": "A depot mapping operation is already running.",
+      "fileUnreadable": "The saved depot mappings could not be read. Check the server logs and the permissions on the data directory.",
       "githubImportFailed": "Failed to download and import pre-created depot data from GitHub",
       "invalidSource": "Invalid source. Must be 'github' or 'local'",
       "invalidInterval": "Interval must be 0 or a positive number. Received: {{received}}",
@@ -8340,6 +8187,7 @@
       "invalidParameters": "Invalid request parameters",
       "unexpected": "An unexpected error occurred",
       "fileSystem": "A file system error occurred",
+      "tooLarge": "The upload is larger than the server accepts.",
       "timeout": "Request timed out",
       "hostUnreachable": "LANCache Manager could not reach {{host}}. Check the container's DNS and internet connection, then try again."
     },
@@ -8425,6 +8273,7 @@
       "cacheDomainMissing": "LANCache returned no data for this game. Xbox games need the windowsupdates and xboxlive cache-domain groups. Enable them in LANCache, reload it, then run the prefill again.",
       "signInLost": "The service account was signed out before this finished. An always-on container may sign in again by itself with its saved login. If it is still signed out, log in again, then run it again.",
       "loginRequired": "The service account is signed out. Log in again, then run it again.",
+      "loginFileUnreadable": "The container could not read its saved login. Check the server logs and the permissions on the container's Config folder.",
       "gameDetailsUnavailable": "The service did not return details for this game.",
       "runNotFound": "This run is no longer stored, so its failed games cannot be shown.",
       "cleanupIncomplete": "Prefill cleanup is incomplete. Retry this action.",
@@ -8471,11 +8320,11 @@
     },
     "steam": {
       "apiKeyInvalid": "Steam refused this Steam Web API key. Check it at https://steamcommunity.com/dev/apikey",
-      "signInInProgress": "A Steam sign-in is already in progress.",
       "signInLost": "Steam is no longer signed in. Log in again, then try again.",
       "gameDetailsUnavailable": "Steam did not return game details. Try again.",
       "signInCanceled": "Sign-in was canceled.",
       "serversBusy": "Steam's servers are busy right now. This is temporary, please wait a moment and try again.",
+      "tooManyAttempts": "Too many login attempts. Please wait a few minutes before trying again.",
       "mobileConfirmationRequired": "Mobile confirmation required",
       "connectionFailed": "The Steam connection failed. Try again."
     },

@@ -114,7 +114,6 @@ public sealed class FullDiskDeleteRoutesTests : IDisposable
             datasources,
             stateRepository: null!,
             nginxLogRotationService: null!,
-            conflictChecker: null!,
             _queue,
             operationStateService: null!,
             cacheManagementService: null!,
