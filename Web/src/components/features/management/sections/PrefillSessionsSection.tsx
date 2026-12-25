@@ -1158,6 +1158,8 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
   // SignalR subscriptions
   useEffect(() => {
     const handleSessionCreated = (session: DaemonSessionCreatedEvent) => {
+      // Started before the push is counted, so an answer that lacks the session keeps its live row.
+      void loadSessions();
       recordSessionPush(sessionPushesRef.current, session.id);
       setActiveSessions((prev) => {
         if (prev.some((s) => s.id === session.id)) return prev;

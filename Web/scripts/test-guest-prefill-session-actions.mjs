@@ -180,10 +180,12 @@ const loadSessionsWith = ({
   popups,
   sessionErrors,
   activeRequest = async () => [],
-  world = historyWorld(history, popups)
+  world = historyWorld(history, popups),
+  shown = { page: 1, statusFilter: '', platformFilter: 'all' }
 }) => {
   const state = {
     sessions: [],
+    totals: [],
     active: [],
     loading: [],
     get history() {
@@ -196,10 +198,8 @@ const loadSessionsWith = ({
   const sessionPushesRef = { current: new Map() };
   const load = bindLifted(liftHookCallback(path, 'useCallback', 'Promise.allSettled'), {
     mockMode: false,
-    page: 1,
     pageSize: 20,
-    statusFilter: '',
-    platformFilter: 'all',
+    ...shown,
     sessionsRequestRef: { current: 0 },
     sessionPushesRef,
     ...pushOrder,
@@ -212,7 +212,7 @@ const loadSessionsWith = ({
     setLoadingSessions: (value) => state.loading.push(value),
     setSessionsError: (value) => sessionErrors.push(value),
     setSessions: (value) => state.sessions.push(value),
-    setTotalCount: () => undefined,
+    setTotalCount: (value) => state.totals.push(value),
     setActiveSessions,
     setCacheRoute: () => undefined,
     setHasLoadedSessions: () => undefined,
@@ -227,6 +227,7 @@ const loadSessionsWith = ({
     bindLifted(declaration.initializer.getText(source), {
       sessionPushesRef,
       setActiveSessions,
+      loadSessions: load,
       ...pushOrder
     })(session);
   };
@@ -354,11 +355,14 @@ test('live session events during a list read survive its answer', async () => {
   const read = load();
   push('handleSessionCreated', { id: 'created', prefillRuns: 0 });
   push('handleSessionUpdated', { id: 'changed', prefillRuns: 0 });
-  active.reads[0].resolve([
-    { id: 'changed', prefillRuns: 1 },
-    { id: 'listed', prefillRuns: 0 }
-  ]);
+  // The created session started a newer read, whose answer is the one the lists take.
+  for (const { resolve } of active.reads)
+    resolve([
+      { id: 'changed', prefillRuns: 1 },
+      { id: 'listed', prefillRuns: 0 }
+    ]);
   await read;
+  await flush();
 
   // The answer's stale row and its missing new session yield to the pushes; a row nothing pushed
   // and the answer left out has ended, so it goes.
@@ -367,6 +371,60 @@ test('live session events during a list read survive its answer', async () => {
     { id: 'listed', prefillRuns: 0 },
     { id: 'created', prefillRuns: 0 }
   ]);
+});
+
+// The lists on page 2 with both filters set, read once, before a guest starts a session. `starts`
+// delivers that session and checks that it sent the second read.
+const listsBeforeAGuestStarts = async () => {
+  const sent = [];
+  const listed = heldReads();
+  const active = heldReads();
+  const { load, state, push } = loadSessionsWith({
+    sessionsRequest: (...args) => {
+      sent.push(args);
+      return listed.request();
+    },
+    activeRequest: active.request,
+    historyRequest: async () => [],
+    history: {},
+    popups: [],
+    sessionErrors: [],
+    shown: { page: 2, statusFilter: 'Active', platformFilter: 'Epic' }
+  });
+  const answer = async (read, sessions, totalCount, running) => {
+    listed.reads[read].resolve({ sessions, totalCount });
+    active.reads[read].resolve(running);
+    await flush();
+  };
+  void load();
+  await answer(0, [{ sessionId: 'earlier' }], 21, [{ id: 'earlier' }]);
+  assert.deepEqual([state.totals.at(-1), state.active], [21, [{ id: 'earlier' }]]);
+  const starts = async () => {
+    push('handleSessionCreated', { id: 'guest' });
+    await flush();
+    assert.equal(sent.length, 2, 'the new session started no read of the lists');
+  };
+  return { state, sent, answer, starts };
+};
+
+test('a session a guest starts stands in both lists and in the total without a reload', async () => {
+  const { state, sent, answer, starts } = await listsBeforeAGuestStarts();
+  await starts();
+  assert.deepEqual(state.active, [{ id: 'earlier' }, { id: 'guest' }], 'the live row waits');
+  assert.deepEqual(sent[1], [2, 20, 'Active', 'Epic'], 'the read left the page or its filters');
+
+  const rows = [{ sessionId: 'guest' }, { sessionId: 'earlier' }];
+  await answer(1, rows, 22, [{ id: 'guest' }, { id: 'earlier' }]);
+  assert.deepEqual(state.sessions.at(-1), rows);
+  assert.equal(state.totals.at(-1), 22);
+  assert.deepEqual(state.active, [{ id: 'guest' }, { id: 'earlier' }]);
+});
+
+test('a live row a guest just started stays when the answer does not hold it yet', async () => {
+  const { state, answer, starts } = await listsBeforeAGuestStarts();
+  await starts();
+  await answer(1, [{ sessionId: 'earlier' }], 21, [{ id: 'earlier' }]);
+  assert.deepEqual(state.active, [{ id: 'earlier' }, { id: 'guest' }]);
 });
 
 test('an older load whose history prefetch lands last never replaces the newer history', async () => {

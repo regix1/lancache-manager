@@ -214,3 +214,11 @@ export const steamContainer = (sessionId) => ({
   isRunning: true,
   isAuthenticated: false
 });
+
+/** A sign-in store with no sign-in in it, for a test that presses Log out or a login. */
+export const NO_LOGIN_STORE = {
+  getPersistentLoginState: () => ({ sessionId: null, authenticated: false }),
+  getPersistentLoginStartRequest: () => undefined,
+  isPersistentLoginIntegrationReuse: () => false,
+  readPersistentLoginClock: () => null
+};

@@ -793,7 +793,12 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       for (const eventName of terminatedEvents) signalR.off(eventName, handleTerminated);
     };
   }, [signalR, errorActions, stoppedSessions, clearErrors]);
-  const attempts = useRef(new Map<ScheduledPrefillServiceKey, object>());
+  const attempts = useRef(
+    new Map<
+      ScheduledPrefillServiceKey,
+      { action: ScheduledPrefillPersistentActionState['action'] }
+    >()
+  );
   const activeRef = useRef(activeService);
   activeRef.current = activeService;
   const view = useRef({ service: activeService });
@@ -827,8 +832,21 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     run: (current: () => boolean) => Promise<void>
   ) => {
     if (privateAvailabilityIdentity !== privateAvailabilityIdentityRef.current) return;
-    if (attempts.current.has(serviceKey)) return;
-    const attempt = {};
+    const running = attempts.current.get(serviceKey);
+    if (running) {
+      // The running action's own button is busy, so only a press on another one is answered. The
+      // message is no action's failure, so no entry in `errorActions` may take it away early; it
+      // leaves with the running action.
+      if (running.action !== action) {
+        setErrors((previous) => ({
+          ...previous,
+          [serviceKey]: failedAttempt(t('errors.conflict.duplicate'))(previous[serviceKey] ?? null)
+        }));
+        setErrorActions((previous) => ({ ...previous, [serviceKey]: undefined }));
+      }
+      return;
+    }
+    const attempt = { action };
     const identity = privateAvailabilityIdentity;
     const opening = view.current;
     const session = persistentContainerByServiceRef.current.get(
@@ -852,9 +870,9 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     // The last error stays on the card while this attempt runs; its outcome replaces it.
     try {
       await run(current);
+      await loadPersistentContainers();
       setErrors((previous) => ({ ...previous, [serviceKey]: undefined }));
       setErrorActions((previous) => ({ ...previous, [serviceKey]: undefined }));
-      await loadPersistentContainers();
     } catch (error: unknown) {
       const failed = current();
       setErrors((previous) => ({

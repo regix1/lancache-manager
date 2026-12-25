@@ -109,40 +109,134 @@ public partial class XboxScheduledRefreshProgressTests
         await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingComplete).Count == 2);
     }
 
-    [Fact]
-    public async Task AnXboxSignInWaitingForTheRefreshGateShowsInProgressAndLogoutEndsItUnsavedAsync()
+    /// <summary>
+    /// The code is approved while a refresh still reads the games. The sign-in is saved beside it, and the refresh goes
+    /// on only for the account that signed in; the login saved here names no account when <paramref name="refreshedXuid"/> is null.
+    /// </summary>
+    [Theory]
+    [InlineData("xuid", OperationStatus.Completed)]
+    [InlineData(null, OperationStatus.Canceled)]
+    [InlineData("other-xuid", OperationStatus.Canceled)]
+    public async Task AnXboxSignInApprovedDuringARefreshIsSavedWhileTheRefreshStillRunsAsync(string? refreshedXuid, OperationStatus refreshEnd)
     {
         using var auth = new StubDeviceCodeHandler { TokenBody = ApprovedTokenBody, CompleteHarvest = true, HoldFirstHarvest = true };
+        using var answers = new SignInPollHandler(auth) { PollBody = SignedInTokenBody };
         using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
-        using var harness = new Harness(catalog, auth);
-        var held = await HoldRefreshGateOnAStalledTitleReadAsync(harness, auth, RunTrigger.Scheduled);
+        using var harness = new Harness(catalog, answers);
+        Task<XboxCatalogRefreshResult> held = await HoldRefreshGateOnAStalledTitleReadAsync(harness, auth, RunTrigger.Scheduled, refreshedXuid);
+        Guid refreshId = harness.Notifications.XboxLifecycleEvents()[0].OperationId;
         try
         {
             await harness.Service.StartLoginAsync();
-            await Task.Delay(TimeSpan.FromSeconds(1));
-            // Parked at the gate: Microsoft was never asked whether the code is approved.
-            Assert.DoesNotContain(harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged)
-                    .OfType<SignalRNotifications.XboxMappingAuthStateChanged>(),
-                state => state.Status == OperationStatus.Queued);
-            Assert.True(harness.Service.GetAuthStatus().LoginInProgress,
-                "a sign-in waiting for the refresh gate is not reported as in progress");
+            await WaitForAsync(() => SignInStates(harness).Contains(OperationStatus.Completed));
 
-            await harness.Service.LogoutAsync();
+            Assert.False(held.IsCompleted, "the refresh ended before the sign-in was saved");
+            Assert.True(harness.Service.IsAuthenticated);
+            Assert.Equal("signed-in", harness.AuthStorage.GetAuthData().RefreshToken);
+            Assert.Equal("xuid", harness.AuthStorage.GetAuthData().Xuid);
             await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
+            Assert.Equal(0, RefreshGate(harness).CurrentCount);
         }
         finally
         {
             auth.ReleaseFirstHarvest();
         }
 
-        // The refresh read the games of the login that Logout removed, so it ends as canceled.
+        Exception? ended = await Record.ExceptionAsync(() => held.WaitAsync(TimeSpan.FromSeconds(30)));
+        if (refreshEnd == OperationStatus.Completed) Assert.Null(ended);
+        else Assert.IsAssignableFrom<OperationCanceledException>(ended);
+        Assert.Equal(refreshEnd,
+            Assert.Single(harness.Notifications.XboxLifecycleEvents(), e => e.IsTerminal && e.OperationId == refreshId).Status);
+        Assert.True(harness.Service.IsAuthenticated);
+        Assert.Equal("signed-in", harness.AuthStorage.GetAuthData().RefreshToken);
+        Assert.Equal("xuid", harness.AuthStorage.GetAuthData().Xuid);
+        await AssertOneMoreRefreshRunsAsync(harness);
+    }
+
+    [Theory]
+    [InlineData("logout", OperationStatus.Canceled, OperationStatus.Canceled)]
+    [InlineData("cancel", OperationStatus.Canceled, OperationStatus.Completed)]
+    [InlineData("expiry", OperationStatus.Failed, OperationStatus.Completed)]
+    public async Task AnXboxSignInBesideARefreshShowsInProgressAndItsEndLeavesTheGateToTheRefreshAsync(
+        string ending, OperationStatus signInEnd, OperationStatus refreshEnd)
+    {
+        using var auth = new StubDeviceCodeHandler
+        {
+            TokenBody = ApprovedTokenBody,
+            CompleteHarvest = true,
+            HoldFirstHarvest = true,
+            DeviceCodeExpiresIn = ending == "expiry" ? 3 : 900
+        };
+        using var answers = new SignInPollHandler(auth);
+        using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
+        using var harness = new Harness(catalog, answers);
+        Task<XboxCatalogRefreshResult> held = await HoldRefreshGateOnAStalledTitleReadAsync(harness, auth, RunTrigger.Scheduled);
+        try
+        {
+            await harness.Service.StartLoginAsync();
+            await WaitForAsync(() => SignInStates(harness).Contains(OperationStatus.Queued));
+            Assert.True(harness.Service.GetAuthStatus().LoginInProgress, "a sign-in beside a refresh is not reported as in progress");
+
+            if (ending == "logout") await harness.Service.LogoutAsync();
+            if (ending == "cancel") harness.Service.CancelLogin();
+            // The ending is the last thing the sign-in sends, so nothing of it is left to save the login after this.
+            await WaitForAsync(() => SignInStates(harness).Contains(signInEnd));
+            Assert.False(harness.Service.GetAuthStatus().LoginInProgress);
+            Assert.False(held.IsCompleted);
+            Assert.Equal(0, RefreshGate(harness).CurrentCount);
+        }
+        finally
+        {
+            auth.ReleaseFirstHarvest();
+        }
+
+        // A refresh whose login Logout removed ends as canceled; the other two endings leave its login in place.
+        Exception? ended = await Record.ExceptionAsync(() => held.WaitAsync(TimeSpan.FromSeconds(30)));
+        if (refreshEnd == OperationStatus.Completed) Assert.Null(ended);
+        else Assert.IsAssignableFrom<OperationCanceledException>(ended);
+        Assert.Equal(refreshEnd, Assert.Single(harness.Notifications.XboxLifecycleEvents(), e => e.IsTerminal).Status);
+        Assert.Equal(ending == "logout" ? null : "replacement", harness.AuthStorage.GetAuthData().RefreshToken);
+        Assert.DoesNotContain(OperationStatus.Completed, SignInStates(harness));
+        await AssertOneMoreRefreshRunsAsync(harness);
+    }
+
+    [Theory]
+    [InlineData(true, "signed-in")]
+    [InlineData(false, "replacement")]
+    public async Task ARefreshAskedForDuringAnXboxSignInThatBeganBesideAnotherRefreshWaitsForItsEndAsync(bool approved, string tokenRead)
+    {
+        using var auth = new StubDeviceCodeHandler { TokenBody = ApprovedTokenBody, CompleteHarvest = true, HoldFirstHarvest = true };
+        using var answers = new SignInPollHandler(auth);
+        using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
+        using var harness = new Harness(catalog, answers);
+        Task<XboxCatalogRefreshResult> held = await HoldRefreshGateOnAStalledTitleReadAsync(harness, auth);
+        Task<XboxCatalogRefreshResult> asked;
+        try
+        {
+            await harness.Service.StartLoginAsync();
+            await WaitForAsync(() => SignInStates(harness).Contains(OperationStatus.Queued));
+            asked = harness.Service.RefreshNowAsync();
+        }
+        finally
+        {
+            auth.ReleaseFirstHarvest();
+        }
+
+        // The sign-in is still open when the first refresh has read its games.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => held.WaitAsync(TimeSpan.FromSeconds(30)));
-        // The gate is free and the token endpoint answers approved: a sign-in still alive would save now.
-        await Task.Delay(TimeSpan.FromSeconds(2));
-        Assert.False(harness.Service.IsAuthenticated, "the sign-in that Logout ended was saved after the gate freed");
-        Assert.DoesNotContain(harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged)
-                .OfType<SignalRNotifications.XboxMappingAuthStateChanged>(),
-            state => state.Status == OperationStatus.Completed);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        Assert.False(asked.IsCompleted, "the second refresh ran beside the open sign-in");
+        Assert.Single(harness.Notifications.EventsFor(SignalREvents.XboxMappingStarted));
+        Assert.Equal(["original"], answers.RenewedTokens);
+
+        if (approved) answers.PollBody = SignedInTokenBody;
+        else harness.Service.CancelLogin();
+        await asked.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // It renewed the login the sign-in left, so it ran after the sign-in had ended.
+        Assert.Equal(["original", tokenRead], answers.RenewedTokens);
+        await WaitForAsync(() => SignInStates(harness).Contains(approved ? OperationStatus.Completed : OperationStatus.Canceled));
+        await AssertOneMoreRefreshRunsAsync(harness);
     }
 
     /// <summary>The card ends as canceled, so the schedule must not count a failure and try again after a minute.</summary>
@@ -176,13 +270,16 @@ public partial class XboxScheduledRefreshProgressTests
         Assert.Equal("canceled", rig.LastRunStatus());
     }
 
-    /// <summary>Starts a signed-in refresh and returns it once its read of the owned titles is stalled, holding the gate.</summary>
+    /// <summary>Starts a signed-in refresh and returns it once its read of the owned titles is stalled, holding the gate.
+    /// The saved login names the account <paramref name="xuid"/>, or none.</summary>
     private static async Task<Task<XboxCatalogRefreshResult>> HoldRefreshGateOnAStalledTitleReadAsync(
         Harness harness,
         StubDeviceCodeHandler auth,
-        RunTrigger trigger = RunTrigger.Manual)
+        RunTrigger trigger = RunTrigger.Manual,
+        string? xuid = null)
     {
         SaveXboxLogin(harness);
+        harness.AuthStorage.UpdateAuthData(stored => stored.Xuid = xuid);
         StateTestMethods.SignIn(harness.Service);
 
         Task<XboxCatalogRefreshResult> refresh = harness.Service.RefreshNowAsync(trigger);
@@ -195,5 +292,45 @@ public partial class XboxScheduledRefreshProgressTests
         var field = typeof(XboxCatalogMappingService).GetField("_refreshGateWaitLimit", BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.True(field is not null, "the scheduled Xbox refresh has no limit on its wait for the refresh gate");
         field.SetValue(harness.Service, limit);
+    }
+
+    private static SemaphoreSlim RefreshGate(Harness harness) => (SemaphoreSlim)typeof(XboxCatalogMappingService)
+        .GetField("_refreshGate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(harness.Service)!;
+
+    private static List<OperationStatus> SignInStates(Harness harness) => harness.Notifications
+        .EventsFor(SignalREvents.XboxMappingAuthStateChanged)
+        .OfType<SignalRNotifications.XboxMappingAuthStateChanged>()
+        .Select(state => state.Status)
+        .ToList();
+
+    /// <summary>Whoever held the gate gave it back exactly once: one more refresh runs, and the gate is free after it.</summary>
+    private static async Task AssertOneMoreRefreshRunsAsync(Harness harness)
+    {
+        await harness.Service.RefreshNowAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, RefreshGate(harness).CurrentCount);
+    }
+
+    private const string SignedInTokenBody = """{"access_token":"access","refresh_token":"signed-in"}""";
+
+    /// <summary>Answers a sign-in's poll with <see cref="PollBody"/> and leaves every other request, a token renewal
+    /// included, to <paramref name="inner"/>.</summary>
+    private sealed class SignInPollHandler(StubDeviceCodeHandler inner) : DelegatingHandler(inner)
+    {
+        /// <summary>Not approved yet unless a test sets it.</summary>
+        public string PollBody { get; set; } = """{"error":"authorization_pending"}""";
+
+        public List<string> RenewedTokens { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.ToString() == XboxAuthConstants.TokenUrl)
+            {
+                string body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                if (!body.Contains("grant_type=refresh_token", StringComparison.Ordinal)) return StubHttpMessageHandler.JsonResponse(PollBody);
+                RenewedTokens.Add(body.Split('&').Single(part => part.StartsWith("refresh_token=", StringComparison.Ordinal))["refresh_token=".Length..]);
+            }
+
+            return await base.SendAsync(request, cancellationToken);
+        }
     }
 }

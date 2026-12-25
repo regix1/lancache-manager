@@ -208,7 +208,7 @@ public partial class XboxScheduledRefreshProgressTests
             "private async Task RunLoginPollAsync",
             StringComparison.Ordinal);
         var waitIndex = source.IndexOf(
-            "await _refreshGate.WaitAsync(attempt.Token)",
+            "Task gateRequest = _refreshGate.WaitAsync(gateRequestEnd.Token);",
             StringComparison.Ordinal);
         var pollIndex = source.IndexOf(
             "await _authClient.PollForTokenAsync(deviceCode, login.ExpiresAtUtc, attempt.Token)",
@@ -229,15 +229,15 @@ public partial class XboxScheduledRefreshProgressTests
         Assert.True(reporterIndex >= 0, "the sign-in must own a mapping reporter");
         Assert.True(pollMethodIndex > reporterIndex,
             "the reporter must be built in StartLoginAsync, so one operation id covers the whole sign-in");
-        Assert.True(waitIndex > pollMethodIndex, "the sign-in must acquire the shared refresh gate");
+        Assert.True(waitIndex > pollMethodIndex, "the sign-in must ask for the shared refresh gate");
         Assert.True(pollIndex > waitIndex,
-            "the wait for approval must happen under the shared refresh gate");
+            "the sign-in must ask for the shared refresh gate before its wait for approval, so a later refresh waits for it");
         Assert.True(harvestIndex > pollIndex,
             "the Xbox authentication chain must follow device approval");
         Assert.True(startIndex > harvestIndex,
             "mapping must not start until the Xbox authentication chain succeeds");
         Assert.True(releaseIndex > startIndex && releaseIndex < logoutIndex,
-            "the shared refresh gate must be acquired and released inside RunLoginPollAsync, or an early exit leaks it");
+            "the sign-in must give the shared refresh gate back after its mapping starts, or an early exit leaks it");
     }
 
     [Fact]

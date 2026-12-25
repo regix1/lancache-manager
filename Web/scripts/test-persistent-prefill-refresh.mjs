@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bindLifted, liftConstArrow, liftHookCallback, compileToUrl } from './transpile-module.mjs';
 import { failedAttempt, shownText } from './failure-attempt.mjs';
-import { mountContainers, steamContainer } from './scheduled-containers.mjs';
+import { mountContainers, NO_LOGIN_STORE, steamContainer } from './scheduled-containers.mjs';
 
 const { mergePrefillRuns, dropUnlistedFinishedRuns } = await import(
   await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
@@ -445,11 +445,7 @@ test('a Stop settles while every slow list answer queues the next read', async (
 /** The card of a signed-in container whose Log out was refused, with the refusal on it. */
 const refusedLogout = async (t) => {
   const signedIn = { ...steamContainer('session'), isAuthenticated: true };
-  const card = mountContainers([signedIn], {
-    getPersistentLoginState: () => ({ sessionId: null, authenticated: false }),
-    getPersistentLoginStartRequest: () => undefined,
-    readPersistentLoginClock: () => null
-  });
+  const card = mountContainers([signedIn], NO_LOGIN_STORE);
   t.after(card.unmount);
   card.api.logoutPersistentPrefillContainer = async () => {
     throw new Error('no answer to the sign-out');
@@ -476,3 +472,143 @@ test('a status that reads signed out removes the error of a failed Log out', asy
   const state = await card.reload(shown, [{ ...signedIn, isAuthenticated: false }]);
   assert.equal(state.errors.steam, undefined);
 });
+
+const ALREADY_RUNNING = 'errors.conflict.duplicate';
+const PRESS = {
+  start: (state) => state.handleStartPersistent('steam'),
+  stop: (state) => state.handleStopPersistent('steam'),
+  logout: (state) => state.handleLogoutPersistent('steam'),
+  login: (state) => state.handlePersistentLogin('steam', false)
+};
+
+/**
+ * The card of a signed-in container whose Start, Stop and Log out wait for the test. `sent` holds
+ * each request; `press` presses a button on the card as it is drawn now, `settled` draws it again.
+ */
+const heldCard = async (t, container = {}, bindings = {}) => {
+  const signedIn = { ...steamContainer('session'), isAuthenticated: true, ...container };
+  const card = mountContainers([signedIn], { ...NO_LOGIN_STORE, ...bindings });
+  t.after(card.unmount);
+  const sent = [];
+  const send = (action, body) => () =>
+    new Promise((resolve, reject) => {
+      sent.push({ action, answer: () => resolve(body), refuse: reject });
+    });
+  card.api.startPersistentPrefillContainer = send('start');
+  card.api.stopPersistentPrefillContainer = send('stop');
+  card.api.logoutPersistentPrefillContainer = send('logout', { forgotten: true });
+  const settled = async () => {
+    await card.settle();
+    await settle();
+    return card.settle();
+  };
+  const press = async (action) => {
+    void PRESS[action](card.draw());
+    return settled();
+  };
+  await settled();
+  return { card, sent, signedIn, press, settled };
+};
+const busyIn = (state) => Object.fromEntries(Object.entries(state.actions).filter(([, v]) => v));
+
+for (const running of ['start', 'stop', 'logout'])
+  for (const pressed of Object.keys(PRESS).filter((action) => action !== running))
+    test(`a press on ${pressed} while ${running} runs says that an operation is in progress`, async (t) => {
+      // A failed Start leaves the card of a container that runs, so a Start is pressed on a stopped one.
+      const { sent, press, settled } = await heldCard(t, { isRunning: running !== 'start' });
+      await press(running);
+      let state = await press(pressed);
+      assert.equal(state.errors.steam, ALREADY_RUNNING);
+      assert.equal(state.errorActions.steam, undefined, 'the message is taken for a failed action');
+      assert.deepEqual(busyIn(state), { steam: running }, 'another button is busy');
+      assert.equal(sent.length, 1, `${pressed} sent a request`);
+
+      sent[0].answer();
+      state = await settled();
+      assert.equal(state.errors.steam, undefined, 'the message outlived the running action');
+      assert.deepEqual(busyIn(state), {});
+
+      // The next action runs, and a refusal of it replaces the message.
+      await press(running);
+      await press(pressed);
+      sent[1].refuse(new Error('refused'));
+      state = await settled();
+      assert.equal(state.errors.steam, 'refused');
+      assert.equal(state.errorActions.steam, running);
+    });
+
+test('a second press on the running action adds nothing', async (t) => {
+  for (const action of ['start', 'stop', 'logout']) {
+    const { sent, press } = await heldCard(t);
+    await press(action);
+    const state = await press(action);
+    assert.equal(state.errors.steam, undefined);
+    assert.deepEqual(busyIn(state), { steam: action });
+    assert.equal(sent.length, 1);
+  }
+});
+
+test('a press on a card drawn for another account stays silent', async (t) => {
+  const access = { authenticationEnabled: false, isLoading: false, accountId: 'first' };
+  const { card, sent, press, settled } = await heldCard(t, {}, { useAuth: () => access });
+  await press('logout');
+  const earlier = card.draw();
+  access.accountId = 'second';
+  card.draw();
+  await PRESS.stop(earlier);
+  const state = await settled();
+  assert.equal(state.errors.steam, undefined);
+  assert.equal(sent.length, 1);
+});
+
+// The card takes the error of a failed action away once the list shows that it is out of date. The
+// message is no such error, so the same list leaves it on the card.
+for (const [failed, running, container, later] of [
+  ['start', 'stop', { isRunning: false }, { isRunning: true }],
+  ['stop', 'logout', {}, { sessionId: 'newer' }],
+  ['logout', 'stop', {}, { isAuthenticated: false }]
+])
+  test(`an earlier failed ${failed} does not take the message away early`, async (t) => {
+    const { card, sent, signedIn, press, settled } = await heldCard(t, container);
+    await press(failed);
+    sent[0].refuse(new Error('refused'));
+    assert.equal((await settled()).errors.steam, 'refused');
+    await press(running);
+    await press(failed);
+    const state = await card.reload(card.draw(), [{ ...signedIn, ...later }]);
+    assert.equal(state.errors.steam, ALREADY_RUNNING);
+    assert.deepEqual(busyIn(state), { steam: running });
+  });
+
+for (const reads of ['answers', 'fails'])
+  test(`the message of a press during the list read after a Stop ends with the Stop when that read ${reads}`, async (t) => {
+    const { card, sent, press, settled } = await heldCard(t);
+    await press('stop');
+    sent[0].refuse(new Error('removal failed'));
+    await settled();
+
+    const lists = [];
+    card.api.getPersistentPrefillContainers = () =>
+      new Promise((resolve, reject) => lists.push({ resolve, reject }));
+    await press('stop');
+    sent[1].answer();
+    let state = await settled();
+    assert.equal(lists.length, 1);
+    assert.equal(state.errors.steam, 'removal failed', 'the error left before the list was read');
+    state = await press('logout');
+    assert.equal(state.errors.steam, ALREADY_RUNNING);
+    assert.deepEqual(busyIn(state), { steam: 'stop' });
+
+    if (reads === 'answers') lists[0].resolve([{ ...steamContainer('session') }]);
+    else lists[0].reject(new Error('list failed'));
+    state = await settled();
+    assert.equal(state.errors.steam, undefined, 'the message outlived the Stop');
+    assert.deepEqual(busyIn(state), {});
+    assert.equal(state.persistentError?.text, reads === 'fails' ? 'list failed' : undefined);
+
+    await press('logout');
+    assert.deepEqual(
+      sent.map(({ action }) => action),
+      ['stop', 'stop', 'logout']
+    );
+  });

@@ -194,10 +194,11 @@ public partial class XboxCatalogMappingService
     }
 
     /// <summary>
-    /// Background poll loop for a started device-code login. It holds the catalog-mapping gate for the
-    /// whole wait; on approval it runs the account's token chain, starts the mapping card, persists
-    /// credentials and emits the completed auth-state event. The card then reads the owned titles, merges
-    /// the catalog, resolves downloads and backfills banners, as the Epic sign-in maps after its save.
+    /// Background poll loop for a started device-code login. It asks for the catalog-mapping gate first, so a
+    /// refresh asked for later waits for it, but polls without waiting for a refresh that already runs; on approval
+    /// it runs the account's token chain, starts the mapping card, persists credentials and emits the completed
+    /// auth-state event. The card then reads the owned titles, merges the catalog, resolves downloads and backfills
+    /// banners, as the Epic sign-in maps after its save.
     /// </summary>
     private async Task RunLoginPollAsync(
         XboxDeviceCodeResponse deviceCode,
@@ -207,24 +208,23 @@ public partial class XboxCatalogMappingService
         CancellationTokenSource lifetime,
         CancellationTokenSource window)
     {
-        var refreshGateHeld = false;
         // Every step before the save waits on this token, so the device code's limit ends them; the steps after the save
         // wait on the reporter's token, which the limit cannot cancel, so a limit that runs out during or after the save
         // leaves a saved sign-in done.
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(reporter.Token, window.Token);
+        // The sign-in stands in line for the gate from here until its account is saved, a time the device code bounds:
+        // PollForTokenAsync stops at the code's expiry. A refresh asked for meanwhile waits behind it. A refresh that
+        // already holds the gate keeps it, and the sign-in polls and saves beside that refresh, which nothing bounds:
+        // the save moves the login's version, so the refresh can neither overwrite nor drop the new login. The title
+        // read, merge and naming after the save run without the gate, since the merge is a union under its own gate.
+        using CancellationTokenSource gateRequestEnd = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token);
+        Task gateRequest = _refreshGate.WaitAsync(gateRequestEnd.Token);
         var saved = false;
         // An unsaved ending is sent after the finally below clears the sign-in, so a browser that reads the sign-in's status
         // when the event arrives finds it over.
         (OperationStatus Status, string StageKey, string? Message, string? Error, Dictionary<string, object?>? Context)? ending = null;
         try
         {
-            // The sign-in holds the gate from the approval wait until its account is saved, a hold the device code bounds:
-            // PollForTokenAsync stops at the code's expiry. The title read, merge and naming after the save run without it,
-            // since nothing bounds a slow title read and the merge is a union under its own gate, so a refresh may run
-            // beside them.
-            await _refreshGate.WaitAsync(attempt.Token);
-            refreshGateHeld = true;
-
             XboxMsaTokenResponse msaToken;
             _awaitingSignIn = true;
             try
@@ -301,8 +301,7 @@ public partial class XboxCatalogMappingService
                 _authSessionLock.Release();
             }
             saved = true;
-            _refreshGate.Release();
-            refreshGateHeld = false;
+            await EndRefreshGateRequestAsync(gateRequest, gateRequestEnd);
             await EmitAuthStateAsync(reporter.OperationId, OperationStatus.Completed, "signalr.xbox.mapping.completed",
                 "Xbox login complete");
 
@@ -494,9 +493,10 @@ public partial class XboxCatalogMappingService
             }
             finally
             {
-                if (refreshGateHeld)
+                // A saved sign-in ended its request right after the save.
+                if (!saved)
                 {
-                    _refreshGate.Release();
+                    await EndRefreshGateRequestAsync(gateRequest, gateRequestEnd);
                 }
 
                 signer.Dispose();
@@ -523,6 +523,18 @@ public partial class XboxCatalogMappingService
         {
             await EmitAuthStateAsync(reporter.OperationId, end.Status, end.StageKey, end.Message, end.Error, end.Context);
         }
+    }
+
+    /// <summary>
+    /// Ends a sign-in's place at the refresh gate: gives the gate back when the sign-in had got it, and leaves the line
+    /// when another run still holds it. Called once per sign-in.
+    /// </summary>
+    private async Task EndRefreshGateRequestAsync(Task gateRequest, CancellationTokenSource gateRequestEnd)
+    {
+        await gateRequestEnd.CancelAsync();
+        // The gate can be handed over while the cancel arrives, so only the finished request says who holds it.
+        await gateRequest.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (gateRequest.IsCompletedSuccessfully) _refreshGate.Release();
     }
 
     /// <summary>
