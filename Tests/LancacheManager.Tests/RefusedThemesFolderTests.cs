@@ -80,9 +80,7 @@ public sealed class RefusedThemesFolderTests : IDisposable
         StateService state = StateTestMethods.CreateStateService(_root);
         ThemeController controller = Controller(_themes.Themes(state, contexts: database.Factory));
         string folder = _themes.ThemesDirectory;
-        // A link to itself refuses every access below it, root included.
-        Directory.Delete(folder);
-        Directory.CreateSymbolicLink(folder, folder);
+        RefusedFolder.Refuse(folder, Path.Combine(folder, "mine.toml"));
 
         await Assert.ThrowsAsync<IOException>(() => controller.GetThemeAsync("mine", CancellationToken.None));
         await Assert.ThrowsAsync<IOException>(() => controller.UploadThemeAsync(
@@ -94,8 +92,7 @@ public sealed class RefusedThemesFolderTests : IDisposable
         Assert.Equal("mine", state.GetDefaultGuestTheme());
 
         // The refused requests freed the lock of the theme files, so a delete is answered again.
-        File.Delete(folder);
-        Directory.CreateDirectory(folder);
+        RefusedFolder.Open(folder);
         await File.WriteAllTextAsync(Path.Combine(folder, "other.toml"), "name = \"Other\"");
         Task<ActionResult<ThemeDeleteResponse>> later = Task.Run(() => controller.DeleteTheme("other"));
         Assert.IsType<OkObjectResult>((await later.WaitAsync(TimeSpan.FromSeconds(30))).Result);

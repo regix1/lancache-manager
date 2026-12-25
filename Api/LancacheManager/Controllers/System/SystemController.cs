@@ -465,26 +465,6 @@ public class SystemController : ControllerBase
                     postgresDatabase = "lancache";
                 if (string.IsNullOrEmpty(postgresUser))
                     postgresUser = "lancache";
-
-                if (hasCredentialsFile)
-                {
-                    try
-                    {
-                        var json = System.IO.File.ReadAllText(credentialsFilePath);
-                        using var doc = System.Text.Json.JsonDocument.Parse(json);
-                        var root = doc.RootElement;
-                        if (string.IsNullOrEmpty(postgresDatabase) && root.TryGetProperty("database", out var dbElement))
-                            postgresDatabase = dbElement.GetString();
-                        if (string.IsNullOrEmpty(postgresUser) && root.TryGetProperty("username", out var userElement))
-                            postgresUser = userElement.GetString();
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex,
-                            "Postgres credentials file {Path} is unreadable or malformed, so the setup screen falls back to the embedded defaults and shows less detail",
-                            credentialsFilePath);
-                    }
-                }
             }
         }
 

@@ -313,9 +313,7 @@ public sealed class SteamApiKeysControllerCancelTests
         try
         {
             StateService state = StateTestMethods.CreateStateService(root);
-            var storage = (SteamAuthStorageService)typeof(StateService)
-                .GetField("_steamAuthStorage", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(state)!;
+            SteamAuthStorageService storage = StateTestMethods.SteamStoreOf(state);
             if (storedKey is not null)
             {
                 storage.UpdateAuthData(auth => auth.SteamApiKey = storedKey, saveSavedLogin: false);

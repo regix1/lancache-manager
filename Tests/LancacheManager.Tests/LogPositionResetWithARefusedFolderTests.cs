@@ -53,10 +53,7 @@ public sealed class LogPositionResetWithARefusedFolderTests
 
         string[] asked = everyDatasource ? ["alpha", "beta"] : [refusedName];
         string refused = fixture.Datasources.GetDatasource(refusedName)!.LogPath;
-        string aside = refused + ".aside";
-        Directory.Move(refused, aside);
-        // A link to itself answers every access with an error, root included.
-        Directory.CreateSymbolicLink(refused, refused);
+        RefusedFolder.Refuse(refused, Path.Combine(refused, logsInHttpFolder ? "http" : "", Stem));
         Assert.Throws<IOException>(() => Directory.GetFiles(refused));
 
         IActionResult? answer = null;
@@ -75,8 +72,7 @@ public sealed class LogPositionResetWithARefusedFolderTests
                 .Select(name => $"refused, but {name} moved to line {SavedPosition(name)}"));
         }
 
-        File.Delete(refused);
-        Directory.Move(aside, refused);
+        RefusedFolder.Open(refused);
         Assert.IsType<OkObjectResult>(await ResetAsync());
         problems.AddRange(asked
             .Where(name => SavedPosition(name) != 0)

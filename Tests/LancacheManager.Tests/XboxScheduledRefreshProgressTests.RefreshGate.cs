@@ -128,7 +128,7 @@ public partial class XboxScheduledRefreshProgressTests
         try
         {
             await harness.Service.StartLoginAsync();
-            await WaitForAsync(() => SignInStates(harness).Contains(OperationStatus.Completed));
+            await WaitForAsync(() => SignInStates(harness.Notifications).Contains(OperationStatus.Completed));
 
             Assert.False(held.IsCompleted, "the refresh ended before the sign-in was saved");
             Assert.True(harness.Service.IsAuthenticated);
@@ -174,13 +174,13 @@ public partial class XboxScheduledRefreshProgressTests
         try
         {
             await harness.Service.StartLoginAsync();
-            await WaitForAsync(() => SignInStates(harness).Contains(OperationStatus.Queued));
+            await WaitForAsync(() => SignInStates(harness.Notifications).Contains(OperationStatus.Queued));
             Assert.True(harness.Service.GetAuthStatus().LoginInProgress, "a sign-in beside a refresh is not reported as in progress");
 
             if (ending == "logout") await harness.Service.LogoutAsync();
             if (ending == "cancel") harness.Service.CancelLogin();
             // The ending is the last thing the sign-in sends, so nothing of it is left to save the login after this.
-            await WaitForAsync(() => SignInStates(harness).Contains(signInEnd));
+            await WaitForAsync(() => SignInStates(harness.Notifications).Contains(signInEnd));
             Assert.False(harness.Service.GetAuthStatus().LoginInProgress);
             Assert.False(held.IsCompleted);
             Assert.Equal(0, RefreshGate(harness).CurrentCount);
@@ -196,7 +196,7 @@ public partial class XboxScheduledRefreshProgressTests
         else Assert.IsAssignableFrom<OperationCanceledException>(ended);
         Assert.Equal(refreshEnd, Assert.Single(harness.Notifications.XboxLifecycleEvents(), e => e.IsTerminal).Status);
         Assert.Equal(ending == "logout" ? null : "replacement", harness.AuthStorage.GetAuthData().RefreshToken);
-        Assert.DoesNotContain(OperationStatus.Completed, SignInStates(harness));
+        Assert.DoesNotContain(OperationStatus.Completed, SignInStates(harness.Notifications));
         await AssertOneMoreRefreshRunsAsync(harness);
     }
 
@@ -214,7 +214,7 @@ public partial class XboxScheduledRefreshProgressTests
         try
         {
             await harness.Service.StartLoginAsync();
-            await WaitForAsync(() => SignInStates(harness).Contains(OperationStatus.Queued));
+            await WaitForAsync(() => SignInStates(harness.Notifications).Contains(OperationStatus.Queued));
             asked = harness.Service.RefreshNowAsync();
         }
         finally
@@ -235,7 +235,7 @@ public partial class XboxScheduledRefreshProgressTests
 
         // It renewed the login the sign-in left, so it ran after the sign-in had ended.
         Assert.Equal(["original", tokenRead], answers.RenewedTokens);
-        await WaitForAsync(() => SignInStates(harness).Contains(approved ? OperationStatus.Completed : OperationStatus.Canceled));
+        await WaitForAsync(() => SignInStates(harness.Notifications).Contains(approved ? OperationStatus.Completed : OperationStatus.Canceled));
         await AssertOneMoreRefreshRunsAsync(harness);
     }
 
@@ -294,10 +294,10 @@ public partial class XboxScheduledRefreshProgressTests
         field.SetValue(harness.Service, limit);
     }
 
-    private static SemaphoreSlim RefreshGate(Harness harness) => (SemaphoreSlim)typeof(XboxCatalogMappingService)
-        .GetField("_refreshGate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(harness.Service)!;
+    private static SemaphoreSlim RefreshGate(Harness harness) =>
+        DepotImportTests.Get<SemaphoreSlim>(harness.Service, "_refreshGate");
 
-    private static List<OperationStatus> SignInStates(Harness harness) => harness.Notifications
+    internal static List<OperationStatus> SignInStates(RecordingNotifications notifications) => notifications
         .EventsFor(SignalREvents.XboxMappingAuthStateChanged)
         .OfType<SignalRNotifications.XboxMappingAuthStateChanged>()
         .Select(state => state.Status)
@@ -327,7 +327,7 @@ public partial class XboxScheduledRefreshProgressTests
             {
                 string body = await request.Content!.ReadAsStringAsync(cancellationToken);
                 if (!body.Contains("grant_type=refresh_token", StringComparison.Ordinal)) return StubHttpMessageHandler.JsonResponse(PollBody);
-                RenewedTokens.Add(body.Split('&').Single(part => part.StartsWith("refresh_token=", StringComparison.Ordinal))["refresh_token=".Length..]);
+                RenewedTokens.Add(StubHttpMessageHandler.SentRefreshToken(body));
             }
 
             return await base.SendAsync(request, cancellationToken);

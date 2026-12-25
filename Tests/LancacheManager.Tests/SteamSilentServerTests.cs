@@ -8,7 +8,6 @@ using System.Security.Cryptography;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Hubs;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using SteamKit2;
@@ -242,7 +241,7 @@ public sealed class SteamSilentServerTests
 
         foreach (Task<IncrementalViabilityCheck> check in running)
             Assert.Equal("errors.steam.connectionFailed", (await check.WaitAsync(atOnce)).StageKey);
-        Assert.Null(Get<SteamAuthStorageService>(fixture.State, "_steamAuthStorage").GetAuthData().RefreshToken);
+        Assert.Null(StateTestMethods.SteamStoreOf(fixture.State).GetAuthData().RefreshToken);
 
         server.AnswersConnect = true;
         steam.SignIn = new SteamSignInRefusalTests.SteamAuthListener(steam.Client, rsa.ExportParameters(false),
@@ -321,7 +320,7 @@ public sealed class SteamSilentServerTests
         AssertCompleted(await ScanAsync(fixture, steam));
 
         Assert.Equal([100u, 100u], asked.Take(2));
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         Assert.Equal(1500u, fixture.State.GetState().LastPicsChangeNumber);
     }
 
@@ -369,7 +368,7 @@ public sealed class SteamSilentServerTests
         AssertCompleted(run, unreadApps: steamAnswers ? 0 : 1);
         Assert.Equal(
             steamAnswers ? $"app {Depot - 1} 'Game O', download 'Game O'" : "no app, download ''",
-            await DescribeDepotAsync(fixture));
+            await DescribeDepotAsync(fixture, Depot));
         Assert.Single(steam.LogonsAfterApps);
     }
 
@@ -423,7 +422,7 @@ public sealed class SteamSilentServerTests
             _service = service;
             _servers = servers;
             ServerList = new LocalServerList(servers);
-            Method("InitializeSteamClient").Invoke(service, null);
+            Invoke(service, "InitializeSteamClient");
             Set(service, "_isLoggedOn", false);
 
             _client = Get<SteamClient>(service, "_steamClient");
@@ -432,8 +431,7 @@ public sealed class SteamSilentServerTests
                 .WithProtocolTypes(ProtocolTypes.Tcp)
                 .WithConnectionTimeout(TimeSpan.FromMinutes(1))
                 .WithServerListProvider(ServerList));
-            typeof(CMClient).GetField("<Configuration>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .SetValue(_client, configuration);
+            Set(_client, "<Configuration>k__BackingField", configuration);
             _client.DebugNetworkListener = this;
 
             CallbackManager manager = Get<CallbackManager>(service, "_manager");
@@ -460,7 +458,7 @@ public sealed class SteamSilentServerTests
         public Task ReconnectAsync(CancellationToken cancellationToken = default) => EnsureSessionAsync(true, cancellationToken);
 
         public Task EnsureSessionAsync(bool forceReconnect = false, CancellationToken cancellationToken = default) =>
-            (Task)Method("EnsureSessionAsync").Invoke(_service, [cancellationToken, forceReconnect, null])!;
+            (Task)Invoke(_service, "EnsureSessionAsync", cancellationToken, forceReconnect, null)!;
 
         /// <summary>Ends the service's wait for a connect or a logon as its limit does after a minute.</summary>
         public void EndWait(string wait) =>
@@ -504,9 +502,6 @@ public sealed class SteamSilentServerTests
             await _callbacks;
             _stop.Dispose();
         }
-
-        private static MethodInfo Method(string name) =>
-            typeof(SteamKit2Service).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
     }
 
     internal sealed class LocalServerList(LocalServer[] servers) : IServerListProvider

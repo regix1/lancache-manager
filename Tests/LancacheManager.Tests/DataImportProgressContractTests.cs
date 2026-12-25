@@ -10,7 +10,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Npgsql;
 
 namespace LancacheManager.Tests;
 
@@ -106,12 +105,8 @@ public class DataImportProgressContractTests
             notifications, tracker, queue,
             new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!);
-        // Both schemas share one test database, which the import refuses as "the same database" when
-        // the host is written the same way; naming the server by its host name keeps the two apart.
-        var sourceConnection = new NpgsqlConnectionStringBuilder(source.ConnectionString) { Host = "localhost" };
 
-        await controller.ImportLancacheManagerAsync(
-            new DataMigrationImportRequest { ConnectionString = sourceConnection.ConnectionString });
+        await controller.ImportLancacheManagerAsync(HistoryImportStoredRowsTests.RequestFor(source));
 
         var run = Assert.Single(tracker.GetRuns().Runs);
         Assert.Equal("failed", run.Status);
@@ -136,7 +131,7 @@ public class DataImportProgressContractTests
     public async Task AFinishedImportSendsItsSummaryKeyAndCountsAsync()
     {
         await using var source = await TestDatabase.CreateAsync();
-        await using var target = await TestDatabase.CreateAsync();
+        await using TestDatabase target = await HistoryImportStoredRowsTests.CreateTargetAsync();
         await using (var context = source.Factory.CreateDbContext())
         {
             context.Downloads.Add(new Download
@@ -147,13 +142,6 @@ public class DataImportProgressContractTests
                 EndTimeUtc = new DateTime(2026, 1, 1, 0, 5, 0, DateTimeKind.Utc)
             });
             await context.SaveChangesAsync();
-        }
-        await using (var context = target.Factory.CreateDbContext())
-        {
-            // Migrated databases keep this default, which the generated test schema omits; the
-            // import's insert leaves the column out, so without it every record fails.
-            await context.Database.ExecuteSqlRawAsync(
-                "ALTER TABLE \"Downloads\" ALTER COLUMN \"IsEvicted\" SET DEFAULT FALSE");
         }
         using var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
         var tracker = new UnifiedOperationTracker(processes, NullLogger<UnifiedOperationTracker>.Instance);
@@ -167,10 +155,8 @@ public class DataImportProgressContractTests
             notifications, tracker, queue,
             new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!);
-        var sourceConnection = new NpgsqlConnectionStringBuilder(source.ConnectionString) { Host = "localhost" };
 
-        await controller.ImportLancacheManagerAsync(
-            new DataMigrationImportRequest { ConnectionString = sourceConnection.ConnectionString });
+        await controller.ImportLancacheManagerAsync(HistoryImportStoredRowsTests.RequestFor(source));
 
         var sent = await SentCompletionAsync(notifications);
         Assert.True(sent.GetProperty("success").GetBoolean());

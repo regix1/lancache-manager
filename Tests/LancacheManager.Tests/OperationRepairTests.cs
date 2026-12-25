@@ -3851,12 +3851,7 @@ public sealed class OperationRepairTests : IDisposable
         Guid removalId;
         await using (var crashed = await DispatchHarness.CreateAsync(root))
         {
-            var removal = crashed.NewRemoval(OperationType.GameRemoval);
-            removal.Target!.SteamDepotIds = [1];
-            removalId = removal.Id;
-            await crashed.Owner.PrepareRepairAsync(removal, CancellationToken.None);
-            await crashed.Owner.StartWorkAsync(removal.Id, "alpha", CancellationToken.None);
-            await crashed.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+            removalId = await crashed.BeginGameRemovalLogStepAsync();
         }
 
         // The app stopped during the purge, so the next start redoes the log step inside startup recovery.
@@ -3893,12 +3888,7 @@ public sealed class OperationRepairTests : IDisposable
         Guid removalId;
         await using (var crashed = await DispatchHarness.CreateAsync(root))
         {
-            var removal = crashed.NewRemoval(OperationType.GameRemoval);
-            removal.Target!.SteamDepotIds = [1];
-            removalId = removal.Id;
-            await crashed.Owner.PrepareRepairAsync(removal, CancellationToken.None);
-            await crashed.Owner.StartWorkAsync(removal.Id, "alpha", CancellationToken.None);
-            await crashed.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+            removalId = await crashed.BeginGameRemovalLogStepAsync();
         }
 
         // Every import of this start stops short, so each attempt of the redo fails until the repair fails out.
@@ -3935,12 +3925,7 @@ public sealed class OperationRepairTests : IDisposable
         Guid removalId;
         await using (var crashed = await DispatchHarness.CreateAsync(root))
         {
-            var removal = crashed.NewRemoval(OperationType.GameRemoval);
-            removal.Target!.SteamDepotIds = [1];
-            removalId = removal.Id;
-            await crashed.Owner.PrepareRepairAsync(removal, CancellationToken.None);
-            await crashed.Owner.StartWorkAsync(removal.Id, "alpha", CancellationToken.None);
-            await crashed.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+            removalId = await crashed.BeginGameRemovalLogStepAsync();
         }
 
         // The redo resets alpha's positions while its log is there, then its import stops short.
@@ -4250,6 +4235,47 @@ public sealed class OperationRepairTests : IDisposable
                 EntityName = "Selected cache",
                 EntityKind = type == OperationType.ServiceRemoval ? "service" : "game"
             }
+        };
+    }
+
+    /// <summary>The record of a removal of Steam's repeated-miss files on one datasource, before its cache step.</summary>
+    internal static OperationRepair NewCorruptionRemoval(Guid id, ResolvedDatasource datasource)
+    {
+        Guid scanId = Guid.NewGuid();
+        return new OperationRepair
+        {
+            Id = id,
+            Type = OperationType.CorruptionRemoval,
+            Name = "Corruption removal: steam",
+            StartedAt = DateTime.UtcNow,
+            Corruption = new CorruptionRepair
+            {
+                ScanId = scanId,
+                ContractVersion = CorruptionReport.SupportedContractVersion,
+                DetectionMethod = CorruptionDetectionMethod.RepeatedMiss,
+                Service = "steam"
+            },
+            Removal = new RemovalRepair
+            {
+                EntityKey = "steam",
+                EntityName = "steam",
+                EntityKind = "service",
+                Service = "steam",
+                DetectionMethod = CorruptionDetectionMethod.RepeatedMiss,
+                CorruptionScanId = scanId
+            },
+            Target = new CacheRepairTarget { Service = "steam" },
+            Sources =
+            [
+                new OperationRepairSource
+                {
+                    Datasource = datasource.Name,
+                    LogRoot = datasource.LogPath,
+                    CacheRoot = datasource.CachePath,
+                    KeyScheme = "monolithic",
+                    ApplyCorruptionCandidates = true
+                }
+            ]
         };
     }
 
@@ -4969,6 +4995,21 @@ public sealed class OperationRepairTests : IDisposable
                 RefreshDetection = true,
                 InvalidateCorruption = true
             };
+        }
+
+        /// <summary>A game removal that began its log step, so a harness disposed after it leaves the step to redo.</summary>
+        internal async Task<Guid> BeginGameRemovalLogStepAsync(string datasource = "alpha")
+        {
+            OperationRepair removal = NewRemoval(OperationType.GameRemoval);
+            removal.Target!.SteamDepotIds = [1];
+            foreach (OperationRepairSource source in removal.Sources)
+            {
+                source.Datasource = datasource;
+            }
+            await Owner.PrepareRepairAsync(removal, CancellationToken.None);
+            await Owner.StartWorkAsync(removal.Id, datasource, CancellationToken.None);
+            await Owner.MarkLogRewriteStartedAsync(removal.Id, datasource);
+            return removal.Id;
         }
 
         // Prepares and starts the record, lets the test change it while it runs, then records the outcome.

@@ -66,16 +66,9 @@ public sealed class SteamSignInRefusalTests : IDisposable
     [Fact]
     public async Task ARefusedEmailCode_ReturnsAKeyedBadRequestChallengeAsync()
     {
-        using RSA rsa = RSA.Create(2048);
         SteamKit2Service service = _lifetime.CreateService(SteamLoginOperationLifetimeTests.CreateTracker());
         SteamClient client = AttachConnectedClient(service);
-        client.DebugNetworkListener = new SteamAuthListener(
-            client,
-            rsa.ExportParameters(false),
-            EResult.OK,
-            EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode,
-            EResult.OK,
-            EResult.InvalidLoginAuthCode);
+        client.DebugNetworkListener = SteamGuardCodeResubmitTests.KeptSignIn.NewAuth(client, EResult.InvalidLoginAuthCode);
 
         IntegrationCaller caller = new(Guid.NewGuid(), Guid.NewGuid(), true);
         SteamAuthStorageService storage =

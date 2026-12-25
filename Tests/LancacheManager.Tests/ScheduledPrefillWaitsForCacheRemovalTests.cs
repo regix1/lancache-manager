@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Reflection;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
@@ -66,7 +65,8 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
         Guid removal = test.BeginRepair();
         await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
 
-        Guid? runNow = test.Scheduler.TriggerServiceRun(PrefillPlatform.Steam, test.ScheduleId(PrefillPlatform.Steam));
+        Guid? runNow = test.Scheduler.TriggerServiceRun(
+            PrefillPlatform.Steam, ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.Steam));
         await test.EndDetachedRunsAsync();
 
         OperationRun row = test.Tracker.GetRuns().Runs.Single(run => run.OperationId == runNow);
@@ -137,7 +137,7 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
             _state.StateService.SetScheduledPrefillConfig(config);
             foreach (PrefillPlatform platform in new[] { PrefillPlatform.Steam, PrefillPlatform.Riot })
                 SetLastRun(platform, Basis);
-            Scheduler = NewScheduler();
+            Scheduler = ScheduledPrefillRecoveryTests.CreateScheduler(_services, _state.StateService);
         }
 
         public static async Task<Harness> CreateAsync(string kind) =>
@@ -157,19 +157,18 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
             MaxConcurrency = new ScheduledPrefillMaxConcurrencyDto { Mode = ScheduledPrefillMaxConcurrencyMode.Auto }
         };
 
-        public Guid ScheduleId(PrefillPlatform platform) => _state.StateService.GetScheduledPrefillConfig()
-            .GetSchedulesInRunOrder().Single(schedule => schedule.ServiceId == platform).ScheduleId;
-
         public DateTime? LastRun(PrefillPlatform platform) =>
-            _state.StateService.GetScheduledPrefillServiceLastRun(ScheduleId(platform).ToString("N"));
+            _state.StateService.GetScheduledPrefillServiceLastRun(
+                ScheduledPrefillConfigFactory.GetDefaultScheduleId(platform).ToString("N"));
 
         public void SetLastRun(PrefillPlatform platform, DateTime lastRun) =>
-            _state.StateService.SetScheduledPrefillServiceLastRun(ScheduleId(platform).ToString("N"), lastRun);
+            _state.StateService.SetScheduledPrefillServiceLastRun(
+                ScheduledPrefillConfigFactory.GetDefaultScheduleId(platform).ToString("N"), lastRun);
 
         /// <summary>The Steam schedule's runs in the run list, each of which has a card.</summary>
         public OperationRun[] SteamRuns()
         {
-            Guid scheduleId = ScheduleId(PrefillPlatform.Steam);
+            Guid scheduleId = ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.Steam);
             return Tracker.GetRuns().Runs.Where(run => run.ScheduleId == scheduleId).ToArray();
         }
 
@@ -190,8 +189,7 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
             return id;
         }
 
-        public Task EndDetachedRunsAsync() => Task.WhenAll(((ConcurrentDictionary<Guid, Task>)typeof(ScheduledPrefillService)
-            .GetField("_detachedRuns", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Scheduler)!).Values).WaitAsync(Bound);
+        public Task EndDetachedRunsAsync() => Task.WhenAll(DetachedRuns(Scheduler).Values).WaitAsync(Bound);
 
         public Task WaitForStartAsync() => OperationRepairTests.WaitForAsync(() => Prefill.Client.StartCount == 1);
 
@@ -208,11 +206,8 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
         public void RestartScheduler()
         {
             Scheduler.Dispose();
-            Scheduler = NewScheduler();
+            Scheduler = ScheduledPrefillRecoveryTests.CreateScheduler(_services, _state.StateService);
         }
-
-        private ScheduledPrefillService NewScheduler() => new(NullLogger<ScheduledPrefillService>.Instance,
-            _services.GetRequiredService<IServiceScopeFactory>(), _state.StateService);
 
         public async ValueTask DisposeAsync()
         {

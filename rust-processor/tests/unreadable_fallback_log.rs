@@ -11,15 +11,9 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use ingest_run::IngestSchema;
+use ingest_run::{steam_line, IngestSchema};
 use lancache_processor::{log_purge, log_resume};
 use serde_json::{json, Value};
-
-fn steam_line(url: &str) -> String {
-    format!(
-        "[steam] 10.0.2.9 / - - - [03/Jan/2026:12:00:00 +0000] \"GET {url} HTTP/1.1\" 200 64 \"-\" \"Valve/Steam HTTP Client 1.0\" \"MISS\" \"lancache.steamcontent.com\" \"-\"\n"
-    )
-}
 
 /// One import pass over `logs` while `refused` may not be opened.
 fn import(

@@ -57,4 +57,7 @@ internal sealed class StubHttpMessageHandler(
         {
             Content = new StringContent(json, Encoding.UTF8, "application/json")
         };
+
+    internal static string SentRefreshToken(string body) =>
+        body.Split('&').Single(part => part.StartsWith("refresh_token=", StringComparison.Ordinal))["refresh_token=".Length..];
 }

@@ -150,17 +150,13 @@ public sealed class FirstStartSeedRepairTests : IDisposable
         {
             stopped.State.SetLogSourcePositions("alpha", _counted);
         }
-        OperationRepair removal = stopped.NewRemoval(OperationType.GameRemoval);
-        removal.Target!.SteamDepotIds = [1];
-        await stopped.Owner.PrepareRepairAsync(removal, CancellationToken.None);
-        await stopped.Owner.StartWorkAsync(removal.Id, "alpha", CancellationToken.None);
-        await stopped.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+        Guid removalId = await stopped.BeginGameRemovalLogStepAsync();
         if (begunAgainAfterTheCount)
         {
             stopped.State.SetLogSourcePositions("alpha", _counted);
-            await stopped.Owner.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+            await stopped.Owner.MarkLogRewriteStartedAsync(removalId, "alpha");
         }
-        return removal.Id;
+        return removalId;
     }
 
     /// <summary>

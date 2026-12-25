@@ -124,17 +124,8 @@ impl IngestSchema {
         let logs = temp.path().join("logs");
         fs::create_dir_all(&logs).unwrap();
         fs::write(logs.join(file_name), lines).unwrap();
-        let positions = temp.path().join("positions.json");
-        fs::write(&positions, r#"{"schema_version":1,"sources":{}}"#).unwrap();
 
-        Command::new(env!("CARGO_BIN_EXE_log_processor"))
-            .arg(&logs)
-            .arg(temp.path().join("progress.json"))
-            .arg(if auto_map { "1" } else { "0" })
-            .arg("default")
-            .arg(&positions)
-            .env("DATABASE_URL", self.scoped_database_url())
-            .env("TZ", "UTC")
+        self.processor_command(&logs, temp.path(), &serde_json::json!({}), auto_map)
             .output()
             .unwrap()
     }
@@ -165,6 +156,19 @@ impl IngestSchema {
         source_positions: &serde_json::Value,
         environment: &[(&str, &OsStr)],
     ) -> Command {
+        let mut command = self.processor_command(logs, state, source_positions, false);
+        command.envs(environment.iter().copied());
+        command
+    }
+
+    /// `log_processor` over `logs`, not started yet, with its positions and progress files in `state`.
+    fn processor_command(
+        &self,
+        logs: &Path,
+        state: &Path,
+        source_positions: &serde_json::Value,
+        auto_map: bool,
+    ) -> Command {
         let positions = state.join("positions.json");
         fs::write(
             &positions,
@@ -175,12 +179,11 @@ impl IngestSchema {
         command
             .arg(logs)
             .arg(state.join("progress.json"))
-            .arg("0")
+            .arg(if auto_map { "1" } else { "0" })
             .arg("default")
             .arg(&positions)
             .env("DATABASE_URL", self.scoped_database_url())
-            .env("TZ", "UTC")
-            .envs(environment.iter().copied());
+            .env("TZ", "UTC");
         command
     }
 
@@ -192,6 +195,13 @@ impl IngestSchema {
             .unwrap();
         self.admin.close().await;
     }
+}
+
+#[allow(dead_code)] // each test binary compiles this module; only some tests write a plain Steam line
+pub fn steam_line(url: &str) -> String {
+    format!(
+        "[steam] 10.0.2.9 / - - - [03/Jan/2026:12:00:00 +0000] \"GET {url} HTTP/1.1\" 200 64 \"-\" \"Valve/Steam HTTP Client 1.0\" \"MISS\" \"lancache.steamcontent.com\" \"-\"\n"
+    )
 }
 
 #[allow(dead_code)] // each test binary compiles this module; only removal tests seed rows directly

@@ -17,12 +17,10 @@ public sealed class CorruptionRemovalAfterAFailedLogStepTests
         const CorruptionDetectionMethod method = CorruptionDetectionMethod.RepeatedMiss;
         await using var fixture = new CorruptionRemovalContractTests.RemovalRun(method, transport: true, datasourceCount: 2);
         Task<bool> run = fixture.RunAsync();
-        CorruptionRemovalEvidence started = await fixture.Pipe!.ConnectAsync();
-        Assert.Equal("default", started.Datasource);
+        await fixture.ExpectAsync("default", "remove");
         Guid operationId = Assert.Single(fixture.Tracker.GetActiveOperations(OperationType.CorruptionRemoval)).Id;
-        await fixture.Pipe.SendAsync(CorruptionRemovalContractTests.Completion(method, second: false), 0);
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.Pipe!.SendAsync(CorruptionRemovalContractTests.Completion(method, second: false), 0);
+        await fixture.ExpectAsync("default", "remove-logs");
         await fixture.Pipe.SendAsync(
             """{"status":"failed","stageKey":"failed","percentComplete":25,"filesProcessed":0,"totalFiles":1,"context":{"errorDetail":"Permission denied (os error 13)"}}""",
             7);
@@ -43,9 +41,7 @@ public sealed class CorruptionRemovalAfterAFailedLogStepTests
         Assert.Equal("default", warning.Context["datasources"]);
 
         // The repair finishes the first datasource's log step.
-        CorruptionRemovalEvidence redone = await fixture.Pipe.ConnectAsync();
-        Assert.Equal("default", redone.Datasource);
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
         await fixture.Pipe.SendAsync(CorruptionRemovalContractTests.LogCompletion(second: false), 0);
         OperationRepair repair = await fixture.WaitForCompletedRepairAsync(operationId);
         Assert.Equal(OperationStatus.Completed, repair.Outcome);

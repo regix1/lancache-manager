@@ -25,9 +25,7 @@ public sealed class LogCountOrListingFailedTests
         {
             if (path == beta)
             {
-                Directory.Move(beta, beta + ".aside");
-                // A link to itself answers every access with an error, root included.
-                Directory.CreateSymbolicLink(beta, beta);
+                RefusedFolder.Refuse(beta, Path.Combine(beta, Stem));
             }
             return Task.FromResult(new LogLineCountResult(20, 1, new Dictionary<string, long> { [Stem] = 20 }));
         };
@@ -67,7 +65,7 @@ public sealed class LogCountOrListingFailedTests
         Assert.Equal(SavedLine, fixture.State.GetLogSourcePositions("alpha")[Stem]);
     }
 
-    private static async Task AssertRefusedAsync(Func<Task<IActionResult>> send)
+    internal static async Task AssertRefusedAsync(Func<Task> send)
     {
         Exception? refusal = await Record.ExceptionAsync(send);
         Assert.Equal("errors.logs.countFailed", Assert.IsType<ServiceUnavailableException>(refusal).StageKey);

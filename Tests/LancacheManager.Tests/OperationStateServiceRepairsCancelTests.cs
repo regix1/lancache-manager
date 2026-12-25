@@ -1,4 +1,9 @@
+using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace LancacheManager.Tests;
@@ -83,5 +88,38 @@ public sealed class OperationStateServiceRepairsCancelTests : IDisposable
             retryEntered.Task,
             Task.Delay(TimeSpan.FromMilliseconds(300), testCts.Token));
         Assert.NotSame(retryEntered.Task, finished);
+    }
+
+    [Fact]
+    public async Task StartAsync_HasLoadedTheSavedOperationsWhenItReturnsAsync()
+    {
+        Guid saved = Guid.NewGuid();
+        StateService state = StateTestMethods.CreateStateService(_root);
+        state.UpdateOperationStates(states => states.Add(new()
+        {
+            Id = saved,
+            Type = OperationType.CorruptionDetection
+        }));
+        ProcessManager processes = new(NullLogger<ProcessManager>.Instance);
+        OperationRepairTests.HostLifetime lifetime = new();
+        using OperationStateService owner = new(
+            NullLogger<OperationStateService>.Instance,
+            new ConfigurationBuilder().Build(),
+            state,
+            scopes: null!,
+            lifetime,
+            processes,
+            new UnifiedOperationTracker(processes, NullLogger<UnifiedOperationTracker>.Instance));
+
+        await owner.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.Contains(owner.GetAllStates(), operation => operation.Key == saved.ToString());
+        }
+        finally
+        {
+            lifetime.StopApplication();
+            await owner.StopAsync(CancellationToken.None);
+        }
     }
 }

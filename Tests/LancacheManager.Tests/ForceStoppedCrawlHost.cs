@@ -124,7 +124,7 @@ internal sealed class ForceStoppedCrawlHost : IAsyncDisposable
         var clients = new SingleHandlerHttpClients(steamApi);
         var steamStore = new SteamService(clients.CreateClient(string.Empty), NullLogger<SteamService>.Instance);
         var state = StateTestMethods.CreateStateService(root);
-        var storage = (SteamAuthStorageService)CacheScanGateHarness.GetField(state, "_steamAuthStorage")!;
+        SteamAuthStorageService storage = StateTestMethods.SteamStoreOf(state);
         var pics = new PicsDataService(NullLogger<PicsDataService>.Instance, scopes, paths, state);
         state.UpdateState(saved => saved.SetupCompleted = true);
         var service = new SteamKit2Service(

@@ -5,13 +5,10 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Services;
-using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using SteamKit2;
@@ -31,8 +28,6 @@ public sealed class SteamAppTextsTests
     internal const uint Depot = 5101;
     private const string AddressHost = "clientconfig.akamai.steamstatic.com";
     private const string UnreadWarning = "common.notifications.warnings.orphanDepotsNotResolved";
-
-    private static readonly TimeSpan _scanLimit = TimeSpan.FromSeconds(90);
 
     [Theory]
     [InlineData("main", false)]
@@ -82,7 +77,7 @@ public sealed class SteamAppTextsTests
 
         OperationRun run = await ScanAsync(fixture, steam);
 
-        Assert.Equal(expected, await DescribeDepotAsync(fixture));
+        Assert.Equal(expected, await DescribeDepotAsync(fixture, Depot));
         AssertCompleted(run);
         await AssertPendingAsync(fixture);
     }
@@ -112,7 +107,7 @@ public sealed class SteamAppTextsTests
         Assert.Equal([100u, 60u], next.Requests[0].Apps);
         AssertCompleted(second);
         await AssertPendingAsync(fixture);
-        Assert.Equal("app 100 'Game A', download 'Game A'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game A', download 'Game A'", await DescribeDepotAsync(fixture, Depot));
     }
 
     [Fact]
@@ -205,7 +200,7 @@ public sealed class SteamAppTextsTests
 
         OperationRun run = await ScanAsync(fixture, steam);
 
-        Assert.Equal("app 100 'Game B Extra', download 'Game B Extra'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game B Extra', download 'Game B Extra'", await DescribeDepotAsync(fixture, Depot));
         AssertCompleted(run);
         await AssertPendingAsync(fixture);
     }
@@ -249,7 +244,7 @@ public sealed class SteamAppTextsTests
 
         await AssertPendingAsync(fixture, 100);
         AssertCompleted(run, unreadApps: 1);
-        Assert.Equal("no app, download ''", await DescribeDepotAsync(fixture));
+        Assert.Equal("no app, download ''", await DescribeDepotAsync(fixture, Depot));
     }
 
     [Theory]
@@ -364,7 +359,7 @@ public sealed class SteamAppTextsTests
         steam.Texts[100] = AppText(100, "Game A", "game", Lists(Depot));
         OperationRun run = await ScanAsync(fixture, steam);
 
-        Assert.Equal("app 100 'Game A', download 'Game A'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game A', download 'Game A'", await DescribeDepotAsync(fixture, Depot));
         AssertCompleted(run);
         await AssertPendingAsync(fixture);
     }
@@ -384,7 +379,7 @@ public sealed class SteamAppTextsTests
 
         steam.FailCallback = null;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 100 'Game A', download 'Game A'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game A', download 'Game A'", await DescribeDepotAsync(fixture, Depot));
     }
 
     [Fact]
@@ -400,7 +395,7 @@ public sealed class SteamAppTextsTests
         fixture.Source = """{"applist":{"apps":[{"appid":400,"name":"L"}]}}""";
         AssertCompleted(await ScanAsync(fixture, steam, full: true));
 
-        Assert.Equal("app 100 'Game A', download 'Game A'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game A', download 'Game A'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -437,7 +432,7 @@ public sealed class SteamAppTextsTests
         AssertCompleted(await ScanAsync(fixture, steam, full: true));
 
         Assert.Contains(steam.Requests, request => request.Apps.Contains(500u));
-        Assert.Equal("app 500 'Game Y', download 'Game Y'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Game Y', download 'Game Y'", await DescribeDepotAsync(fixture, Depot));
     }
 
     [Fact]
@@ -450,13 +445,13 @@ public sealed class SteamAppTextsTests
         steam.Unsent.Add(500);
 
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 500 '', download ''", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 '', download ''", await DescribeDepotAsync(fixture, Depot));
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 500 '', download ''", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 '', download ''", await DescribeDepotAsync(fixture, Depot));
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -476,7 +471,7 @@ public sealed class SteamAppTextsTests
         steam.ChangeNumber = 102;
         AssertCompleted(await ScanAsync(fixture, steam));
 
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
     }
 
     [Fact]
@@ -499,7 +494,7 @@ public sealed class SteamAppTextsTests
 
         await AssertPendingAsync(fixture, 500);
         await AssertUndecidedAsync(fixture, (Depot, 500, 100));
-        Assert.StartsWith("app 500 ", await DescribeDepotAsync(fixture), StringComparison.Ordinal);
+        Assert.StartsWith("app 500 ", await DescribeDepotAsync(fixture, Depot), StringComparison.Ordinal);
     }
 
     // The tool and the first game are read. The second game, which lists the depot too, is not.
@@ -515,13 +510,13 @@ public sealed class SteamAppTextsTests
         SteamWithTexts steam = ToolWithAnUnreadGame(fixture, unreadGameLists: true);
 
         await ScanAsync(fixture, steam, full: true);
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture, 200);
         await AssertUndecidedAsync(fixture);
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam, nextIsFull));
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -534,13 +529,13 @@ public sealed class SteamAppTextsTests
         SteamWithTexts steam = ToolWithAnUnreadGame(fixture, unreadGameLists);
 
         await ScanAsync(fixture, steam, full: true);
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture, 200);
         await AssertUndecidedAsync(fixture, (Depot, 500, 100));
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal(expected, await DescribeDepotAsync(fixture));
+        Assert.Equal(expected, await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -558,7 +553,7 @@ public sealed class SteamAppTextsTests
 
         await ScanAsync(fixture, steam, full: true);
 
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture, 200);
         await AssertUndecidedAsync(fixture);
     }
@@ -578,12 +573,12 @@ public sealed class SteamAppTextsTests
         steam.Texts[500] = AppText(500, "Tool T", "tool", Lists(Depot));
 
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture, 8999, 9000, 9001);
         await AssertUndecidedAsync(fixture, (Depot, 500, 100));
 
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture, 8999, 9000, 9001);
         await AssertUndecidedAsync(fixture);
     }
@@ -599,7 +594,7 @@ public sealed class SteamAppTextsTests
 
         await ScanAsync(fixture, steam, full: true);
 
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture, 200);
         await AssertUndecidedAsync(fixture);
     }
@@ -620,11 +615,11 @@ public sealed class SteamAppTextsTests
         steam.Unsent.Add(100);
         if (toolUnread) steam.Unsent.Add(500);
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
     }
 
     // The same tool gets a new depot. The one game that lists it lists the old depot too.
@@ -639,11 +634,11 @@ public sealed class SteamAppTextsTests
         steam.Texts[500] = AppText(500, "Tool T", "tool", Lists(Depot) + " " + Lists(5102));
         steam.Unsent.Add(500);
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
     }
 
     // The published map lists the tool and the game as unread, and the next scan reads both.
@@ -656,13 +651,13 @@ public sealed class SteamAppTextsTests
              "depotMappings":{"5101":{"ownerId":500,"appIds":[500,100,200],"appNames":["Tool T","Game X","Game Z"],"discoveredAt":"2026-01-01T00:00:00Z"}}}
             """;
         Assert.True(await fixture.Service.ImportFromGitHubAsync());
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
 
         var steam = new SteamWithTexts { ChangeNumber = 201 };
         steam.Texts[100] = AppText(100, "Game X", "game", Lists(Depot, owner: 500));
         steam.Texts[500] = AppText(500, "Tool T", "tool", Lists(Depot));
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -678,7 +673,7 @@ public sealed class SteamAppTextsTests
         await using Fixture fixture = await CreateFixtureAsync();
         SteamWithTexts steam = GameWithAnUnreadOwner(ownerType);
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 500 '', download ''", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 '', download ''", await DescribeDepotAsync(fixture, Depot));
 
         await SeedDownloadAsync(fixture, 9001);
         steam.Address = (_, _) => HttpStatusCode.OK;
@@ -694,7 +689,7 @@ public sealed class SteamAppTextsTests
         }
 
         await ScanAsync(fixture, steam);
-        Assert.Equal(expected, await DescribeDepotAsync(fixture));
+        Assert.Equal(expected, await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -737,7 +732,7 @@ public sealed class SteamAppTextsTests
         // Steam names no change now, so the scan has only the lists to go by.
         steam.ChangedApps = [];
         AssertCompleted(await ScanAsync(fixture, steam, service: restarted));
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -757,7 +752,7 @@ public sealed class SteamAppTextsTests
 
         steam.Unsent.Clear();
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -776,7 +771,7 @@ public sealed class SteamAppTextsTests
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal($"app {Depot - 1} 'Game O', download 'Game O'", await DescribeDepotAsync(fixture));
+        Assert.Equal($"app {Depot - 1} 'Game O', download 'Game O'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -800,7 +795,7 @@ public sealed class SteamAppTextsTests
         steam.Address = (_, _) => HttpStatusCode.OK;
         steam.ChangeNumber = 201;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -833,11 +828,11 @@ public sealed class SteamAppTextsTests
         steam.Unsent.Clear();
         steam.Unsent.Add(100);
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
 
         steam.Unsent.Clear();
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -848,11 +843,11 @@ public sealed class SteamAppTextsTests
         await StoreOwnerAsync(fixture, depotId: 5501, appId: 500, "Tool T");
         SteamWithTexts steam = GameWithAnUnreadOwner("tool");
         await ScanAsync(fixture, steam);
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -870,7 +865,7 @@ public sealed class SteamAppTextsTests
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -888,12 +883,12 @@ public sealed class SteamAppTextsTests
         steam.Unsent.Add(100);
         if (toolIsRead) steam.Unsent.Remove(500);
         await ScanAsync(fixture, steam, full: true);
-        if (toolIsRead) Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        if (toolIsRead) Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         else await AssertUndecidedAsync(fixture, (Depot, 500, 100));
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -917,11 +912,11 @@ public sealed class SteamAppTextsTests
         fixture.Source = """{"applist":{"apps":[{"appid":100,"name":"L"},{"appid":400,"name":"L"},{"appid":500,"name":"L"}]}}""";
         SteamWithTexts steam = GameWithAnUnreadOwner("tool");
         await ScanAsync(fixture, steam, full: true);
-        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 500 'Tool T', download 'Tool T'", await DescribeDepotAsync(fixture, Depot));
 
         steam.Address = (_, _) => HttpStatusCode.OK;
         AssertCompleted(await ScanAsync(fixture, steam));
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 
@@ -1008,13 +1003,7 @@ public sealed class SteamAppTextsTests
     internal static Exception TimedOut(string step)
     {
         var timeout = new TimeoutException("Steam did not answer");
-        return step == "connect"
-            ? new ServiceUnavailableException("LANCache Manager could not reach Steam.", timeout)
-            {
-                StageKey = HttpClientExtensions.HostUnreachableStageKey,
-                Context = new Dictionary<string, object?> { ["host"] = "Steam" }
-            }
-            : timeout;
+        return step == "connect" ? SteamUnreachable(timeout) : timeout;
     }
 
     internal static void AssertCompleted(OperationRun run, int unreadApps = 0)
@@ -1031,11 +1020,6 @@ public sealed class SteamAppTextsTests
         Assert.Equal(unreadApps, warning.Context["count"]);
     }
 
-    internal static bool IsScanStage(string name, JsonElement content, string stageKey) =>
-        name == "DepotMappingProgress"
-        && content.TryGetProperty("StageKey", out JsonElement stage)
-        && stage.GetString() == stageKey;
-
     private static void CancelScanAt(Fixture fixture, string stageKey) => fixture.Events.BeforeSend = (name, content) =>
     {
         if (IsScanStage(name, content, stageKey)) Get<CancellationTokenSource>(fixture.Service, "_currentRebuildCts").Cancel();
@@ -1046,15 +1030,7 @@ public sealed class SteamAppTextsTests
     {
         service ??= fixture.Service;
         SteamClient client = steam.Attach(service);
-
-        Guid? operationId = await service.StartRebuildAsync(
-            incrementalOnly: !full, new RunNotice(NotificationMode.Manual, RunTrigger.Manual), CancellationToken.None);
-        await Get<Task>(service, "_currentBuildTask").WaitAsync(_scanLimit);
-
-        Assert.Null(Get<object?>(client, "connection"));
-        Assert.Null(Get<object?>(client, "connectionSetupTask"));
-        return Assert.Single(
-            Get<UnifiedOperationTracker>(service, "_operationTracker").GetRuns().Runs, run => run.OperationId == operationId);
+        return await RunScanAsync(service, client, full);
     }
 
     internal static async Task<Fixture> CreateFixtureAsync(bool signedIn = false)
@@ -1066,29 +1042,10 @@ public sealed class SteamAppTextsTests
         fixture.StoreAnswer = "{}";
         if (signedIn)
         {
-            Get<SteamAuthStorageService>(fixture.State, "_steamAuthStorage").SaveAuthData(new SteamAuthData
-            {
-                Mode = SteamAuthMode.Authenticated.ToWireString(),
-                Username = "steam-user",
-                RefreshToken = "steam-token"
-            });
+            SteamSignOutAtDepotRunEndTests.SignIn(StateTestMethods.SteamStoreOf(fixture.State));
         }
 
         return fixture;
-    }
-
-    private static async Task StoreOwnerAsync(Fixture fixture, uint depotId, uint appId, string name)
-    {
-        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
-        db.SteamDepotMappings.Add(new SteamDepotMapping
-        {
-            DepotId = depotId,
-            AppId = appId,
-            AppName = name,
-            IsOwner = true,
-            DiscoveredAt = fixture.PreviousCrawl
-        });
-        await db.SaveChangesAsync();
     }
 
     private static async Task NameDownloadAsync(Fixture fixture, uint appId, string name)
@@ -1098,19 +1055,6 @@ public sealed class SteamAppTextsTests
             .SetProperty(row => row.SteamAppId, (long)appId)
             .SetProperty(row => row.GameName, name)
             .SetProperty(row => row.GameImageUrl, "https://example.invalid/tool.jpg"));
-    }
-
-    /// <summary>The game the table and the download name for the depot, as the Downloads page shows it.</summary>
-    internal static async Task<string> DescribeDepotAsync(Fixture fixture)
-    {
-        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
-        SteamDepotMapping? owner = await db.SteamDepotMappings.AsNoTracking()
-            .SingleOrDefaultAsync(row => row.DepotId == Depot && row.IsOwner);
-        Download download = await db.Downloads.AsNoTracking().SingleAsync(row => row.DepotId == Depot);
-        Assert.Equal(owner?.AppId, download.SteamAppId);
-        return owner is null
-            ? $"no app, download '{download.GameName}'"
-            : $"app {owner.AppId} '{owner.AppName}', download '{download.GameName}'";
     }
 
     private static async Task<int> CountNamedGamesAsync(Fixture fixture)
@@ -1247,10 +1191,6 @@ public sealed class SteamAppTextsTests
             }
         }
 
-        /// <summary>
-        /// The client counts as connected although it has no connection, so a new logon sends only its message. The
-        /// service's own callback loop does not run here, so the answer is handed to the service at once.
-        /// </summary>
         private void AnswerLogon()
         {
             LogonsAfterApps.Add(_appsAsked);
@@ -1260,14 +1200,7 @@ public sealed class SteamAppTextsTests
                 return;
             }
 
-            if (LogonAnswer is not { } result) return;
-
-            var answer = new ClientMsgProtobuf<CMsgClientLogonResponse>(EMsg.ClientLogOnResponse);
-            answer.Body.eresult = (int)result;
-            _client.GetHandler<SteamUser>()!.HandleMsg(new PacketClientMsgProtobuf(EMsg.ClientLogOnResponse, answer.Serialize()));
-            while (_callbacks.RunCallbacks())
-            {
-            }
+            if (LogonAnswer is { } result) AcceptLogon(_client, _callbacks, result);
         }
 
         private void AnswerApps(ClientMsgProtobuf<CMsgClientPICSProductInfoRequest> request)

@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::str::FromStr;
 
-use ingest_run::IngestSchema;
+use ingest_run::{steam_line, IngestSchema};
 use lancache_processor::log_purge;
 use sqlx::postgres::PgConnectOptions;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -90,7 +90,7 @@ async fn lost_database_connection_and_non_permission_check_failure_are_classifie
     fs::create_dir_all(&logs).unwrap();
     fs::write(
         logs.join("access.log"),
-        "[steam] 10.0.2.9 / - - - [03/Jan/2026:12:00:00 +0000] \"GET /depot/480/chunk/1111111111111111111111111111111111111111 HTTP/1.1\" 200 64 \"-\" \"Valve/Steam HTTP Client 1.0\" \"MISS\" \"lancache.steamcontent.com\" \"-\"\n",
+        steam_line("/depot/480/chunk/1111111111111111111111111111111111111111"),
     )
     .unwrap();
     let mut import = schema.import_command(
@@ -123,7 +123,7 @@ async fn lost_database_connection_and_non_permission_check_failure_are_classifie
     fs::create_dir_all(&misleading_logs).unwrap();
     fs::write(
         misleading_logs.join("access.log"),
-        "[steam] 10.0.2.9 / - - - [03/Jan/2026:12:00:00 +0000] \"GET /depot/480/chunk/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HTTP/1.1\" 200 64 \"-\" \"Valve/Steam HTTP Client 1.0\" \"HIT\" \"lancache.steamcontent.com\" \"-\"\n",
+        steam_line("/depot/480/chunk/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
     )
     .unwrap();
     let check_path = purge_temp.path().join("check.json");

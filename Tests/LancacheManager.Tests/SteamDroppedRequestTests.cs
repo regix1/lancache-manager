@@ -79,6 +79,10 @@ public sealed class SteamDroppedRequestTests
             steam.Requests, ended, changedAppRead, harness.State.GetState().LastPicsChangeNumber != changeNumberBefore);
     }
 
+    /// <summary>Calls a method of SteamKit2's own list of open requests.</summary>
+    internal static object? InvokeJobs(object jobs, string method, params object?[] args) =>
+        jobs.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(jobs, args);
+
     private sealed record ScanEnd(List<EMsg> Requests, bool Ended, bool ChangedAppRead, bool ChangeNumberMoved);
 
     /// <summary>Posted for a request that will be dropped; the scan's own wait hands it out once it waits for that request.</summary>
@@ -151,8 +155,5 @@ public sealed class SteamDroppedRequestTests
             CacheScanGateHarness.SetField(_harness.Service, "_sessionVersion", version + 1);
             InvokeJobs(jobs, "FailJob", request);
         }
-
-        private static object? InvokeJobs(object jobs, string method, params object?[] args) =>
-            jobs.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(jobs, args);
     }
 }

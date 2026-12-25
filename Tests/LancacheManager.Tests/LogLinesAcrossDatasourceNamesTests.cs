@@ -17,7 +17,6 @@ namespace LancacheManager.Tests;
 public sealed class LogLinesAcrossDatasourceNamesTests
 {
     private const string Stem = "access.log";
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
 
     private enum AppStart
     {
@@ -66,14 +65,13 @@ public sealed class LogLinesAcrossDatasourceNamesTests
                 for (int index = 0; index < order.Length; index++)
                 {
                     using LogsControllerRustFileOperationsTests.ControllerFixture start = install.NewStart(order[index]);
-                    await StartMonitorAsync(start);
+                    await DatasourceFoundAtALaterStartTests.RunStartAsync(start, start.State);
                     install.WriteLines(2);
                     install.Import(start);
                     if (index == shortened)
                     {
-                        string name = NameOf(start);
-                        var removed = new Dictionary<string, long> { [Stem] = install.RemoveLines(int.MaxValue) };
-                        start.State.ReduceLogPositionsAfterPurge(name, removed, removed);
+                        string name = DatasourceFoundAtALaterStartTests.OnlyName(start);
+                        DatasourceFoundAtALaterStartTests.RemoveReadLines(start.State, name, install.RemoveLines(int.MaxValue));
                     }
                 }
 
@@ -97,7 +95,7 @@ public sealed class LogLinesAcrossDatasourceNamesTests
                 using var install = new Install();
                 using (LogsControllerRustFileOperationsTests.ControllerFixture start = install.NewStart(first))
                 {
-                    await StartMonitorAsync(start);
+                    await DatasourceFoundAtALaterStartTests.RunStartAsync(start, start.State);
                     install.WriteLines(3);
                     install.Import(start);
                     install.Rotate();
@@ -111,7 +109,7 @@ public sealed class LogLinesAcrossDatasourceNamesTests
                 }
                 install.WriteLines(2);
                 using LogsControllerRustFileOperationsTests.ControllerFixture renamed = install.NewStart(next);
-                await StartMonitorAsync(renamed);
+                await DatasourceFoundAtALaterStartTests.RunStartAsync(renamed, renamed.State);
                 install.Import(renamed);
                 if (!deletedBeforeTheStart)
                 {
@@ -143,7 +141,7 @@ public sealed class LogLinesAcrossDatasourceNamesTests
                 Guid removalId;
                 using (LogsControllerRustFileOperationsTests.ControllerFixture start = install.NewStart(first))
                 {
-                    await StartMonitorAsync(start);
+                    await DatasourceFoundAtALaterStartTests.RunStartAsync(start, start.State);
                     install.WriteLines(5);
                     install.Import(start);
                     removalId = await StopAfterTheCacheStepAsync(install, start);
@@ -153,18 +151,18 @@ public sealed class LogLinesAcrossDatasourceNamesTests
                 using LogsControllerRustFileOperationsTests.ControllerFixture renamed = install.NewStart(next);
                 if (order == RepairOrder.AfterTheStartOfTheMonitor)
                 {
-                    await StartMonitorAsync(renamed);
+                    await DatasourceFoundAtALaterStartTests.RunStartAsync(renamed, renamed.State);
                 }
                 await FinishTheRemovalAsync(
                     install,
                     renamed,
                     removalId,
                     duringTheLogStep: () => order == RepairOrder.AroundTheStartOfTheMonitor
-                        ? StartMonitorAsync(renamed)
+                        ? DatasourceFoundAtALaterStartTests.RunStartAsync(renamed, renamed.State)
                         : Task.CompletedTask);
                 if (order == RepairOrder.BeforeTheStartOfTheMonitor)
                 {
-                    await StartMonitorAsync(renamed);
+                    await DatasourceFoundAtALaterStartTests.RunStartAsync(renamed, renamed.State);
                 }
                 install.Import(renamed);
 
@@ -183,42 +181,7 @@ public sealed class LogLinesAcrossDatasourceNamesTests
         Install install, LogsControllerRustFileOperationsTests.ControllerFixture start)
     {
         ResolvedDatasource datasource = Assert.Single(start.Datasources.GetDatasources());
-        Guid scanId = Guid.NewGuid();
-        var removal = new OperationRepair
-        {
-            Id = Guid.NewGuid(),
-            Type = OperationType.CorruptionRemoval,
-            Name = "Corruption removal: steam",
-            StartedAt = DateTime.UtcNow,
-            Corruption = new CorruptionRepair
-            {
-                ScanId = scanId,
-                ContractVersion = CorruptionReport.SupportedContractVersion,
-                DetectionMethod = CorruptionDetectionMethod.RepeatedMiss,
-                Service = "steam"
-            },
-            Removal = new RemovalRepair
-            {
-                EntityKey = "steam",
-                EntityName = "steam",
-                EntityKind = "service",
-                Service = "steam",
-                DetectionMethod = CorruptionDetectionMethod.RepeatedMiss,
-                CorruptionScanId = scanId
-            },
-            Target = new CacheRepairTarget { Service = "steam" },
-            Sources =
-            [
-                new OperationRepairSource
-                {
-                    Datasource = datasource.Name,
-                    LogRoot = datasource.LogPath,
-                    CacheRoot = datasource.CachePath,
-                    KeyScheme = "monolithic",
-                    ApplyCorruptionCandidates = true
-                }
-            ]
-        };
+        OperationRepair removal = OperationRepairTests.NewCorruptionRemoval(Guid.NewGuid(), datasource);
         await using OperationRepairTests.RepairHarness stopped =
             await OperationRepairTests.RepairHarness.CreateAsync(install.RepairFolder);
         await stopped.Owner.PrepareRepairAsync(removal, CancellationToken.None);
@@ -297,17 +260,6 @@ public sealed class LogLinesAcrossDatasourceNamesTests
         Assert.Equal(removedLines, install.RemoveLines(removedLines));
     }
 
-    private static async Task StartMonitorAsync(LogsControllerRustFileOperationsTests.ControllerFixture start)
-    {
-        start.State.SetSetupCompleted(true);
-        var monitor = new StalledLogMountLiveMonitorTests.MonitorRuns(start);
-        // RunStartupAsync takes no token; WaitAsync bounds the wait.
-        await monitor.RunStartupAsync().WaitAsync(Limit, CancellationToken.None);
-    }
-
-    private static string NameOf(LogsControllerRustFileOperationsTests.ControllerFixture start) =>
-        Assert.Single(start.Datasources.GetDatasources()).Name;
-
     private static void AssertEachLineOnce(List<string> skipped, List<string> twice)
     {
         Assert.True(skipped.Count == 0, "new log lines were never read:\n" + string.Join("\n", skipped));
@@ -341,20 +293,8 @@ public sealed class LogLinesAcrossDatasourceNamesTests
 
         public LogsControllerRustFileOperationsTests.ControllerFixture NewStart(AppStart kind)
         {
-            string cacheContent = Path.Combine(_root, "cache", "00");
-            if (kind == AppStart.CacheIsEmpty)
-            {
-                Directory.Delete(Directory.CreateDirectory(cacheContent).FullName);
-            }
-            else
-            {
-                Directory.CreateDirectory(cacheContent);
-            }
-            var start = new LogsControllerRustFileOperationsTests.ControllerFixture(
-                discoveryRoot: _root, searchFolders: kind != AppStart.SearchOff);
-            start.RustHelper.CountHandler = (logs, _) =>
-                Task.FromResult(LogRemovalBeforeTheStartPositionTests.CountLines(logs));
-            return start;
+            DatasourceFoundAtALaterStartTests.SetRootCache(_root, found: kind != AppStart.CacheIsEmpty);
+            return LogFolderRefusedAtTheFirstStartTests.NewStart(_root, searchFolders: kind != AppStart.SearchOff);
         }
 
         public void WriteLines(int count)
@@ -382,7 +322,7 @@ public sealed class LogLinesAcrossDatasourceNamesTests
 
         public void Import(LogsControllerRustFileOperationsTests.ControllerFixture start)
         {
-            string name = NameOf(start);
+            string name = DatasourceFoundAtALaterStartTests.OnlyName(start);
             Dictionary<string, long> positions = start.State.GetLogSourcePositions(name);
             long startLine = positions.Count == 0
                 ? start.State.GetLogPosition(name)

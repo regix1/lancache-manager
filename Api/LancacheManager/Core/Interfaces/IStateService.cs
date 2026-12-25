@@ -168,9 +168,6 @@ public interface IStateService
     object GetCrawlIncrementalMode();
     void SetCrawlIncrementalMode(object mode);
 
-    // Depot Processing Methods
-    DepotProcessingState GetDepotProcessingState();
-
     // Steam Authentication Methods
     SteamAuthMode? GetSteamAuthMode();
     void SetSteamAuthMode(SteamAuthMode mode);

@@ -1,8 +1,6 @@
-using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 using static LancacheManager.Tests.EventWindowLinkTests;
 using static LancacheManager.Tests.GameDetectionDuplicateRowTests;
 
@@ -80,7 +78,4 @@ public sealed class UnknownDepotMergeTests
         CachedGameDetection row = Assert.Single(await check.CachedGameDetections.ToListAsync());
         Assert.Equal((740L, "Owner Game"), (row.SteamAppId, row.GameName));
     }
-
-    private static UnknownGameResolutionService NamingPass(TestDatabase database) =>
-        new(database.Factory, NullLogger<UnknownGameResolutionService>.Instance);
 }

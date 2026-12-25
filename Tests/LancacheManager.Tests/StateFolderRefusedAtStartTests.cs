@@ -10,10 +10,6 @@ namespace LancacheManager.Tests;
 /// A folder the app cannot enter at a start is not a new install. Each file <see cref="StateService"/> keeps holds
 /// what it held once the folder opens again, also after the next save, while an install with no file or no folder
 /// still starts with the defaults.
-///
-/// The refused folder is a link to itself: every open below it fails with "too many levels of symbolic links", and
-/// File.Exists answers false for every file in it, as it does for a folder the app has no rights on. Creating a link
-/// needs no privilege off Windows, and the suite runs there.
 /// </summary>
 public sealed class StateFolderRefusedAtStartTests : IDisposable
 {
@@ -53,18 +49,10 @@ public sealed class StateFolderRefusedAtStartTests : IDisposable
             $"{target}: the first save did not reach the disk, so this case proves nothing");
 
         StateService started = NewService("used", target, out _);
-        string movedFolder = folder + ".moved";
-        Directory.Move(folder, movedFolder);
-        Directory.CreateSymbolicLink(folder, folder);
-        string refusedFile = Path.Combine(folder, Assert.Single(fileNames));
-        Assert.False(File.Exists(refusedFile), "the refused file reads as present, so this case proves nothing");
-        Exception? refusal = Record.Exception(() => File.ReadAllText(refusedFile));
-        Assert.False(refusal is null or FileNotFoundException or DirectoryNotFoundException,
-            $"the folder reads as missing instead of refused ({refusal?.GetType().Name}), so this case proves nothing");
+        RefusedFolder.Refuse(folder, Path.Combine(folder, Assert.Single(fileNames)));
 
         _ = Record.Exception(() => Read(started, target));
-        File.Delete(folder);
-        Directory.Move(movedFolder, folder);
+        RefusedFolder.Open(folder);
         Save(started, target, Guid.NewGuid());
 
         Assert.True(

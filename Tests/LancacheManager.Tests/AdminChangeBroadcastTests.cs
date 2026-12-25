@@ -167,9 +167,7 @@ public sealed class AdminChangeBroadcastTests : IDisposable
         string stateDir = Path.Combine(_root, "steam-key-state");
         Directory.CreateDirectory(stateDir);
         StateService state = StateTestMethods.CreateStateService(stateDir);
-        SteamAuthStorageService storage = (SteamAuthStorageService)typeof(StateService)
-            .GetField("_steamAuthStorage", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(state)!;
+        SteamAuthStorageService storage = StateTestMethods.SteamStoreOf(state);
 
         ISignalRNotificationService notifications =
             DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();

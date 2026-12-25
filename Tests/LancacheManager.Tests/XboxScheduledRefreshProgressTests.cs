@@ -596,9 +596,7 @@ public partial class XboxScheduledRefreshProgressTests
         await harness.Service.StartLoginAsync(null, caller: owner);
         try
         {
-            await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged)
-                .OfType<SignalRNotifications.XboxMappingAuthStateChanged>()
-                .Count(authState => authState.Status == OperationStatus.Queued) >= 2);
+            await WaitForAsync(() => SignInStates(harness.Notifications).Count(authState => authState == OperationStatus.Queued) >= 2);
         }
         finally
         {
@@ -1440,7 +1438,7 @@ public partial class XboxScheduledRefreshProgressTests
                 string body = await request.Content!.ReadAsStringAsync(cancellationToken);
                 if (body.Contains("grant_type=refresh_token", StringComparison.Ordinal))
                 {
-                    SentTokens.Add(body.Split('&').Single(part => part.StartsWith("refresh_token=", StringComparison.Ordinal))["refresh_token=".Length..]);
+                    SentTokens.Add(StubHttpMessageHandler.SentRefreshToken(body));
                     int renewal = SentTokens.Count;
                     OnRenewal?.Invoke();
                     Reached.TrySetResult();

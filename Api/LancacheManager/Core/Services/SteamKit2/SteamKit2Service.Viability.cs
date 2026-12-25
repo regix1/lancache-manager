@@ -52,7 +52,7 @@ public partial class SteamKit2Service
             // Never reuse a cached "viable" answer once the baseline is gone (e.g. depot data was
             // reset): it was computed from mappings and a change number that no longer exist, and
             // reusing it would green-light a crawl with nothing to diff against.
-            if (cacheIsFresh && ShouldReuseCachedViability(state.RequiresFullScan, baseline.HasUsableBaseline)
+            if (cacheIsFresh && baseline.HasUsableBaseline
                 && state.LastViabilityCheckChangeNumber == baseline.LastChangeNumber)
             {
                 lock (_baselineLock)
@@ -220,12 +220,6 @@ public partial class SteamKit2Service
             _stateService.UpdateState(state => state.LastPicsChangeNumber ??= baseline.HasUsableBaseline ? baseline.LastChangeNumber : 0);
         }
     }
-
-    /// <summary>
-    /// Either cached outcome requires a usable baseline; the caller also checks cursor identity.
-    /// </summary>
-    internal static bool ShouldReuseCachedViability(bool cachedRequiresFullScan, bool hasUsableBaseline)
-        => hasUsableBaseline;
 
     /// <summary>
     /// Builds the outcome for a fresh install with no depot baseline: not viable and flagged as a

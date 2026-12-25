@@ -190,9 +190,7 @@ public class GameDetectionDuplicateRowTests
             await seed.SaveChangesAsync();
         }
 
-        var service = new UnknownGameResolutionService(
-            database.Factory,
-            NullLogger<UnknownGameResolutionService>.Instance);
+        UnknownGameResolutionService service = NamingPass(database);
 
         var resolved = await service.ResolveUnknownGamesAsync();
 
@@ -213,6 +211,9 @@ public class GameDetectionDuplicateRowTests
         TotalSizeBytes = totalSizeBytes
     };
 
+    internal static UnknownGameResolutionService NamingPass(TestDatabase database) =>
+        new(database.Factory, NullLogger<UnknownGameResolutionService>.Instance);
+
     [Fact]
     public async Task ResolveUnknownGamesAsync_EvictedLowerIdBesideLiveRow_MergesIntoTheLiveRowAsync()
     {
@@ -227,9 +228,7 @@ public class GameDetectionDuplicateRowTests
             await seed.SaveChangesAsync();
         }
 
-        var service = new UnknownGameResolutionService(
-            database.Factory,
-            NullLogger<UnknownGameResolutionService>.Instance);
+        UnknownGameResolutionService service = NamingPass(database);
 
         Assert.Equal(1, await service.ResolveUnknownGamesAsync());
 
@@ -253,9 +252,7 @@ public class GameDetectionDuplicateRowTests
             await seed.SaveChangesAsync();
         }
 
-        var service = new UnknownGameResolutionService(
-            database.Factory,
-            NullLogger<UnknownGameResolutionService>.Instance);
+        UnknownGameResolutionService service = NamingPass(database);
 
         await service.ResolveUnknownGamesAsync();
 

@@ -33,25 +33,12 @@ public sealed partial class PrefillContainerOrchestrationTests
     [InlineData("sweep", "drop", "exit")]
     public async Task AnAlwaysOnContainerThatStoppedByItselfIsNotListedAsRunningAsync(params string[] steps)
     {
-        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
-        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
-        var gateway = new RecordingContainerGateway();
-        IDaemonClient client = DispatchProxy.Create<IDaemonClient, RunClient>();
-        var socket = (RunClient)(object)client;
-        DaemonDeps deps = MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true));
-        using var daemon = new TestSteamDaemon(deps, gateway, () => client);
-        DaemonSession session = InjectedPersistentSession(daemon, client);
-        session.AuthState = DaemonAuthState.Authenticated;
-        session.Capabilities = RunClient.Capabilities(socket.InstanceId);
-        session.ContainerId = "container-a";
-        var container = new FakeContainer { Id = session.ContainerId, Name = SteamPersistentContainerName, Running = true };
-        gateway.AddContainer(container);
-        await sessionService.CreateSessionAsync(
-            session.Id, session.UserId, session.ContainerId, SteamPersistentContainerName, session.ExpiresAt, DateTime.UtcNow);
+        using StoppableContainer steam = await StartStoppableContainerAsync();
+        IDaemonClient client = steam.Session.Client;
         DateTime sweepAt = DateTime.UtcNow;
-        Task SweepAsync() => daemon.ProcessSessionExpiryAsync(sweepAt = sweepAt.AddMinutes(1)).WaitAsync(TestTimeout);
+        Task SweepAsync() => steam.Daemon.ProcessSessionExpiryAsync(sweepAt = sweepAt.AddMinutes(1)).WaitAsync(TestTimeout);
         var controller = new PersistentPrefillController(
-            new SingleDaemonServiceProvider(daemon), deps.StateService, deps.CacheService,
+            new SingleDaemonServiceProvider(steam.Daemon), steam.Deps.StateService, steam.Deps.CacheService,
             NullLogger<PersistentPrefillController>.Instance);
         async Task<List<PersistentPrefillSessionDto>> ListAsync()
         {
@@ -66,12 +53,12 @@ public sealed partial class PrefillContainerOrchestrationTests
             switch (step)
             {
                 case "exit":
-                    container.Running = false;
-                    socket.Offline = true;
+                    steam.SetRunning(false);
                     break;
                 case "drop":
-                    socket.Offline = true;
-                    await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "OnDisconnectedAsync", session, client);
+                    steam.Socket.Offline = true;
+                    await DaemonTestMethods.InvokePrivateHandlerAsync(
+                        steam.Daemon, "OnDisconnectedAsync", steam.Session, client);
                     break;
                 default:
                     await SweepAsync();

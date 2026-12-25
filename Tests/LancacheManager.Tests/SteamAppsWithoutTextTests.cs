@@ -1,12 +1,10 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using SteamKit2;
-using SteamKit2.Internal;
 using static LancacheManager.Tests.DepotImportTests;
 
 namespace LancacheManager.Tests;
@@ -22,8 +20,6 @@ public sealed class SteamAppsWithoutTextTests
     // The number is far from every app here, so the lookup of depots without a game never asks for one of them.
     private const uint Depot = 5101;
     private const uint StatedSize = 2048;
-
-    private static readonly TimeSpan _scanLimit = TimeSpan.FromSeconds(90);
 
     [Theory]
     [InlineData(true, false)]
@@ -82,7 +78,7 @@ public sealed class SteamAppsWithoutTextTests
         await using Fixture fixture = await CreateFixtureAsync();
         await SeedDownloadAsync(fixture, Depot);
         // The owner has a stored name, so the scan asks for it only to learn its type.
-        await StoreGameAsync(fixture, depotId: 5501, appId: 500, "Game Y");
+        await StoreOwnerAsync(fixture, depotId: 5501, appId: 500, "Game Y");
         string changedGame = AppText(100, "Game X", "game", $$""" "{{Depot}}" { "depotfromapp" "500" } """);
 
         ScanEnd first = await ScanAsync(fixture, full: false, steam =>
@@ -105,8 +101,8 @@ public sealed class SteamAppsWithoutTextTests
     public async Task AFullScanThatGetsNoText_KeepsTheStoredNamesAndDepotOwnersAsync()
     {
         await using Fixture fixture = await CreateFixtureAsync();
-        await StoreGameAsync(fixture, Depot, appId: 500, "Game Y");
-        await StoreGameAsync(fixture, depotId: 5201, appId: 200, "Game Z");
+        await StoreOwnerAsync(fixture, Depot, appId: 500, "Game Y");
+        await StoreOwnerAsync(fixture, depotId: 5201, appId: 200, "Game Z");
         await using (AppDbContext db = fixture.Database.Factory.CreateDbContext())
         {
             db.Downloads.AddRange(
@@ -231,17 +227,10 @@ public sealed class SteamAppsWithoutTextTests
             foreach (uint appId in requested.Where(id => id < Depot - 2)) askedApps.Enqueue(appId);
         };
 
-        Guid? operationId = await service.StartRebuildAsync(
-            incrementalOnly: !full, new RunNotice(NotificationMode.Manual, RunTrigger.Manual), CancellationToken.None);
-        await Get<Task>(service, "_currentBuildTask").WaitAsync(_scanLimit);
-
-        OperationRun run = Assert.Single(
-            Get<UnifiedOperationTracker>(service, "_operationTracker").GetRuns().Runs, item => item.OperationId == operationId);
+        OperationRun run = await RunScanAsync(service, client, full);
         (_, JsonElement sent) = Assert.Single(
             fixture.Events.Snapshots,
-            item => item.Event == "DepotMappingComplete" && item.Content.GetProperty("OperationId").GetGuid() == operationId);
-        Assert.Null(Get<object?>(client, "connection"));
-        Assert.Null(Get<object?>(client, "connectionSetupTask"));
+            item => item.Event == "DepotMappingComplete" && item.Content.GetProperty("OperationId").GetGuid() == run.OperationId);
         return new ScanEnd([.. askedApps], run, sent.GetProperty("StageKey").GetString()!);
     }
 
@@ -256,32 +245,6 @@ public sealed class SteamAppsWithoutTextTests
         return fixture;
     }
 
-    private static async Task StoreGameAsync(Fixture fixture, uint depotId, uint appId, string name)
-    {
-        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
-        db.SteamDepotMappings.Add(new SteamDepotMapping
-        {
-            DepotId = depotId,
-            AppId = appId,
-            AppName = name,
-            IsOwner = true,
-            DiscoveredAt = fixture.PreviousCrawl
-        });
-        await db.SaveChangesAsync();
-    }
-
-    /// <summary>The game the table and the download name for a depot, as the Downloads page shows it.</summary>
-    private static async Task<string> DescribeDepotAsync(Fixture fixture, uint depotId)
-    {
-        await using AppDbContext db = fixture.Database.Factory.CreateDbContext();
-        SteamDepotMapping? owner = await db.SteamDepotMappings.AsNoTracking()
-            .SingleOrDefaultAsync(row => row.DepotId == depotId && row.IsOwner);
-        Download download = await db.Downloads.AsNoTracking().SingleAsync(row => row.DepotId == depotId);
-        return owner is null
-            ? $"no app, download '{download.GameName}'"
-            : $"app {owner.AppId} '{owner.AppName}', download '{download.GameName}'";
-    }
-
     private sealed record ScanEnd(uint[] AskedApps, OperationRun Run, string StageKey)
     {
         /// <summary>What the scan's card tells a person.</summary>
@@ -290,11 +253,7 @@ public sealed class SteamAppsWithoutTextTests
             $"failure {Run.FailureReason?.StageKey ?? "none"}, {Run.Warnings.Count} warning(s)";
     }
 
-    /// <summary>
-    /// Lets a scan log on again. The client of these tests counts as connected although it has no connection, so a new
-    /// logon sends only its message, which this Steam accepts. The service's own callback loop does not run here, so the
-    /// acceptance is handed to the service at once.
-    /// </summary>
+    /// <summary>Lets a scan log on again; every other message goes to the scripted Steam.</summary>
     private sealed class LogonAccepted(SteamClient client, CallbackManager callbacks, IDebugNetworkListener steam)
         : IDebugNetworkListener
     {
@@ -304,18 +263,8 @@ public sealed class SteamAppsWithoutTextTests
 
         public void OnOutgoingNetworkMessage(EMsg msgType, byte[] bytes)
         {
-            if (msgType != EMsg.ClientLogon)
-            {
-                steam.OnOutgoingNetworkMessage(msgType, bytes);
-                return;
-            }
-
-            var accepted = new ClientMsgProtobuf<CMsgClientLogonResponse>(EMsg.ClientLogOnResponse);
-            accepted.Body.eresult = (int)EResult.OK;
-            client.GetHandler<SteamUser>()!.HandleMsg(new PacketClientMsgProtobuf(EMsg.ClientLogOnResponse, accepted.Serialize()));
-            while (callbacks.RunCallbacks())
-            {
-            }
+            if (msgType == EMsg.ClientLogon) AcceptLogon(client, callbacks);
+            else steam.OnOutgoingNetworkMessage(msgType, bytes);
         }
     }
 }

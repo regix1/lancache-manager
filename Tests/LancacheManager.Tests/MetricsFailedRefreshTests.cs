@@ -30,21 +30,9 @@ public sealed class MetricsFailedRefreshTests
 
         await using TestDatabase database = await TestDatabase.CreateAsync();
         long downloads = 0;
-        async Task DownloadAsync()
-        {
-            DateTime start = DateTime.UtcNow.AddHours(-1);
-            await PrefillTrafficSeparationTests.SeedAsync(database, new Download
-            {
-                Service = "steam",
-                ClientIp = "10.0.0.1",
-                StartTimeUtc = start,
-                EndTimeUtc = start.AddMinutes(5),
-                CacheHitBytes = 1000
-            });
-            downloads++;
-        }
 
-        await DownloadAsync();
+        await DownloadAsync(database);
+        downloads++;
         var wrong = new List<string>();
         foreach (string[] order in orders)
         {
@@ -70,7 +58,8 @@ public sealed class MetricsFailedRefreshTests
                         Scrape(metrics);
                         break;
                     case "download":
-                        await DownloadAsync();
+                        await DownloadAsync(database);
+                        downloads++;
                         break;
                     default:
                         throw new NotSupportedException(step);
@@ -86,6 +75,34 @@ public sealed class MetricsFailedRefreshTests
 
         Assert.True(wrong.Count == 0,
             "a failed refresh was not tried again before the next scrape:\n" + string.Join("\n", wrong));
+    }
+
+    /// <summary>Only a scrape reads the figures, so a turn with no scrape since the last refresh does not run the queries again.</summary>
+    [Fact]
+    public async Task ATurnWithNoScrapeSinceTheLastRefreshKeepsItsFiguresAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        using LancacheMetricsService metrics = CacheScanGateHarness.NewMetrics();
+
+        await DownloadAsync(database);
+        await TurnAsync(metrics, database);
+        await DownloadAsync(database);
+        await TurnAsync(metrics, database);
+
+        Assert.Equal(1, Scrape(metrics));
+    }
+
+    private static Task DownloadAsync(TestDatabase database)
+    {
+        DateTime start = DateTime.UtcNow.AddHours(-1);
+        return PrefillTrafficSeparationTests.SeedAsync(database, new Download
+        {
+            Service = "steam",
+            ClientIp = "10.0.0.1",
+            StartTimeUtc = start,
+            EndTimeUtc = start.AddMinutes(5),
+            CacheHitBytes = 1000
+        });
     }
 
     private static Task TurnAsync(LancacheMetricsService metrics, TestDatabase database) =>

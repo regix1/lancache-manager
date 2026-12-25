@@ -1,5 +1,4 @@
 using System.Text.Json;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 
 namespace LancacheManager.Tests;
@@ -18,8 +17,7 @@ public sealed class UnreadableSteamLoginAnswerTests
     public async Task ADepotImportRunsToItsEndAndShowsNoSignInAsync(bool damaged)
     {
         await using DepotImportTests.Fixture fixture = await DepotImportTests.Fixture.CreateAsync();
-        string login = ((SteamAuthStorageService)CacheScanGateHarness.GetField(fixture.State, "_steamAuthStorage")!)
-            .GetCredentialsFilePath();
+        string login = StateTestMethods.SteamStoreOf(fixture.State).GetCredentialsFilePath();
         // A folder in place of the login file refuses each read of it with an access error.
         if (damaged) await File.WriteAllTextAsync(login, "{");
         else Directory.CreateDirectory(login);

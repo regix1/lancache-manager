@@ -3,7 +3,6 @@ using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
-using LancacheManager.Middleware;
 using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
@@ -83,11 +82,10 @@ public sealed class UnreadableLogStartPositionTests
             ? counting.CountLogLinesAsync(path, cancellationToken: cancellationToken)
             : Task.FromResult(new LogLineCountResult(20, 1, new Dictionary<string, long> { ["access.log"] = 20 }));
 
-        ServiceUnavailableException refusal = await Assert.ThrowsAsync<ServiceUnavailableException>(() => everyDatasource
+        await LogCountOrListingFailedTests.AssertRefusedAsync(() => everyDatasource
             ? fixture.Controller.ResetLogPositionAsync(request: null)
             : fixture.Controller.ResetDatasourceLogPositionAsync("beta", request: null));
 
-        Assert.Equal("errors.logs.countFailed", refusal.StageKey);
         Assert.Equal(12, fixture.State.GetLogSourcePositions("alpha")["access.log"]);
         Assert.Equal(12, fixture.State.GetLogSourcePositions("beta")["access.log"]);
         Assert.False(fixture.RepairOwner.IsLogResetRunning);

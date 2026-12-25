@@ -167,7 +167,7 @@ public sealed class UnreadableSavedLoginTests
         if (service == typeof(SteamKit2Service))
         {
             using var steam = new SteamKit2ServiceMappingCancelTests.ServiceHarness(NullLogger<SteamKit2Service>.Instance);
-            spoil(SteamStoreOf(steam.State).GetCredentialsFilePath());
+            spoil(StateTestMethods.SteamStoreOf(steam.State).GetCredentialsFilePath());
             return await Record.ExceptionAsync(() => InitializeAsync(steam.Service));
         }
 
@@ -202,7 +202,7 @@ public sealed class UnreadableSavedLoginTests
         string oldKey = installation.ApiKey.GetApiKey()!;
         foreach (string path in store switch
         {
-            "Steam" => new[] { installation.Logins.Storage.GetCredentialsFilePath(), SteamStoreOf(installation.State).GetCredentialsFilePath() },
+            "Steam" => new[] { installation.Logins.Storage.GetCredentialsFilePath(), StateTestMethods.SteamStoreOf(installation.State).GetCredentialsFilePath() },
             "Epic" => [installation.Logins.Epic.GetCredentialsFilePath()],
             _ => [installation.Logins.Xbox.GetCredentialsFilePath()]
         })
@@ -218,7 +218,4 @@ public sealed class UnreadableSavedLoginTests
             Assert.NotEqual(oldKey, installation.ApiKey.GetApiKey());
         });
     }
-
-    internal static SteamAuthStorageService SteamStoreOf(StateService state)
-        => (SteamAuthStorageService)CacheScanGateHarness.GetField(state, "_steamAuthStorage")!;
 }

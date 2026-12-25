@@ -985,7 +985,7 @@ public sealed class EpicTokenWriteTests
             {
                 string body = await request.Content!.ReadAsStringAsync(cancellationToken);
                 if (!body.Contains("grant_type=refresh_token", StringComparison.Ordinal)) return Token("for-the-container");
-                SentTokens.Add(body.Split('&').Single(part => part.StartsWith("refresh_token=", StringComparison.Ordinal))["refresh_token=".Length..]);
+                SentTokens.Add(StubHttpMessageHandler.SentRefreshToken(body));
                 int renewal = SentTokens.Count;
                 OnRenewal?.Invoke();
                 Reached.TrySetResult();

@@ -1580,13 +1580,16 @@ public class ScheduledPrefillServiceTests
     {
         var executeWork = typeof(ScheduledPrefillService)
             .GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var detachedRuns = (ConcurrentDictionary<Guid, Task>)typeof(ScheduledPrefillService)
-            .GetField("_detachedRuns", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
+        ConcurrentDictionary<Guid, Task> detachedRuns = DetachedRuns(service);
         var before = detachedRuns.Keys.ToHashSet();
 
         await (Task)executeWork.Invoke(service, new object[] { CancellationToken.None })!;
         await Task.WhenAll(detachedRuns.Where(entry => !before.Contains(entry.Key)).Select(entry => entry.Value));
     }
+
+    internal static ConcurrentDictionary<Guid, Task> DetachedRuns(ScheduledPrefillService service) =>
+        (ConcurrentDictionary<Guid, Task>)typeof(ScheduledPrefillService)
+            .GetField("_detachedRuns", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
 
     private static RecordingHarness CreateRecordingHarness<TStateService>()
         where TStateService : DispatchProxy

@@ -488,7 +488,7 @@ public sealed class KeyedFailureStageKeyTests
             var clients = new SingleHandlerHttpClients(new HttpClientHandler());
             using var steamStore = new SteamService(clients.CreateClient(string.Empty), NullLogger<SteamService>.Instance);
             StateService state = StateTestMethods.CreateStateService(root);
-            var storage = (SteamAuthStorageService)GetField(state, "_steamAuthStorage")!;
+            SteamAuthStorageService storage = StateTestMethods.SteamStoreOf(state);
             var pics = new PicsDataService(NullLogger<PicsDataService>.Instance, scopes, paths, state);
             state.UpdateState(saved => saved.SetupCompleted = true);
 
@@ -588,7 +588,7 @@ public sealed class KeyedFailureStageKeyTests
             var clients = new SingleHandlerHttpClients(new HttpClientHandler());
             using var steamStore = new SteamService(clients.CreateClient(string.Empty), NullLogger<SteamService>.Instance);
             StateService state = StateTestMethods.CreateStateService(root);
-            var storage = (SteamAuthStorageService)GetField(state, "_steamAuthStorage")!;
+            SteamAuthStorageService storage = StateTestMethods.SteamStoreOf(state);
             var pics = new PicsDataService(NullLogger<PicsDataService>.Instance, scopes, paths, state);
             state.UpdateState(saved => saved.SetupCompleted = true);
 
@@ -691,7 +691,7 @@ public sealed class KeyedFailureStageKeyTests
             var clients = new SingleHandlerHttpClients(handler);
             using var steamStore = new SteamService(clients.CreateClient(string.Empty), NullLogger<SteamService>.Instance);
             StateService state = StateTestMethods.CreateStateService(root);
-            var storage = (SteamAuthStorageService)GetField(state, "_steamAuthStorage")!;
+            SteamAuthStorageService storage = StateTestMethods.SteamStoreOf(state);
             var pics = new PicsDataService(NullLogger<PicsDataService>.Instance, scopes, paths, state);
             state.UpdateState(saved => saved.SetupCompleted = true);
 
@@ -945,42 +945,8 @@ public sealed class KeyedFailureStageKeyTests
             });
 
             Guid corruptionOpId = Guid.NewGuid();
-            Guid scanId = Guid.NewGuid();
-            await harness.Owner.PrepareRepairAsync(new OperationRepair
-            {
-                Id = corruptionOpId,
-                Type = OperationType.CorruptionRemoval,
-                Name = "Corruption Removal",
-                StartedAt = DateTime.UtcNow,
-                Corruption = new CorruptionRepair
-                {
-                    ScanId = scanId,
-                    ContractVersion = CorruptionReport.SupportedContractVersion,
-                    DetectionMethod = CorruptionDetectionMethod.RepeatedMiss,
-                    Service = "steam"
-                },
-                Removal = new RemovalRepair
-                {
-                    EntityKey = "steam",
-                    EntityName = "steam",
-                    EntityKind = "service",
-                    Service = "steam",
-                    DetectionMethod = CorruptionDetectionMethod.RepeatedMiss,
-                    CorruptionScanId = scanId
-                },
-                Target = new CacheRepairTarget { Service = "steam" },
-                Sources =
-                [
-                    new OperationRepairSource
-                    {
-                        Datasource = datasource.Name,
-                        LogRoot = datasource.LogPath,
-                        CacheRoot = datasource.CachePath,
-                        KeyScheme = "monolithic",
-                        ApplyCorruptionCandidates = true
-                    }
-                ]
-            }, CancellationToken.None);
+            await harness.Owner.PrepareRepairAsync(
+                OperationRepairTests.NewCorruptionRemoval(corruptionOpId, datasource), CancellationToken.None);
 
             string evidence = Path.Combine(root, "evidence.json");
             await File.WriteAllTextAsync(evidence, "{}");

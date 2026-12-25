@@ -26,7 +26,6 @@ public sealed class SteamDroppedRequestCardTests
         CacheScanGateHarness.SetField(harness.Service, "_notifications", sent);
         object jobs = CacheScanGateHarness.GetField(harness.Client, "jobManager")!;
         IDictionary waiting = (IDictionary)CacheScanGateHarness.GetField(jobs, "asyncJobs")!;
-        MethodInfo failJob = jobs.GetType().GetMethod("FailJob", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
 
         using var stop = new CancellationTokenSource();
         Assert.True(harness.Service.TryStartRebuild(incrementalOnly: true, cancellationToken: stop.Token));
@@ -39,7 +38,7 @@ public sealed class SteamDroppedRequestCardTests
                 // The retry finds a session that has already moved to another Steam server, so it opens no connection.
                 long version = (long)CacheScanGateHarness.GetField(harness.Service, "_sessionVersion")!;
                 CacheScanGateHarness.SetField(harness.Service, "_sessionVersion", version + 1);
-                failJob.Invoke(jobs, [job.JobID]);
+                SteamDroppedRequestTests.InvokeJobs(jobs, "FailJob", job.JobID);
             }
 
             await Task.Delay(10, CancellationToken.None);

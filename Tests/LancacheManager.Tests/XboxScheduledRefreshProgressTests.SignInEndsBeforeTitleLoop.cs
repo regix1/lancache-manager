@@ -1,7 +1,6 @@
 using System.Globalization;
 using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Hubs;
-using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
@@ -42,9 +41,7 @@ public partial class XboxScheduledRefreshProgressTests
                 "the Xbox sign-in window is still waiting after Microsoft confirmed: its ending is "
                 + (ending is null ? "not recorded" : ending.Status.ToString())
                 + " while the catalog's titles are still being read, so the window closes only after the whole catalog job");
-            var completedStates = harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged)
-                .OfType<SignalRNotifications.XboxMappingAuthStateChanged>()
-                .Count(state => state.Status == OperationStatus.Completed);
+            int completedStates = SignInStates(harness.Notifications).Count(state => state == OperationStatus.Completed);
             Assert.True(completedStates == 1,
                 $"no completed sign-in event was sent while the titles were being read ({completedStates} sent)");
         }

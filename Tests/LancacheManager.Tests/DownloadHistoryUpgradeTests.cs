@@ -80,14 +80,7 @@ public class DownloadHistoryUpgradeTests
     public async Task IndexSwapIsAtomicAndHandlesLongRangeValuesAsync()
     {
         await using var harness = await UpgradeHarness.CreateAsync();
-        var operationId = harness.RegisterUpgrade();
-
-        await harness.Service.RunAsync(
-            operationId,
-            DownloadHistoryUpgradeSql.BatchSize,
-            replan: false,
-            CancellationToken.None);
-        harness.Tracker.CompleteOperation(operationId, success: true);
+        await MarkUpgradeCompleteAsync(harness);
 
         await using (var context = harness.Contexts.CreateDbContext())
         {
@@ -1715,13 +1708,7 @@ public class DownloadHistoryUpgradeTests
     public async Task ImportTerminalWithCommittedRowsStartsAReplanAsync(bool canceled)
     {
         await using var harness = await UpgradeHarness.CreateAsync();
-        var markerId = harness.RegisterUpgrade();
-        await harness.Service.RunAsync(
-            markerId,
-            DownloadHistoryUpgradeSql.BatchSize,
-            replan: false,
-            CancellationToken.None);
-        harness.Tracker.CompleteOperation(markerId, success: true);
+        await MarkUpgradeCompleteAsync(harness);
         var noWorkCheckEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseNoWorkCheck = new TaskCompletionSource(

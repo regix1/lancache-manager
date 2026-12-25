@@ -11,10 +11,6 @@ namespace LancacheManager.Tests;
 /// Steam, Epic or Xbox login still belongs to its account, so a sign-in of another account does not write over it, and
 /// a sign-out that could not reach the file does not end as done. A store with no file or no folder still answers with
 /// no login.
-///
-/// The refused folder is a link to itself: every open below it fails with "too many levels of symbolic links", and
-/// File.Exists answers false for every file in it, as it does for a folder the app has no rights on. Creating a link
-/// needs no privilege off Windows, and the suite runs there.
 /// </summary>
 public sealed class LoginFolderRefusedOnceTests : IDisposable
 {
@@ -82,8 +78,7 @@ public sealed class LoginFolderRefusedOnceTests : IDisposable
     public void EveryLoginStoreIsChecked()
     {
         IEnumerable<string> stores = typeof(AuthFileStorageServiceBase<,>).Assembly.GetTypes()
-            .Where(type => type.BaseType is { IsGenericType: true } parent
-                && parent.GetGenericTypeDefinition() == typeof(AuthFileStorageServiceBase<,>))
+            .Where(UnreadableSavedLoginTests.IsLoginStore)
             .Select(type => type.Name)
             .Order(StringComparer.Ordinal);
 
@@ -124,13 +119,13 @@ public sealed class LoginFolderRefusedOnceTests : IDisposable
                     _ = started.GetAuthData();
                 }
 
-                RefuseFolder(started);
+                RefusedFolder.Refuse(started.GetAuthDirectory(), started.GetCredentialsFilePath());
                 Exception? refusal = await Record.ExceptionAsync(async () =>
                 {
                     await using IntegrationLease release = await started.BeginIntegrationReleaseAsync(_owner);
                     started.CompleteIntegrationRelease(release);
                 });
-                OpenFolder(started);
+                RefusedFolder.Open(started.GetAuthDirectory());
 
                 if (refusal is null && token(NewStore().GetAuthData()) is not null)
                 {
@@ -140,10 +135,10 @@ public sealed class LoginFolderRefusedOnceTests : IDisposable
                 continue;
             }
 
-            RefuseFolder(started);
+            RefusedFolder.Refuse(started.GetAuthDirectory(), started.GetCredentialsFilePath());
             _ = Record.Exception(() => started.GetIntegrationAccess(_other));
             IntegrationLogin? attempt = early ? await BeginAsync(started) : null;
-            OpenFolder(started);
+            RefusedFolder.Open(started.GetAuthDirectory());
             attempt ??= await BeginAsync(started);
             if (attempt is not null)
             {
@@ -168,28 +163,5 @@ public sealed class LoginFolderRefusedOnceTests : IDisposable
         IntegrationLogin? attempt = null;
         _ = await Record.ExceptionAsync(async () => attempt = await store.BeginIntegrationLoginAsync(_other));
         return attempt;
-    }
-
-    private static void RefuseFolder<TAuth, TPersisted>(AuthFileStorageServiceBase<TAuth, TPersisted> store)
-        where TAuth : class, new()
-        where TPersisted : class, new()
-    {
-        string folder = store.GetAuthDirectory();
-        Directory.Move(folder, folder + ".moved");
-        Directory.CreateSymbolicLink(folder, folder);
-
-        Assert.False(File.Exists(store.GetCredentialsFilePath()), "the refused file reads as present, so this case proves nothing");
-        Exception? refusal = Record.Exception(() => File.ReadAllText(store.GetCredentialsFilePath()));
-        Assert.False(refusal is null or FileNotFoundException or DirectoryNotFoundException,
-            $"the folder reads as missing instead of refused ({refusal?.GetType().Name}), so this case proves nothing");
-    }
-
-    private static void OpenFolder<TAuth, TPersisted>(AuthFileStorageServiceBase<TAuth, TPersisted> store)
-        where TAuth : class, new()
-        where TPersisted : class, new()
-    {
-        string folder = store.GetAuthDirectory();
-        File.Delete(folder);
-        Directory.Move(folder + ".moved", folder);
     }
 }

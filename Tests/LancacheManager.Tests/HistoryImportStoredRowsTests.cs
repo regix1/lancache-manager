@@ -54,7 +54,7 @@ public sealed class HistoryImportStoredRowsTests
             // import reads but their sizes. "Update existing" cannot tell which of the two a later import means.
             history.Add(Started("epicgames", "10.0.0.9", depot: null, bytes: 6000));
         }
-        await AddAsync(source, history);
+        await EventWindowLinkTests.SeedAsync(source, [.. history]);
         List<string> expected = await RowsAsync(source);
 
         MigrationImportResponse first = await ImportAsync(source, target, batchSize, overwriteExisting);
@@ -89,8 +89,8 @@ public sealed class HistoryImportStoredRowsTests
     {
         await using TestDatabase source = await TestDatabase.CreateAsync();
         await using TestDatabase target = await CreateTargetAsync();
-        await AddAsync(source, Enumerable.Range(1, 200)
-            .Select(pc => Started("steam", $"10.0.1.{pc}", depot: 101, bytes: pc)));
+        await EventWindowLinkTests.SeedAsync(source, [.. Enumerable.Range(1, 200)
+            .Select(pc => Started("steam", $"10.0.1.{pc}", depot: 101, bytes: pc))]);
         List<string> expected = await RowsAsync(source);
 
         // PostgreSQL chooses between the index and a sort by the table's statistics; this holds it to the sort.
@@ -112,8 +112,8 @@ public sealed class HistoryImportStoredRowsTests
     {
         await using TestDatabase source = await TestDatabase.CreateAsync();
         await using TestDatabase target = await CreateTargetAsync();
-        await AddAsync(source, Enumerable.Range(1, 3)
-            .Select(pc => Started("steam", $"10.0.0.{pc}", depot: 101, bytes: 1000)));
+        await EventWindowLinkTests.SeedAsync(source, [.. Enumerable.Range(1, 3)
+            .Select(pc => Started("steam", $"10.0.0.{pc}", depot: 101, bytes: 1000))]);
 
         var contexts = new BlockingDbContexts(new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"history-import-ending-{Guid.NewGuid():N}")
@@ -214,13 +214,6 @@ public sealed class HistoryImportStoredRowsTests
         Datasource = "default"
     };
 
-    private static async Task AddAsync(TestDatabase source, IEnumerable<Download> history)
-    {
-        await using AppDbContext context = source.Factory.CreateDbContext();
-        context.Downloads.AddRange(history);
-        await context.SaveChangesAsync();
-    }
-
     private static async Task<List<string>> RowsAsync(TestDatabase database)
     {
         await using AppDbContext context = database.Factory.CreateDbContext();
@@ -231,7 +224,7 @@ public sealed class HistoryImportStoredRowsTests
             .ToList();
     }
 
-    private static async Task<TestDatabase> CreateTargetAsync()
+    internal static async Task<TestDatabase> CreateTargetAsync()
     {
         TestDatabase target = await TestDatabase.CreateAsync();
         // Migrated databases keep this default, which the generated test schema omits.
@@ -242,8 +235,8 @@ public sealed class HistoryImportStoredRowsTests
 
     // Both schemas share one test database, which the import refuses as "the same database" when the host is written
     // the same way; naming the server by its host name keeps the two apart.
-    private static DataMigrationImportRequest RequestFor(
-        TestDatabase source, int batchSize, bool overwriteExisting = false, string? sourceOptions = null) => new()
+    internal static DataMigrationImportRequest RequestFor(
+        TestDatabase source, int batchSize = 1000, bool overwriteExisting = false, string? sourceOptions = null) => new()
     {
         ConnectionString = new NpgsqlConnectionStringBuilder(source.ConnectionString)
         {

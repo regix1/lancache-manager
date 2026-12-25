@@ -39,13 +39,13 @@ public partial class OperationStateService : ScheduledBackgroundService
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
+        LoadStates();
         await ClaimRecoveryOwnershipAsync(cancellationToken);
         await base.StartAsync(cancellationToken);
     }
 
     protected override Task OnStartupAsync(CancellationToken cancellationToken)
     {
-        LoadStates();
         StartRecovery(_applicationLifetime.ApplicationStopping);
         return Task.CompletedTask;
     }

@@ -55,42 +55,8 @@ public sealed class CorruptionLogStepSilentBeforePublishingTests
         var processes = new ProcessManager(NullLogger<ProcessManager>.Instance);
         var operationId = harness.Tracker.RegisterOperation(OperationType.CorruptionRemoval, "Corruption removal: steam",
             new CancellationTokenSource());
-        var scanId = Guid.NewGuid();
-        await harness.Owner.PrepareRepairAsync(new OperationRepair
-        {
-            Id = operationId,
-            Type = OperationType.CorruptionRemoval,
-            Name = "Corruption removal: steam",
-            StartedAt = DateTime.UtcNow,
-            Corruption = new CorruptionRepair
-            {
-                ScanId = scanId,
-                ContractVersion = CorruptionReport.SupportedContractVersion,
-                DetectionMethod = CorruptionDetectionMethod.RepeatedMiss,
-                Service = "steam"
-            },
-            Removal = new RemovalRepair
-            {
-                EntityKey = "steam",
-                EntityName = "steam",
-                EntityKind = "service",
-                Service = "steam",
-                DetectionMethod = CorruptionDetectionMethod.RepeatedMiss,
-                CorruptionScanId = scanId
-            },
-            Target = new CacheRepairTarget { Service = "steam" },
-            Sources =
-            [
-                new OperationRepairSource
-                {
-                    Datasource = datasource.Name,
-                    LogRoot = datasource.LogPath,
-                    CacheRoot = datasource.CachePath,
-                    KeyScheme = "monolithic",
-                    ApplyCorruptionCandidates = true
-                }
-            ]
-        }, CancellationToken.None);
+        await harness.Owner.PrepareRepairAsync(
+            OperationRepairTests.NewCorruptionRemoval(operationId, datasource), CancellationToken.None);
         var evidence = Path.Combine(root, "evidence.json");
         await File.WriteAllTextAsync(evidence, "{}");
         var detection = new CorruptionDetectionService(

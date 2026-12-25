@@ -78,8 +78,7 @@ public sealed class XboxCatalogMappingServiceCancelTests
 
             // A renewal that gets no answer holds this lock for up to 100 seconds; the sign-in is over without it.
             DateTime deadline = DateTime.UtcNow.AddSeconds(5);
-            bool CanceledSent() => notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged)
-                .OfType<SignalRNotifications.XboxMappingAuthStateChanged>().Any(state => state.Status == OperationStatus.Canceled);
+            bool CanceledSent() => XboxScheduledRefreshProgressTests.SignInStates(notifications).Contains(OperationStatus.Canceled);
             while (!CanceledSent() && DateTime.UtcNow < deadline)
             {
                 await Task.Delay(25);

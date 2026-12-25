@@ -2331,12 +2331,6 @@ public class StateService : IStateService
         return seeded;
     }
 
-    // Depot Processing Methods
-    public DepotProcessingState GetDepotProcessingState()
-    {
-        return GetState().DepotProcessing;
-    }
-
     /// <summary>The file in which versions before state.json kept their place in access.log.</summary>
     private string LegacyLogPositionPath => Path.Combine(_pathResolver.GetDataDirectory(), "logposition.txt");
 

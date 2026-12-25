@@ -134,9 +134,11 @@ public sealed class LogFolderRefusedAtTheFirstStartTests : IDisposable
         }
     }
 
-    private static LogsControllerRustFileOperationsTests.ControllerFixture NewStart(string root)
+    /// <summary>One app start over this folder, whose line counts are those of the logs on the disk.</summary>
+    internal static LogsControllerRustFileOperationsTests.ControllerFixture NewStart(string root, bool searchFolders = true)
     {
-        var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(discoveryRoot: root);
+        var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(
+            discoveryRoot: root, searchFolders: searchFolders);
         fixture.RustHelper.CountHandler = (logs, _) => Task.FromResult(LogRemovalBeforeTheStartPositionTests.CountLines(logs));
         return fixture;
     }

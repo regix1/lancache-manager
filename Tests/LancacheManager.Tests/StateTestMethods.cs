@@ -51,6 +51,9 @@ internal static class StateTestMethods
     internal static ApiKeyService NewApiKeyService(IConfiguration configuration) =>
         new(NullLogger<ApiKeyService>.Instance, configuration, pathResolver: null!);
 
+    internal static SteamAuthStorageService SteamStoreOf(StateService state)
+        => (SteamAuthStorageService)CacheScanGateHarness.GetField(state, "_steamAuthStorage")!;
+
     /// <summary>The signed-in state a finished sign-in leaves, which needs the provider's servers to reach otherwise.</summary>
     internal static void SignIn(object process)
         => (process.GetType().GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)

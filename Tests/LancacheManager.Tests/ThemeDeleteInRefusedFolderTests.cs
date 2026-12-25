@@ -12,9 +12,6 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// A theme in a folder the app cannot enter is not a deleted theme. A delete that cannot reach it leaves everyone who
 /// picked it, and the guests, on it, and does not answer that the theme does not exist.
-///
-/// The refused folder is a link to itself: every access below it fails with "too many levels of symbolic links", and
-/// File.Exists answers false for every file in it, as it does for a folder the app has no rights on.
 /// </summary>
 public sealed class ThemeDeleteInRefusedFolderTests : IDisposable
 {
@@ -51,21 +48,14 @@ public sealed class ThemeDeleteInRefusedFolderTests : IDisposable
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
 
         string folder = _themes.ThemesDirectory;
-        string movedFolder = Path.Combine(_root, "moved-themes");
         string theme = Path.Combine(folder, $"mine.{format ?? "toml"}");
         await File.WriteAllTextAsync(theme, "name = \"Mine\"");
-        Directory.Move(folder, movedFolder);
-        Directory.CreateSymbolicLink(folder, folder);
-        Assert.False(File.Exists(theme), "the refused theme reads as present, so this case proves nothing");
-        Exception? refusal = Record.Exception(() => File.ReadAllText(theme));
-        Assert.False(refusal is null or FileNotFoundException or DirectoryNotFoundException,
-            $"the folder reads as missing instead of refused ({refusal?.GetType().Name}), so this case proves nothing");
+        RefusedFolder.Refuse(folder, theme);
 
         // A refusal the action does not answer itself goes to the app's error handler, which is no "not found" either.
         ActionResult? answer = null;
         _ = Record.Exception(() => { answer = controller.DeleteTheme("mine", format).Result; });
-        File.Delete(folder);
-        Directory.Move(movedFolder, folder);
+        RefusedFolder.Open(folder);
 
         Assert.True(File.Exists(theme), "the theme is gone, so this case proves nothing");
         string? stored = preferences.GetPreferences(chose)!.SelectedTheme;

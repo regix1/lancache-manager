@@ -63,7 +63,7 @@ public sealed class DepotOwnerUnknownTypeTests
         await (Task)DepotImportTests.Invoke(fixture.Service, "FinalizeAndNotifyAsync", true, reporter.Token)!;
 
         Assert.Single(steam.LogonsAfterApps);
-        Assert.Equal("app 100 'Game X', download 'Game X'", await DescribeDepotAsync(fixture));
+        Assert.Equal("app 100 'Game X', download 'Game X'", await DepotImportTests.DescribeDepotAsync(fixture, Depot));
         await AssertPendingAsync(fixture);
     }
 }

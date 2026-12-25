@@ -166,7 +166,8 @@ public sealed class ScheduledPrefillWaitsForBusyContainerTests
         await OccupyAsync(test, reason);
         int startsBefore = test.Prefill.Client.StartCount;
 
-        Guid? runNow = test.Scheduler.TriggerServiceRun(PrefillPlatform.Steam, test.ScheduleId(PrefillPlatform.Steam));
+        Guid? runNow = test.Scheduler.TriggerServiceRun(
+            PrefillPlatform.Steam, ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.Steam));
         await test.EndDetachedRunsAsync();
 
         OperationRun refused = Assert.Single(test.SteamRuns());

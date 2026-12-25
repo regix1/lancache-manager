@@ -101,7 +101,7 @@ public sealed class DamagedLoginFileTests
         (UserSession owner, _) = await AccountDeletionEdgesTests.SeedOwnerAndMemberAsync(installation);
         using var steam = new SteamKit2ServiceMappingCancelTests.ServiceHarness(NullLogger<SteamKit2Service>.Instance);
         await File.WriteAllTextAsync(
-            UnreadableSavedLoginTests.SteamStoreOf(steam.State).GetCredentialsFilePath(), DamagedText);
+            StateTestMethods.SteamStoreOf(steam.State).GetCredentialsFilePath(), DamagedText);
 
         await HoldsAsync(wrong, "Steam: the status answers \"not signed in\" and offers the main administrator the recovery", async () =>
         {

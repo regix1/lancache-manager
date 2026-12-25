@@ -1,5 +1,4 @@
 using System.Net;
-using System.Reflection;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Infrastructure.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -54,9 +53,7 @@ public sealed class SteamAppListPagingEndTests
         try
         {
             StateService state = StateTestMethods.CreateStateService(root);
-            var storage = (SteamAuthStorageService)typeof(StateService)
-                .GetField("_steamAuthStorage", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(state)!;
+            SteamAuthStorageService storage = StateTestMethods.SteamStoreOf(state);
             storage.UpdateAuthData(auth => auth.SteamApiKey = "steam-api-key", saveSavedLogin: false);
             var webApi = new SteamWebApiService(
                 NullLogger<SteamWebApiService>.Instance,

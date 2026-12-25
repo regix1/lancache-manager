@@ -333,8 +333,7 @@ public class SteamWebApiService
         _steamAuthRepository.SetSteamApiKey(apiKey.Trim(), accountId, expectedReleaseVersion);
 
         // Invalidate cache to force re-check with new key
-        _cachedVersion = SteamApiVersion.Unknown;
-        _lastStatusCheck = DateTime.MinValue;
+        InvalidateCachedStatus();
 
         _logger.LogInformation("Steam Web API key saved successfully");
     }
@@ -346,9 +345,7 @@ public class SteamWebApiService
     {
         _steamAuthRepository.SetSteamApiKey(null, accountId);
 
-        // Invalidate cache
-        _cachedVersion = SteamApiVersion.Unknown;
-        _lastStatusCheck = DateTime.MinValue;
+        InvalidateCachedStatus();
 
         _logger.LogInformation("Steam Web API key removed");
     }

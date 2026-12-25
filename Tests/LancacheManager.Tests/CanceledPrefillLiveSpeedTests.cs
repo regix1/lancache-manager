@@ -12,12 +12,13 @@ namespace LancacheManager.Tests;
 public sealed class CanceledPrefillLiveSpeedTests
 {
     private const string PrefillAddress = "172.22.0.1";
-    private static readonly DateTime EndedAtUtc = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+    internal static readonly DateTime EndedAtUtc = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
     public async Task ACanceledPrefillStaysHiddenWhenItsRequestIsLoggedAfterTheEndAsync()
     {
-        List<long> shown = await ShownDepotsAsync(
+        DownloadSpeedSnapshot shown = await ShownAsync(
+            PrefillState.Canceled,
             EndedAtUtc.AddSeconds(3),
             [
                 Row(100, EndedAtUtc.AddSeconds(-5), EndedAtUtc.AddSeconds(2)),
@@ -25,13 +26,14 @@ public sealed class CanceledPrefillLiveSpeedTests
                 Row(200, EndedAtUtc.AddSeconds(2), EndedAtUtc.AddSeconds(2))
             ]);
 
-        Assert.Equal([200L], shown);
+        Assert.Equal([200L], shown.GameSpeeds.Select(game => game.DepotId));
     }
 
     [Fact]
     public async Task ADownloadThatGoesOnAfterAHiddenPrefillEndedShowsAsync()
     {
-        List<long> shown = await ShownDepotsAsync(
+        DownloadSpeedSnapshot shown = await ShownAsync(
+            PrefillState.Canceled,
             EndedAtUtc.AddSeconds(41),
             [
                 // The latest last request a row of the run can have and still stay hidden.
@@ -40,31 +42,31 @@ public sealed class CanceledPrefillLiveSpeedTests
                 Row(300, EndedAtUtc.AddSeconds(-60), EndedAtUtc.AddSeconds(40))
             ]);
 
-        Assert.Equal([300L], shown);
+        Assert.Equal([300L], shown.GameSpeeds.Select(game => game.DepotId));
     }
 
-    /// <summary>The depots the pages show at the given time, beside a hidden prefill that was canceled.</summary>
-    private static async Task<List<long>> ShownDepotsAsync(DateTime nowUtc, List<GameSpeedInfo> rows)
+    /// <summary>What the pages show at the given time, beside a hidden prefill that ended as given.</summary>
+    internal static async Task<DownloadSpeedSnapshot> ShownAsync(PrefillState ending, DateTime nowUtc, List<GameSpeedInfo> rows)
     {
         DaemonSession session = SpeedSnapshotVisibilityTests.WithActiveRun(
-            new DaemonSession { Id = "steam-canceled", Platform = "Steam" }, [PrefillAddress]);
+            new DaemonSession { Id = "steam-ended", Platform = "Steam" }, [PrefillAddress]);
         DaemonRun run = session.Runs.Values.Single();
         run.CompletedAtUtc = EndedAtUtc;
-        run.PrefillState = PrefillState.Canceled;
+        run.PrefillState = ending;
         run.TerminalCompletedFlag = 2;
         await using ServiceProvider services = new ServiceCollection()
             .AddSingleton(SpeedSnapshotVisibilityTests.DaemonWith<SteamDaemonService>(session))
             .BuildServiceProvider();
         RustSpeedTrackerService tracker = SpeedSnapshotVisibilityTests.TrackerWithPrefillRules(
-            new DownloadSpeedSnapshot { StreamId = "canceled-prefill", IsAvailable = true, GameSpeeds = rows },
+            new DownloadSpeedSnapshot { StreamId = "ended-prefill", IsAvailable = true, GameSpeeds = rows },
             services,
             [CacheScanGateHarness.PrefillRule("", ClientExclusionModes.Hide)],
             new TestClock(nowUtc));
 
-        return tracker.GetCurrentSnapshot().GameSpeeds.Select(game => game.DepotId).ToList();
+        return tracker.GetCurrentSnapshot();
     }
 
-    private static GameSpeedInfo Row(long depotId, DateTime firstSeenUtc, DateTime lastSeenUtc) => new()
+    internal static GameSpeedInfo Row(long depotId, DateTime firstSeenUtc, DateTime lastSeenUtc) => new()
     {
         ClientIp = PrefillAddress,
         Service = "steam",

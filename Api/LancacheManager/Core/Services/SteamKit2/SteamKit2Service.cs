@@ -292,18 +292,6 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
 
             // Load PICS metadata (crawl time and change number) from JSON or state
             await LoadPicsMetadataAsync();
-
-            // Check for interrupted depot processing and resume if needed
-            var depotState = _stateService.GetDepotProcessingState();
-            if (depotState.IsActive && depotState.RemainingApps.Any())
-            {
-                _logger.LogInformation("Found interrupted depot processing, will resume after initialization");
-                _totalAppsToProcess = depotState.TotalApps;
-                _processedApps = depotState.ProcessedApps;
-                _totalBatches = depotState.TotalBatches;
-                _processedBatches = depotState.ProcessedBatches;
-                _currentStatus = depotState.Status;
-            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

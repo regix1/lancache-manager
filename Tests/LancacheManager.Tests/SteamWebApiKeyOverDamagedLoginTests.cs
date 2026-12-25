@@ -105,4 +105,38 @@ public sealed class SteamWebApiKeyOverDamagedLoginTests
             : SteamWebApiService.SteamApiVersion.V1WithKey;
         Assert.Equal((expected, save), (next.Version, next.HasApiKey));
     }
+
+    // Steam's keyless address is down and it takes only the old key, so the known status is wrong after the change.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AfterAKeyChange_TheNextStatusAsksSteamAgainAsync(bool save)
+    {
+        using var fixture = new SteamSessionPolicyTests.Fixture();
+        fixture.Storage.SetSteamApiKey("api-key", fixture.Owner);
+        int questions = 0;
+        using StubHttpMessageHandler steam = new((request, _) =>
+        {
+            questions++;
+            return Task.FromResult(request.RequestUri!.Query.Contains("key=api-key&", StringComparison.Ordinal)
+                ? StubHttpMessageHandler.JsonResponse("""{"response":{}}""")
+                : new HttpResponseMessage(HttpStatusCode.Forbidden));
+        });
+        var webApi = new SteamWebApiService(
+            NullLogger<SteamWebApiService>.Instance, new SingleHandlerHttpClients(steam), fixture.Storage);
+        await webApi.GetApiStatusAsync();
+        int asked = questions;
+        SteamWebApiService.ApiStatus known = await webApi.GetApiStatusAsync();
+        Assert.Equal((SteamWebApiService.SteamApiVersion.V1WithKey, asked), (known.Version, questions));
+
+        if (save) webApi.SaveApiKey("new-key", accountId: fixture.Owner);
+        else webApi.RemoveApiKey(fixture.Owner);
+        SteamWebApiService.ApiStatus next = await webApi.GetApiStatusAsync();
+
+        Assert.True(questions > asked, "the status after the key change is the known one, and Steam was not asked");
+        SteamWebApiService.SteamApiVersion expected = save
+            ? SteamWebApiService.SteamApiVersion.BothFailed
+            : SteamWebApiService.SteamApiVersion.V1NoKey;
+        Assert.Equal((expected, save), (next.Version, next.HasApiKey));
+    }
 }

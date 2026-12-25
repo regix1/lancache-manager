@@ -237,8 +237,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         var gateway = new RecordingContainerGateway();
         IDaemonClient client = DispatchProxy.Create<IDaemonClient, RunClient>();
         var socket = (RunClient)(object)client;
-        var daemon = new TestSteamDaemon(
-            MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway, () => client);
+        DaemonDeps deps = MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true));
+        var daemon = new TestSteamDaemon(deps, gateway, () => client);
         var activity = new ActivityRegistry(
             FakeInterface<ISignalRNotificationService>(), NullLogger<ActivityRegistry>.Instance);
         typeof(PrefillDaemonServiceBase)
@@ -253,13 +253,13 @@ public sealed partial class PrefillContainerOrchestrationTests
         await sessionService.CreateSessionAsync(
             session.Id, session.UserId, session.ContainerId, SteamPersistentContainerName, session.ExpiresAt, DateTime.UtcNow);
         await daemon.ReportPlatformActivityAsync();
-        return new StoppableContainer(daemon, session, gateway, container, socket, activity);
+        return new StoppableContainer(daemon, session, gateway, container, socket, activity, deps);
     }
 
     /// <summary>An idle always-on Steam container that a test stops and starts as Docker would.</summary>
     private sealed record StoppableContainer(
         TestSteamDaemon Daemon, DaemonSession Session, RecordingContainerGateway Gateway, FakeContainer Container,
-        RunClient Socket, ActivityRegistry Activity) : IDisposable
+        RunClient Socket, ActivityRegistry Activity, DaemonDeps Deps) : IDisposable
     {
         public void SetRunning(bool running)
         {

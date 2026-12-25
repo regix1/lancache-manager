@@ -147,7 +147,7 @@ public sealed class SteamKit2AppListRefusalTests
             var clients = new SingleHandlerHttpClients(new RefusingHandler(httpRequests));
             var steamStore = new SteamService(clients.CreateClient(string.Empty), NullLogger<SteamService>.Instance);
             var state = StateTestMethods.CreateStateService(root);
-            var storage = (SteamAuthStorageService)Field(state, "_steamAuthStorage")!;
+            SteamAuthStorageService storage = StateTestMethods.SteamStoreOf(state);
             var pics = new PicsDataService(NullLogger<PicsDataService>.Instance, scopes, paths, state);
             pics.WritePicsJsonFile("""
                 {"metadata":{"lastChangeNumber":40843620,"version":"2.8","lastUpdated":"2026-11-11T18:05:16Z"},

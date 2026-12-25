@@ -15,7 +15,8 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// A ban lasts until an admin lifts it: it has no end date in a request or in an answer, and the unused column stays
-/// for an older release.
+/// for an older release. The upgrade that lifts the bans past their end date keeps that date as their lift time, and
+/// names the app as the one who lifted them.
 /// The database cases run on PostgreSQL, the provider the upgrade runs on.
 /// </summary>
 public sealed class PrefillBanLastsUntilLiftedTests
@@ -58,6 +59,9 @@ public sealed class PrefillBanLastsUntilLiftedTests
             Assert.True(await sessions.IsUsernameBannedAsync("end-to-come"));
             Assert.True(await sessions.IsUsernameBannedAsync("no-end"));
 
+            BannedPrefillUser pastEnd = Assert.Single(bans, ban => ban.Username == "past-end");
+            Assert.Equal(new DateTime(2020, 2, 1, 8, 0, 0, DateTimeKind.Utc), pastEnd.LiftedAtUtc);
+            Assert.Equal("system", pastEnd.LiftedBy);
             BannedPrefillUser liftedPastEnd = Assert.Single(bans, ban => ban.Username == "lifted-past-end");
             Assert.Equal(new DateTime(2020, 1, 15, 8, 0, 0, DateTimeKind.Utc), liftedPastEnd.LiftedAtUtc);
             Assert.Equal("first-admin", liftedPastEnd.LiftedBy);

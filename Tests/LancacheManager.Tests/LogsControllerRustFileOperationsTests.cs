@@ -337,10 +337,9 @@ public sealed class LogsControllerRustFileOperationsTests
         fixture.RustHelper.CountHandler = (_, _) =>
             throw new RustProcessException("log_service_manager", 1, "fixture failure", "count-lines");
 
-        ServiceUnavailableException refusal = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
+        await LogCountOrListingFailedTests.AssertRefusedAsync(() =>
             fixture.Controller.ResetDatasourceLogPositionAsync("alpha", request: null));
 
-        Assert.Equal("errors.logs.countFailed", refusal.StageKey);
         Assert.Equal(12, fixture.State.GetLogPosition("alpha"));
         Assert.Equal(13, fixture.State.GetLogTotalLines("alpha"));
         Assert.True(File.Exists(fixture.ResumePath("alpha")));
@@ -362,10 +361,9 @@ public sealed class LogsControllerRustFileOperationsTests
             ? throw new RustProcessException("log_service_manager", 1, "fixture failure", "count-lines")
             : Task.FromResult(new LogLineCountResult(3, 1, new Dictionary<string, long> { ["access.log"] = 3 }));
 
-        ServiceUnavailableException refusal = await Assert.ThrowsAsync<ServiceUnavailableException>(() =>
+        await LogCountOrListingFailedTests.AssertRefusedAsync(() =>
             fixture.Controller.ResetLogPositionAsync(request: null));
 
-        Assert.Equal("errors.logs.countFailed", refusal.StageKey);
         Assert.Equal(
             new Dictionary<string, long> { ["access.log"] = 1 },
             fixture.State.GetLogSourcePositions("alpha"));
@@ -1437,6 +1435,40 @@ public sealed class LogsControllerRustFileOperationsTests
         Assert.Equal(3, fixture.State.GetLogPosition("alpha"));
     }
 
+    // Nobody can prove that nothing writes to a log this app may not open, so the delete leaves every log in place.
+    [LinuxFact]
+    public async Task DeleteLogFile_ALogThisAppMayNotOpenIsNamedAndNothingIsDeletedAsync()
+    {
+        // A kernel setting that may only be written: the kernel refuses to open it for reading to root too.
+        // Never write to a path that links to it.
+        const string writeOnlySetting = "/proc/sys/vm/compact_memory";
+        foreach (string[] logs in new string[][] { ["access.log"], ["steam-access.log", "epicgames-access.log"] })
+        {
+            using var fixture = new ControllerFixture();
+            string refused = Path.Combine(fixture.AlphaLogPath, logs[0]);
+            File.CreateSymbolicLink(refused, writeOnlySetting);
+            Assert.True(File.Exists(refused), "the refused log reads as missing, so this case proves nothing");
+            Assert.Throws<UnauthorizedAccessException>(() => NginxWriterProbe.ReadIdentity(refused));
+            string[] readable = [.. logs.Skip(1).Select(log => Path.Combine(fixture.AlphaLogPath, log))];
+            foreach (string path in readable)
+            {
+                await File.WriteAllTextAsync(path, "keep\n", CancellationToken.None);
+            }
+            Dictionary<string, long> saved = logs.ToDictionary(log => log, _ => 4L);
+            fixture.State.SetLogSourcePositions("alpha", saved);
+
+            ConflictException refusal = await Assert.ThrowsAsync<ConflictException>(() =>
+                fixture.Controller.DeleteLogFileAsync("alpha"));
+
+            Assert.Equal("errors.logs.fileUnreadable", refusal.StageKey);
+            Assert.Equal(refused, refusal.Context?["path"]);
+            Assert.Empty(fixture.RustHelper.DeleteRequests);
+            Assert.Equal(writeOnlySetting, new FileInfo(refused).LinkTarget);
+            Assert.All(readable, path => Assert.Equal("keep\n", File.ReadAllText(path)));
+            Assert.Equal(saved, fixture.State.GetLogSourcePositions("alpha"));
+        }
+    }
+
     [Fact]
     public async Task DeleteLogFile_MissingFileReturnsNotFoundWithoutLaunchingRustAsync()
     {
@@ -2146,9 +2178,8 @@ public sealed class LogsControllerRustFileOperationsTests
             Assert.False(rows.Single(row => row.Datasource == "beta").CountFailed);
             Assert.Equal(3UL, rows.Single(row => row.Datasource == "beta").ServiceCounts["steam"]);
 
-            ServiceUnavailableException aggregateError = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            await LogCountOrListingFailedTests.AssertRefusedAsync(
                 () => fixture.Controller.GetServiceCountsAsync(CancellationToken.None));
-            Assert.Equal("errors.logs.countFailed", aggregateError.StageKey);
         }
 
         // Case 2: log_manager binary is missing.
@@ -2158,9 +2189,8 @@ public sealed class LogsControllerRustFileOperationsTests
                 Assert.IsType<OkObjectResult>((await fixture.Controller.GetServiceCountsByDatasourceAsync(CancellationToken.None)).Result).Value);
             Assert.True(Assert.Single(rows).CountFailed);
 
-            ServiceUnavailableException aggregateError = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            await LogCountOrListingFailedTests.AssertRefusedAsync(
                 () => fixture.Controller.GetServiceCountsAsync(CancellationToken.None));
-            Assert.Equal("errors.logs.countFailed", aggregateError.StageKey);
         }
 
         // Case 3: child exits 0 without writing the progress file (no invalidation).
@@ -2174,9 +2204,8 @@ public sealed class LogsControllerRustFileOperationsTests
                 Assert.IsType<OkObjectResult>((await fixture.Controller.GetServiceCountsByDatasourceAsync(CancellationToken.None)).Result).Value);
             Assert.True(Assert.Single(rows).CountFailed);
 
-            ServiceUnavailableException aggregateError = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            await LogCountOrListingFailedTests.AssertRefusedAsync(
                 () => fixture.Controller.GetServiceCountsAsync(CancellationToken.None));
-            Assert.Equal("errors.logs.countFailed", aggregateError.StageKey);
         }
 
         // Case 4: folder check stalls (ServiceUnavailableException from LogMount).
@@ -2197,9 +2226,8 @@ public sealed class LogsControllerRustFileOperationsTests
                 Assert.True(rows.Single(row => row.Datasource == "alpha").CountFailed);
                 Assert.False(rows.Single(row => row.Datasource == "beta").CountFailed);
 
-                ServiceUnavailableException aggregateError = await Assert.ThrowsAsync<ServiceUnavailableException>(
+                await LogCountOrListingFailedTests.AssertRefusedAsync(
                     () => fixture.Controller.GetServiceCountsAsync(CancellationToken.None));
-                Assert.Equal("errors.logs.countFailed", aggregateError.StageKey);
             }
             finally
             {

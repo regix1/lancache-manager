@@ -62,6 +62,44 @@ public sealed class RotationKeptLoginsAndAccountsNoticeTests
                 : "the logins, so the dialog never says the other accounts can still sign in"));
     }
 
+    /// <summary>
+    /// With no saved login there is no file to see, so only the delete that throws can tell that the folder refuses
+    /// every access and may hold a login.
+    /// </summary>
+    [LinuxTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARotationWithNoSavedLogin_NamesKeptLoginsOnlyWhenTheFolderRefusesAsync(bool folderRefused)
+    {
+        await using SignInModeScene installation = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(installation.Logins.Owner.AccountId!.Value, "owner", SessionType.Admin, mainAdmin: true);
+        await installation.SeedAsync(owner);
+        (_, UserSession ownerSession) = await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner);
+        string folder = installation.Logins.Epic.GetAuthDirectory();
+        Assert.Empty(Directory.GetFiles(folder, "*", SearchOption.AllDirectories));
+        if (folderRefused)
+        {
+            // The tests run as root, which no folder mode refuses. A link to itself refuses every path below it.
+            Directory.Delete(folder, recursive: true);
+            Directory.CreateSymbolicLink(folder, folder);
+        }
+
+        try
+        {
+            OkObjectResult answer = Assert.IsType<OkObjectResult>(await installation.Rotation(ownerSession).RegenerateApiKeyAsync());
+            Assert.Equal(
+                folderRefused ? "management.auth.rotatedModal.loginsKept" : null,
+                Assert.IsType<ApiKeyRegenerateResponse>(answer.Value).StageKey);
+        }
+        finally
+        {
+            if (folderRefused)
+            {
+                File.Delete(folder);
+            }
+        }
+    }
+
     private static async Task<IActionResult> RotateWithFailingDeletesAsync(SignInModeScene installation, UserSession caller)
     {
         installation.Logins.Storage.FailDelete = true;

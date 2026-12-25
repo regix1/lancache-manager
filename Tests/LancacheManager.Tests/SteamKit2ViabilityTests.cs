@@ -120,7 +120,7 @@ public class SteamKit2ViabilityTests
 
         // A cached "viable" answer must not be reusable while the baseline is absent, so the fresh
         // install falls through to the needs-initial-data result rather than reusing a stale cache.
-        Assert.False(SteamKit2Service.ShouldReuseCachedViability(cachedRequiresFullScan: false, baseline.HasUsableBaseline));
+        Assert.False(baseline.HasUsableBaseline);
 
         var result = SteamKit2Service.BuildNeedsInitialDataResult();
 
@@ -132,19 +132,6 @@ public class SteamKit2ViabilityTests
         Assert.Null(result.Error);
         Assert.Equal(0u, result.LastChangeNumber);
         Assert.Equal(0u, result.ChangeGap);
-    }
-
-    [Theory]
-    [InlineData(true, false, false)]  // No cached answer is reusable after the baseline disappears.
-    [InlineData(true, true, true)]
-    [InlineData(false, true, true)]   // cached viable and baseline present: reuse
-    [InlineData(false, false, false)] // cached viable but baseline gone: must not reuse
-    public void ShouldReuseCachedViability_GuardsAgainstStaleViableReuse(
-        bool cachedRequiresFullScan,
-        bool hasUsableBaseline,
-        bool expected)
-    {
-        Assert.Equal(expected, SteamKit2Service.ShouldReuseCachedViability(cachedRequiresFullScan, hasUsableBaseline));
     }
 
     // The schedules list picks PendingFullScan off the service by name and type

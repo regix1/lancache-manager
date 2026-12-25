@@ -2740,21 +2740,19 @@ public sealed class CorruptionRemovalContractTests
             "Other removal",
             new CancellationTokenSource());
         var run = fixture.RunAsync();
-        await fixture.Pipe!.ConnectAsync();
-        Assert.Equal("remove", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove");
         var operationId = Assert.Single(fixture.Tracker.GetActiveOperations(OperationType.CorruptionRemoval)).Id;
         var held = await fixture.States.LockLogFilesAsync(
             other,
             OperationType.EvictionRemoval,
             LogFileLockKind.Rewrite,
             CancellationToken.None);
-        await fixture.Pipe.SendAsync(Completion(CorruptionDetectionMethod.RepeatedMiss, second: false), 0);
+        await fixture.Pipe!.SendAsync(Completion(CorruptionDetectionMethod.RepeatedMiss, second: false), 0);
 
         // The log step waits for the other job's step and names it on the card.
         await OperationRepairTests.WaitForAsync(() => fixture.Tracker.GetOperation(operationId)?.BlockedByName == "Other removal");
         await held.DisposeAsync();
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
         await fixture.States.WaitForLogStepAsync(active: true, CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(5));
         await fixture.Pipe.SendAsync(LogCompletion(second: false), 0);
@@ -2773,8 +2771,7 @@ public sealed class CorruptionRemovalContractTests
         Assert.Equal(4L, source.CorruptionCounts.DownloadsDeleted);
         Assert.Equal(5L, source.CorruptionCounts.LogEntriesDeleted);
         Assert.Equal(5UL, repair.Removal!.LogEntriesRemoved);
-        Assert.False(File.Exists(CorruptionDetectionService.EvidenceFilePath(
-            fixture.OperationsDirectory, operationId, "default")));
+        Assert.False(File.Exists(fixture.EvidencePath(operationId, "default")));
         fixture.Tracker.CompleteOperation(other, true);
     }
 
@@ -2786,8 +2783,7 @@ public sealed class CorruptionRemovalContractTests
         await fixture.Pipe!.ConnectAsync();
         var operationId = Assert.Single(fixture.Tracker.GetActiveOperations(OperationType.CorruptionRemoval)).Id;
         await fixture.Pipe.SendAsync(Completion(CorruptionDetectionMethod.RepeatedMiss, second: false), 0);
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
 
         fixture.Tracker.ForceKillOperation(operationId);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -2803,8 +2799,7 @@ public sealed class CorruptionRemovalContractTests
         Assert.True(source.LogPositionsKept);
         Assert.Equal(3L, source.CorruptionCounts!.LogLinesRemoved);
         Assert.Equal(5UL, repair.Removal!.LogEntriesRemoved);
-        Assert.False(File.Exists(CorruptionDetectionService.EvidenceFilePath(
-            fixture.OperationsDirectory, operationId, "default")));
+        Assert.False(File.Exists(fixture.EvidencePath(operationId, "default")));
     }
 
     [Fact]
@@ -2818,8 +2813,7 @@ public sealed class CorruptionRemovalContractTests
         await fixture.Pipe!.ConnectAsync();
         var operationId = Assert.Single(fixture.Tracker.GetActiveOperations(OperationType.CorruptionRemoval)).Id;
         await fixture.Pipe.SendAsync(Completion(CorruptionDetectionMethod.RepeatedMiss, second: false), 0);
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
         fixture.Tracker.ForceKillOperation(operationId);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
 
@@ -2828,15 +2822,14 @@ public sealed class CorruptionRemovalContractTests
         DateTime? retryAt = null;
         for (var attempt = 1; attempt <= 3; attempt++)
         {
-            await fixture.Pipe.ConnectAsync();
-            Assert.Equal("remove-logs", fixture.Pipe.Command);
+            await fixture.ExpectAsync("default", "remove-logs");
             await fixture.Pipe.PublishAsync();
             if (attempt < 3)
             {
                 var previous = retryAt;
                 await OperationRepairTests.WaitForAsync(() =>
                 {
-                    retryAt = fixture.States.GetPendingRepairs().Single(pending => pending.Id == operationId).RetryAtUtc;
+                    retryAt = fixture.ReadRepair(operationId).RetryAtUtc;
                     return retryAt != previous;
                 });
             }
@@ -2863,8 +2856,7 @@ public sealed class CorruptionRemovalContractTests
         await fixture.Pipe!.ConnectAsync();
         var operationId = Assert.Single(fixture.Tracker.GetActiveOperations(OperationType.CorruptionRemoval)).Id;
         await fixture.Pipe.SendAsync(Completion(CorruptionDetectionMethod.RepeatedMiss, second: false), 0);
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
         // While the log step runs, a per-service log appears beside access.log (both layouts) or the log
         // folder is emptied (no layout), and the job is force stopped inside its log step.
         if (mixed)
@@ -2879,16 +2871,14 @@ public sealed class CorruptionRemovalContractTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
 
         // The repair redoes the step from the kept evidence with the scheme stored when the job was prepared.
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
         await fixture.Pipe.SendAsync(noLineRemoved, 0);
         var repair = await fixture.WaitForCompletedRepairAsync(operationId);
         var source = Assert.Single(repair.Sources);
         Assert.Equal("monolithic", source.KeyScheme);
         Assert.True(source.LogRewriteStarted);
         Assert.True(source.LogPositionsKept);
-        Assert.False(File.Exists(CorruptionDetectionService.EvidenceFilePath(
-            fixture.OperationsDirectory, operationId, "default")));
+        Assert.False(File.Exists(fixture.EvidencePath(operationId, "default")));
     }
 
     [Fact]
@@ -2899,8 +2889,7 @@ public sealed class CorruptionRemovalContractTests
         await fixture.Pipe!.ConnectAsync();
         var operationId = Assert.Single(fixture.Tracker.GetActiveOperations(OperationType.CorruptionRemoval)).Id;
         await fixture.Pipe.SendAsync(Completion(CorruptionDetectionMethod.RepeatedMiss, second: false), 0);
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
 
         // The stopped child publishes no result for the log it was rewriting.
         fixture.Tracker.CancelOperation(operationId);
@@ -2910,8 +2899,7 @@ public sealed class CorruptionRemovalContractTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
 
         // The repair finishes the step that started, from the same evidence file.
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
         await fixture.Pipe.SendAsync(LogCompletion(second: false), 0);
         var repair = await fixture.WaitForCompletedRepairAsync(operationId);
         Assert.Equal(OperationStatus.Canceled, repair.Outcome);
@@ -2932,8 +2920,7 @@ public sealed class CorruptionRemovalContractTests
         await fixture.Pipe.SendAsync(Completion(CorruptionDetectionMethod.RepeatedMiss, second: false), 0);
         Assert.False(await run.WaitAsync(TimeSpan.FromSeconds(10)));
 
-        await fixture.Pipe.ConnectAsync();
-        Assert.Equal("remove-logs", fixture.Pipe.Command);
+        await fixture.ExpectAsync("default", "remove-logs");
         await fixture.Pipe.SendAsync(LogCompletion(second: false), 0);
         var repair = await fixture.WaitForCompletedRepairAsync(operationId);
         Assert.Equal(OperationStatus.Failed, repair.Outcome);
@@ -3216,6 +3203,19 @@ public sealed class CorruptionRemovalContractTests
             }
             throw new TimeoutException($"Corruption removal repair {operationId} did not complete.");
         }
+
+        /// <summary>Waits for the next removal child and checks which step of which datasource it runs.</summary>
+        public async Task ExpectAsync(string datasource, string command)
+        {
+            CorruptionRemovalEvidence evidence = await Pipe!.ConnectAsync();
+            Assert.Equal((datasource, command), (evidence.Datasource, Pipe.Command));
+        }
+
+        public OperationRepair ReadRepair(Guid removalId) =>
+            States.GetPendingRepairs().Single(repair => repair.Id == removalId);
+
+        public string EvidencePath(Guid removalId, string datasource) =>
+            CorruptionDetectionService.EvidenceFilePath(OperationsDirectory, removalId, datasource);
 
         // A scan's worker writes into the operations folder until it records its own ending, which comes after a
         // cancel returns. A waiting request canceled here can still be promoted by the scan's ending, so each pass
