@@ -217,6 +217,10 @@ public partial class SteamKit2Service
             mapsBehindTable = true;
             await _picsDataService.ImportToDatabaseAsync(downloadedData, reporter.Token, ImportProgressCallback,
                 async (AppDbContext db) => restoreFailed = await _prefillCache.RestoreDepotMappingsAsync(db, runToken) > 0);
+            // Naming the downloads below can take minutes. A run canceled then must not leave an older file, whose list of
+            // undecided depots the next scan would apply to the new table.
+            downloadFile.Position = 0;
+            _picsDataService.WritePicsJsonFile(downloadFile);
             if (restoreFailed)
             {
                 // The PICS rows are committed; names for prefill-only depots return with the next GitHub import.
@@ -227,8 +231,6 @@ public partial class SteamKit2Service
             mapsBehindTable = false;
             await NotifyGitHubProgressAsync(reporter, 98);
 
-            downloadFile.Position = 0;
-            _picsDataService.WritePicsJsonFile(downloadFile);
             _emitTotalMappings = _depotToAppMappings.Count;
             if (restoreFailed)
             {

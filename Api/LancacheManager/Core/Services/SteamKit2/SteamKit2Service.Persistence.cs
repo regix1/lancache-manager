@@ -13,18 +13,21 @@ public partial class SteamKit2Service
             // Convert ConcurrentDictionary to Dictionary for the service call
             var (depotMappingsDict, appNamesDict, depotOwnersDict, depotNamesDict) = SteamKit2Helpers.ToPlainDictionaries(
                 _depotToAppMappings, _appNames, _depotOwners, _depotNames);
+            // What an earlier run listed stays listed until the database holds what this scan learned about it.
+            List<uint> pendingAppIds = UnreadApps().Union(_pendingBefore).ToList();
+            _undecidedInFile = UndecidedDepots().Union(_undecidedInFile).ToList();
 
             if (incrementalOnly)
             {
                 // Pass validateExisting=true to clean up corrupted entries during incremental updates
-                await _picsDataService.MergeToJsonAsync(depotMappingsDict, appNamesDict, _lastChangeNumberSeen, validateExisting: true, depotOwners: depotOwnersDict, depotNames: depotNamesDict, cancellationToken: cancellationToken);
+                await _picsDataService.MergeToJsonAsync(depotMappingsDict, appNamesDict, pendingAppIds, _undecidedInFile, _lastChangeNumberSeen, validateExisting: true, depotOwners: depotOwnersDict, depotNames: depotNamesDict, cancellationToken: cancellationToken);
                 _logger.LogInformation(
                     "Merged {DepotCount} unique depot mappings to JSON (incremental); JSON metadata totals will list depot/app pairs when depots are shared",
                     depotMappingsDict.Count);
             }
             else
             {
-                await _picsDataService.SaveToJsonAsync(depotMappingsDict, appNamesDict, _lastChangeNumberSeen, depotOwners: depotOwnersDict, depotNames: depotNamesDict, cancellationToken: cancellationToken);
+                await _picsDataService.SaveToJsonAsync(depotMappingsDict, appNamesDict, pendingAppIds, _undecidedInFile, _lastChangeNumberSeen, depotOwners: depotOwnersDict, depotNames: depotNamesDict, cancellationToken: cancellationToken);
                 _logger.LogInformation(
                     "Saved {DepotCount} unique depot mappings to JSON file (full); JSON metadata totals will list depot/app pairs when depots are shared",
                     _depotToAppMappings.Count);

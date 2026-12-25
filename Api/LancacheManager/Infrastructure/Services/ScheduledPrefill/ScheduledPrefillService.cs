@@ -34,6 +34,8 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     // about 80 s, and one that a person's Log in stops ends within its 10 s cancel.
     private static readonly TimeSpan _signInLockWait = TimeSpan.FromMinutes(4);
 
+    private const string CacheRemovalSkipKey = "signalr.scheduledPrefill.skippedCacheRemoval";
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IStateService _stateService;
     private readonly object _scheduleLock = new();
@@ -352,6 +354,27 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         await base.StopAsync(cancellationToken);
     }
 
+    /// <summary>True while a due schedule waits. It starts by itself, at the first tick after the wait has ended.</summary>
+    internal bool IsQueued(ScheduledPrefillServiceConfigDto schedule)
+    {
+        if (!IsDue(schedule)) return false;
+        using IServiceScope scope = _scopeFactory.CreateScope();
+        return MustWait(PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId));
+    }
+
+    private bool IsDue(ScheduledPrefillServiceConfigDto schedule)
+    {
+        lock (_ranThisProcess)
+            return ScheduledPrefillRunGates.IsServiceDue(schedule.IntervalHours,
+                _stateService.GetScheduledPrefillServiceLastRun(schedule.ScheduleId.ToString("N")),
+                DateTime.UtcNow, _ranThisProcess.Contains(schedule.ScheduleId), schedule.CustomSchedule);
+    }
+
+    // A Start would be refused until the removal or the first image check has ended. The tick leaves the schedule out
+    // and stamps nothing, so it stays due.
+    private static bool MustWait(PrefillDaemonServiceBase? daemon) =>
+        daemon is not null && (daemon.RecreateAwaitsFirstImageCheck || daemon.CacheRemovalActive);
+
     protected override async Task ExecuteWorkAsync(CancellationToken cancellationToken)
     {
         var config = _stateService.GetScheduledPrefillConfig();
@@ -367,7 +390,6 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         var parentNotice = CurrentRunNotice;
         var trigger = parentNotice.Trigger;
         var bypassDueCheck = trigger is RunTrigger.Manual or RunTrigger.RunAll;
-        var now = DateTime.UtcNow;
         var dueSchedules = new List<ScheduledPrefillServiceConfigDto>();
         IServiceScope? scope = null;
         try
@@ -385,24 +407,11 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                     continue;
                 }
 
-                var key = schedule.ScheduleId.ToString("N");
-                var lastRun = _stateService.GetScheduledPrefillServiceLastRun(key);
-                bool hasRunThisProcess;
-                lock (_ranThisProcess)
-                {
-                    hasRunThisProcess = _ranThisProcess.Contains(schedule.ScheduleId);
-                }
-
-                if (ScheduledPrefillRunGates.IsServiceDue(
-                        schedule.IntervalHours,
-                        lastRun,
-                        now,
-                        hasRunThisProcess,
-                        schedule.CustomSchedule))
+                if (IsDue(schedule))
                 {
                     scope ??= _scopeFactory.CreateScope();
                     PrefillDaemonServiceBase? daemon = PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId);
-                    if (daemon?.RecreateAwaitsFirstImageCheck == true)
+                    if (MustWait(daemon))
                     {
                         continue;
                     }
@@ -519,14 +528,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 bool bypassDueCheck = trigger is RunTrigger.Manual or RunTrigger.RunAll;
                 dueServices = config.GetSchedulesInRunOrder()
                     .Where(schedule => candidates.Contains(schedule.ScheduleId) && schedule.Enabled)
-                    .Where(schedule =>
-                    {
-                        if (bypassDueCheck) return true;
-                        lock (_ranThisProcess)
-                            return ScheduledPrefillRunGates.IsServiceDue(schedule.IntervalHours,
-                                _stateService.GetScheduledPrefillServiceLastRun(schedule.ScheduleId.ToString("N")),
-                                DateTime.UtcNow, _ranThisProcess.Contains(schedule.ScheduleId), schedule.CustomSchedule);
-                    }).ToList();
+                    .Where(schedule => bypassDueCheck || IsDue(schedule)).ToList();
                 foreach (var schedule in dueServices)
                     if (TryClaimRun(schedule, out var claimId))
                         claimedPlatforms.Add(schedule.ScheduleId, claimId);
@@ -833,8 +835,10 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 // (recurring) nor re-fire a startup-only service. A still-needs-login service then
                 // retries on its next interval rather than spamming a Started/Completed cycle every
                 // minute. A canceled run is exempt here and handled once by the run itself, which is the
-                // only place that can tell a user's stop (stamp, so it sticks) from app shutdown.
-                if (!cancellationToken.IsCancellationRequested && !serviceRun.State.Detached)
+                // only place that can tell a user's stop (stamp, so it sticks) from app shutdown. A run refused for a
+                // cache removal is exempt too: a schedule that is due starts when the removal ends.
+                if (!cancellationToken.IsCancellationRequested && !serviceRun.State.Detached
+                    && serviceRun.State.StageKey != CacheRemovalSkipKey)
                 {
                     StampScheduleBasis([serviceConfig]);
                 }
@@ -1361,10 +1365,11 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         catch (ConflictException ex) when (ex.StageKey == "errors.conflict.overlappingEntity")
         {
             // A removal or a cache clear is deleting this platform's cache files, and the run would record games whose
-            // files it deletes. The schedule does not wait for it, so the reason names the next scheduled time.
+            // files it deletes. A due schedule waits for it at the tick, so this ends a Run Now, or a scheduled run
+            // whose removal started after the tick looked.
             await ReportProgressAsync(notifications, serviceRun, "skipped",
-                "A cache removal or cache clear is running. This attempt was skipped and the schedule runs again at its next scheduled time.",
-                stageKey: "signalr.scheduledPrefill.skippedCacheRemoval");
+                "A cache removal or cache clear is running, so this attempt was skipped. A scheduled run that is due starts when it has ended.",
+                stageKey: CacheRemovalSkipKey);
             return ScheduledPrefillServiceRunResult.Unavailable;
         }
         catch (ConflictException ex) when (ex.StageKey == "errors.prefill.modeNeedsNewerDaemon")

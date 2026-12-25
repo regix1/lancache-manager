@@ -5310,7 +5310,8 @@
       },
       "prefill-recent": {
         "label": "最近游玩",
-        "description": "最近 2 周"
+        "description": "最近 2 周",
+        "description_xbox": "最近玩过的游戏"
       },
       "prefill-recent-purchased": {
         "label": "最近购买",
@@ -5351,6 +5352,7 @@
       "downloadAllMessage": "这将下载您 {{service}} 库中的所有游戏。可能有数百 GB 并需要数小时。",
       "recentTitle": "下载最近游玩",
       "recentMessage": "这将下载最近游玩的游戏（最近 2 周）。这可能会消耗大量带宽。",
+      "recentMessage_xbox": "这将下载最近玩过的游戏。这可能会消耗大量带宽。",
       "recentPurchasedTitle": "下载最近购买",
       "recentPurchasedMessage": "这将下载最近购买的游戏（最近 2 周）。这可能会消耗大量带宽。",
       "topTitle": "下载前 50 款游戏",
@@ -5790,8 +5792,8 @@
       },
       "full": {
         "title": "全面扫描",
-        "summary": "通过 Steam Web API 读取约 {{formattedCount}} 个应用，需要 10-30 分钟。",
-        "summaryUnknown": "通过 Steam Web API 读取全部应用（30 万+），需要 10-30 分钟。",
+        "summary": "通过 Steam Web API 读取约 {{formattedCount}} 个应用，需要 10-30 分钟；使用 Steam 账户登录时约需 1 小时。",
+        "summaryUnknown": "通过 Steam Web API 读取全部应用（30 万+），需要 10-30 分钟；使用 Steam 账户登录时约需 1 小时。",
         "needsWebApi": "需要 Steam Web API，但它当前不可用。",
         "startButton": "开始全面扫描"
       }
@@ -7071,7 +7073,7 @@
       "batches": "{{processed}} / {{total}} 批次",
       "mappingsFound": "已找到 {{count}} 个仓库映射",
       "preparing": "准备中...",
-      "timeEstimate": "通常需要 1-5 分钟，具体取决于您的网络连接。",
+      "timeEstimate": "更新需要几分钟。全量扫描需要 10-30 分钟；使用 Steam 账户登录时约需 1 小时。",
       "continue": "继续",
       "cancelUseGithub": "取消并改用 GitHub",
       "failed": "Steam 仓库映射构建失败",
@@ -7096,7 +7098,7 @@
       "unavailable": "不可用",
       "download": "下载",
       "generateFresh": "全新生成",
-      "generateDesc": "从 Steam 构建。需要 10-30 分钟。",
+      "generateDesc": "从 Steam 构建。需要 10-30 分钟；使用 Steam 账户登录时约需 1 小时。",
       "generate": "生成",
       "continue": "继续",
       "continueDesc": "增量更新。快速（约1-2分钟）。",
@@ -8057,7 +8059,7 @@
       "skippedNoContainer": "没有正在运行的持久容器。请先启动持久容器，再设置计划。",
       "skippedContainerBusy": "持久容器正忙",
       "skippedOverlap": "此计划已在运行。本次尝试已跳过，不会稍后运行。",
-      "skippedCacheRemoval": "缓存移除或缓存清除正在运行。本次尝试已跳过，计划将在下一次计划时间再次运行。",
+      "skippedCacheRemoval": "缓存移除或缓存清除正在运行，因此已跳过本次尝试。已到时间的计划运行会在其结束后开始。",
       "skippedNothingToDownload": "所选内容没有可下载的项目。",
       "needsPersistentContainer": "没有正在运行的持久容器。请先启动持久容器并在其中登录，再设置计划。",
       "needsPersistentLogin": "持久容器正在运行，但尚未登录。请登录后再次运行，或等待下一次计划尝试。",

@@ -810,6 +810,26 @@ public abstract partial class PrefillDaemonServiceBase
             : type == OperationType.GameRemoval ? removal.Service ?? removal.EntityKind
             : null)?.ToPrefillPlatform();
 
+    /// <summary>
+    /// True while a cache clear, or a removal of this platform's cache files, or the repair after one of them runs.
+    /// A Start is refused until it ends, and a due schedule waits for it.
+    /// </summary>
+    // A service or game removal deletes the prefill cached records of what it removes when it ends, so a game a run
+    // downloads meanwhile would read as not cached and download again, or keep a record for files the removal
+    // deleted. The repair of a service or game removal deletes that removal's records again.
+    internal bool CacheRemovalActive => _operationTracker is { } tracker
+        && (tracker.GetActiveOperations(null).Any(DeletesCachedRecords)
+            || tracker.GetRuns().Runs.Any(listed => listed.Repairing
+                && tracker.GetOperation(listed.OperationId) is { } ended && DeletesCachedRecords(ended)));
+
+    // A Steam game removal names no service; its kind is the platform. A cache clear deletes every platform's files,
+    // and its records in the repair that runs after its operation ended.
+    private bool DeletesCachedRecords(OperationInfo removal) =>
+        removal.Type == OperationType.CacheClearing
+        || removal.Metadata is RemovalMetrics metrics
+        && (removal.Type == OperationType.UnmappedFileRemoval ? removal.Target?.ToPrefillPlatform()
+            : RemovedPlatform(removal.Type, metrics)) == Platform;
+
     private async Task<PrefillResult> StartRunAsync(DaemonSession session, DaemonRunOptions options, Guid runId,
         Guid? scheduleId, string? scheduleName, string? notificationMode, Guid? parentOperationId,
         int? autoCap, CancellationToken cancellationToken)
@@ -825,20 +845,7 @@ public abstract partial class PrefillDaemonServiceBase
 
         DaemonRun AddRun()
         {
-            // A service or game removal deletes the prefill cached records of what it removes when it ends, so a game
-            // this run downloads meanwhile would read as not cached and download again, or keep a record for files
-            // the removal deleted. A Steam game removal names no service; its kind is the platform. A cache clear
-            // deletes every platform's files, and its records in the repair that runs after its operation ended. The
-            // repair of a service or game removal deletes that removal's records again.
-            bool DeletesCachedRecords(OperationInfo removal) =>
-                removal.Type == OperationType.CacheClearing
-                || removal.Metadata is RemovalMetrics metrics
-                && (removal.Type == OperationType.UnmappedFileRemoval ? removal.Target?.ToPrefillPlatform()
-                    : RemovedPlatform(removal.Type, metrics)) == Platform;
-            if (_operationTracker is { } tracker
-                && (tracker.GetActiveOperations(null).Any(DeletesCachedRecords)
-                    || tracker.GetRuns().Runs.Any(listed => listed.Repairing
-                        && tracker.GetOperation(listed.OperationId) is { } ended && DeletesCachedRecords(ended))))
+            if (CacheRemovalActive)
                 throw new LancacheManager.Middleware.ConflictException(
                     "Another operation is touching the same cache files. Wait for it to finish.")
                 { StageKey = "errors.conflict.overlappingEntity" };

@@ -19,7 +19,16 @@ public class PicsMetadata
     public string Version { get; set; } = "1.0";
     public DateTime NextUpdateDue { get; set; }
     public uint LastChangeNumber { get; set; }   // PICS changelist position used for incremental updates
+    // Apps this file lacks because a scan or the lancache-pics collector could not read them; the next scan asks for them again.
+    public List<uint> PendingAppIds { get; set; } = [];
+    public List<UndecidedDepot> UndecidedDepots { get; set; } = [];
 }
+
+/// <summary>
+/// A depot that one game lists and whose owner a scan could not read. When that owner turns out to be a tool, the depot
+/// goes to the game; until a scan has read the owner, the owner keeps it.
+/// </summary>
+public sealed record UndecidedDepot(uint DepotId, uint OwnerAppId, uint GameAppId);
 
 /// <summary>
 /// Depot mapping data in JSON format

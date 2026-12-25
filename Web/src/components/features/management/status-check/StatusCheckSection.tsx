@@ -351,11 +351,13 @@ const StatusCheckSection: React.FC = () => {
       if (result.alreadyFinished === true) {
         endCancel();
         void loadAll();
+      } else if (currentOperationRef.current === operationId) {
+        setRunError(null);
       }
     } catch (error) {
-      // With no answer the stop may be under way, so Cancel stays busy until the run ends.
+      // With no answer the stop may never have arrived, so Cancel goes idle and can be sent again.
       const unanswered = isTimeoutError(error);
-      if (!unanswered) endCancel();
+      endCancel();
       // The tracker no longer holds the run, so it has ended: read its outcome, as above.
       if (error instanceof ApiError && error.status === 404) {
         void loadAll();

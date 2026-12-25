@@ -8,6 +8,7 @@ import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
 import { ActionMenuDangerItem } from '@components/ui/ActionMenu';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes } from '@utils/formatters';
+import type { GameServiceId } from '@/types/gameService';
 import { Database } from 'lucide-react';
 import { cachedEstimateText, isSizeUnread } from './estimateText';
 import {
@@ -21,6 +22,7 @@ import {
 } from './types';
 
 interface PrefillCommandButtonsProps {
+  serviceId: GameServiceId;
   canStart?: boolean;
   activeRunCount?: number;
   maxConcurrentRuns?: number;
@@ -61,6 +63,7 @@ interface PrefillCommandButtonsProps {
 }
 
 export function PrefillCommandButtons({
+  serviceId,
   isLoggedIn,
   isExecuting,
   isPrefillActive,
@@ -172,7 +175,9 @@ export function PrefillCommandButtons({
             {t(`prefill.commands.${cmd.id}.label`)}
           </span>
           <span className="text-xs text-themed-muted">
-            {t(`prefill.commands.${cmd.id}.description`)}
+            {/* The Xbox daemon takes the games played last, whatever their date, so its Recent
+                Played has its own words. */}
+            {t(`prefill.commands.${cmd.id}.description`, { context: serviceId })}
           </span>
         </div>
       </div>

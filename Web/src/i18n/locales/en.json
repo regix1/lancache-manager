@@ -5314,7 +5314,8 @@
       },
       "prefill-recent": {
         "label": "Recent Played",
-        "description": "Last 2 weeks"
+        "description": "Last 2 weeks",
+        "description_xbox": "Games played most recently"
       },
       "prefill-recent-purchased": {
         "label": "Recent Bought",
@@ -5356,6 +5357,7 @@
       "downloadAllMessage": "This will download ALL games in your {{service}} library. This could be hundreds of gigabytes and take many hours.",
       "recentTitle": "Download Recent Played",
       "recentMessage": "This will download recently played games (last 2 weeks). This may use significant bandwidth.",
+      "recentMessage_xbox": "This will download the games played most recently. This may use significant bandwidth.",
       "recentPurchasedTitle": "Download Recent Bought",
       "recentPurchasedMessage": "This will download recently purchased games (last 2 weeks). This may use significant bandwidth.",
       "topTitle": "Download Top 50 Games",
@@ -5795,8 +5797,8 @@
       },
       "full": {
         "title": "Full scan",
-        "summary": "Reads about {{formattedCount}} apps through the Steam Web API and takes 10 to 30 minutes.",
-        "summaryUnknown": "Reads every app (300K+) through the Steam Web API and takes 10 to 30 minutes.",
+        "summary": "Reads about {{formattedCount}} apps through the Steam Web API and takes 10 to 30 minutes, or about an hour when logged in with a Steam account.",
+        "summaryUnknown": "Reads every app (300K+) through the Steam Web API and takes 10 to 30 minutes, or about an hour when logged in with a Steam account.",
         "needsWebApi": "Needs the Steam Web API, which is not available right now.",
         "startButton": "Start full scan"
       }
@@ -7110,7 +7112,7 @@
       "batches": "{{processed}} / {{total}} batches",
       "mappingsFound": "{{count}} depot mappings found",
       "preparing": "Preparing...",
-      "timeEstimate": "This typically takes 1-5 minutes depending on your connection.",
+      "timeEstimate": "An update takes a few minutes. A full scan takes 10 to 30 minutes, or about an hour when logged in with a Steam account.",
       "continue": "Continue",
       "cancelUseGithub": "Cancel and Use GitHub Instead",
       "failed": "Steam Depot Mapping Build Failed",
@@ -7135,7 +7137,7 @@
       "unavailable": "Unavailable",
       "download": "Download",
       "generateFresh": "Generate Fresh",
-      "generateDesc": "Build from Steam. Takes 10-30 minutes.",
+      "generateDesc": "Build from Steam. Takes 10-30 minutes, or about an hour when logged in with a Steam account.",
       "generate": "Generate",
       "continue": "Continue",
       "continueDesc": "Incremental update. Fast (~1-2 min).",
@@ -8098,7 +8100,7 @@
       "skippedNoContainer": "No running persistent container. Start the persistent container before scheduling.",
       "skippedContainerBusy": "The persistent container is busy",
       "skippedOverlap": "This schedule is already running. This attempt was skipped and will not run later.",
-      "skippedCacheRemoval": "A cache removal or cache clear is running. This attempt was skipped and the schedule runs again at its next scheduled time.",
+      "skippedCacheRemoval": "A cache removal or cache clear is running, so this attempt was skipped. A scheduled run that is due starts when it has ended.",
       "skippedNothingToDownload": "Nothing to download for this selection.",
       "needsPersistentContainer": "No running persistent container. Start and log in the persistent container before scheduling.",
       "needsPersistentLogin": "The persistent container is running but not logged in. Log in, then run again, or wait for the next scheduled attempt.",

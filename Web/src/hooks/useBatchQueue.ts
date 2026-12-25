@@ -153,7 +153,19 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
 
   const cancelItemOperation = useCallback(
     (opId: string) => {
+      const item = currentItemRef.current;
       ApiService.cancelOperation(opId).catch((err: unknown) => {
+        // With no answer the cancel may never have arrived. While the item runs, the X takes another
+        // press, which sends it again; the batch still stops after this item.
+        const activeId = bulkNotifIdRef.current;
+        if (isTimeoutError(err) && activeId && currentItemRef.current === item) {
+          currentItemOperationIdRef.current = opId;
+          updateNotification(activeId, (card) => ({
+            details: { ...card.details, cancelRequested: false, canceling: false }
+          }));
+          notifyError(i18n.t('common.errors.changeNoAnswer'));
+          return;
+        }
         // Best-effort - current item may already be past the point of cancel.
         notifyError('Failed to cancel in-flight queue item', err, {
           silent: true,
@@ -161,7 +173,7 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
         });
       });
     },
-    [notifyError]
+    [notifyError, updateNotification]
   );
 
   // The single cancellation entry point: fires a best-effort server-side cancel on the in-flight
@@ -174,7 +186,8 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
   // feedback for the click while that settle is in flight. Invoked by the cascade effect when the
   // bulk notification's cancel flag flips - dedupes via cancelRequestedRef.
   const triggerCancel = useCallback(() => {
-    if (cancelRequestedRef.current) return;
+    // A held id means the item's last cancel got no answer.
+    if (cancelRequestedRef.current && !currentItemOperationIdRef.current) return;
     cancelRequestedRef.current = true;
 
     const activeId = bulkNotifIdRef.current;

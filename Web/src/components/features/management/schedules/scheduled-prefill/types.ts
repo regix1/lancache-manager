@@ -110,6 +110,8 @@ export interface ScheduledPrefillServiceScheduleDto {
   enabled: boolean;
   /** True while this schedule has a run in flight. */
   isRunning: boolean;
+  /** True while the schedule is due and waits, for example for the repair after a cache removal. */
+  queued: boolean;
   /** Operation id of this platform's in-flight run, null when idle. The row's Cancel cancels it. */
   operationId: string | null;
   lastRunUtc: string | null;

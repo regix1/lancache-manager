@@ -1440,7 +1440,7 @@ function ServicePrefillPanel({
         case 'prefill-recent':
           return {
             title: t('prefill.confirm.recentTitle'),
-            message: t('prefill.confirm.recentMessage')
+            message: t('prefill.confirm.recentMessage', { context: serviceId })
           };
         case 'prefill-recent-purchased':
           return {
@@ -1461,7 +1461,7 @@ function ServicePrefillPanel({
           return { title: t('common.confirm'), message: t('prefill.confirm.defaultMessage') };
       }
     },
-    [selectedAppIds, t, serviceName]
+    [selectedAppIds, t, serviceName, serviceId]
   );
 
   const handleCommandClick = useCallback(
@@ -2063,6 +2063,7 @@ function ServicePrefillPanel({
                 />
               ) : (
                 <PrefillCommandButtons
+                  serviceId={serviceId}
                   isLoggedIn={isReadyForCommands}
                   isExecuting={isExecuting}
                   isPrefillActive={signalR.isPrefillActive || signalR.runs.some(isPrefillRunActive)}

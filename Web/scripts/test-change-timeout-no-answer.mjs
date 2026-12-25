@@ -173,25 +173,33 @@ test('run card cancel and force stop keep canceling state and report no answer o
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('status check cancel keeps Cancel busy and reports no answer on timeout', async () => {
-  const { page, replies, handlers, handleCancel } = openPage();
+// test-status-check-unanswered-cancel.mjs checks that the next press then sends the cancel again.
+test('status check cancel goes idle and reports no answer on timeout', async () => {
+  const { page, replies, handleCancel } = openPage();
   void handleCancel();
   await flush();
   replies[0].reject(timeoutError());
   await flush();
 
   const afterTimeout = drawStatusCheck(page);
+  assert.equal(afterTimeout.cancelBusy, false, 'Cancel stayed busy after a timed-out request');
+  assert.deepEqual(afterTimeout.alerts, [NO_ANSWER]);
+});
+
+test('an answered status check cancel stays busy, and a second press sends nothing', async () => {
+  const { page, replies, handlers, handleCancel } = openPage();
+  void handleCancel();
+  await flush();
+  replies[0].resolve({});
+  await flush();
+
+  const afterAnswer = drawStatusCheck(page);
   void handleCancel();
   await flush();
 
   const problems = [];
-  if (!afterTimeout.cancelBusy) {
-    problems.push('Cancel became idle after a timed-out cancel request');
-  }
-  if (afterTimeout.alerts.length !== 1 || afterTimeout.alerts[0] !== NO_ANSWER) {
-    problems.push(
-      `expected the card to show ${NO_ANSWER}, got ${JSON.stringify(afterTimeout.alerts)}`
-    );
+  if (!afterAnswer.cancelBusy) {
+    problems.push('Cancel became idle although the server took the cancel');
   }
   if (page.cancels.length !== 1) {
     problems.push(`second Cancel click sent ${page.cancels.length} requests`);

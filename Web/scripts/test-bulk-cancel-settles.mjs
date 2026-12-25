@@ -48,10 +48,13 @@ export const useEffect = (fn) => {
 
   const apiUrl = moduleUrl(`// ${nonce}
 export const cancelCalls = [];
+/** Failures of the next cancels, in order; a cancel with none left is answered. */
+export const cancelFailures = [];
 const ApiService = {
   cancelOperation: (opId) => {
     cancelCalls.push(opId);
-    return Promise.resolve({});
+    const failure = cancelFailures.shift();
+    return failure ? Promise.reject(failure) : Promise.resolve({});
   }
 };
 export default ApiService;`);
@@ -70,7 +73,12 @@ export const useNotifications = () => ({ notifications, updateNotification });`)
 export default { t: (key) => key };`);
 
   const errorHandlerUrl = moduleUrl(`// ${nonce}
-export const useErrorHandler = () => ({ notifyError: () => undefined });`);
+export const shownErrors = [];
+export const useErrorHandler = () => ({
+  notifyError: (message, _error, options) => {
+    if (!options?.silent) shownErrors.push(message);
+  }
+});`);
 
   const errorUtilsUrl = moduleUrl(`// ${nonce}
 export const isTimeoutError = (e) => e?.name === 'TimeoutError';`);
@@ -88,6 +96,7 @@ export const isTimeoutError = (e) => e?.name === 'TimeoutError';`);
     hook: await import(hookUrl),
     react: await import(reactUrl),
     api: await import(apiUrl),
+    errors: await import(errorHandlerUrl),
     notificationsModule: await import(notificationsUrl)
   };
 };
@@ -199,6 +208,32 @@ test('a cancel that lands before the operation id fires the cancel when the id a
   settleCurrentItem();
   await runPromise;
   assert.equal(finalizeCalls[0].canceled, true);
+});
+
+test('a cancel with no answer says so and the next press sends it again', async () => {
+  const { hook, react, api, errors, notificationsModule } = await loadQueueHook('no-answer');
+  const { notifications } = notificationsModule;
+  const { runPromise, finalizeCalls, itemContexts, settleCurrentItem } = startRun(
+    hook,
+    notifications,
+    ['a', 'b']
+  );
+  itemContexts[0].setOperationId('op-1');
+  api.cancelFailures.push(new DOMException('The operation timed out.', 'TimeoutError'));
+
+  clickCancel(notifications, react.__effects);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(errors.shownErrors, ['common.errors.changeNoAnswer']);
+  react.__effects.forEach((effect) => effect());
+  assert.deepEqual(api.cancelCalls, ['op-1'], 'a render without a press sent the cancel again');
+
+  clickCancel(notifications, react.__effects);
+  assert.deepEqual(api.cancelCalls, ['op-1', 'op-1'], 'the second press sent nothing');
+
+  settleCurrentItem();
+  await runPromise;
+  assert.equal(finalizeCalls[0].canceled, true);
+  assert.equal(itemContexts.length, 1, 'the second item must never start after a cancel');
 });
 
 test('an uncanceled run still finalizes with its full tally', async () => {

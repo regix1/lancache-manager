@@ -117,6 +117,11 @@ public sealed class ScheduledPrefillServiceScheduleDto
     public required bool IsRunning { get; init; }
 
     /// <summary>
+    /// True while the schedule is due and waits, for example for the repair after a cache removal. It starts by itself.
+    /// </summary>
+    public bool Queued { get; init; }
+
+    /// <summary>
     /// Operation id of this platform's in-flight run, or null when it is not running. The row cancels
     /// through it: a silent run raises no notification, which used to leave no way to stop it.
     /// </summary>

@@ -92,6 +92,8 @@ public class ScheduledPrefillConfigController : ControllerBase
                     IntervalHours = record.IntervalHours,
                     Enabled = record.Enabled,
                     IsRunning = runningSchedules.Contains(record.ScheduleId),
+                    Queued = record.Enabled && !runningSchedules.Contains(record.ScheduleId)
+                        && _scheduledPrefill.IsQueued(record),
                     OperationId = runningSchedules[record.ScheduleId]
                         .Select(id => id.ToString())
                         .FirstOrDefault(),

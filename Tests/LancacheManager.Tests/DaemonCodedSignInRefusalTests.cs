@@ -175,7 +175,7 @@ public sealed class DaemonCodedSignInRefusalTests
         var tracker = new UnifiedOperationTracker(
             new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
         OperationInfo? completedOperation = null;
-        tracker.OperationTerminal += completed =>
+        tracker.OperationCompleting += completed =>
         {
             if (completed.Id == operationId) completedOperation = completed;
         };

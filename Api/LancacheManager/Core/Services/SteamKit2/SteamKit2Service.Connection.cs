@@ -3,6 +3,7 @@ using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using SteamKit2;
+using SteamKit2.Discovery;
 
 namespace LancacheManager.Core.Services.SteamKit2;
 
@@ -12,7 +13,8 @@ public partial class SteamKit2Service
     /// Ensures the shared SteamKit2 session is connected and logged on, using the mode picked by
     /// Login() (saved token / anonymous). This is THE entry point for
     /// every flow that needs a session: all transitions are serialized by _sessionGate and
-    /// transient CM failures are retried on a different server. On final failure the
+    /// transient CM failures are retried on a different server. A forced reconnect that times out is
+    /// tried once more; a first connect that times out is not. On final failure the
     /// SteamSessionError toast is emitted here (not in the callbacks) and the exception
     /// propagates to the caller, whose own operation lifecycle reports the failure.
     /// Returns the session version captured under the gate so a job can identify its connection.
@@ -57,7 +59,19 @@ public partial class SteamKit2Service
                 await ResetConnectionLockedAsync(cancellationToken);
             }
 
-            await LogonLockedAsync(details: null, cancellationToken);
+            try
+            {
+                await LogonLockedAsync(details: null, cancellationToken);
+            }
+            catch (Exception ex) when (forceReconnect
+                && ex is TimeoutException or ServiceUnavailableException { InnerException: TimeoutException })
+            {
+                // The caller is in the middle of its work, which one silent server must not end.
+                _logger.LogWarning(ex, "Steam did not answer the reconnect in time - trying once more on a different CM server");
+                DropSilentServerLocked();
+                await ResetConnectionLockedAsync(cancellationToken);
+                await LogonLockedAsync(details: null, cancellationToken);
+            }
             return Interlocked.Read(ref _sessionVersion);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -85,7 +99,7 @@ public partial class SteamKit2Service
     {
         await RetryOnBusyCmLockedAsync(async () =>
         {
-            await ConnectToSteamAsync(TimeSpan.FromSeconds(60), cancellationToken);
+            await ConnectToSteamAsync(_sessionStepLimit, cancellationToken);
 
             _loggedOnTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             if (details != null)
@@ -104,7 +118,7 @@ public partial class SteamKit2Service
                 Login();
             }
 
-            await WaitWithTimeoutAsync(_loggedOnTcs, logonTimeout ?? TimeSpan.FromSeconds(60), cancellationToken, "Logging into Steam");
+            await WaitWithTimeoutAsync(_loggedOnTcs, logonTimeout ?? _sessionStepLimit, cancellationToken, "Logging into Steam");
             Interlocked.Increment(ref _sessionVersion);
             return true;
         }, "Steam logon", cancellationToken);
@@ -199,6 +213,23 @@ public partial class SteamKit2Service
 
         // Give the disconnect a moment to settle before the next attempt reconnects
         await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+    }
+
+    /// <summary>
+    /// Drops the server that did not answer in time and puts its host last in SteamKit's list. SteamKit counts a
+    /// server as bad only when that server ends the connection, so after a disconnect of ours the next connect would
+    /// go to the same one. A connect that never finished is dropped here too: left to the next connect, its disconnect
+    /// would fail that one. Must be called while holding _sessionGate.
+    /// </summary>
+    private void DropSilentServerLocked()
+    {
+        if (_steamClient?.CurrentEndPoint is not { } silent) return;
+
+        ServerRecord[] servers = _steamClient.Servers.GetAllEndPoints();
+        string? silentHost = servers.FirstOrDefault(server => server.EndPoint.Equals(silent))?.GetHost();
+        _steamClient.Servers.ReplaceList(servers.OrderBy(server => server.GetHost() == silentHost), writeProvider: false);
+        _intentionalDisconnect = true;
+        _steamClient.Disconnect();
     }
 
     /// <summary>

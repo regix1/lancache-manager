@@ -13,8 +13,8 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// A Steam prefill start is refused while a Steam service removal runs (PrefillDaemonServiceBase.Prefill.cs). A
 /// scheduled Steam prefill whose tick lands during that removal did not fail: it was put off, the way a tick refused
-/// for a full daemon or an outdated image is, so its card reads "skipped" with a reason that says the schedule runs
-/// again at its next scheduled time. The tick runs
+/// for a full daemon or an outdated image is, so its card reads "skipped" with a reason that says a scheduled
+/// run that is due starts when the removal has ended. The tick runs
 /// through the scheduler's per-platform run (RunAndStampServiceAsync), as ScheduledPrefillRecoveryTests.cs runs it;
 /// the Steam daemon is RunFixture's (PrefillRunTests.cs) and sees the removal through its operation tracker.
 /// </summary>
@@ -77,8 +77,8 @@ public sealed class ScheduledPrefillDuringServiceRemovalTests
         if (lines.Any(line => line.Stage == "failed"))
             wrong.Add("the card was shown \"failed\" ("
                 + string.Join(", ", lines.Where(line => line.Stage == "failed").Select(line => line.Key)) + ")");
-        // The schedule does not wait for the removal: its reason says the attempt was skipped and runs at the next
-        // scheduled time, not the manual Start's "wait for it to finish".
+        // This attempt does not wait for the removal: its reason says that it was skipped and that a scheduled run that
+        // is due starts when the removal has ended, not the manual Start's "wait for it to finish".
         if (!lines.Any(line => line.Stage == "skipped" && line.Key == "signalr.scheduledPrefill.skippedCacheRemoval"))
             wrong.Add("no \"skipped\" line with signalr.scheduledPrefill.skippedCacheRemoval reached the card (lines: "
                 + string.Join(", ", lines.Select(line => $"{line.Stage}/{line.Key}")) + ")");
@@ -88,8 +88,8 @@ public sealed class ScheduledPrefillDuringServiceRemovalTests
             wrong.Add($"the run row ended with reason {row.Error}");
 
         Assert.True(wrong.Count == 0,
-            "a scheduled Steam prefill refused because a Steam service removal runs was not reported as a skip that runs "
-            + "at its next scheduled time, the way the neighboring refusals (no run slot, outdated image) are: "
+            "a scheduled Steam prefill refused because a Steam service removal runs was not reported as a skip whose "
+            + "reason says that a scheduled run that is due starts when the removal has ended: "
             + string.Join("; ", wrong));
     }
 

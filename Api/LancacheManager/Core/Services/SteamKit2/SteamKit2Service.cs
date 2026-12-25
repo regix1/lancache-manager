@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Hubs;
@@ -6,6 +9,7 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using SteamKit2;
@@ -79,6 +83,8 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     // mid-handshake disconnects) rotate to a different CM server between attempts - SteamKit2
     // marks the failing endpoint bad, so staying on the same connection would just fail again.
     private const int MaxLogonAttempts = 3;
+    // How long a connect, and then a logon, waits for Steam's answer.
+    private readonly TimeSpan _sessionStepLimit = TimeSpan.FromSeconds(60);
     // Attempts per PICS batch when the connection drops mid-crawl; the session is re-established
     // between tries so the batch's data is retried instead of silently dropped.
     private const int MaxBatchConnectionRetries = 3;
@@ -109,6 +115,8 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     // depotId -> game listing state for depots that got their first owner in the current scan
     private readonly ConcurrentDictionary<uint, ScanDepotListing> _scanDepotListings = new();
     private readonly HashSet<uint> _scannedApps = new();
+    // Every app this scan asked Steam about or had to leave unasked, without the ones Steam does not know.
+    private readonly HashSet<uint> _askedApps = new();
 
     // Cache for app names
     private readonly ConcurrentDictionary<uint, string> _appNames = new();
@@ -118,6 +126,19 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
 
     // Tune batch sizes to stay friendly
     private const int AppBatchSize = 200; // was 400 - Above 200, token/product calls time out more frequently
+    // An answer with hashes only is small, and each batch waits for its slowest download, so few large batches are faster.
+    private const int HashBatchSize = 800;
+
+    // After about 40,000 apps in one anonymous session Steam keeps answering but leaves out the depots, so a long
+    // scan logs on again well before that.
+    private const int AppsPerSession = 25_000;
+    private int _appsThisSession;
+    private readonly HashSet<uint> _tokenRefusedApps = new();
+    // The apps an earlier run could not read; that run has told about them.
+    private HashSet<uint> _pendingBefore = [];
+    // The undecided depots the depot file lists: those of an earlier run, and from the first save on this scan's own.
+    private List<UndecidedDepot> _undecidedInFile = [];
+    private readonly TimeSpan _textRetryPause = TimeSpan.FromSeconds(30);
 
     // Task completion sources for async operations
     private TaskCompletionSource? _connectedTcs;
@@ -479,30 +500,166 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     }
 
     /// <summary>
-    /// Fetches product info for a batch of app IDs from Steam PICS.
-    /// Handles token acquisition, request building, and product info retrieval.
-    /// Returns the list of product info callbacks for the caller to process.
+    /// Fetches product info for a batch of app IDs from Steam PICS and returns the callbacks for the caller to process.
+    /// Steam answers an account with the text of a few hundred apps in half an hour, on a new session too, and with
+    /// the hash of every app. So an account's texts are read by hash, and what Steam still sends it in full is left for
+    /// the apps that address does not serve. An app whose text could not be read either way keeps an empty one.
     /// </summary>
     private async Task<IReadOnlyList<SteamApps.PICSProductInfoCallback>> FetchProductInfoBatchAsync(
         uint[] appIds, CancellationToken cancellationToken)
     {
-        return await RunPicsWithRecoveryAsync(async () =>
+        _askedApps.UnionWith(appIds);
+        bool anonymous = UseAnonymousSession();
+        if (anonymous)
         {
-            var tokensJob = _steamApps!.PICSGetAccessTokens(appIds, Enumerable.Empty<uint>());
-            SteamApps.PICSTokensCallback tokens = await WaitForCallbackAsync(tokensJob, cancellationToken);
-
-            var appRequests = new List<SteamApps.PICSRequest>(appIds.Length);
-            foreach (var appId in appIds)
+            if (_appsThisSession + appIds.Length > AppsPerSession)
             {
-                var request = new SteamApps.PICSRequest(appId);
-                if (tokens.AppTokens.TryGetValue(appId, out var token))
-                    request.AccessToken = token;
-                appRequests.Add(request);
+                await EnsureSessionAsync(cancellationToken, forceReconnect: true, expectedVersion: Interlocked.Read(ref _sessionVersion));
+                _appsThisSession = 0;
             }
+            _appsThisSession += appIds.Length;
+        }
 
-            var productJob = _steamApps.PICSGetProductInfo(appRequests, Enumerable.Empty<SteamApps.PICSRequest>());
-            return await WaitForProductInfoAsync(productJob, cancellationToken);
-        }, "PICS batch", cancellationToken);
+        IReadOnlyList<SteamApps.PICSProductInfoCallback> answer = await RequestAppsAsync(appIds, hashesOnly: !anonymous, cancellationToken);
+        _askedApps.ExceptWith(answer.SelectMany(callback => callback.UnknownApps));
+
+        List<SteamApps.PICSProductInfoCallback.PICSProductInfo> withoutText = answer
+            .SelectMany(callback => callback.Apps.Values).Where(IsUnread).ToList();
+        if (withoutText.Count == 0) return answer;
+
+        await DownloadTextsAsync(withoutText, cancellationToken);
+        uint[] unread = withoutText.Where(IsUnread).Select(app => app.ID).ToArray();
+        return unread.Length == 0
+            ? answer
+            : [.. answer, .. await RequestAppsAsync(unread, hashesOnly: false, cancellationToken)];
+    }
+
+    /// <summary>Steam names the hash of a text it did not send. An app without a hash has no text to read.</summary>
+    private static bool IsUnread(SteamApps.PICSProductInfoCallback.PICSProductInfo app) =>
+        app.KeyValues.Children.Count == 0 && app.SHAHash is { Length: > 0 };
+
+    /// <summary>
+    /// The apps this scan asked for and could not read. The depot file keeps them for the next scan, because Steam
+    /// lists an app as changed only once.
+    /// </summary>
+    private HashSet<uint> UnreadApps() => [.. _askedApps.Except(_scannedApps)];
+
+    /// <summary>The depots the owner rule could not decide about in this scan.</summary>
+    private List<UndecidedDepot> UndecidedDepots()
+    {
+        HashSet<uint> unreadApps = UnreadApps();
+        return _scanDepotListings
+            .Where(depot => depot.Value is { FirstGameAppId: not 0, HasMultipleGames: false }
+                && unreadApps.Contains(depot.Value.DefiningOwnerAppId))
+            .Select(depot => new UndecidedDepot(depot.Key, depot.Value.DefiningOwnerAppId, depot.Value.FirstGameAppId))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Reads app texts by their hash, from the address Steam's own client reads them at, into the answers themselves.
+    /// Tries again after a pause when a download fails, and throws when the address does not answer at all.
+    /// </summary>
+    private async Task DownloadTextsAsync(
+        List<SteamApps.PICSProductInfoCallback.PICSProductInfo> apps, CancellationToken cancellationToken)
+    {
+        using HttpClient client = _httpClientFactory.CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(30);
+        for (int attempt = 1; ; attempt++)
+        {
+            ServiceUnavailableException? failure = null;
+            int failedInARow = 0;
+            await Parallel.ForEachAsync(
+                apps.Where(IsUnread),
+                new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = cancellationToken },
+                async (app, cancellationToken) =>
+                {
+                    // So many failures in a row mean the address is down, not one text.
+                    if (Volatile.Read(ref failedInARow) >= AppBatchSize) return;
+                    try
+                    {
+                        using var request = new HttpRequestMessage(
+                            HttpMethod.Get,
+                            $"https://clientconfig.akamai.steamstatic.com/appinfo/{app.ID}/sha/{Convert.ToHexStringLower(app.SHAHash!)}.txt.gz");
+                        string host = request.RequestUri!.Host;
+                        using HttpResponseMessage response = await client.SendToHostAsync(request, cancellationToken);
+                        if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound)
+                        {
+                            throw new ServiceUnavailableException($"{host} answered {(int)response.StatusCode}.")
+                            {
+                                StageKey = HttpClientExtensions.HostUnreachableStageKey,
+                                Context = new Dictionary<string, object?> { ["host"] = host }
+                            };
+                        }
+
+                        Interlocked.Exchange(ref failedInARow, 0);
+                        if (response.StatusCode == HttpStatusCode.NotFound) return;
+
+                        await using var unzipped = new GZipStream(await response.Content.ReadAsStreamAsync(cancellationToken), CompressionMode.Decompress);
+                        using var buffer = new MemoryStream();
+                        await unzipped.CopyToAsync(buffer, cancellationToken);
+                        byte[] text = buffer.ToArray();
+                        // The hash leaves out the zero byte at the end, and SteamKit2 reads its own answers without it too.
+                        int length = text.AsSpan().TrimEnd((byte)0).Length;
+#pragma warning disable CA5350 // Steam names each text by its SHA-1.
+                        if (SHA1.HashData(text.AsSpan(0, length)).AsSpan().SequenceEqual(app.SHAHash))
+#pragma warning restore CA5350
+                        {
+                            app.KeyValues.ReadAsText(new MemoryStream(text, 0, length));
+                        }
+                    }
+                    catch (ServiceUnavailableException ex)
+                    {
+                        failure = ex;
+                        Interlocked.Increment(ref failedInARow);
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        _logger.LogWarning(ex, "The app info of app {AppId} came damaged", app.ID);
+                    }
+                });
+            if (failure is null) return;
+            if (attempt == MaxBatchConnectionRetries)
+            {
+                if (failedInARow >= AppBatchSize) throw failure;
+                return;
+            }
+            _logger.LogWarning(failure, "Some app texts could not be downloaded (attempt {Attempt}/{MaxAttempts})", attempt, MaxBatchConnectionRetries);
+            await Task.Delay(_textRetryPause, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Asks Steam for the access tokens of a batch of app IDs and then for the apps, with their texts or with
+    /// <paramref name="hashesOnly"/> for their hashes alone. A batch of hashes can leave more apps to ask for in full
+    /// than one such request takes, so it goes out in parts.
+    /// </summary>
+    private async Task<IReadOnlyList<SteamApps.PICSProductInfoCallback>> RequestAppsAsync(
+        uint[] appIds, bool hashesOnly, CancellationToken cancellationToken)
+    {
+        var callbacks = new List<SteamApps.PICSProductInfoCallback>();
+        foreach (uint[] part in appIds.Chunk(hashesOnly ? HashBatchSize : AppBatchSize))
+        {
+            callbacks.AddRange(await RunPicsWithRecoveryAsync(async () =>
+            {
+                AsyncJob<SteamApps.PICSTokensCallback> tokensJob = _steamApps!.PICSGetAccessTokens(part, Enumerable.Empty<uint>());
+                SteamApps.PICSTokensCallback tokens = await WaitForCallbackAsync(tokensJob, cancellationToken);
+
+                var appRequests = new List<SteamApps.PICSRequest>(part.Length);
+                foreach (uint appId in part)
+                {
+                    var request = new SteamApps.PICSRequest(appId);
+                    if (tokens.AppTokens.TryGetValue(appId, out ulong token))
+                        request.AccessToken = token;
+                    appRequests.Add(request);
+                }
+
+                AsyncJobMultiple<SteamApps.PICSProductInfoCallback> productJob = _steamApps.PICSGetProductInfo(
+                    appRequests, Enumerable.Empty<SteamApps.PICSRequest>(), metaDataOnly: hashesOnly);
+                return await WaitForProductInfoAsync(productJob, cancellationToken);
+            }, "PICS batch", cancellationToken));
+        }
+
+        return callbacks;
     }
 
     /// <summary>

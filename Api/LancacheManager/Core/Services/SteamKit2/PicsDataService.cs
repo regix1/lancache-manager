@@ -15,6 +15,12 @@ namespace LancacheManager.Core.Services.SteamKit2;
 /// </summary>
 public class PicsDataService
 {
+    private static readonly JsonSerializerOptions _writeOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
     private readonly ILogger<PicsDataService> _logger;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IPathResolver _pathResolver;
@@ -42,7 +48,7 @@ public class PicsDataService
     /// Save PICS depot mappings to JSON file. A run stopped before the write leaves the old file; the write
     /// itself replaces the file whole (<see cref="WritePicsJsonFile(Action{FileStream})"/>).
     /// </summary>
-    public Task SaveToJsonAsync(Dictionary<uint, HashSet<uint>> depotMappings, Dictionary<uint, string> appNames, uint lastChangeNumber = 0, Dictionary<uint, uint>? depotOwners = null, Dictionary<uint, string>? depotNames = null, CancellationToken cancellationToken = default)
+    public Task SaveToJsonAsync(Dictionary<uint, HashSet<uint>> depotMappings, Dictionary<uint, string> appNames, List<uint> pendingAppIds, List<UndecidedDepot> undecidedDepots, uint lastChangeNumber = 0, Dictionary<uint, uint>? depotOwners = null, Dictionary<uint, string>? depotNames = null, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -54,7 +60,9 @@ public class PicsDataService
                     TotalMappings = depotMappings.Sum(kvp => kvp.Value.Count),
                     Version = "1.0",
                     NextUpdateDue = DateTime.UtcNow.AddHours(24),
-                    LastChangeNumber = lastChangeNumber
+                    LastChangeNumber = lastChangeNumber,
+                    PendingAppIds = pendingAppIds,
+                    UndecidedDepots = undecidedDepots
                 },
                 DepotMappings = new Dictionary<string, PicsDepotMapping>()
             };
@@ -98,12 +106,6 @@ public class PicsDataService
                 };
             }
 
-            var jsonOptions = new JsonSerializerOptions
-            {
-                WriteIndented = true,
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-            };
-
             // Ensure data directory exists
             var dataDir = Path.GetDirectoryName(_picsJsonFile);
             if (!string.IsNullOrEmpty(dataDir) && !Directory.Exists(dataDir))
@@ -112,7 +114,7 @@ public class PicsDataService
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            WritePicsJsonFile(picsData, jsonOptions);
+            WritePicsJsonFile(picsData);
 
             // Clear cache so next load reads the new file
             ClearCache();
@@ -132,7 +134,7 @@ public class PicsDataService
     /// Merge incremental PICS depot mappings into existing JSON file with validation. A run stopped before the
     /// write leaves the old file; the write itself replaces the file whole.
     /// </summary>
-    public async Task MergeToJsonAsync(Dictionary<uint, HashSet<uint>> newDepotMappings, Dictionary<uint, string> appNames, uint lastChangeNumber = 0, bool validateExisting = true, Dictionary<uint, uint>? depotOwners = null, Dictionary<uint, string>? depotNames = null, CancellationToken cancellationToken = default)
+    public async Task MergeToJsonAsync(Dictionary<uint, HashSet<uint>> newDepotMappings, Dictionary<uint, string> appNames, List<uint> pendingAppIds, List<UndecidedDepot> undecidedDepots, uint lastChangeNumber = 0, bool validateExisting = true, Dictionary<uint, uint>? depotOwners = null, Dictionary<uint, string>? depotNames = null, CancellationToken cancellationToken = default)
     {
         // Load existing data or create new if doesn't exist
         var existingData = await LoadFromJsonAsync() ?? new PicsJsonData
@@ -242,12 +244,8 @@ public class PicsDataService
         existingData.Metadata.TotalMappings = existingData.DepotMappings?.Sum(kvp => kvp.Value.AppIds?.Count ?? 0) ?? 0;
         existingData.Metadata.NextUpdateDue = DateTime.UtcNow.AddHours(24);
         existingData.Metadata.LastChangeNumber = lastChangeNumber;
-
-        var jsonOptions = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-        };
+        existingData.Metadata.PendingAppIds = pendingAppIds;
+        existingData.Metadata.UndecidedDepots = undecidedDepots;
 
         // Ensure data directory exists
         var dataDir = Path.GetDirectoryName(_picsJsonFile);
@@ -257,7 +255,7 @@ public class PicsDataService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        WritePicsJsonFile(existingData, jsonOptions);
+        WritePicsJsonFile(existingData);
 
         // Clear cache so next load reads the new file
         ClearCache();
@@ -269,6 +267,22 @@ public class PicsDataService
             removedCount,
             existingData.Metadata.TotalMappings);
 
+    }
+
+    /// <summary>
+    /// Replaces what the JSON file lists for the next scan and leaves the rest of the file as it is.
+    /// </summary>
+    public async Task SavePendingAsync(List<uint> pendingAppIds, List<UndecidedDepot> undecidedDepots, CancellationToken cancellationToken)
+    {
+        if (await LoadFromJsonAsync() is not { Metadata: { } metadata } picsData)
+        {
+            throw new InvalidOperationException("The depot mapping file could not be read");
+        }
+
+        metadata.PendingAppIds = pendingAppIds;
+        metadata.UndecidedDepots = undecidedDepots;
+        cancellationToken.ThrowIfCancellationRequested();
+        WritePicsJsonFile(picsData);
     }
 
     /// <summary>
@@ -656,8 +670,8 @@ public class PicsDataService
     /// <summary>
     /// Streams to a staged file and atomically publishes it under the shared file lock.
     /// </summary>
-    private void WritePicsJsonFile(PicsJsonData picsData, JsonSerializerOptions jsonOptions)
-        => WritePicsJsonFile(stream => JsonSerializer.Serialize(stream, picsData, jsonOptions));
+    private void WritePicsJsonFile(PicsJsonData picsData)
+        => WritePicsJsonFile(stream => JsonSerializer.Serialize(stream, picsData, _writeOptions));
 
     public void WritePicsJsonFile(Stream jsonContent)
         => WritePicsJsonFile(fileStream => jsonContent.CopyTo(fileStream));

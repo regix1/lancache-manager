@@ -230,6 +230,7 @@ interface ScheduledPrefillServiceScheduleRowProps {
   runDisabled: boolean;
 
   isRunning: boolean;
+  queued: boolean;
 
   enablePending: boolean;
   onRun: (serviceId: ScheduledPrefillServiceId, scheduleId: string) => void;
@@ -268,6 +269,7 @@ function ScheduledPrefillServiceScheduleRow({
   runPending,
   runDisabled,
   isRunning,
+  queued,
   enablePending,
   onRun,
   onOpen,
@@ -358,6 +360,7 @@ function ScheduledPrefillServiceScheduleRow({
               ? t(`${baseKey}.platforms.status.enabled`)
               : t(`${baseKey}.platforms.status.disabled`)}
           </span>
+          {enabled && queued && <span>{t('status.words.queued')}</span>}
           {status.container === 'stopped' && (
             <span className="text-themed-warning">{t('prefill.persistent.status.stopped')}</span>
           )}
@@ -654,6 +657,7 @@ export function ScheduledPrefillScheduleDetail({
                   serviceId: getPersistentServiceId(serviceKey),
                   scheduleId: record.id,
                   isRunning: false,
+                  queued: false,
                   operationId: null,
                   lastRunUtc: null,
                   nextRunUtc: null
@@ -1228,6 +1232,7 @@ export function ScheduledPrefillScheduleDetail({
                       runPending={isRunServicePending(row.serviceId, row.scheduleId)}
                       runDisabled={runServiceDisabled || row.isRunning}
                       isRunning={row.isRunning}
+                      queued={row.queued}
                       enablePending={pendingKeys.includes(rowId)}
                       onRun={onRunService}
                       onOpen={handleOpenSchedule}

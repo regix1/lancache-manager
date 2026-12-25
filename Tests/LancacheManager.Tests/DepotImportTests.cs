@@ -2714,6 +2714,8 @@ public sealed class DepotImportTests
     internal sealed class ScriptedPicsListener(SteamApps apps) : PicsListener(apps)
     {
         public Dictionary<uint, string> Apps { get; } = new();
+        /// <summary>Apps answered without their text, each with the size Steam states for it; 0 states none.</summary>
+        public Dictionary<uint, uint> AppsWithoutText { get; } = new();
         public uint CurrentChangeNumber { get; set; } = 101;
         public uint[] ChangedApps { get; set; } = [];
         public Action<uint[]>? OnAppRequest { get; set; }
@@ -2768,6 +2770,16 @@ public sealed class DepotImportTests
                         buffer = Encoding.UTF8.GetBytes(text + "\0")
                     });
                 }
+                else if (AppsWithoutText.TryGetValue(appId, out uint size))
+                {
+                    var app = new CMsgClientPICSProductInfoResponse.AppInfo { appid = appId, change_number = CurrentChangeNumber };
+                    if (size > 0)
+                    {
+                        app.size = size;
+                        app.sha = [.. Enumerable.Repeat((byte)1, 20)];
+                    }
+                    answer.apps.Add(app);
+                }
                 else
                 {
                     answer.unknown_appids.Add(appId);
@@ -2781,7 +2793,7 @@ public sealed class DepotImportTests
     internal static (SteamClient Client, ScriptedPicsListener Listener) AttachScriptedSteam(Fixture fixture) =>
         AttachScriptedSteam(fixture.Service);
 
-    private static (SteamClient Client, ScriptedPicsListener Listener) AttachScriptedSteam(SteamKit2Service service)
+    internal static (SteamClient Client, ScriptedPicsListener Listener) AttachScriptedSteam(SteamKit2Service service)
     {
         Invoke(service, "InitializeSteamClient");
         CacheScanGateHarness.LogOnAnonymously(service);
@@ -2835,7 +2847,7 @@ public sealed class DepotImportTests
         return $$""" "appinfo" { "appid" "{{appId}}" "common" { "name" "{{name}}" {{typeEntry}}} "depots" { {{depots}} } } """;
     }
 
-    private static string AppTextWithDlc(uint appId, string name, string type, uint dlcAppId) =>
+    internal static string AppTextWithDlc(uint appId, string name, string type, uint dlcAppId) =>
         $$""" "appinfo" { "appid" "{{appId}}" "common" { "name" "{{name}}" "type" "{{type}}" "listofdlc" { "0" "{{dlcAppId}}" } } } """;
 
     [Theory]

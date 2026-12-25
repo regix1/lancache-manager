@@ -646,6 +646,21 @@ public partial class SteamKit2Service
 
         // Enumerate every appid by crawling the PICS changelist
         List<uint> appIds = await GetAppIdsViaPicsAsync(cancellationToken, incrementalOnly);
+        _pendingBefore = [.. existingData?.Metadata?.PendingAppIds ?? []];
+        _undecidedInFile = [.. existingData?.Metadata?.UndecidedDepots ?? []];
+        // The owner rule goes on with the listing an earlier run left, unless the table names another owner by now.
+        foreach (UndecidedDepot depot in _undecidedInFile)
+        {
+            if (_depotOwners.GetOrAdd(depot.DepotId, depot.OwnerAppId) != depot.OwnerAppId) continue;
+            _depotToAppMappings.GetOrAdd(depot.DepotId, _ => new HashSet<uint>()).UnionWith([depot.OwnerAppId, depot.GameAppId]);
+            _scanDepotListings[depot.DepotId] = new ScanDepotListing(depot.GameAppId, depot.OwnerAppId, HasMultipleGames: false);
+        }
+        // The apps an earlier run could not read come first: Steam lists them again only after their next change. A run
+        // canceled before its import can also have left a game whose name the table does not hold.
+        IEnumerable<uint> namelessGames = _undecidedInFile
+            .Select(depot => depot.GameAppId)
+            .Where(appId => !_appNames.ContainsKey(appId));
+        appIds = _pendingBefore.Union(namelessGames).Union(appIds).ToList();
         _logger.LogInformation("Retrieved {Count} app IDs from PICS", appIds.Count);
 
         return (appIds, incrementalOnly);
@@ -658,7 +673,7 @@ public partial class SteamKit2Service
     {
         // The total counts the work actually scheduled for a batch: every id here is chunked into a batch below, and
         // the apps discovered mid-run are counted as they join a batch.
-        var allBatches = appIds.Chunk(AppBatchSize).ToList();
+        List<uint[]> allBatches = appIds.Chunk(UseAnonymousSession() ? AppBatchSize : HashBatchSize).ToList();
 
         _totalAppsToProcess = appIds.Count;
         _processedApps = 0;
@@ -666,6 +681,9 @@ public partial class SteamKit2Service
         _processedBatches = 0;
         _failedPicsBatches = 0;
         _failedOrphanBatches = 0;
+        _askedApps.Clear();
+        _appsThisSession = 0;
+        _tokenRefusedApps.Clear();
         _currentStatus = DepotScanPhase.Processing;
 
         // Reset session start count to track new mappings found
@@ -678,9 +696,8 @@ public partial class SteamKit2Service
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Every id in the batch is finished work once the run takes the batch on. Steam either
-            // describes it or reports it unknown, and a batch that fails is logged and never retried,
-            // so nothing here is ever asked about again. Crediting only the apps Steam described left
+            // Every id in the batch is finished work for this run once the run takes the batch on: Steam describes it,
+            // reports it unknown, or leaves it for the next run. Crediting only the apps Steam described left
             // remainingApps parked above zero for the rest of the run.
             _processedApps += batch.Length;
 
@@ -769,8 +786,7 @@ public partial class SteamKit2Service
         _logger.LogInformation("Depot index built. Total depot mappings: {Count}", _depotToAppMappings.Count);
 
         HashSet<uint> queriedOwners = [];
-        HashSet<uint> failedOwners = [];
-        await ApplyOwnerRuleAsync(queriedOwners, failedOwners, cancellationToken);
+        await ApplyOwnerRuleAsync(queriedOwners, cancellationToken);
 
         // Send progress update for post-processing phase
         await SendPostProcessingProgressAsync(
@@ -790,6 +806,7 @@ public partial class SteamKit2Service
             _depotToAppMappings.Count,
             "signalr.depotMapping.resolvingOrphans");
         List<uint> askedOrphanDepots = [];
+        HashSet<uint> savedUnreadApps = UnreadApps();
         try
         {
             await ResolveOrphanDepotsAsync(askedOrphanDepots, cancellationToken);
@@ -805,8 +822,8 @@ public partial class SteamKit2Service
         {
             _logger.LogInformation("Resolved {Count} orphan depots - saving updated mappings", orphanDepotIds.Count);
         }
-        bool ownersUpdated = await ApplyOwnerRuleAsync(queriedOwners, failedOwners, cancellationToken);
-        if (orphanDepotIds.Count > 0 || ownersUpdated) await SaveAllMappingsToJsonAsync(incrementalOnly, cancellationToken);
+        bool ownersUpdated = await ApplyOwnerRuleAsync(queriedOwners, cancellationToken);
+        if (orphanDepotIds.Count > 0 || ownersUpdated || !UnreadApps().SetEquals(savedUnreadApps)) await SaveAllMappingsToJsonAsync(incrementalOnly, cancellationToken);
 
         _currentStatus = DepotScanPhase.Importing;
         await SendPostProcessingProgressAsync(
@@ -849,7 +866,29 @@ public partial class SteamKit2Service
         // A full crawl holds only what it found, while the table also holds every other source's
         // mappings; naming from the table renames a depot whose owner changed and keeps the names of
         // depots only another source maps.
-        if (!incrementalOnly) await LoadDepotMappingsAsync(replace: true, cancellationToken);
+        if (!incrementalOnly)
+        {
+            await LoadDepotMappingsAsync(replace: true, cancellationToken);
+        }
+        else
+        {
+            // An incremental pass keeps the app a download already has. While a depot was undecided, its downloads were
+            // named after its first owner, so they go along when it goes to the game.
+            using ScopedDbContext scopedDb = _scopeFactory.CreateScopedDbContext();
+            foreach (UndecidedDepot depot in _undecidedInFile)
+            {
+                uint owner = _depotOwners[depot.DepotId];
+                if (owner == depot.OwnerAppId) continue;
+
+                string? ownerName = _appNames.GetValueOrDefault(owner);
+                await scopedDb.DbContext.Downloads
+                    .Where(d => d.DepotId == depot.DepotId && d.SteamAppId == depot.OwnerAppId)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(d => d.SteamAppId, owner)
+                        .SetProperty(d => d.GameName, ownerName)
+                        .SetProperty(d => d.GameImageUrl, (string?)null), cancellationToken);
+            }
+        }
         var (downloadsUpdated, downloadsNotFound) = await ApplyDepotMappingsAsync(
             _currentMappingReporter,
             progressStart: 95,
@@ -866,17 +905,34 @@ public partial class SteamKit2Service
         var changeNumber = _lastChangeNumberSeen;
         var reporter = _currentMappingReporter
             ?? throw new InvalidOperationException("Depot mapping operation is not active");
+        HashSet<uint> unreadApps = UnreadApps();
+        List<UndecidedDepot> undecidedDepots = UndecidedDepots();
+        if (!_pendingBefore.IsSubsetOf(unreadApps) || _undecidedInFile.Except(undecidedDepots).Any())
+        {
+            // The table and the downloads hold what this scan learned, so the file can stop listing it.
+            await _picsDataService.SavePendingAsync(unreadApps.ToList(), undecidedDepots, cancellationToken);
+        }
+        if (unreadApps.Count > 0)
+        {
+            _logger.LogInformation("{Count} apps could not be read; the next scan asks for them again", unreadApps.Count);
+        }
+        if (_tokenRefusedApps.Count > 0)
+        {
+            _logger.LogInformation("Steam refused the access token of {Count} apps, so their depots are not known", _tokenRefusedApps.Count);
+        }
         if (_failedPicsBatches > 0)
         {
             reporter.SetWarning(new RunWarning(
                 "common.notifications.warnings.depotBatchesFailed",
                 new Dictionary<string, object?> { ["failed"] = _failedPicsBatches, ["total"] = _totalBatches }));
         }
-        if (_failedOrphanBatches > 0)
+        // A failed batch leaves its apps unread, so the larger number names every lookup once.
+        int failedLookups = Math.Max(_failedOrphanBatches, unreadApps.Except(_pendingBefore).Count());
+        if (failedLookups > 0)
         {
             reporter.SetWarning(new RunWarning(
                 "common.notifications.warnings.orphanDepotsNotResolved",
-                new Dictionary<string, object?> { ["count"] = _failedOrphanBatches }));
+                new Dictionary<string, object?> { ["count"] = failedLookups }));
         }
         await reporter.CompleteAsync(
             success: true,
@@ -948,7 +1004,6 @@ public partial class SteamKit2Service
 
     private async Task<bool> ApplyOwnerRuleAsync(
         HashSet<uint> queriedOwners,
-        HashSet<uint> failedOwners,
         CancellationToken cancellationToken)
     {
         while (true)
@@ -958,8 +1013,7 @@ public partial class SteamKit2Service
                     && listing.FirstGameAppId != 0
                     && !listing.HasMultipleGames
                     && !_appTypes.ContainsKey(listing.DefiningOwnerAppId)
-                    && !queriedOwners.Contains(listing.DefiningOwnerAppId)
-                    && !failedOwners.Contains(listing.DefiningOwnerAppId))
+                    && !queriedOwners.Contains(listing.DefiningOwnerAppId))
                 .Select(listing => listing.DefiningOwnerAppId)
                 .Distinct()
                 .ToList();
@@ -976,18 +1030,14 @@ public partial class SteamKit2Service
                     _logger.LogWarning(
                         "Skipping type lookup for {Count} depot owner app(s) because Steam is not connected",
                         chunk.Length);
-                    failedOwners.UnionWith(chunk);
+                    _askedApps.UnionWith(chunk);
                     _failedOrphanBatches++;
                     continue;
                 }
 
                 try
                 {
-                    if (await FetchSubBatchAsync(chunk.ToList(), cancellationToken))
-                    {
-                        failedOwners.UnionWith(chunk);
-                        _failedOrphanBatches++;
-                    }
+                    if (await FetchSubBatchAsync(chunk.ToList(), cancellationToken)) _failedOrphanBatches++;
                 }
                 catch (OperationCanceledException)
                 {
@@ -996,19 +1046,17 @@ public partial class SteamKit2Service
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Failed to read type for {Count} depot owner app(s)", chunk.Length);
-                    failedOwners.UnionWith(chunk);
                     _failedOrphanBatches++;
                 }
             }
         }
 
         bool updated = false;
+        HashSet<uint> unreadApps = UnreadApps();
         foreach ((uint depotId, ScanDepotListing listing) in _scanDepotListings)
         {
-            if (listing.DefiningOwnerAppId == 0 || failedOwners.Contains(listing.DefiningOwnerAppId))
-            {
-                continue;
-            }
+            // An unread owner keeps its depot until a scan has read it (UndecidedDepots).
+            if (listing.DefiningOwnerAppId == 0 || unreadApps.Contains(listing.DefiningOwnerAppId)) continue;
 
             _appTypes.TryGetValue(listing.DefiningOwnerAppId, out string? ownerType);
             bool keepsDefiningOwner =
@@ -1026,6 +1074,11 @@ public partial class SteamKit2Service
                 updated = true;
             }
         }
+        // The scan that gives such a depot to its game takes the game's name from this row.
+        foreach (UndecidedDepot depot in UndecidedDepots())
+        {
+            _depotToAppMappings[depot.DepotId].Add(depot.GameAppId);
+        }
 
         return updated;
     }
@@ -1033,6 +1086,10 @@ public partial class SteamKit2Service
     private List<uint> ProcessAppDepots(SteamApps.PICSProductInfoCallback.PICSProductInfo app)
     {
         var dlcAppIdsToScan = new List<uint>();
+        // Nothing is known about an app without a text: it gets no type and stays unread.
+        if (IsUnread(app)) return dlcAppIdsToScan;
+        // Steam hides the depots of an app whose token it refused. Asking again gives the same answer, so the app counts as read.
+        if (app.MissingToken) _tokenRefusedApps.Add(app.ID);
 
         try
         {
