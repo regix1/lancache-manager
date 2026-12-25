@@ -255,12 +255,9 @@ def sample_from_db(dsn, limit):
               "or `pip install psycopg2-binary`.", file=sys.stderr)
         return []
 
-    # psycopg2 wants key=value or postg:// form; .NET DSNs use 'Host=..;Database=..;..'. Translate
-    # the common .NET shape to libpq keywords if needed.
-    libpq_dsn = _to_libpq(dsn)
     rows = []
     try:
-        conn = psycopg2.connect(libpq_dsn)
+        conn = psycopg2.connect(**_to_libpq(dsn))
         try:
             cur = conn.cursor()
             cur.execute(
@@ -285,23 +282,27 @@ def sample_from_db(dsn, limit):
     return rows
 
 
+# One `key=value` of a .NET connection string. A value in quotes may hold `;`, and its own quote doubled.
+_DOTNET_PAIR = re.compile(r"""\s*([^=;]+)=\s*("(?:[^"]|"")*"|'(?:[^']|'')*'|[^;]*)\s*(?:;|$)""")
+
+
 def _to_libpq(dsn):
-    """Best-effort translate a .NET 'Host=..;Port=..;Database=..;Username=..;Password=..' DSN to
-    libpq keywords. Pass through anything already in URL or key=value libpq form."""
-    if "://" in dsn or "Host=" not in dsn:
-        return dsn
+    """Keyword arguments for psycopg2.connect. The parts of a .NET
+    'Host=..;Port=..;Database=..;Username=..;Password=..' DSN go one by one, so a value may hold any
+    character. Anything already in URL or key=value libpq form goes through as it is."""
+    if dsn.startswith(("postgresql://", "postgres://")) or "Host=" not in dsn:
+        return {"dsn": dsn}
     mapping = {"host": "host", "port": "port", "database": "dbname",
                "username": "user", "user id": "user", "userid": "user", "password": "password"}
-    parts = []
-    for kv in dsn.split(";"):
-        kv = kv.strip()
-        if not kv or "=" not in kv:
-            continue
-        k, v = kv.split("=", 1)
+    parts = {}
+    for k, v in _DOTNET_PAIR.findall(dsn):
         libpq_key = mapping.get(k.strip().lower())
         if libpq_key:
-            parts.append("%s=%s" % (libpq_key, v.strip()))
-    return " ".join(parts) if parts else dsn
+            v = v.strip()
+            if len(v) > 1 and v[0] in "\"'" and v[-1] == v[0]:
+                v = v[1:-1].replace(v[0] * 2, v[0])
+            parts[libpq_key] = v
+    return parts or {"dsn": dsn}
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 using LancacheManager.Infrastructure.Utilities;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 
 namespace LancacheManager.Tests;
 
@@ -12,7 +13,7 @@ public sealed class WindowsPostgresManagerTests
     [Fact]
     public async Task InspectDaemonFailureReturnsNullWithoutRunningPsAsync()
     {
-        List<string> commands = [];
+        List<IReadOnlyList<string>> commands = [];
         bool? outcome = await WindowsPostgresManager.TryStartContainerAsync(
             NullLogger.Instance,
             (arguments, _) =>
@@ -27,19 +28,19 @@ public sealed class WindowsPostgresManagerTests
 
         Assert.Null(outcome);
         Assert.Single(commands);
-        Assert.StartsWith("inspect ", commands[0], StringComparison.Ordinal);
+        Assert.Equal(["inspect", "--format", "{{.State.Status}}", "lancache-postgres"], commands[0]);
     }
 
     [Fact]
     public async Task InspectNoSuchObjectAndEmptyPsQueriesReturnsFalseAsync()
     {
-        List<string> commands = [];
+        List<IReadOnlyList<string>> commands = [];
         bool? outcome = await WindowsPostgresManager.TryStartContainerAsync(
             NullLogger.Instance,
             (arguments, _) =>
             {
                 commands.Add(arguments);
-                if (arguments.StartsWith("inspect ", StringComparison.Ordinal))
+                if (arguments[0] == "inspect")
                 {
                     return Task.FromResult(new ProcessCommandResult
                     {
@@ -53,8 +54,8 @@ public sealed class WindowsPostgresManagerTests
 
         Assert.False(outcome);
         Assert.Equal(3, commands.Count);
-        Assert.StartsWith("ps -a --filter ancestor=postgres:16", commands[1], StringComparison.Ordinal);
-        Assert.StartsWith("ps -a --filter ancestor=postgres ", commands[2], StringComparison.Ordinal);
+        Assert.Equal(["ps", "-a", "--filter", "ancestor=postgres:16", "--format", "{{.Names}}"], commands[1]);
+        Assert.Equal(["ps", "-a", "--filter", "ancestor=postgres", "--format", "{{.Names}}"], commands[2]);
     }
 
     [Fact]
@@ -64,7 +65,7 @@ public sealed class WindowsPostgresManagerTests
             NullLogger.Instance,
             (arguments, _) =>
             {
-                if (arguments.StartsWith("inspect ", StringComparison.Ordinal))
+                if (arguments[0] == "inspect")
                 {
                     return Task.FromResult(new ProcessCommandResult { ExitCode = 0, Output = "exited\n" });
                 }
@@ -88,7 +89,7 @@ public sealed class WindowsPostgresManagerTests
             NullLogger.Instance,
             (arguments, _) =>
             {
-                if (arguments.StartsWith("inspect ", StringComparison.Ordinal))
+                if (arguments[0] == "inspect")
                 {
                     return Task.FromResult(new ProcessCommandResult
                     {
@@ -97,7 +98,7 @@ public sealed class WindowsPostgresManagerTests
                     });
                 }
 
-                if (arguments.Contains($"ancestor={failingAncestor} ", StringComparison.Ordinal))
+                if (arguments.Contains($"ancestor={failingAncestor}"))
                 {
                     return Task.FromResult(new ProcessCommandResult
                     {
@@ -121,7 +122,7 @@ public sealed class WindowsPostgresManagerTests
             NullLogger.Instance,
             (arguments, _) =>
             {
-                if (arguments.StartsWith("inspect ", StringComparison.Ordinal))
+                if (arguments[0] == "inspect")
                 {
                     return Task.FromResult(new ProcessCommandResult
                     {
@@ -130,12 +131,12 @@ public sealed class WindowsPostgresManagerTests
                     });
                 }
 
-                if (arguments.Contains($"ancestor={matchedAncestor} ", StringComparison.Ordinal))
+                if (arguments.Contains($"ancestor={matchedAncestor}"))
                 {
                     return Task.FromResult(new ProcessCommandResult { ExitCode = 0, Output = "pg-existing\n" });
                 }
 
-                if (arguments.StartsWith("start ", StringComparison.Ordinal))
+                if (arguments[0] == "start")
                 {
                     return Task.FromResult(new ProcessCommandResult
                     {
@@ -153,13 +154,76 @@ public sealed class WindowsPostgresManagerTests
     [Fact]
     public async Task StartSuccessOnStoppedNamedContainerReturnsTrueAsync()
     {
+        List<IReadOnlyList<string>> commands = [];
         bool? outcome = await WindowsPostgresManager.TryStartContainerAsync(
             NullLogger.Instance,
-            (arguments, _) => arguments.StartsWith("inspect ", StringComparison.Ordinal)
-                ? Task.FromResult(new ProcessCommandResult { ExitCode = 0, Output = "exited\n" })
-                : Task.FromResult(new ProcessCommandResult { ExitCode = 0 }));
+            (arguments, _) =>
+            {
+                commands.Add(arguments);
+                return Task.FromResult(new ProcessCommandResult { ExitCode = 0, Output = "exited\n" });
+            });
 
         Assert.True(outcome);
+        Assert.Equal(["start", "lancache-postgres"], commands[1]);
+    }
+
+    [Theory]
+    [InlineData("lancache", "secret", "lancache")]
+    [InlineData("my \"user", "pass 'word\" x", "data \"base")]
+    public async Task CreateHandsEachValueToDockerAsOneArgumentAsync(string user, string password, string database)
+    {
+        List<IReadOnlyList<string>> commands = [];
+        var connection = new NpgsqlConnectionStringBuilder
+        {
+            Username = user,
+            Password = password,
+            Database = database,
+            Port = 5433
+        };
+
+        await WindowsPostgresManager.CreateContainerAsync(
+            connection,
+            NullLogger.Instance,
+            (arguments, _) =>
+            {
+                commands.Add(arguments);
+                return Task.FromResult(new ProcessCommandResult { ExitCode = 0 });
+            });
+
+        Assert.Equal(
+            [
+                "run", "-d",
+                "--name", "lancache-postgres",
+                "-e", $"POSTGRES_USER={user}",
+                "-e", $"POSTGRES_PASSWORD={password}",
+                "-e", $"POSTGRES_DB={database}",
+                "-p", "5433:5432",
+                "--restart", "unless-stopped",
+                "postgres:16"
+            ],
+            Assert.Single(commands));
+    }
+
+    [Fact]
+    public async Task CreateFailureKeepsThePasswordOutOfTheLogAndTheErrorAsync()
+    {
+        const string password = "pass 'word\" x";
+        var logger = new CapturingLogger<WindowsPostgresManagerTests>();
+
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => WindowsPostgresManager.CreateContainerAsync(
+                new NpgsqlConnectionStringBuilder { Password = password },
+                logger,
+                (_, _) => Task.FromResult(new ProcessCommandResult
+                {
+                    ExitCode = 125,
+                    Error = $"docker: invalid argument POSTGRES_PASSWORD={password}: refused"
+                })));
+
+        Assert.DoesNotContain(password, error.Message, StringComparison.Ordinal);
+        Assert.Contains("refused", error.Message, StringComparison.Ordinal);
+        Assert.Contains(logger.Entries, entry => entry.Message.Contains("refused", StringComparison.Ordinal));
+        LogAssertions.AssertNoTokenLeak(logger.Entries, password);
     }
 
     [Fact]

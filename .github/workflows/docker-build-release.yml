@@ -11,6 +11,12 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+# Every release build can move `latest`, so they run one at a time. Without the queue a later run would
+# replace the waiting one, and that release would never get its image.
+concurrency:
+  group: docker-build-release
+  queue: max
+
 jobs:
   lint:
     name: Lint
@@ -41,16 +47,21 @@ jobs:
 
       # The release tags point at whatever this workflow builds, so it must build the released
       # commit. Building the branch head republishes :latest, :release and :X.Y.Z from unreleased work.
+      # A run that waited builds the release that started it, which may no longer be the newest one.
       - name: Resolve the release tag to build
         id: release
         if: ${{ steps.check.outputs.should-run == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
         run: |
           TAG=$(gh release view --repo "${{ github.repository }}" --json tagName --jq .tagName 2>/dev/null || true)
           if [ -z "$TAG" ]; then
             echo "No published release found, so there is no tag to build from. Run Create Release first."
             exit 1
+          fi
+          if [[ "$RUN_TITLE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            TAG="$RUN_TITLE"
           fi
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "Building from release tag $TAG"
@@ -116,8 +127,20 @@ jobs:
 
       - name: Read VERSION file
         id: version
-        # A stray carriage return would end the first build-arg line early and swallow the rest
-        run: echo "VERSION=$(tr -d '\r\n' < VERSION)" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.check-trigger.outputs.release-tag }}
+        # A stray carriage return would end the first build-arg line early and swallow the rest.
+        # Only the newest release moves `latest` and `release`. A re-run of the failed jobs keeps the outputs
+        # of the jobs that passed, so this job asks again, and a failed lookup stops it.
+        run: |
+          echo "VERSION=$(tr -d '\r\n' < VERSION)" >> $GITHUB_OUTPUT
+          NEWEST=$(gh release view --repo "${{ github.repository }}" --json tagName --jq .tagName)
+          if [ "$RELEASE_TAG" = "$NEWEST" ]; then
+            echo "newest=true" >> $GITHUB_OUTPUT
+          else
+            echo "newest=false" >> $GITHUB_OUTPUT
+          fi
 
       # workflow_run sets github.sha to the default branch head, so read the checked-out tag commit.
       - name: Read release commit
@@ -145,8 +168,8 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}
           tags: |
-            type=raw,value=latest${{ steps.variant.outputs.tag_suffix }}
-            type=raw,value=release${{ steps.variant.outputs.tag_suffix }}
+            type=raw,value=latest${{ steps.variant.outputs.tag_suffix }},enable=${{ steps.version.outputs.newest }}
+            type=raw,value=release${{ steps.variant.outputs.tag_suffix }},enable=${{ steps.version.outputs.newest }}
             type=raw,value=${{ steps.version.outputs.VERSION }}${{ steps.variant.outputs.tag_suffix }}
           flavor: |
             suffix=-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
@@ -222,8 +245,20 @@ jobs:
 
       - name: Read VERSION file
         id: version
-        # A stray carriage return would end the first build-arg line early and swallow the rest
-        run: echo "VERSION=$(tr -d '\r\n' < VERSION)" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.check-trigger.outputs.release-tag }}
+        # A stray carriage return would end the first build-arg line early and swallow the rest.
+        # Only the newest release moves `latest` and `release`. A re-run of the failed jobs keeps the outputs
+        # of the jobs that passed, so this job asks again, and a failed lookup stops it.
+        run: |
+          echo "VERSION=$(tr -d '\r\n' < VERSION)" >> $GITHUB_OUTPUT
+          NEWEST=$(gh release view --repo "${{ github.repository }}" --json tagName --jq .tagName)
+          if [ "$RELEASE_TAG" = "$NEWEST" ]; then
+            echo "newest=true" >> $GITHUB_OUTPUT
+          else
+            echo "newest=false" >> $GITHUB_OUTPUT
+          fi
 
       - name: Prepare image name
         id: image
@@ -246,8 +281,8 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}
           tags: |
-            type=raw,value=latest${{ steps.variant.outputs.tag_suffix }}
-            type=raw,value=release${{ steps.variant.outputs.tag_suffix }}
+            type=raw,value=latest${{ steps.variant.outputs.tag_suffix }},enable=${{ steps.version.outputs.newest }}
+            type=raw,value=release${{ steps.variant.outputs.tag_suffix }},enable=${{ steps.version.outputs.newest }}
             type=raw,value=${{ steps.version.outputs.VERSION }}${{ steps.variant.outputs.tag_suffix }}
 
       - name: Create and push multi-arch manifest

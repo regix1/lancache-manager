@@ -92,7 +92,7 @@ public static class WindowsPostgresManager
             // Docker Desktop answers in well under a second once its engine runs, but blocks while
             // it starts. 30 s matches the daemon clients' socket wait; past it startup continues.
             ProcessCommandResult? result = await RunBoundedDockerAsync(
-                "info --format {{.ServerVersion}}",
+                ["info", "--format", "{{.ServerVersion}}"],
                 _dockerCommandTimeout,
                 RunDockerAsync,
                 logger,
@@ -115,14 +115,14 @@ public static class WindowsPostgresManager
     /// </summary>
     internal static async Task<bool?> TryStartContainerAsync(
         ILogger logger,
-        Func<string, CancellationToken, Task<ProcessCommandResult>>? runDocker = null,
+        Func<IReadOnlyList<string>, CancellationToken, Task<ProcessCommandResult>>? runDocker = null,
         CancellationToken cancellationToken = default)
     {
-        Func<string, CancellationToken, Task<ProcessCommandResult>> executeDocker = runDocker ?? RunDockerAsync;
+        Func<IReadOnlyList<string>, CancellationToken, Task<ProcessCommandResult>> executeDocker = runDocker ?? RunDockerAsync;
 
         // First check for our named container
         ProcessCommandResult? inspect = await RunBoundedDockerAsync(
-            $"inspect --format {{{{.State.Status}}}} {ContainerName}",
+            ["inspect", "--format", "{{.State.Status}}", ContainerName],
             _dockerCommandTimeout,
             executeDocker,
             logger,
@@ -160,7 +160,7 @@ public static class WindowsPostgresManager
         foreach (string ancestor in _postgresAncestorFilters)
         {
             ProcessCommandResult? search = await RunBoundedDockerAsync(
-                $"ps -a --filter ancestor={ancestor} --format {{{{.Names}}}}",
+                ["ps", "-a", "--filter", $"ancestor={ancestor}", "--format", "{{.Names}}"],
                 _dockerCommandTimeout,
                 executeDocker,
                 logger,
@@ -197,11 +197,11 @@ public static class WindowsPostgresManager
     private static async Task<bool?> StartExistingContainerAsync(
         string containerName,
         ILogger logger,
-        Func<string, CancellationToken, Task<ProcessCommandResult>> executeDocker,
+        Func<IReadOnlyList<string>, CancellationToken, Task<ProcessCommandResult>> executeDocker,
         CancellationToken cancellationToken)
     {
         ProcessCommandResult? start = await RunBoundedDockerAsync(
-            $"start {containerName}",
+            ["start", containerName],
             _dockerCommandTimeout,
             executeDocker,
             logger,
@@ -223,9 +223,10 @@ public static class WindowsPostgresManager
         return true;
     }
 
-    private static async Task CreateContainerAsync(
+    internal static async Task CreateContainerAsync(
         NpgsqlConnectionStringBuilder conn,
         ILogger logger,
+        Func<IReadOnlyList<string>, CancellationToken, Task<ProcessCommandResult>>? runDocker = null,
         CancellationToken cancellationToken = default)
     {
         string user = conn.Username ?? "lancache";
@@ -233,18 +234,22 @@ public static class WindowsPostgresManager
         string database = conn.Database ?? "lancache";
         int port = conn.Port;
 
-        string args = $"run -d --name {ContainerName} " +
-                   $"-e POSTGRES_USER={user} " +
-                   $"-e POSTGRES_PASSWORD={password} " +
-                   $"-e POSTGRES_DB={database} " +
-                   $"-p {port}:5432 " +
-                   $"--restart unless-stopped " +
-                   $"{PostgresImage}";
+        IReadOnlyList<string> arguments =
+        [
+            "run", "-d",
+            "--name", ContainerName,
+            "-e", $"POSTGRES_USER={user}",
+            "-e", $"POSTGRES_PASSWORD={password}",
+            "-e", $"POSTGRES_DB={database}",
+            "-p", $"{port}:5432",
+            "--restart", "unless-stopped",
+            PostgresImage
+        ];
 
         ProcessCommandResult? result = await RunBoundedDockerAsync(
-            args,
+            arguments,
             _dockerCreateTimeout,
-            RunDockerAsync,
+            runDocker ?? RunDockerAsync,
             logger,
             $"creating PostgreSQL container '{ContainerName}'",
             cancellationToken);
@@ -256,18 +261,22 @@ public static class WindowsPostgresManager
 
         if (result.ExitCode != 0)
         {
-            logger.LogError("Failed to create PostgreSQL container: {Error}", result.Error);
+            // Docker can repeat an argument it refuses, and one of them holds the password
+            string error = password.Length > 0
+                ? result.Error.Replace(password, "***", StringComparison.Ordinal)
+                : result.Error;
+            logger.LogError("Failed to create PostgreSQL container: {Error}", error);
             throw new InvalidOperationException(
-                $"Failed to create PostgreSQL Docker container. Exit code: {result.ExitCode}. Error: {result.Error}");
+                $"Failed to create PostgreSQL Docker container. Exit code: {result.ExitCode}. Error: {error}");
         }
 
         logger.LogInformation("Created PostgreSQL container '{Container}'", ContainerName);
     }
 
     private static async Task<ProcessCommandResult?> RunBoundedDockerAsync(
-        string arguments,
+        IReadOnlyList<string> arguments,
         TimeSpan timeout,
-        Func<string, CancellationToken, Task<ProcessCommandResult>> executeDocker,
+        Func<IReadOnlyList<string>, CancellationToken, Task<ProcessCommandResult>> executeDocker,
         ILogger logger,
         string actionDescription,
         CancellationToken cancellationToken)
@@ -307,12 +316,10 @@ public static class WindowsPostgresManager
         logger.LogWarning("PostgreSQL did not become reachable within {Seconds}s - migration may fail", MaxWaitSeconds);
     }
 
-    private static async Task<ProcessCommandResult> RunDockerAsync(string arguments, CancellationToken cancellationToken = default)
+    private static async Task<ProcessCommandResult> RunDockerAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
     {
-        var command = new ProcessStartInfo
+        var command = new ProcessStartInfo("docker", arguments)
         {
-            FileName = "docker",
-            Arguments = arguments,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

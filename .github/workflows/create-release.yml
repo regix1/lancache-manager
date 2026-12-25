@@ -1,4 +1,6 @@
 name: Create Release
+# The image build that this run starts reads the version from the run's name
+run-name: v${{ inputs.version }}
 
 on:
   workflow_dispatch:

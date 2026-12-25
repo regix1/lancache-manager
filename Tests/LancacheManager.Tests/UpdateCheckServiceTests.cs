@@ -37,6 +37,52 @@ public sealed class UpdateCheckServiceTests
         Assert.DoesNotContain("cancel-in-progress", concurrencyBlock, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("docker-build-release.yml")]
+    [InlineData("docker-build-branch.yml")]
+    public void PublishingWorkflowQueuesEveryBuildWithoutCanceling(string fileName)
+    {
+        string workflow = ReadRepoFile(".github", "workflows", fileName);
+        int jobsStart = workflow.IndexOf("\njobs:", StringComparison.Ordinal);
+        Assert.True(jobsStart > 0, $"{fileName} has no jobs section.");
+        string header = workflow[..jobsStart];
+
+        int concurrencyStart = header.IndexOf("\nconcurrency:", StringComparison.Ordinal);
+        Assert.True(concurrencyStart >= 0, $"{fileName} has no top-level concurrency block.");
+        string concurrencyBlock = header[concurrencyStart..];
+
+        Assert.Contains("group:", concurrencyBlock, StringComparison.Ordinal);
+        Assert.Contains("queue: max", concurrencyBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("${{", concurrencyBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("cancel-in-progress", concurrencyBlock, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReleaseWorkflowBuildsTheReleaseThatStartedIt()
+    {
+        string workflow = ReadRepoFile(".github", "workflows", "docker-build-release.yml");
+        string createRelease = ReadRepoFile(".github", "workflows", "create-release.yml");
+
+        Assert.Contains("\nrun-name: v${{ inputs.version }}", createRelease, StringComparison.Ordinal);
+        Assert.Contains("RUN_TITLE: ${{ github.event.workflow_run.display_title }}", workflow, StringComparison.Ordinal);
+
+        // A re-run of the failed jobs keeps the outputs of the jobs that passed, so each job that writes
+        // `latest` and `release` asks for the newest release itself.
+        int manifestStart = workflow.IndexOf("\n  create-manifest:", StringComparison.Ordinal);
+        int buildStart = workflow.IndexOf("\n  build-and-push:", StringComparison.Ordinal);
+        foreach (string job in new[] { workflow[buildStart..manifestStart], workflow[manifestStart..] })
+        {
+            Assert.Contains("NEWEST=$(gh release view ", job, StringComparison.Ordinal);
+            foreach (string tag in new[] { "latest", "release" })
+            {
+                Assert.Contains(
+                    $"type=raw,value={tag}${{{{ steps.variant.outputs.tag_suffix }}}},enable=${{{{ steps.version.outputs.newest }}}}\n",
+                    job,
+                    StringComparison.Ordinal);
+            }
+        }
+    }
+
     [Fact]
     public void ReleaseWorkflowPassesChannelAndCheckedOutCommit()
     {

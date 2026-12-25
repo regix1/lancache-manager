@@ -16,13 +16,13 @@ public sealed class WindowsPostgresDockerHangTests
     [Fact]
     public async Task ADockerCommandThatNeverExitsDoesNotHoldTheStartupAsync()
     {
-        var members = new (string Command, Func<string, ProcessCommandResult?> Answers)[]
+        var members = new (string Command, Func<IReadOnlyList<string>, ProcessCommandResult?> Answers)[]
         {
             ("inspect", _ => null),
-            ("ps", arguments => arguments.StartsWith("inspect ", StringComparison.Ordinal)
+            ("ps", arguments => arguments[0] == "inspect"
                 ? new ProcessCommandResult { ExitCode = 1, Error = "Error: No such object: lancache-postgres" }
                 : null),
-            ("start", arguments => arguments.StartsWith("inspect ", StringComparison.Ordinal)
+            ("start", arguments => arguments[0] == "inspect"
                 ? new ProcessCommandResult { ExitCode = 0, Output = "exited\n" }
                 : null)
         };

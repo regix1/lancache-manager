@@ -17,8 +17,10 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 concurrency:
-  # A manual run can build another branch than the one it was started on
-  group: docker-build-branch-${{ inputs.branch || github.ref_name }}
+  # Two branch names can end in the same image tag (`a/b` and `a-b`), and the tag is made in a shell step,
+  # so a group named after the branch lets both builds write one tag at once
+  group: docker-build-branch
+  queue: max
 
 jobs:
   lint:
@@ -68,6 +70,8 @@ jobs:
           fi
           # Sanitize branch name for Docker tag (lowercase, replace invalid chars with dashes)
           SAFE_BRANCH=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g' | sed 's/--*/-/g' | sed 's/^-//' | sed 's/-$//')
+          # `dev-slim`, `dev-amd64` and `dev-arm64` belong to the dev build, and these endings to a branch's own parts
+          case "$SAFE_BRANCH" in slim|amd64|arm64|*-slim|*-amd64|*-arm64) SAFE_BRANCH="${SAFE_BRANCH}-branch" ;; esac
           echo "name=${BRANCH}" >> $GITHUB_OUTPUT
           echo "safe_name=${SAFE_BRANCH}" >> $GITHUB_OUTPUT
           echo "Building branch: ${BRANCH} (variant: ${{ matrix.variant }})"
@@ -162,6 +166,8 @@ jobs:
             BRANCH="${GITHUB_REF#refs/heads/}"
           fi
           SAFE_BRANCH=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g' | sed 's/--*/-/g' | sed 's/^-//' | sed 's/-$//')
+          # `dev-slim`, `dev-amd64` and `dev-arm64` belong to the dev build, and these endings to a branch's own parts
+          case "$SAFE_BRANCH" in slim|amd64|arm64|*-slim|*-amd64|*-arm64) SAFE_BRANCH="${SAFE_BRANCH}-branch" ;; esac
           echo "safe_name=${SAFE_BRANCH}" >> $GITHUB_OUTPUT
 
       - name: Log in to GitHub Container Registry
