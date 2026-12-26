@@ -256,9 +256,9 @@ public sealed class IntegrationCancellationTests
             .WaitAsync(TimeSpan.FromSeconds(20));
         await SignInMappingEndsAsync(service);
 
-        // The window ended during the save: the account stays signed in, and the window ends the mapping after it.
-        var run = Assert.Single(tracker.GetRuns().Runs);
-        Assert.Equal("failed", run.Status);
+        // The window ended during the save: the account stays signed in, and the library read after it still finishes.
+        OperationRun run = Assert.Single(tracker.GetRuns().Runs);
+        Assert.Equal("completed", run.Status);
         Assert.True(service.IsAuthenticated);
         var ending = service.GetAuthStatus(fixture.Owner, start.AttemptId).LoginEnding;
         Assert.NotNull(ending);

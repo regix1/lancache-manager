@@ -13,8 +13,9 @@ public abstract partial class PrefillDaemonServiceBase
 {
     // Guards the three fields below and _createsUnderWay.
     private readonly object _dockerStartWorkSync = new();
-    // Whether the work RunDockerStartWorkAsync does after the last run of the app still has to run through once.
-    private bool _dockerStartWorkOwed = true;
+    // Set by the start: whether the work RunDockerStartWorkAsync does after the last run of the app still has to run
+    // through once.
+    private bool _dockerStartWorkOwed;
     // The run of that work in flight, shared by every caller that finds it owed.
     private Task? _dockerStartWork;
     // Ends that work when the app stops; a caller's own cancel never does.
@@ -22,10 +23,17 @@ public abstract partial class PrefillDaemonServiceBase
     // The session id and container name of each create whose session is not registered yet. The container can exist
     // while no list of this process names it.
     private readonly Dictionary<string, string> _createsUnderWay = new(StringComparer.Ordinal);
+    // The one connect in flight reads and writes it. The image check tries again every minute, so an install without
+    // Docker gets each warning once.
+    private bool _dockerUnreachableLogged;
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("{ServiceName}PrefillDaemonService starting...", ServiceName);
+        lock (_dockerStartWorkSync)
+        {
+            _dockerStartWorkOwed = true;
+        }
 
         // Initialize Docker client
         try
@@ -34,7 +42,7 @@ public abstract partial class PrefillDaemonServiceBase
 
             // This token ends when the app stops while it still starts, and StopAsync may never run then.
             using CancellationTokenRegistration appStop = cancellationToken.Register(_dockerStartWorkStop.Cancel);
-            // A Docker that is not ready leaves the work owed, and the next create or adopt runs it.
+            // A Docker that is not ready leaves the work owed, and the next create, adopt or image check runs it.
             await RunOwedDockerStartWorkAsync(cancellationToken);
         }
         catch (Exception ex)
@@ -86,7 +94,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 if (ex is TimeoutException)
                 {
-                    _logger.LogWarning("Docker did not answer while {ServiceName} Prefill cleaned up after its last run; the client stays connected and the next use of a prefill container tries again.", ServiceName);
+                    _logger.LogWarning("Docker did not answer while {ServiceName} Prefill cleaned up after its last run; the client stays connected and the next image check tries again.", ServiceName);
                 }
                 else if (_dockerStartWorkStop.IsCancellationRequested)
                 {
@@ -94,7 +102,7 @@ public abstract partial class PrefillDaemonServiceBase
                 }
                 else
                 {
-                    _logger.LogError(ex, "{ServiceName} Prefill could not clean up after its last run; the next use of a prefill container tries again.", ServiceName);
+                    _logger.LogError(ex, "{ServiceName} Prefill could not clean up after its last run; the next image check tries again.", ServiceName);
                 }
             }
         }
@@ -142,7 +150,7 @@ public abstract partial class PrefillDaemonServiceBase
         catch (Exception ex) when (ex is not TimeoutException)
         {
             _logger.LogWarning(ex,
-                "Could not close the {ServiceName} prefill runs whose container is gone; the next use of a prefill container tries again",
+                "Could not close the {ServiceName} prefill runs whose container is gone; the next image check tries again",
                 ServiceName);
             return false;
         }
@@ -261,9 +269,10 @@ public abstract partial class PrefillDaemonServiceBase
                 dockerUri = new Uri("unix:///var/run/docker.sock");
             }
 
+            LogLevel unreachableLevel = _dockerUnreachableLogged ? LogLevel.Debug : LogLevel.Warning;
             if (!OperatingSystemDetector.IsWindows && !File.Exists("/var/run/docker.sock"))
             {
-                _logger.LogWarning("Docker socket not found at /var/run/docker.sock. " +
+                _logger.Log(unreachableLevel, "Docker socket not found at /var/run/docker.sock. " +
                     "Mount the Docker socket to enable prefill containers: -v /var/run/docker.sock:/var/run/docker.sock");
             }
 
@@ -276,14 +285,15 @@ public abstract partial class PrefillDaemonServiceBase
             catch (Exception ex)
             {
                 // Docker is often not running, so the stack trace goes to Trace only.
-                _logger.LogWarning("{ServiceName} Prefill could not reach Docker; the next Start tries again. Start Docker, or mount /var/run/docker.sock into the LANCache Manager container, to enable it.", ServiceName);
+                _logger.Log(unreachableLevel, "{ServiceName} Prefill could not reach Docker; it tries again every minute. Start Docker, or mount /var/run/docker.sock into the LANCache Manager container, to enable it.", ServiceName);
                 _logger.LogTrace(ex, "Docker connection error details");
+                _dockerUnreachableLogged = true;
                 return;
             }
 
             // The gateway never reconnects after a successful connect, so this is reached at startup, or on the
-            // first Start that connects when Docker was down at startup. A failed rewrite is retried from the
-            // lock above.
+            // first image check or Start that connects when Docker was down at startup. A failed rewrite is retried
+            // from the lock above.
             await RewriteOnceAsync();
         }
 

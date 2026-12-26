@@ -722,10 +722,23 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             var scanResult = ParseScanResult(result);
 
             // A cache folder that was missing, empty or partly unreadable was not checked, so a
-            // wrong mount no longer passes as a clean scan.
-            if (scanResult.Success && scanResult.UncheckedFolders.Count > 0)
+            // wrong mount no longer passes as a clean scan. The app's own clear leaves an empty folder too and
+            // marks its downloads evicted, so a folder that is there and has no live download is no fault.
+            var uncheckedFolders = new List<string>();
+            foreach (string folder in scanResult.UncheckedFolders)
             {
-                var folders = string.Join(", ", scanResult.UncheckedFolders);
+                IEnumerable<string> namesOfFolder = _datasourceService.GetDatasources()
+                    .Where(datasource => datasource.CachePath == folder)
+                    .Select(datasource => datasource.Name);
+                if (!await LogMount.AskAsync(() => Directory.Exists(folder), folder, MountKind.Cache, cancellationToken)
+                    || await GameCacheDetectionService.LiveDownloads(context, namesOfFolder).AnyAsync(cancellationToken))
+                {
+                    uncheckedFolders.Add(folder);
+                }
+            }
+            if (scanResult.Success && uncheckedFolders.Count > 0)
+            {
+                string folders = string.Join(", ", uncheckedFolders);
                 _logger.LogWarning("[EvictionScan] Cache folders not checked: {Folders}", folders);
                 _operationTracker.SetWarning(operationId, new RunWarning(
                     "common.notifications.warnings.cacheFoldersUnchecked",
@@ -733,15 +746,15 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // Kept on the repair record at once, so a restart before the run ends restores the warning.
                 await repairOwner.SaveRepairAsync(
                     operationId,
-                    repair => repair.EvictionScan!.UncheckedFolders = scanResult.UncheckedFolders,
+                    repair => repair.EvictionScan!.UncheckedFolders = uncheckedFolders,
                     cancellationToken);
             }
 
             // Every cache root was missing, empty or unreadable, so nothing was checked: a failure.
             var checkedNothing = scanResult.Success
-                && scanResult.UncheckedFolders.Count > 0
+                && uncheckedFolders.Count > 0
                 && datasourceConfig.Select(datasource => datasource.cachePath).Distinct()
-                    .All(path => scanResult.UncheckedFolders.Contains(path));
+                    .All(path => uncheckedFolders.Contains(path));
 
             if (scanResult.Success && !checkedNothing)
             {
@@ -816,7 +829,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             else if (checkedNothing)
             {
                 operationError = NoFolderCheckedStageKey;
-                _logger.LogError("[EvictionScan] No cache folder could be checked: {Folders}", string.Join(", ", scanResult.UncheckedFolders));
+                _logger.LogError("[EvictionScan] No cache folder could be checked: {Folders}", string.Join(", ", uncheckedFolders));
             }
             else
             {
@@ -1536,12 +1549,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         using var scope = _serviceProvider.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var retryPolicy = context.Database.CreateExecutionStrategy();
-        var (downloadsEvicted, prefillRowsRemoved) = await retryPolicy.ExecuteAsync(async () =>
+        int prefillRowsRemoved = await retryPolicy.ExecuteAsync(async () =>
         {
             await using var transaction = await context.Database.BeginTransactionAsync(
                 System.Data.IsolationLevel.ReadCommitted,
                 cancellationToken);
-            var evicted = await context.Downloads
+            await context.Downloads
                 .Where(download =>
                     !download.IsActive
                     && !download.IsEvicted
@@ -1566,7 +1579,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
             // No token: a stop while the commit's answer is out cannot tell whether the rows were evicted.
             await transaction.CommitAsync(CancellationToken.None);
-            return (evicted, prefillRemoved);
+            return prefillRemoved;
         });
 
         if (prefillRowsRemoved > 0)
@@ -1574,13 +1587,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
         }
 
-        if (downloadsEvicted == 0)
-        {
-            return;
-        }
-
-        // The eviction is committed, so the steps below take no token: the repair run again after a stop
-        // finds nothing left to evict and returns above, so a step a stop skipped here would never run.
+        // These run also when no download was left to evict: a run that stopped after the commit above leaves
+        // them to the next one, which finds every download marked already. The eviction is committed, so they
+        // take no token.
         await EvictCachedGameDetectionsAsync(context, _logger, CancellationToken.None);
         await EvictCachedServiceDetectionsAsync(context, _logger, CancellationToken.None);
         await _gameCacheDetectionService.RecoverEvictedGamesAsync(CancellationToken.None);
@@ -2500,9 +2509,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     /// <summary>
     /// The eviction removal's log step. Its purge targets, every datasource's purge and its row
     /// deletes run under one Rewrite lock, so no import adds a line or a row for a target between
-    /// the target queries and the deletes. The row deletes cover every datasource, so a step that
-    /// stopped after any purge started is redone whole by the repair; redoing only the started
-    /// datasources would leave log lines for rows the step deletes.
+    /// the target queries and the deletes. An import pass of each datasource runs before the lock, and
+    /// the purge keeps the lines written after it, so a download that starts again during the removal is
+    /// imported once and whole. The row deletes cover every datasource, so a step that stopped after any
+    /// purge started is redone whole by the repair; redoing only the started datasources would leave log
+    /// lines for rows the step deletes.
     /// </summary>
     /// <param name="redoSources">
     /// Null when the removal runs the step. The repair passes the sources it may still touch: its
@@ -2562,6 +2573,30 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 operationId,
                 datasource: null,
                 cancellationToken: cancellationToken);
+
+            // The purge keeps the lines the import has not read, so what is written so far is read first; a
+            // later line belongs to a download that started again, and the next import reads it. It comes after
+            // the starts, which can wait for a repair that resets the read positions, and before the lock, which
+            // an import pass needs.
+            RustLogProcessorService logProcessor = _serviceProvider.GetRequiredService<RustLogProcessorService>();
+            try
+            {
+                foreach (ResolvedDatasource datasource in datasources)
+                {
+                    // Only a person's import can hold this up for long, so the card names it.
+                    _operationTracker.SetBlockedByName(
+                        operationId,
+                        _operationTracker.GetActiveOperations(OperationType.LogProcessing)
+                            .FirstOrDefault(pass => !pass.LiveIngest));
+                    // RustLogProcessorService.StartProcessingAsync takes no token, so a cancel ends this wait and
+                    // the pass finishes on its own.
+                    await logProcessor.ReadToEndAsync(datasource, cancellationToken).WaitAsync(cancellationToken);
+                }
+            }
+            finally
+            {
+                _operationTracker.SetBlockedByName(operationId, null);
+            }
         }
 
         Task ReportAsync(double percentComplete, string status, string stageKey, int logEntriesRemoved = 0) =>
@@ -2594,7 +2629,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // full re-parse would otherwise restore evicted games from URLs that remain on disk.
                 // A failed rewrite blocks the database deletion so the two stores stay consistent.
                 purged = await PurgeLogEntriesAsync(
-                    context, operationId, datasources, reportProgress, () => logLinesPurged = true, cancellationToken);
+                    context, operationId, datasources, redoSources, () => logLinesPurged = true, cancellationToken);
 
                 // Removal-driven cleanup: the bulk path (Remove mode auto-scan and the controller-
                 // driven "Remove All Evicted" button) is an explicit user request to delete evicted
@@ -2730,7 +2765,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // Rewrite nginx access.log files before deleting this entity's LogEntries or Downloads.
                 // A failed rewrite blocks the database deletion so the two stores stay consistent.
                 purged = await PurgeLogEntriesForEntityAsync(
-                    context, scope, key, operationId, datasources, reportProgress, namedGameKey, () => logLinesPurged = true, cancellationToken);
+                    context, scope, key, operationId, datasources, redoSources, namedGameKey, () => logLinesPurged = true, cancellationToken);
 
                 await ReportAsync(
                     25,
@@ -2894,11 +2929,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         Guid operationId,
         IReadOnlyDictionary<string, LogPurgeTargets> targets,
         IReadOnlyList<ResolvedDatasource> datasources,
-        bool reportProgress,
+        IReadOnlyCollection<OperationRepairSource>? redoSources,
         EvictedLogPurgeRunOptions options,
         Action onLogLinesRemoved,
         CancellationToken cancellationToken)
     {
+        bool reportProgress = redoSources is null;
         var purged = new List<string>();
         var logLinesKept = new List<string>();
         if (reportProgress)
@@ -2959,11 +2995,16 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // A cancel seen here or in the purge's checks stores no started flag, so the repair neither
             // resets the positions nor redoes the step.
             cancellationToken.ThrowIfCancellationRequested();
+            // The lines the import has not read stay for it, except in a datasource whose stopped purge the
+            // repair redoes: its read position went back to the start, so every line there counts as unread.
+            bool redoesPurge = redoSources?.Any(source =>
+                OperationStateService.LogStepUnfinished(source)
+                && string.Equals(source.Datasource, datasource.Name, StringComparison.OrdinalIgnoreCase)) == true;
             var report = await runner.RunAsync(
                 operationId,
                 datasource,
                 datasourceTargets,
-                keepUnreadLines: false,
+                keepUnreadLines: !redoesPurge,
                 reportProgress
                     ? progress => ReportRemovalProgressAsync(
                         operationId,
@@ -3286,6 +3327,30 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     }
 
     /// <summary>
+    /// Takes the evicted mark off every detected game and service that has a download that is not evicted,
+    /// so they leave the evicted items as soon as a person resets the evictions.
+    /// </summary>
+    public async Task UnevictDetectionsAsync(AppDbContext context, CancellationToken cancellationToken)
+    {
+        await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(cancellationToken);
+        try
+        {
+            await UnevictCachedGameDetectionsAsync(
+                context,
+                _logger,
+                _cacheDetections,
+                _evictedDetectionPreservationService,
+                cancellationToken);
+            await UnevictCachedServiceDetectionsAsync(context, _logger, _cacheDetections, cancellationToken);
+        }
+        finally
+        {
+            GameCacheDetectionDataService.DetectionRowWriteLock.Release();
+        }
+        await _gameCacheDetectionService.RefreshDiskSummaryAndInvalidateAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// Partial-eviction safety (shared by the bulk <see cref="PurgeLogEntriesAsync"/> and the
     /// per-entity <see cref="PurgeLogEntriesForEntityAsync"/> paths). The Rust log purger matches
     /// access.log lines on URL OR depot_id; a depot present in BOTH an evicted and a still-cached
@@ -3309,8 +3374,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     }
 
     /// <summary>
-    /// Fix 2: Rewrites nginx access.log files to drop all entries belonging to evicted games,
-    /// using the `cache_purge_log_entries` Rust binary. Runs once per configured datasource.
+    /// Rewrites nginx access.log files to drop the entries belonging to evicted games, using the
+    /// `cache_purge_log_entries` Rust binary. Runs once per configured datasource. A line the import has
+    /// not read stays for it, because it can belong to a download that started again.
     ///
     /// Called by <see cref="RunEvictionLogStepAsync"/> BEFORE the DB LogEntries/Downloads deletes
     /// so a future `ResetLogPosition` + full log re-parse does not bring the evicted games back. A
@@ -3324,7 +3390,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         AppDbContext context,
         Guid operationId,
         IReadOnlyList<ResolvedDatasource> datasources,
-        bool reportProgress,
+        IReadOnlyCollection<OperationRepairSource>? redoSources,
         Action onLogLinesRemoved,
         CancellationToken cancellationToken)
     {
@@ -3410,7 +3476,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 operationId,
                 targetsByDatasource,
                 datasources,
-                reportProgress,
+                redoSources,
                 new EvictedLogPurgeRunOptions(
                     0,
                     30,
@@ -3868,10 +3934,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // non-evicted downloads keep their row with IsEvicted=false. The next detection scan will
             // refresh CacheFilesFound / TotalSizeBytes if they drifted.
             // Removal-driven cleanup. Two cases:
-            //   • Full removal - no Downloads remain for this entity after the delete above.
-            //     DELETE the detection row so the next scan's flip-to-evicted logic cannot
+            //   • Full removal - no Downloads with bytes remain for this entity after the delete
+            //     above. DELETE the detection row so the next scan's flip-to-evicted logic cannot
             //     resurrect it. This is the WSUS case that used to come back after restart.
-            //   • Partial eviction - some Downloads for this entity still exist and are NOT
+            //   • Partial eviction - some Downloads with bytes still exist and are NOT
             //     evicted (the entity has real cache files). Leave the detection row in
             //     place and just clear IsEvicted = false so the UI shows the entity as
             //     cached again. Deleting here would wipe a legitimately-cached entity.
@@ -4038,8 +4104,9 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
     /// <summary>
     /// Ends the detection row of a game or service whose evicted downloads a removal deleted: with no
-    /// download left the row goes, and with some left it is no longer marked evicted. Returns how many
-    /// rows changed, whether downloads are left, and whether a deleted row was still active.
+    /// download left the row goes, and with some left it is no longer marked evicted. A download that
+    /// moved no bytes does not count, because it proves no cached file. Returns how many rows changed,
+    /// whether downloads are left, and whether a deleted row was still active.
     /// </summary>
     private static async Task<(int RowsChanged, bool AnyRemaining, bool DeletedActiveRow)> EndDetectionRowAsync(
         AppDbContext context,
@@ -4049,24 +4116,25 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         CancellationToken cancellationToken)
     {
         string keyLower = key.ToLowerInvariant();
+        IQueryable<Download> withBytes = context.Downloads
+            .Where(d => d.CacheHitBytes > 0 || d.CacheMissBytes > 0);
         bool anyRemaining = scope switch
         {
-            EvictionScope.Steam => await context.Downloads
+            EvictionScope.Steam => await withBytes
                 .AnyAsync(d => d.SteamAppId == long.Parse(key) && d.EpicAppId == null, cancellationToken),
-            EvictionScope.Epic => await context.Downloads
+            EvictionScope.Epic => await withBytes
                 .AnyAsync(d => d.EpicAppId == key, cancellationToken),
             // The log step refused a named selection without its key.
-            EvictionScope.Named => await context.Downloads
+            EvictionScope.Named => await withBytes
                 .WhereNamedGame(keyLower, gameKey!)
                 .AnyAsync(cancellationToken),
             // A service whose only cached files belong to named games still has files, so a live download
-            // with bytes keeps its row; an evicted game has a card of its own and does not.
-            EvictionScope.Service => await context.Downloads
+            // of one keeps its row; an evicted game has a card of its own and does not.
+            EvictionScope.Service => await withBytes
                 .AnyAsync(d => d.SteamAppId == null
                             && d.EpicAppId == null
                             && d.Service == keyLower
-                            && (d.GameName == null
-                                || (!d.IsEvicted && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0))),
+                            && (d.GameName == null || !d.IsEvicted),
                     cancellationToken),
             _ => false
         };
@@ -4190,7 +4258,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         string key,
         Guid operationId,
         IReadOnlyList<ResolvedDatasource> datasources,
-        bool reportProgress,
+        IReadOnlyCollection<OperationRepairSource>? redoSources,
         string? namedGameKey,
         Action onLogLinesRemoved,
         CancellationToken cancellationToken)
@@ -4266,7 +4334,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 operationId,
                 targetsByDatasource,
                 datasources,
-                reportProgress,
+                redoSources,
                 new EvictedLogPurgeRunOptions(
                     10,
                     15,

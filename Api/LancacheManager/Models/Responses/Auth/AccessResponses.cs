@@ -24,13 +24,18 @@ public sealed class LoginSetupRequest
     public required LoginKind Kind { get; set; }
     public string ClientId { get; set; } = string.Empty;
     public string ClientSecret { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
+    /// <summary>Left out, the stored name stays; empty, the service's own name is used.</summary>
+    public string? DisplayName { get; set; }
     public string? Tenant { get; set; }
     public string? Authority { get; set; }
     public string? TeamId { get; set; }
     public string? KeyId { get; set; }
     public string? PrivateKey { get; set; }
-    public List<string> AllowedSubjects { get; set; } = [];
+    /// <summary>
+    /// The account IDs allowed to sign in. Left out, the stored list stays while the issuer is the
+    /// same; an empty list allows only the owner.
+    /// </summary>
+    public List<string>? AllowedSubjects { get; set; }
 }
 
 public sealed class OidcSetupRequest
@@ -89,6 +94,12 @@ public sealed class LoginServiceResponse
     /// Empty for a caller who is neither an account holder nor completing setup.
     /// </summary>
     public List<EnvironmentField> EnvironmentFields { get; set; } = [];
+
+    /// <summary>
+    /// The account IDs allowed to sign in. Null for everybody but the main administrator, and when
+    /// an environment variable sets the list.
+    /// </summary>
+    public List<string>? AllowedSubjects { get; set; }
 }
 
 public sealed class OidcStartResponse

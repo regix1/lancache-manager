@@ -155,7 +155,8 @@ public abstract class ConfigurableScheduledService : ScheduledServiceBase
             // cache and owed now that it has stopped. It reaches the work branch the same way a Run
             // Now does, and keeps its Scheduled or Startup attribution below, because that is what
             // it is.
-            var deferredNotice = await ConsumePendingDeferredRunAsync();
+            RunNotice? deferredNotice = await SkipOutsideHoursAsync(
+                await ConsumePendingDeferredRunAsync(), manualPending, ServiceName);
             var deferredPending = deferredNotice is not null;
 
             // Skip work if woken by an interval change with no manual run pending - just re-sleep

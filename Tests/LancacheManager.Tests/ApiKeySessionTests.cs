@@ -113,6 +113,29 @@ public sealed class ApiKeySessionTests : IDisposable
     }
 
     /// <summary>
+    /// The id is kept across restarts, so a session somebody revoked must not come back with it.
+    /// </summary>
+    [Fact]
+    public async Task ASessionRevokedBeforeARestartIsNotUsedAgain()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        string apiKey = _apiKeyService.GetApiKey();
+        SessionService before = NewSessionService(database.Factory);
+        UserSession? revoked = await before.GetOrCreateApiKeySessionAsync(apiKey, new DefaultHttpContext());
+        Assert.NotNull(revoked);
+        Assert.True(await before.RevokeSessionAsync(revoked.Id));
+
+        ResetSharedApiKeySession();
+        UserSession? replacement = await NewSessionService(database.Factory).GetOrCreateApiKeySessionAsync(apiKey, new DefaultHttpContext());
+        ResetSharedApiKeySession();
+        UserSession? nextStart = await NewSessionService(database.Factory).GetOrCreateApiKeySessionAsync(apiKey, new DefaultHttpContext());
+
+        Assert.NotNull(replacement);
+        Assert.NotEqual(revoked.Id, replacement.Id);
+        Assert.Equal(replacement.Id, nextStart?.Id);
+    }
+
+    /// <summary>
     /// The key is checked again here rather than trusted from the caller, so this method cannot become a
     /// way to obtain an admin session without one.
     /// </summary>
@@ -147,7 +170,7 @@ public sealed class ApiKeySessionTests : IDisposable
             dbContextFactory,
             _apiKeyService,
             NullLogger<SessionService>.Instance,
-            stateService: null!,
+            StateTestMethods.CreateStateService(_root),
             signalR: null!,
             _configuration);
 
@@ -156,7 +179,7 @@ public sealed class ApiKeySessionTests : IDisposable
     /// that must survive a request has to be static. Each test therefore starts from the state a freshly
     /// started process has, instead of inheriting the previous test's leftovers.
     /// </summary>
-    private static void ResetSharedApiKeySession()
+    internal static void ResetSharedApiKeySession()
     {
         SessionServiceField("_apiKeySession").SetValue(null, null);
         SessionServiceField("_apiKeySessionRetryAfterUtc").SetValue(null, DateTime.MinValue);

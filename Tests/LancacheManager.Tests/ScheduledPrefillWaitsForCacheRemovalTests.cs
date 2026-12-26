@@ -5,6 +5,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Models;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -193,15 +194,18 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
 
         public Task WaitForStartAsync() => OperationRepairTests.WaitForAsync(() => Prefill.Client.StartCount == 1);
 
-        public ScheduledPrefillServiceScheduleDto Row(PrefillPlatform platform)
+        public ScheduledPrefillConfigController Controller => new(_state.StateService,
+            DispatchProxy.Create<IServiceScheduleRegistry, NullReturningProxy>(), Tracker, Scheduler,
+            ScheduleExecutionTestService.Create())
         {
-            var controller = new ScheduledPrefillConfigController(_state.StateService,
-                DispatchProxy.Create<IServiceScheduleRegistry, NullReturningProxy>(), Tracker, Scheduler,
-                ScheduleExecutionTestService.Create());
-            ScheduledPrefillServiceScheduleDto[] rows = Assert.IsType<ScheduledPrefillServiceScheduleDto[]>(
-                Assert.IsType<OkObjectResult>(controller.GetSchedule().Result).Value);
-            return rows.Single(row => row.ServiceId == platform);
-        }
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+        public ScheduledPrefillServiceScheduleDto Row(PrefillPlatform platform) =>
+            Rows().Single(row => row.ServiceId == platform);
+
+        public ScheduledPrefillServiceScheduleDto[] Rows() => Assert.IsType<ScheduledPrefillServiceScheduleDto[]>(
+            Assert.IsType<OkObjectResult>(Controller.GetSchedule().Result).Value);
 
         public void RestartScheduler()
         {

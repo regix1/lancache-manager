@@ -1090,7 +1090,7 @@ public sealed class SocialLoginTests : IDisposable
             sessions,
             NullLogger<ExternalSignInService>.Instance);
 
-    private static string NewAppleKey()
+    internal static string NewAppleKey()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         return key.ExportPkcs8PrivateKeyPem();

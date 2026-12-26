@@ -196,16 +196,23 @@ public sealed class AccessService
         return owner is null || !string.IsNullOrEmpty(owner.PasswordHash);
     }
 
-    public List<LoginServiceResponse> GetLoginServices()
+    public List<LoginServiceResponse> GetLoginServices(bool includeAllowedSubjects = false)
         => ActiveSettings(_stateService.GetState().Access)
-            .Select(settings => new LoginServiceResponse
+            .Select(settings =>
             {
-                Id = settings.Id,
-                Kind = settings.Kind,
-                DisplayName = settings.DisplayName,
-                EnvironmentFields = _environment.Fields.TryGetValue(settings.Id, out var fields)
-                    ? fields.Order().ToList()
-                    : []
+                List<EnvironmentField> fields = _environment.Fields.TryGetValue(settings.Id, out IReadOnlySet<EnvironmentField>? set)
+                    ? set.Order().ToList()
+                    : [];
+                return new LoginServiceResponse
+                {
+                    Id = settings.Id,
+                    Kind = settings.Kind,
+                    DisplayName = settings.DisplayName,
+                    EnvironmentFields = fields,
+                    AllowedSubjects = includeAllowedSubjects && !fields.Contains(EnvironmentField.AllowedSubjects)
+                        ? [.. settings.AllowedSubjects]
+                        : null
+                };
             })
             .ToList();
 
@@ -522,6 +529,7 @@ public sealed class AccessService
 
         var loginRequest = request.Login ?? FromLegacy(request.Oidc);
         OidcSettings? pending = null;
+        string authority = string.Empty;
         if (loginRequest is not null)
         {
             var loginId = LoginId(loginRequest.Kind);
@@ -537,7 +545,7 @@ public sealed class AccessService
                     Authority = loginRequest.Authority ?? string.Empty,
                     ClientId = loginRequest.ClientId,
                     ClientSecret = loginRequest.ClientSecret,
-                    DisplayName = loginRequest.DisplayName,
+                    DisplayName = loginRequest.DisplayName ?? string.Empty,
                     Tenant = loginRequest.Tenant,
                     TeamId = loginRequest.TeamId,
                     KeyId = loginRequest.KeyId,
@@ -545,6 +553,7 @@ public sealed class AccessService
                     AllowedSubjects = loginRequest.AllowedSubjects ?? [],
                     OwnerAccountId = ownerAccountId
                 }, login, fields));
+                authority = pending.Authority;
                 pending.OwnerIssuer = null;
                 pending.OwnerSubject = null;
                 foreach (var field in fields)
@@ -566,6 +575,7 @@ public sealed class AccessService
             else
             {
                 pending = ValidateLogin(loginRequest, ownerAccountId);
+                authority = pending.Authority;
             }
         }
 
@@ -591,6 +601,20 @@ public sealed class AccessService
                 if (existing is not null)
                 {
                     pending.AccountIds = new Dictionary<string, Guid>(existing.AccountIds, StringComparer.Ordinal);
+                    _environment.Fields.TryGetValue(pending.Id, out IReadOnlySet<EnvironmentField>? environmentFields);
+                    if (loginRequest?.DisplayName is null
+                        && environmentFields?.Contains(EnvironmentField.DisplayName) != true)
+                    {
+                        pending.DisplayName = existing.DisplayName;
+                    }
+                    // Without a list in the request the stored one stays, but only at the same issuer:
+                    // the same ID elsewhere can be another person.
+                    if (loginRequest?.AllowedSubjects is null
+                        && environmentFields?.Contains(EnvironmentField.AllowedSubjects) != true
+                        && SameIssuer(existing.Authority, authority))
+                    {
+                        pending.AllowedSubjects = [.. existing.AllowedSubjects];
+                    }
                 }
                 pending.Revision = nextRevision;
                 access.PendingOidc = pending;
@@ -787,7 +811,11 @@ public sealed class AccessService
             : accountId;
     }
 
-    public bool RemoveLogin(string loginId)
+    /// <summary>
+    /// Removes a stored login service, unless somebody would be left without a way to sign in, now or
+    /// once the environment variables are gone.
+    /// </summary>
+    public bool RemoveLogin(string loginId, bool ownerHasPassword = true)
     {
         var removed = false;
         _stateService.UpdateAccess(access =>
@@ -802,9 +830,38 @@ public sealed class AccessService
             {
                 return;
             }
-            if (access.Mode is AccountMode.Oidc or AccountMode.ApiKeyOidc && active.Count == 1)
+            // Read without the environment's values, so only a service that works on its own counts.
+            bool storedLeft = access.Logins
+                .Concat(access.Oidc is null ? [] : [access.Oidc])
+                .Any(settings => !string.Equals(settings.Id, loginId, StringComparison.Ordinal)
+                    && Usable(settings) is not null);
+            bool savedSingleSignOn = access.Mode is AccountMode.Oidc or AccountMode.ApiKeyOidc;
+            if (GetMode(access) is AccountMode.Oidc or AccountMode.ApiKeyOidc)
             {
-                throw new ConflictException("The last login service cannot be removed while external sign-in is selected");
+                if (active.Count == 1 || (savedSingleSignOn && !storedLeft))
+                {
+                    throw new ConflictException("The last login service cannot be removed while external sign-in is selected")
+                    {
+                        StageKey = "accessSetup.lastServiceInUse"
+                    };
+                }
+            }
+            else if (!storedLeft)
+            {
+                // With no service left the owner signs in with a password, so one has to exist first.
+                if (!ownerHasPassword)
+                {
+                    throw new ConflictException("The last login service cannot be removed while the main administrator has no local password")
+                    {
+                        StageKey = "accessSetup.lastServiceNeedsPassword"
+                    };
+                }
+                // Security__SignInMode can hide a saved single sign-on mode, which would have no
+                // service once the variable is removed.
+                if (savedSingleSignOn)
+                {
+                    access.Mode = AccountMode.ApiKeyPassword;
+                }
             }
 
             access.Logins.RemoveAll(settings => string.Equals(settings.Id, loginId, StringComparison.Ordinal));
@@ -851,13 +908,20 @@ public sealed class AccessService
                             ? [pending]
                             : [])
                     .ToList();
-                var changed = false;
+                // Read from every copy first: a first sign-in after new settings were saved links the
+                // account on the stored copy only, while the waiting copy still allows its subject.
+                HashSet<string> identityKeys = settings
+                    .SelectMany(candidate => candidate.AccountIds)
+                    .Where(entry => forgotten.Contains(entry.Value))
+                    .Select(entry => entry.Key)
+                    .ToHashSet(StringComparer.Ordinal);
+                bool changed = identityKeys.Count > 0;
                 var issuer = settings
                     .Select(candidate => candidate.OwnerIssuer)
                     .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate));
                 foreach (var login in settings)
                 {
-                    changed |= ForgetAccounts(login, forgotten, issuer);
+                    changed |= ForgetAccounts(login, forgotten, identityKeys, issuer);
                 }
                 if (!changed)
                 {
@@ -896,12 +960,9 @@ public sealed class AccessService
     private static bool ForgetAccounts(
         OidcSettings settings,
         HashSet<Guid> forgotten,
+        HashSet<string> identityKeys,
         string? issuer)
     {
-        var identityKeys = settings.AccountIds
-            .Where(entry => forgotten.Contains(entry.Value))
-            .Select(entry => entry.Key)
-            .ToHashSet(StringComparer.Ordinal);
         foreach (var key in identityKeys)
         {
             settings.AccountIds.Remove(key);
@@ -920,7 +981,7 @@ public sealed class AccessService
             settings.OwnerIssuer = null;
             settings.OwnerSubject = null;
         }
-        return identityKeys.Count > 0 || ownerRemoved;
+        return ownerRemoved;
     }
 
     private static OidcSettings ValidateLogin(LoginSetupRequest request, Guid? ownerAccountId)

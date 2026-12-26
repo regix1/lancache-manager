@@ -1145,6 +1145,8 @@ public sealed class SteamAppTextsTests
         public List<AppRequest> Requests { get; } = [];
         /// <summary>For each new logon, the number of apps asked for before it.</summary>
         public List<int> LogonsAfterApps { get; } = [];
+        /// <summary>The kind of account of each new logon, in order.</summary>
+        public List<EAccountType> Logons { get; } = [];
         public int Downloads => _downloads.Values.Sum();
 
         public SteamClient Attach(SteamKit2Service service)
@@ -1180,6 +1182,9 @@ public sealed class SteamAppTextsTests
             switch (msgType)
             {
                 case EMsg.ClientLogon:
+                    // The header names the session this client already counts as, so the account name tells the logons apart.
+                    var logon = new ClientMsgProtobuf<CMsgClientLogon>(new PacketClientMsgProtobuf(msgType, bytes));
+                    Logons.Add(string.IsNullOrEmpty(logon.Body.account_name) ? EAccountType.AnonUser : EAccountType.Individual);
                     AnswerLogon();
                     break;
                 case EMsg.ClientPICSProductInfoRequest:

@@ -188,6 +188,28 @@ public sealed class QuickScanStoredDetectionsTests
         AssertStoredRowsUnchanged(page);
     }
 
+    // Without a mounted disk the scan finds no service either, so the services stay also when no cached game is stored.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFullScanThatFindsEveryFolderEmptyKeepsTheServicesAsync(bool evictedGameStored)
+    {
+        await using TwoFolderScan scan = await TwoFolderScan.CreateAsync();
+        await SeedAsync(
+            scan.Database,
+            new CachedServiceDetection { ServiceName = "wsus", CacheFilesFound = 7, TotalSizeBytes = 700, DatasourcesJson = "[\"default\"]" },
+            Downloaded("default", service: "wsus"));
+        if (evictedGameStored)
+        {
+            await SeedAsync(scan.Database, Stored(NewRow(100, "Evicted Game", "steam", null, isEvicted: true), 1, "default"));
+        }
+
+        (OperationRun run, DetectionPage page) = await scan.ScanAsync();
+
+        Assert.Equal(OperationStatus.Failed.ToWireString(), run.Status);
+        Assert.Equal(["wsus: 7 files, 700 bytes in default"], ServicesByFolder(page));
+    }
+
     [Fact]
     public async Task AFullScanOfFilledFoldersDropsAGameThatIsGoneAsync()
     {
@@ -350,7 +372,7 @@ public sealed class QuickScanStoredDetectionsTests
         Assert.True(wrong.Count == 0, string.Join("; ", wrong));
     }
 
-    private static CachedGameDetection Stored(CachedGameDetection row, int files, params string[] datasources)
+    internal static CachedGameDetection Stored(CachedGameDetection row, int files, params string[] datasources)
     {
         row.CacheFilesFound = files;
         row.TotalSizeBytes = (ulong)files * 1000;
@@ -358,7 +380,7 @@ public sealed class QuickScanStoredDetectionsTests
         return row;
     }
 
-    private static Download Downloaded(string datasource, long? steamAppId = null, long? depotId = null, string service = "steam")
+    internal static Download Downloaded(string datasource, long? steamAppId = null, long? depotId = null, string service = "steam")
     {
         Download download = CacheScanDetectionPhaseTests.ClearedDownload("10.0.0.5", datasource, DateTime.UtcNow, steamAppId, service);
         download.DepotId = depotId;
@@ -368,7 +390,7 @@ public sealed class QuickScanStoredDetectionsTests
     private static GameCacheInfo Found(long steamAppId, string gameName, int files, ulong bytes)
         => new() { SteamAppId = steamAppId, GameName = gameName, Service = "steam", CacheFilesFound = files, TotalSizeBytes = bytes };
 
-    private static IEnumerable<string> GamesByFolder(DetectionPage page)
+    internal static IEnumerable<string> GamesByFolder(DetectionPage page)
         => page.Games!.Where(game => !game.IsEvicted).Select(game =>
             $"{game.GameName}: {game.CacheFilesFound} files, {game.TotalSizeBytes} bytes in {string.Join(", ", game.Datasources.Order(StringComparer.Ordinal))}");
 

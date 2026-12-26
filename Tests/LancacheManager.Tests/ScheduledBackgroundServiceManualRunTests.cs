@@ -715,6 +715,8 @@ public class ConfigurableScheduledServiceManualRunTests
         // Set, the first run fails at once and its retry follows without a back-off.
         public bool FailFirstRun { get; init; }
         protected override TimeSpan ErrorRetryDelay => FailFirstRun ? TimeSpan.Zero : base.ErrorRetryDelay;
+        // Runs inside the first run, before it fails, is canceled or waits for its release.
+        public Action? OnFirstRun { get; init; }
         // Set, a person cancels the first run's card and the run ends by throwing the cancel.
         public bool CancelFirstRun { get; init; }
         public new Task<bool> HasPendingRunAsync() => base.HasPendingRunAsync();
@@ -744,6 +746,7 @@ public class ConfigurableScheduledServiceManualRunTests
             if (run == 1)
             {
                 _firstRunStarted.TrySetResult();
+                OnFirstRun?.Invoke();
                 if (FailFirstRun) throw new InvalidOperationException("The first run fails");
                 if (CancelFirstRun)
                 {

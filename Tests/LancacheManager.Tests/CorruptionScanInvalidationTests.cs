@@ -28,7 +28,7 @@ public sealed class CorruptionScanInvalidationTests
     {
         var tables = DatabaseService.ResolveResetTables(["LogEntries", "invalid"]);
 
-        Assert.Equal(["LogEntries"], tables);
+        Assert.Equal(["LogEntries", "Downloads"], tables);
     }
 
     [Fact]

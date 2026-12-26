@@ -333,6 +333,9 @@ public class DatabaseService
         IReadOnlyCollection<Guid>? deletedSessionIds = null;
         // The tables this reset clears; null until they are known, so a failure before then names none.
         List<string>? resetTables = null;
+        // The sign-outs run before the delete and do not roll back with it, so an unfinished reset names them.
+        var clearedSignIns = new List<string>();
+        var clearedPrefillSignIns = new List<string>();
         bool logLockHeld = false;
         bool logLockNotified = false;
         using var scope = _scopes.CreateScope();
@@ -449,45 +452,61 @@ public class DatabaseService
                 _logger.LogInformation("Clearing platform authentication data first...");
                 // Each sign-out waits on its platform's sign-in lock, which a sign-in can hold for minutes, so
                 // the wait takes the reset's token: a stop ends the reset here and the sign-out finishes on its own.
+                // So each platform counts as signed out from before its wait, until its sign-out fails.
                 try
                 {
+                    clearedSignIns.Add("Steam");
                     // SteamKit2Service.ClearAllSteamAuthAsync takes no token
                     await _steamKit2Service.ClearAllSteamAuthAsync().WaitAsync(cancellationToken);
                 }
                 catch (Exception steamEx) when (steamEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
+                    clearedSignIns.Remove("Steam");
                     signInsNotReset.Add("Steam");
                     _logger.LogWarning(steamEx, "Error clearing Steam auth during session reset");
                 }
 
                 try
                 {
+                    clearedSignIns.Add("Xbox");
                     // XboxCatalogMappingService.LogoutAsync takes no token
                     await _xboxCatalogMappingService.LogoutAsync().WaitAsync(cancellationToken);
                 }
                 catch (Exception xboxEx) when (xboxEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
+                    clearedSignIns.Remove("Xbox");
                     signInsNotReset.Add("Xbox");
                     _logger.LogWarning(xboxEx, "Error clearing Xbox auth during session reset");
                 }
 
                 try
                 {
+                    clearedSignIns.Add("Epic");
                     // EpicMappingService.LogoutAsync takes no token
                     await _epicMappingService.LogoutAsync().WaitAsync(cancellationToken);
                 }
                 catch (Exception epicEx) when (epicEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
+                    clearedSignIns.Remove("Epic");
                     signInsNotReset.Add("Epic");
                     _logger.LogWarning(epicEx, "Error clearing Epic auth during session reset");
                 }
 
                 // The prefill daemons keep their own persistent logins in named Docker volumes,
                 // outside the database, so clearing sessions has to reach them explicitly.
+                string[] prefillSignIns = [.. Enum.GetValues<PrefillPlatform>()
+                    .Where(platform => platform.RequiresLogin())
+                    .Select(platform => platform.ToString())];
                 try
                 {
+                    // A stop during the sweep does not say how far it came, so every one counts until it answers.
+                    clearedPrefillSignIns.AddRange(prefillSignIns);
                     var persistentLoginResults = await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(
                         scope.ServiceProvider, cancellationToken);
+                    clearedPrefillSignIns.Clear();
+                    clearedPrefillSignIns.AddRange(persistentLoginResults
+                        .Where(result => result.Success)
+                        .Select(result => result.Service.ToString()));
                     failedPersistentLogins.AddRange(persistentLoginResults
                         .Where(result => !result.Success)
                         .Select(result => result.Service.ToString()));
@@ -502,7 +521,8 @@ public class DatabaseService
                     // The sweep threw before any daemon reported an outcome, so nothing is
                     // known to be logged out. An empty list here would let the completion
                     // message call the reset clean.
-                    failedPersistentLogins.AddRange(Enum.GetNames<PrefillPlatform>());
+                    clearedPrefillSignIns.Clear();
+                    failedPersistentLogins.AddRange(prefillSignIns);
                     _logger.LogWarning(prefillEx, "Error clearing prefill persistent logins during session reset");
                 }
             }
@@ -592,14 +612,6 @@ public class DatabaseService
                     t == "Events" ? 6 :                 // Seventh
                     t == "ClientGroups" ? 7 :           // Eighth - ClientGroupMembers FK dependency (cascade will handle)
                     8).ToList();
-
-                // Special case: If deleting Downloads but NOT LogEntries, we must null out the foreign keys first
-                if (tablesToClear.Contains("Downloads") && !tablesToClear.Contains("LogEntries"))
-                {
-                    _logger.LogInformation("Nullifying LogEntry.DownloadId foreign keys before deleting Downloads table");
-                    await context.LogEntries.Where(le => le.DownloadId != null)
-                        .ExecuteUpdateAsync(s => s.SetProperty(le => le.DownloadId, (int?)null), cancellationToken);
-                }
 
                 var corruptionEvidenceCleared = false;
 
@@ -1420,6 +1432,7 @@ public class DatabaseService
                 new Dictionary<string, object?>(),
                 "Database reset was canceled");
 
+            WarnAboutClearedSignIns(operationId, clearedSignIns, clearedPrefillSignIns);
             _operationTracker.CompleteOperation(operationId, success: false, canceled: true);
         }
         catch (Exception ex)
@@ -1446,6 +1459,7 @@ public class DatabaseService
                 $"Database reset failed: {ex.Message}",
                 resetTables: resetTables);
 
+            WarnAboutClearedSignIns(operationId, clearedSignIns, clearedPrefillSignIns);
             _operationTracker.CompleteOperation(operationId, success: false, error: failureKey,
                 onCompleting: operation => operation.FailureReason = new RunWarning(
                     failureKey,
@@ -1488,6 +1502,27 @@ public class DatabaseService
                         await activity.ReportAsync(ActivityDomains.UserSession, sessionId.ToString(), ActivityAspects.Present, false);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Names on the card of an unfinished reset the sign-ins it had already cleared. A rollback brings the
+    /// rows back, never these logins.
+    /// </summary>
+    private void WarnAboutClearedSignIns(Guid operationId, List<string> signIns, List<string> prefillSignIns)
+    {
+        if (signIns.Count > 0)
+        {
+            _operationTracker.SetWarning(operationId, new RunWarning(
+                "common.notifications.warnings.signInsCleared",
+                new Dictionary<string, object?> { ["platforms"] = string.Join(", ", signIns) }));
+        }
+
+        if (prefillSignIns.Count > 0)
+        {
+            _operationTracker.SetWarning(operationId, new RunWarning(
+                "common.notifications.warnings.prefillSignInsCleared",
+                new Dictionary<string, object?> { ["platforms"] = string.Join(", ", prefillSignIns) }));
         }
     }
 
@@ -1608,7 +1643,9 @@ public class DatabaseService
     /// Validates reset-table input and expands an explicit corruption-table selection to the
     /// candidate/header pair (the rows are only meaningful together), and a game or service
     /// detection selection to its summary header, which would otherwise keep reporting a last
-    /// detection time for detections that are gone. Clearing log entries no
+    /// detection time for detections that are gone. Log entries and downloads go together too: with
+    /// one of them kept, reading the logs again counts every byte twice or builds no download at all.
+    /// Clearing log entries no
     /// longer deletes corruption snapshots: retained scans are view-only history, so a log
     /// clear merely demotes the current Repeated-MISS scan after the table loop.
     /// </summary>
@@ -1639,6 +1676,20 @@ public class DatabaseService
             if (!tables.Contains("CachedDetectionSummaries", StringComparer.Ordinal))
             {
                 tables.Add("CachedDetectionSummaries");
+            }
+        }
+
+        if (tables.Contains("LogEntries", StringComparer.Ordinal) ||
+            tables.Contains("Downloads", StringComparer.Ordinal))
+        {
+            if (!tables.Contains("LogEntries", StringComparer.Ordinal))
+            {
+                tables.Add("LogEntries");
+            }
+
+            if (!tables.Contains("Downloads", StringComparer.Ordinal))
+            {
+                tables.Add("Downloads");
             }
         }
 

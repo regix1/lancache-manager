@@ -597,9 +597,12 @@ public sealed class DatasourceRemovalTests
                     new RemovalLifetime(),
                     new ProcessManager(NullLogger<ProcessManager>.Instance),
                     tracker))
+                .AddSingleton(new PrefillSessionService(
+                    new TestDbContextFactory(resetOptions),
+                    NullLogger<PrefillSessionService>.Instance))
                 .BuildServiceProvider(),
             null!,
-            null!,
+            StateTestMethods.CreateStateService(resetRoot),
             null!,
             tracker);
         var operationId = tracker.RegisterOperation(
@@ -632,8 +635,7 @@ public sealed class DatasourceRemovalTests
         Assert.Equal(0, cleanup.DownloadsDeleted);
         Assert.Equal(0, cleanup.LogEntriesDeleted);
         Assert.Equal(0, await removalContext.Downloads.CountAsync());
-        Assert.Equal(2, await removalContext.LogEntries.CountAsync());
-        Assert.Equal(0, await removalContext.LogEntries.CountAsync(row => row.DownloadId != null));
+        Assert.Equal(0, await removalContext.LogEntries.CountAsync());
         Directory.Delete(resetRoot, recursive: true);
     }
 

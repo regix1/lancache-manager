@@ -31,7 +31,7 @@ namespace LancacheManager.Tests;
 /// only the state it installed - while a run that set the busy flag and installed nothing still has
 /// to clear that flag on the way out.
 /// </summary>
-public sealed class LogProcessingOperationOwnershipTests
+public sealed partial class LogProcessingOperationOwnershipTests
 {
     [Fact]
     public void OwnsOperationState_TrueWhenTheFieldStillHoldsThisRunsId()
@@ -2662,13 +2662,14 @@ public sealed class LogProcessingOperationOwnershipTests
             return connection.RootElement.Clone();
         }
 
-        public async Task SendAsync(LogProcessingProgress checkpoint, int? exitCode = null)
+        public async Task SendAsync(LogProcessingProgress checkpoint, int? exitCode = null, int? cpuSeconds = null)
         {
             var element = JsonSerializer.SerializeToElement(checkpoint);
             await _writer!.WriteLineAsync(JsonSerializer.Serialize(new
             {
                 Checkpoint = element,
-                ExitCode = exitCode
+                ExitCode = exitCode,
+                CpuSeconds = cpuSeconds
             })).WaitAsync(TimeSpan.FromSeconds(10));
         }
 

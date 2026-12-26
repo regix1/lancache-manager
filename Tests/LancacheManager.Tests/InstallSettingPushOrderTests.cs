@@ -306,7 +306,8 @@ public sealed class InstallSettingPushOrderTests : IDisposable
             new AccountLockout(NullLogger<AccountLockout>.Instance),
             new IdentityAuditService(database.Factory, NullLogger<IdentityAuditService>.Instance))
         {
-            ControllerContext = Caller(Admin(), services: null)
+            // No prefill container service runs here, so turning a guest off has no prefill to stop.
+            ControllerContext = Caller(Admin(), new ServiceCollection().BuildServiceProvider())
         };
         return (controller, sessions, (HeldNotifications)(object)notifier);
     }

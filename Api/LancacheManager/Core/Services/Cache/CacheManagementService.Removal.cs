@@ -703,13 +703,8 @@ public partial class CacheManagementService
         // save above: a step that fails before it runs again, and would name its datasource twice.
         if (linesKeptIn is { } named)
         {
-            // A value restored after a restart is a JSON element, so read its text.
-            string? kept = _operationTracker.GetOperation(operationId)?.Warnings
-                .FirstOrDefault(warning => warning.StageKey == "common.notifications.warnings.logLinesKept")
-                ?.Context["datasources"]?.ToString();
-            await _operationStateService.SetRunWarningAsync(operationId, new RunWarning(
-                "common.notifications.warnings.logLinesKept",
-                new Dictionary<string, object?> { ["datasources"] = kept is null ? named : $"{kept}, {named}" }));
+            await _operationStateService.AddRunWarningDatasourceAsync(
+                operationId, "common.notifications.warnings.logLinesKept", named);
         }
         return linesRemoved;
     }

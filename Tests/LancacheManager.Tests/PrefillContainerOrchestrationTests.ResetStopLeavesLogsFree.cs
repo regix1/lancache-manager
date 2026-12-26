@@ -67,6 +67,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                 tracker);
             var services = new ServiceCollection();
             services.AddSingleton(logs);
+            services.AddSingleton(history);
             services.AddSingleton((SteamDaemonService)daemons[0]);
             services.AddSingleton((EpicPrefillDaemonService)daemons[1]);
             services.AddSingleton((XboxPrefillDaemonService)daemons[2]);
@@ -103,7 +104,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                 epicMappingService: null!,
                 serviceProvider: app,
                 cacheManagementService: null!,
-                stateRepository: null!,
+                stateRepository: StateTestMethods.CreateStateService(NewTempRoot()),
                 datasourceService: null!,
                 operationTracker: tracker);
             var operationId = tracker.RegisterOperation(OperationType.DatabaseReset, "Database reset", new CancellationTokenSource());

@@ -260,6 +260,7 @@ public sealed class DaemonClientConnectionLifecycleTests
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var statusId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var respond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
@@ -278,6 +279,8 @@ public sealed class DaemonClientConnectionLifecycleTests
             using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
             noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadRequestAsync(stream, noCommand.Token));
+            // TaskCompletionSource.Task takes no token
+            await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
         var resultTask = client.CheckCacheStatusAsync(
@@ -303,7 +306,15 @@ public sealed class DaemonClientConnectionLifecycleTests
             sendLock.Release();
         }
 
-        var result = await resultTask;
+        CacheStatusResult result;
+        try
+        {
+            result = await resultTask;
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
         await server;
         Assert.Equal(CacheReason.DeadlineReached, Assert.Single(result.Apps).Reason);
     }
@@ -324,6 +335,7 @@ public sealed class DaemonClientConnectionLifecycleTests
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var expiresAtUtc = now.AddSeconds(120);
         var ids = Enumerable.Range(1, 33).Select(value => $"app-{value:D2}").ToList();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
@@ -362,9 +374,19 @@ public sealed class DaemonClientConnectionLifecycleTests
             using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
             noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadRequestAsync(stream, noCommand.Token));
+            // TaskCompletionSource.Task takes no token
+            await release.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
 
-        var result = await daemon.GetStringStatusAsync(session.Id, ids, expiresAtUtc, timeout.Token);
+        CacheStatusResult result;
+        try
+        {
+            result = await daemon.GetStringStatusAsync(session.Id, ids, expiresAtUtc, timeout.Token);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
         await server;
         Assert.All(result.Apps.Take(20), app => Assert.Equal(CacheOutcome.Current, app.Outcome));
         Assert.All(result.Apps.Skip(20), app =>
@@ -498,6 +520,7 @@ public sealed class DaemonClientConnectionLifecycleTests
 
         using var secondEndpoint = LoopbackEndpoint.Create(useTcp);
         using var secondClient = (DaemonClientBase)secondEndpoint.CreateClient();
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var noCommandServer = Task.Run(async () =>
         {
             using var connection = await secondEndpoint.AcceptAsync(timeout.Token);
@@ -513,14 +536,24 @@ public sealed class DaemonClientConnectionLifecycleTests
             using CancellationTokenSource noCommand = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
             noCommand.CancelAfter(TimeSpan.FromMilliseconds(250));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadRequestAsync(stream, noCommand.Token));
+            // TaskCompletionSource.Task takes no token
+            await secondRelease.Task.WaitAsync(timeout.Token);
         }, timeout.Token);
-        var absent = await secondClient.CheckCacheStatusAsync(
-            [20],
-            [],
-            [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Absent }],
-            DateTimeOffset.UtcNow.AddMinutes(2),
-            operatingSystems: null,
-            cancellationToken: timeout.Token);
+        CacheStatusResult absent;
+        try
+        {
+            absent = await secondClient.CheckCacheStatusAsync(
+                [20],
+                [],
+                [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Absent }],
+                DateTimeOffset.UtcNow.AddMinutes(2),
+                operatingSystems: null,
+                cancellationToken: timeout.Token);
+        }
+        finally
+        {
+            secondRelease.TrySetResult();
+        }
         await noCommandServer;
         Assert.Equal(CacheReason.UnsupportedDaemon, Assert.Single(absent.Apps).Reason);
     }
@@ -746,6 +779,7 @@ public sealed class DaemonClientConnectionLifecycleTests
         using var client = endpoint.CreateClient();
         using CancellationTokenSource timeout = new();
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = Task.Run(async () =>
         {
             using var connection = await endpoint.AcceptAsync(timeout.Token);
@@ -768,17 +802,27 @@ public sealed class DaemonClientConnectionLifecycleTests
             }
             catch (OperationCanceledException) when (noCommand.IsCancellationRequested)
             {
+                // TaskCompletionSource.Task takes no token
+                await release.Task.WaitAsync(timeout.Token);
                 return true;
             }
         }, timeout.Token);
 
-        var result = await ((DaemonClientBase)client).CheckCacheStatusAsync(
-            [20],
-            [new CachedDepotInput { AppId = 10, DepotId = 100, ManifestId = 1000 }],
-            [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
-            DateTimeOffset.UtcNow.AddMinutes(2),
-            operatingSystems: null,
-            cancellationToken: timeout.Token);
+        CacheStatusResult result;
+        try
+        {
+            result = await ((DaemonClientBase)client).CheckCacheStatusAsync(
+                [20],
+                [new CachedDepotInput { AppId = 10, DepotId = 100, ManifestId = 1000 }],
+                [new CacheAppScope { AppId = 20, Authority = CacheAuthority.Empty }],
+                DateTimeOffset.UtcNow.AddMinutes(2),
+                operatingSystems: null,
+                cancellationToken: timeout.Token);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
         var app = Assert.Single(result.Apps);
         Assert.Equal(CacheOutcome.Unknown, app.Outcome);
         Assert.Equal(CacheReason.UnsupportedDaemon, app.Reason);

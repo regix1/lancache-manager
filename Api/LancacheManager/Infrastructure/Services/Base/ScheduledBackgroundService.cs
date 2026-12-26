@@ -255,7 +255,8 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
             // A run this service was already due for, refused while a download was writing to the
             // cache and owed now that it has stopped. It reaches the work branch the same way a Run
             // Now does, and is attributed Scheduled below, because that is what it is.
-            var deferredNotice = await ConsumePendingDeferredRunAsync();
+            RunNotice? deferredNotice = await SkipOutsideHoursAsync(
+                await ConsumePendingDeferredRunAsync(), manualPending, ServiceKey);
             var deferredPending = deferredNotice is not null;
 
             var schedule = ConfiguredCustomSchedule;
@@ -375,9 +376,13 @@ public abstract class ScheduledBackgroundService : ScheduledServiceBase
                     if (runFailed) retryDueAt = NextRunUtc;
                     // A failed run's back-off cut short by this extra run is finished before the retry, so the
                     // extra scan does not bring the retry forward.
-                    else if (retryDueAt is { } retryAt)
+                    else if (retryDueAt is { } retryAt && !await WaitForRetryAsync(retryAt, stoppingToken))
                     {
-                        await WaitForRetryAsync(retryAt, stoppingToken);
+                        // The dropped retry must not run at the top either: the loop sleeps to the next planned time.
+                        retryDueAt = null;
+                        woken = true;
+                        dueAt = NextRunUtc;
+                        ServiceExecutionStateChanged?.Invoke(ServiceKey);
                     }
                     continue;
                 }

@@ -49,6 +49,26 @@ public sealed class ScheduledPrefillWaitsForBusyContainerTests
         await running.WaitAsync(Bound);
     }
 
+    // A save that turns a schedule to startup-only starts nothing before the next app start. This one was startup-only
+    // when the app started, so a save keeps the startup run it waits for.
+    [Fact]
+    public async Task AWaitingStartupRunSurvivesASaveOfItsScheduleAsync()
+    {
+        await using Harness test = await Harness.CreateAsync("startup");
+        Func<Task> free = await OccupyAsync(test, "sign-out");
+        await InvokeExecuteWorkAsync(test.Scheduler).WaitAsync(Bound);
+        Assert.True(test.Row(PrefillPlatform.Steam).Queued);
+
+        test.ChangeSteam("startup", enabled: true);
+
+        Assert.True(test.Row(PrefillPlatform.Steam).Queued);
+        await free();
+        Task running = InvokeExecuteWorkAsync(test.Scheduler);
+        await test.WaitForStartAsync();
+        await test.Scheduler.StopAsync(CancellationToken.None);
+        await running.WaitAsync(Bound);
+    }
+
     // The due check reads the system clock, so the test moves the stored last run back in place of the time.
     [Theory]
     [InlineData("daily")]

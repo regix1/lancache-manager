@@ -1373,12 +1373,15 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         using var scheduler = new ScheduledPrefillService(NullLogger<ScheduledPrefillService>.Instance,
             services.GetRequiredService<IServiceScopeFactory>(), deps.StateService);
         var execute = typeof(ScheduledPrefillService).GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        int listsBeforeTheTick = gateway.CountOf("List");
 
         await ((Task)execute.Invoke(scheduler, [CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(10));
         await scheduler.StopAsync(CancellationToken.None);
 
-        // One list of the startup's clean-up, which never ran here, and one of the adopt. A second adopt would ask twice more.
-        Assert.Equal(2, gateway.CountOf("List"));
+        // One list of the startup's clean-up, which got no answer at the start, and one of the adopt. A second adopt
+        // would ask twice more.
+        Assert.Equal(2, gateway.CountOf("List") - listsBeforeTheTick);
         Assert.Contains("errors.prefill.dockerUnavailable", ((StageKeyRecorder)(object)notifications).StageKeys);
     }
 

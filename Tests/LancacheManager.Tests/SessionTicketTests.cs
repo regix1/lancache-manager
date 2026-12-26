@@ -262,7 +262,7 @@ public sealed class SessionTicketTests : IDisposable
             dbContextFactory,
             _apiKeyService,
             NullLogger<SessionService>.Instance,
-            stateService: null!,
+            StateTestMethods.CreateStateService(_root),
             signalR: null!,
             _configuration);
 

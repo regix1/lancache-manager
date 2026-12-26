@@ -136,16 +136,14 @@ public sealed class LogResetBlocksManualIngestTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0L, false)]
-    [InlineData(0L, true)]
-    [InlineData(1L, false)]
-    [InlineData(1L, true)]
-    public async Task AnImportThatReadsTheLogsRefusesTheResetAsync(long requested, bool liveIngest)
+    [InlineData(0L)]
+    [InlineData(1L)]
+    public async Task AnImportThatReadsTheLogsRefusesTheResetAsync(long requested)
     {
         using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(includeBeta: false);
         fixture.State.SetLogPosition("alpha", 7);
         using CancellationTokenSource importCts = new();
-        Guid importId = RegisterImport(fixture.Tracker, importCts, liveIngest);
+        Guid importId = RegisterImport(fixture.Tracker, importCts, liveIngest: false);
         LogsControllerRustFileOperationsTests.SetRunFlag(fixture.Processor, true);
         await using LogFileLock import = await LogFileLockTests.LockAsync(fixture.RepairOwner, LogFileLockKind.Ingest, importId);
 

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Core.Services.SteamKit2;
@@ -29,8 +30,9 @@ public class RustLogProcessorService
     private readonly IUnifiedOperationTracker _operationTracker;
     private readonly TimeProvider _clock;
 
-    // A working child reports progress at least every 5,000 records, so two minutes without any is a
-    // stall. A stopped pass saves nothing and the next pass reads those lines again.
+    // A child that reads new lines reports them at least every 5,000 records. One that unpacks archives
+    // to find its place reports none, but it uses processor time. Two minutes without either is a stall.
+    // A stopped pass saves nothing and the next pass reads those lines again.
     private static readonly TimeSpan _livePassStallWindow = TimeSpan.FromMinutes(2);
     private CancellationTokenSource? _cancellationTokenSource;
     private Guid? _currentOperationId;
@@ -1690,6 +1692,7 @@ public class RustLogProcessorService
                         var exited = process.WaitForExitAsync(processingToken);
                         using var waitStop = CancellationTokenSource.CreateLinkedTokenSource(processingToken);
                         long linesSeen = 0;
+                        TimeSpan processorTimeSeen = TimeSpan.Zero;
                         var readAgain = false;
                         while (true)
                         {
@@ -1704,7 +1707,7 @@ public class RustLogProcessorService
                             }
                             // A read that meets the child's own write is no reading: on Windows the child
                             // replaces the file by copying when a reader holds it open. Read again in a second.
-                            // A second unreadable read in a row is no progress, since a child that never
+                            // A second unreadable read in a row is no new line, since a child that never
                             // writes its file would otherwise hold the logs for good.
                             var progress = await ReadProgressFileAsync(progressPath);
                             if (progress is null && !readAgain)
@@ -1713,9 +1716,20 @@ public class RustLogProcessorService
                                 continue;
                             }
                             readAgain = false;
-                            if (progress is not null && progress.LinesParsed > linesSeen)
+                            TimeSpan processorTime = processorTimeSeen;
+                            try
                             {
-                                linesSeen = progress.LinesParsed;
+                                processorTime = process.TotalProcessorTime;
+                            }
+                            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+                            {
+                                // The child is gone, so it used no more processor time.
+                            }
+                            if (progress?.LinesParsed > linesSeen
+                                || processorTime - processorTimeSeen >= TimeSpan.FromSeconds(1))
+                            {
+                                linesSeen = Math.Max(linesSeen, progress?.LinesParsed ?? 0);
+                                processorTimeSeen = processorTime;
                                 windowEndsAtUtc = _clock.GetUtcNow() + _livePassStallWindow;
                                 continue;
                             }

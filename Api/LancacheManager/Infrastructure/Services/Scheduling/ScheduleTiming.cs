@@ -70,11 +70,11 @@ public static class ScheduleTiming
 
     /// <summary>
     /// True when <paramref name="instantUtc"/> falls inside the schedule's window. A schedule with no
-    /// window is always inside it.
+    /// window is always inside it, and so is a service that runs on its plain interval (null).
     /// </summary>
-    public static bool IsWithinWindow(CustomSchedule schedule, DateTime instantUtc)
+    public static bool IsWithinWindow(CustomSchedule? schedule, DateTime instantUtc)
     {
-        if (schedule.WindowStart is not { } start || schedule.WindowEnd is not { } end)
+        if (schedule?.WindowStart is not { } start || schedule.WindowEnd is not { } end)
         {
             return true;
         }

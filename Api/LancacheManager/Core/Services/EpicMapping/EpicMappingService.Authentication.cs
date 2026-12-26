@@ -13,6 +13,9 @@ public partial class EpicMappingService
     private IntegrationLogin? _loginAttempt;
     private IntegrationLogin? _processingLogin;
 
+    /// <summary>How long the library read after a saved sign-in may take.</summary>
+    internal TimeSpan SignInMappingLimit { get; set; } = TimeSpan.FromHours(2);
+
     public IntegrationAccess GetIntegrationAccess(IntegrationCaller caller) => _authStorage.GetIntegrationAccess(caller);
     // A sign-in's mapping holds the session lock until it ends, so a prefill with the saved login is refused at once
     // instead of waiting on that lock while it holds the store's admission gate.
@@ -240,12 +243,12 @@ public partial class EpicMappingService
 
         await _sessionLock.WaitAsync();
         // The sign-in window has its own timer, counted from after the session lock is taken. It bounds the steps before the
-        // save and the mapping after it; a person's cancel, a logout or a shutdown cancels the sign-in's own source.
+        // save; a person's cancel, a logout or a shutdown cancels the sign-in's own source.
         var window = new CancellationTokenSource();
         var remaining = login.ExpiresAtUtc - DateTime.UtcNow;
         window.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
-        // Every step waits on this token (through steps once the card exists), so the window ends the code exchange and,
-        // after the save, the background mapping.
+        // Every step before the save waits on this token, so the window ends the code exchange. The library read after the
+        // save has its own limit.
         var attempt = CancellationTokenSource.CreateLinkedTokenSource(authCts.Token, window.Token);
         MappingOperationReporter? reporter = null;
         // Null until the mapping's card exists: a sign-in that fails before it has no run to hold.
@@ -382,6 +385,10 @@ public partial class EpicMappingService
         MergeResult? gamesMerge = null;
         var cdnMerged = false;
         var failedSteps = 0;
+        // The account is saved, so the sign-in's window no longer counts. The read has its own limit, so a catalog that
+        // stops answering cannot hold the sign-in locks for good.
+        using CancellationTokenSource steps = CancellationTokenSource.CreateLinkedTokenSource(authCts.Token, reporter.Token);
+        steps.CancelAfter(SignInMappingLimit);
         try
         {
             _lastNewGames = 0;
@@ -390,9 +397,6 @@ public partial class EpicMappingService
                 5,
                 "signalr.epicMapping.codeAccepted",
                 CreateEpicContext());
-            // The sign-in's window still bounds the mapping after the save, so a catalog that stops answering cannot hold
-            // the sign-in locks past it.
-            using var steps = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token, reporter.Token);
 
             await reporter.ReportAsync(
                 15,
@@ -489,13 +493,13 @@ public partial class EpicMappingService
                 tokens.DisplayName,
                 _gamesDiscovered);
         }
-        // A person's cancel, a logout, a shutdown or the window's end. What was read before it is kept; the asset in flight
-        // is left out. The window's end is the app's limit, not a cancel, so that run ends red.
+        // A person's cancel, a logout, a shutdown or the read's limit. What was read before it is kept; the asset in flight
+        // is left out. The read's limit is the app's own, not a cancel, so that run ends red.
         catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)
         {
-            var windowEnded = window.IsCancellationRequested && !authCts.IsCancellationRequested && !reporter.Token.IsCancellationRequested;
-            if (windowEnded)
-                _logger.LogInformation("Epic sign-in window ran out while the mapping was running");
+            bool limitReached = steps.IsCancellationRequested && !authCts.IsCancellationRequested && !reporter.Token.IsCancellationRequested;
+            if (limitReached)
+                _logger.LogWarning("Epic library read after the sign-in stopped at its limit of {Limit}", SignInMappingLimit);
             else
                 _logger.LogInformation("Epic sign-in mapping canceled");
             try
@@ -520,12 +524,12 @@ public partial class EpicMappingService
             {
                 _logger.LogWarning(mergeEx, "Failed to keep the Epic games read before the sign-in mapping was canceled");
             }
-            if (windowEnded)
+            if (limitReached)
             {
                 await reporter.CompleteAsync(
                     success: false,
-                    error: "errors.integration.attemptExpired",
-                    stageKey: "errors.integration.attemptExpired",
+                    error: "signalr.epicMapping.failed",
+                    stageKey: "signalr.epicMapping.failed",
                     context: CreateEpicContext());
             }
             else

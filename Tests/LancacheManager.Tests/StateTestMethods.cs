@@ -51,6 +51,15 @@ internal static class StateTestMethods
     internal static ApiKeyService NewApiKeyService(IConfiguration configuration) =>
         new(NullLogger<ApiKeyService>.Instance, configuration, pathResolver: null!);
 
+    /// <summary>The sign-in settings as a start of the app finds them in <paramref name="root"/> with these variables.</summary>
+    internal static AccessService NewAccessService(string root, params (string Key, string? Value)[] environment)
+        => new(
+            CreateStateService(root),
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(environment.ToDictionary(variable => variable.Key, variable => variable.Value))
+                .Build(),
+            dbContextFactory: null!);
+
     internal static SteamAuthStorageService SteamStoreOf(StateService state)
         => (SteamAuthStorageService)CacheScanGateHarness.GetField(state, "_steamAuthStorage")!;
 

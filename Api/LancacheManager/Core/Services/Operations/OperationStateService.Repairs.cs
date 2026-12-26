@@ -247,6 +247,21 @@ public partial class OperationStateService
         }
     }
 
+    /// <summary>
+    /// Adds a datasource to the ones a job's warning already names. A job handles its datasources one
+    /// after the other, and its card shows one warning for each key.
+    /// </summary>
+    public Task AddRunWarningDatasourceAsync(Guid operationId, string stageKey, string datasource)
+    {
+        // A value restored after a restart is a JSON element, so read its text.
+        string? named = _operationTracker.GetOperation(operationId)?.Warnings
+            .FirstOrDefault(warning => warning.StageKey == stageKey)
+            ?.Context["datasources"]?.ToString();
+        return SetRunWarningAsync(operationId, new RunWarning(
+            stageKey,
+            new Dictionary<string, object?> { ["datasources"] = named is null ? datasource : $"{named}, {datasource}" }));
+    }
+
     public Task MarkLogRewriteStartedAsync(Guid operationId, string datasource)
     {
         // A step on a datasource with no start position yet has none to lower. Saved now, because the first-start

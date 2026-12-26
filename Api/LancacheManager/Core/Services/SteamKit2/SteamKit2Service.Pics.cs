@@ -494,6 +494,8 @@ public partial class SteamKit2Service
     {
         try
         {
+            // Steam ended an earlier session, not the saved sign-in, so each scan starts on the account again.
+            _sessionReplaced = false;
             await EnsureSessionAsync(cancellationToken);
             await BuildDepotIndexAsync(incrementalOnly, cancellationToken);
         }

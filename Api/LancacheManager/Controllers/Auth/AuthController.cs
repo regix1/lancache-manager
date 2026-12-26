@@ -1,5 +1,6 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Filters;
@@ -226,7 +227,7 @@ public class AuthController : ControllerBase
         var modeState = _accessService?.GetModeState();
         var showsEnvironment = session?.SessionType.IsAccountHolder() == true
             || (modeState?.SetupRequired ?? false);
-        var loginServices = _accessService?.GetLoginServices() ?? [];
+        List<LoginServiceResponse> loginServices = _accessService?.GetLoginServices(includeAllowedSubjects: isMainAdmin) ?? [];
         if (!showsEnvironment)
         {
             foreach (var loginService in loginServices)
@@ -1507,7 +1508,8 @@ public class AuthController : ControllerBase
     /// </summary>
     /// <remarks>
     /// Used by the admin session list to flip an individual guest's access without waiting for
-    /// their grant to expire or changing the site-wide default.
+    /// their grant to expire or changing the site-wide default. Turning a service off also ends the
+    /// guest's running prefill session of that service.
     ///
     /// A session belonging to the owner answers as one that does not exist, the same way the
     /// session list and every other by-id session route answer it. A user-role account changes only
@@ -1531,21 +1533,23 @@ public class AuthController : ControllerBase
         }
 
         var normalizedService = service.Trim().ToLowerInvariant();
+        PrefillPlatform platform = normalizedService.ToPrefillPlatform() ?? PrefillPlatform.Steam;
 
         // The default-grant saves announce grants under this lock too, so a toggle and a config save
         // announce in the order they stored.
         DateTime? prefillExpiresAt;
+        UserSession? updatedSession;
         await _guestConfigWriteLock.WaitAsync();
         try
         {
-            if (normalizedService == "epic")
+            if (platform == PrefillPlatform.Epic)
             {
                 if (request.Enabled)
                     await _sessionService.GrantEpicPrefillAccessAsync(sessionId, _stateService.GetEpicGuestPrefillDurationHours());
                 else
                     await _sessionService.RevokeEpicPrefillAccessAsync(sessionId);
             }
-            else if (normalizedService == "battlenet")
+            else if (platform == PrefillPlatform.BattleNet)
             {
                 // Battle.net is anonymous; this grant only gates feature access (not an account login)
                 if (request.Enabled)
@@ -1553,7 +1557,7 @@ public class AuthController : ControllerBase
                 else
                     await _sessionService.RevokeBattleNetPrefillAccessAsync(sessionId);
             }
-            else if (normalizedService == "riot")
+            else if (platform == PrefillPlatform.Riot)
             {
                 // Riot is anonymous; this grant only gates feature access (not an account login)
                 if (request.Enabled)
@@ -1561,7 +1565,7 @@ public class AuthController : ControllerBase
                 else
                     await _sessionService.RevokeRiotPrefillAccessAsync(sessionId);
             }
-            else if (normalizedService == "xbox")
+            else if (platform == PrefillPlatform.Xbox)
             {
                 // Xbox is login-required (Microsoft device-code); this grant gates feature access
                 if (request.Enabled)
@@ -1578,27 +1582,27 @@ public class AuthController : ControllerBase
                     await _sessionService.RevokeSteamPrefillAccessAsync(sessionId);
             }
 
-            var updatedSession = await _sessionService.GetSessionByIdAsync(sessionId);
+            updatedSession = await _sessionService.GetSessionByIdAsync(sessionId);
 
-            if (normalizedService == "epic")
+            if (platform == PrefillPlatform.Epic)
             {
                 prefillExpiresAt = updatedSession?.EpicPrefillExpiresAtUtc != null
                     ? DateTime.SpecifyKind(updatedSession.EpicPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
                     : (DateTime?)null;
             }
-            else if (normalizedService == "battlenet")
+            else if (platform == PrefillPlatform.BattleNet)
             {
                 prefillExpiresAt = updatedSession?.BattleNetPrefillExpiresAtUtc != null
                     ? DateTime.SpecifyKind(updatedSession.BattleNetPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
                     : (DateTime?)null;
             }
-            else if (normalizedService == "riot")
+            else if (platform == PrefillPlatform.Riot)
             {
                 prefillExpiresAt = updatedSession?.RiotPrefillExpiresAtUtc != null
                     ? DateTime.SpecifyKind(updatedSession.RiotPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
                     : (DateTime?)null;
             }
-            else if (normalizedService == "xbox")
+            else if (platform == PrefillPlatform.Xbox)
             {
                 prefillExpiresAt = updatedSession?.XboxPrefillExpiresAtUtc != null
                     ? DateTime.SpecifyKind(updatedSession.XboxPrefillExpiresAtUtc.Value, DateTimeKind.Utc)
@@ -1623,6 +1627,27 @@ public class AuthController : ControllerBase
         finally
         {
             _guestConfigWriteLock.Release();
+        }
+
+        // A start still under way ends itself: the prefill hub reads the stored access again once its container is up.
+        if (!request.Enabled && updatedSession?.SessionType == SessionType.Guest
+            && PrefillDaemonServiceBase.ResolveDaemon(HttpContext.RequestServices, platform) is { } daemon)
+        {
+            Task[] stops = daemon.GetAllSessions(includeTerminating: true)
+                .Where((DaemonSession prefill) => prefill.UserId == sessionId && PrefillSessionService.IsTerminatableByAdmin(prefill))
+                .Select((DaemonSession prefill) => daemon.TerminateSessionAsync(prefill.Id, "Guest prefill access turned off", force: true,
+                    HttpContext.GetUserSession()?.Id.ToString(), reasonKey: PrefillDaemonServiceBase.AccessEndedReasonKey))
+                .ToArray();
+            try { await Task.WhenAll(stops); }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Prefill cleanup for session {SessionId} is incomplete; unfinished stages remain available for retry", sessionId);
+                ErrorResponse error = ApiResponse.Error("Prefill access is off, but the running prefill could not be stopped.",
+                    $"{stops.Count((Task stop) => !stop.IsCompletedSuccessfully)} sessions still require cleanup.");
+                error.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                error.StageKey = "errors.prefill.accessOffCleanupIncomplete";
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, error);
+            }
         }
 
         return Ok(new GuestPrefillToggleResponse

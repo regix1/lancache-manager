@@ -157,8 +157,9 @@ public sealed class RangedDashboardRowChangeTests
         var batches = DashboardBatchCacheContractTests.BatchServiceWith(contexts, cache);
         var hub = CacheDashboardRefreshTests.HubSending(() => Task.CompletedTask);
         using var http = new HttpClient();
-        var reconciliation = (CacheReconciliationService)RuntimeHelpers.GetUninitializedObject(
-            typeof(CacheReconciliationService));
+        CacheReconciliationService reconciliation = CacheScanGateTests.WithDetectionRows(
+            (CacheReconciliationService)RuntimeHelpers.GetUninitializedObject(typeof(CacheReconciliationService)),
+            database);
 
         var registrations = new ServiceCollection();
         registrations.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));

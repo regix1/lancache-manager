@@ -8,6 +8,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
+using Microsoft.Win32.SafeHandles;
 
 namespace LancacheManager.Infrastructure.Services;
 
@@ -743,12 +744,25 @@ public class NginxLogRotationService
                 proof => proof.Path,
                 proof => proof.Identity,
                 pathComparer);
+            // When a later step here fails, the garbage collector closes these handles: a read the mount still holds
+            // could add one while a loop walks them.
+            var keptLogs = new Dictionary<string, NginxKeptLog>(pathComparer);
+            NginxFileIdentity KeepOpen(string path)
+            {
+                SafeFileHandle log = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                keptLogs[path] = new NginxKeptLog(path, log);
+                return NginxWriterProbe.ReadIdentity(log);
+            }
+
             var identities = await LogMount.AskAsync(
                 () => existingPaths.ToDictionary(
                     path => path,
                     path => proofIdentities.TryGetValue(path, out var identity)
                         ? identity
-                        : NginxWriterProbe.ReadIdentity(path),
+                        : expectsPublication
+                            ? KeepOpen(path)
+                            : NginxWriterProbe.ReadIdentity(path),
                     pathComparer),
                 logDirectory,
                 cancellationToken);
@@ -771,7 +785,10 @@ public class NginxLogRotationService
                 proofs,
                 checkPath,
                 resultPath,
-                expectsPublication);
+                expectsPublication)
+            {
+                KeptLogs = keptLogs
+            };
         }
         catch
         {
@@ -861,11 +878,12 @@ public class NginxLogRotationService
             completionError = "The no-writer proof changed while the logs were being updated";
         }
 
+        NginxPublicationResult? publication = null;
         if (physicalChange && completionError is null && check.ExpectsPublication)
         {
             try
             {
-                var publication = await ReadPublicationResultAsync(check, cancellationToken);
+                publication = await ReadPublicationResultAsync(check, cancellationToken);
                 if (!publication.Success)
                 {
                     completionError = "The log child reported an incomplete publication";
@@ -887,7 +905,21 @@ public class NginxLogRotationService
                     partialPhysicalEffects: physicalChange);
         }
 
+        var replacedLogs = new List<NginxKeptLog>();
+        foreach (NginxPublicationRecord record in publication?.Files ?? [])
+        {
+            if (record is { Changed: true, ReadBytes: { } readBytes } &&
+                check.KeptLogs.Remove(Path.GetFullPath(record.TargetPath), out NginxKeptLog? log))
+            {
+                log.Copied = readBytes;
+                replacedLogs.Add(log);
+            }
+        }
+
+        await CopyLateLinesAsync(replacedLogs);
         List<string> failures = await SignalWritersAsync(check.Writers, cancellationToken);
+        // Not awaited: the caller holds the log lock, and the live import must not wait for nginx's last lines.
+        _ = FinishLateLinesAsync(replacedLogs);
         if (failures.Count > 0)
         {
             return LogRotationResult.Failed(
@@ -902,6 +934,54 @@ public class NginxLogRotationService
                 completionError,
                 NginxReopenRequirement.Required,
                 partialPhysicalEffects: physicalChange);
+    }
+
+    /// <summary>
+    /// Copies what nginx wrote into the old files into the logs under their names. A log whose copy fails or does not
+    /// end in time leaves <paramref name="logs"/>: its lines may be partly added, or be added still, so a second copy
+    /// could store them twice.
+    /// </summary>
+    private async Task CopyLateLinesAsync(List<NginxKeptLog> logs)
+    {
+        foreach (NginxKeptLog log in logs.ToList())
+        {
+            try
+            {
+                await LogMount.AskAsync(
+                    () =>
+                    {
+                        log.CopyLateLines();
+                        return true;
+                    },
+                    Path.GetDirectoryName(log.Path)!,
+                    CancellationToken.None);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ServiceUnavailableException)
+            {
+                logs.Remove(log);
+                log.Dispose();
+                _logger.LogWarning(
+                    error,
+                    "Requests nginx logged while '{Path}' was rewritten could not be added to it",
+                    log.Path);
+            }
+        }
+    }
+
+    // The signal only asks nginx to reopen: each worker first writes the lines it holds back, up to 5 seconds of them,
+    // into the old file. Ten seconds also cover a worker that is busy on the disk.
+    private async Task FinishLateLinesAsync(List<NginxKeptLog> logs)
+    {
+        for (int copy = 0; copy < 10 && logs.Count > 0; copy++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), _timeProvider);
+            await CopyLateLinesAsync(logs);
+        }
+
+        foreach (NginxKeptLog log in logs)
+        {
+            log.Dispose();
+        }
     }
 
     private async Task WritePublicationCheckAsync(

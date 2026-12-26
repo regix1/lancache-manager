@@ -1440,9 +1440,16 @@ public sealed partial class UnmappedFileRemovalTests
         }
     }
 
-    /// <summary>Stands in for the import pass a removal runs before it deletes anything.</summary>
-    internal sealed class ScriptedImporter() : RustLogProcessorService(
-        null!, null!, null!, null!, null!, null!, null!, null!, null!)
+    /// <summary>
+    /// Stands in for the import pass a removal runs before it deletes anything. With the four services given, a
+    /// repair can also reset the log positions through it.
+    /// </summary>
+    internal sealed class ScriptedImporter(
+        IPathResolver? paths = null,
+        StateService? state = null,
+        IServiceProvider? services = null,
+        DatasourceService? datasources = null) : RustLogProcessorService(
+        NullLogger<RustLogProcessorService>.Instance, paths!, null!, state!, services!, null!, datasources!, null!, null!)
     {
         public Func<ResolvedDatasource, Task<bool>> OnRead { get; set; } = _ => Task.FromResult(true);
 

@@ -1838,13 +1838,19 @@ public class CorruptionDetectionService
                     // With no log file left the check binds none: the child still deletes the rows and refuses a log
                     // file that appears before it scans the folder. Its reads of the log mount have the mount limit and
                     // end on cancel, so a stalled mount does not hold the lock.
-                    var affectedPaths = await LogMount.AskAsync(
+                    IReadOnlyList<string> affectedPaths = await LogMount.AskAsync(
                         () => NginxLogRotationService.GetAffectedLogPaths(datasource),
+                        datasource.LogPath,
+                        cancellationToken);
+                    // The child counts a log it may not open as a permission error and rewrites the others, so a
+                    // refused log is left out of the check and its lines stay.
+                    IReadOnlyList<string> openedPaths = await LogMount.AskAsync(
+                        () => affectedPaths.Where(path => !NginxWriterProbe.IsOpenRefused(path)).ToList(),
                         datasource.LogPath,
                         cancellationToken);
                     await using var reopenCheck = await _nginxLogRotationService.PrepareReopenCheckAsync(
                         new[] { datasource },
-                        affectedPaths,
+                        openedPaths,
                         expectsPublication: true,
                         cancellationToken);
                     await LogMount.AskAsync(
@@ -1984,6 +1990,19 @@ public class CorruptionDetectionService
                             removal.LogEntriesRemoved = checked((ulong)AggregateRemovalCounts(repair.Sources).LogEntriesDeleted);
                         },
                         CancellationToken.None);
+
+                    // The lines of a log the app may not change stay, so the card names the datasource. Named only
+                    // after the save above: a step that fails before it runs again, and would name it twice.
+                    var logReport = new PurgeLogEntriesReport
+                    {
+                        RefusedLogs = affectedPaths.Except(openedPaths).Select(path => Path.GetFileName(path)).ToList(),
+                        PermissionErrors = (int)ReadContextCount(finalProgress.Context, "permissionErrors")
+                    };
+                    if (logReport.LinesKeptIn(datasource.Name) is { } named)
+                    {
+                        await _operationStateService.AddRunWarningDatasourceAsync(
+                            operationId, "common.notifications.warnings.corruptionLogLinesKept", named);
+                    }
                     return logCounts;
                 }
                 finally

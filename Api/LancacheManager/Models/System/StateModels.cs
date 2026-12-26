@@ -70,6 +70,10 @@ public class AppState
     // is a credential and is reissued on startup instead of stored.
     public Guid? SharedAdminSessionId { get; set; }
 
+    // The session every X-Api-Key caller runs as, kept so a restart uses it again. Only the id is
+    // kept; the key authenticates each request.
+    public Guid? ApiKeySessionId { get; set; }
+
     // Default guest preferences (applied to new guest sessions)
     public bool DefaultGuestUseLocalTimezone { get; set; } = false;
     public bool DefaultGuestUseUtcTimezone { get; set; } = false;

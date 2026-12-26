@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace LancacheManager.Infrastructure.Services;
 
@@ -67,13 +68,17 @@ public sealed record NginxPublicationCheckFile(
     bool Valid,
     IReadOnlyList<NginxPublicationExpectation> Files);
 
+/// <summary>What the log child did with one log.</summary>
+/// <param name="ReadBytes">How many bytes of a replaced or deleted log the child read. What its writer added behind
+/// them is in no log yet. Null for an unchanged or compressed log.</param>
 public sealed record NginxPublicationRecord(
     string TargetPath,
     NginxFileIdentity OriginalIdentity,
     NginxFileIdentity? TemporaryIdentity,
     NginxFileIdentity? PublishedIdentity,
     bool Changed,
-    bool Deleted);
+    bool Deleted,
+    long? ReadBytes = null);
 
 public sealed record NginxPublicationResult(
     bool Success,
@@ -102,6 +107,63 @@ public sealed class NginxHeldProof : IDisposable
         {
             _release();
         }
+    }
+}
+
+/// <summary>
+/// A log that nginx writes, kept open from before the child replaces or deletes it. nginx writes on into that file
+/// until it reopens its logs, and once the file has lost its name those lines can be read only through this handle.
+/// </summary>
+internal sealed class NginxKeptLog(string path, SafeFileHandle old) : IDisposable
+{
+    private SafeFileHandle? _current;
+
+    internal string Path { get; } = path;
+
+    /// <summary>The byte of the old file behind which no line is in the log under its name yet.</summary>
+    internal long Copied { get; set; }
+
+    /// <summary>
+    /// Adds the whole lines behind <see cref="Copied"/> to the log under its name. That log is opened once, before
+    /// nginx reopens it and makes itself the owner. After an exception nobody knows how much was added, so this must
+    /// not be called again.
+    /// </summary>
+    internal void CopyLateLines()
+    {
+        if (_current is null)
+        {
+            try
+            {
+                _current = NginxWriterProbe.OpenForAppend(Path);
+            }
+            catch (FileNotFoundException)
+            {
+                // The child deleted the log: nginx makes it again at the reopen, if it still writes it.
+                return;
+            }
+        }
+
+        // No log line comes near this length, so a piece without a line end is half a line whose rest follows.
+        var buffer = new byte[256 * 1024];
+        int read;
+        while ((read = RandomAccess.Read(old, buffer, Copied)) > 0)
+        {
+            int wholeLines = buffer.AsSpan(0, read).LastIndexOf((byte)'\n') + 1;
+            if (wholeLines == 0)
+            {
+                return;
+            }
+
+            // The handle appends, so the offset has no meaning.
+            RandomAccess.Write(_current, buffer.AsSpan(0, wholeLines), fileOffset: 0);
+            Copied += wholeLines;
+        }
+    }
+
+    public void Dispose()
+    {
+        old.Dispose();
+        _current?.Dispose();
     }
 }
 
@@ -140,6 +202,9 @@ public sealed class NginxReopenCheck : IAsyncDisposable
     internal string? ResultPath { get; }
     internal bool ExpectsPublication { get; }
 
+    /// <summary>The logs with a writer, by path. One the child replaced or deleted is taken out to copy its late lines.</summary>
+    internal Dictionary<string, NginxKeptLog> KeptLogs { get; init; } = [];
+
     /// <summary>
     /// How long a stopped log child that already published its rewrite is left to finish before it is killed.
     /// </summary>
@@ -156,6 +221,11 @@ public sealed class NginxReopenCheck : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return ValueTask.CompletedTask;
+        }
+
+        foreach (NginxKeptLog log in KeptLogs.Values)
+        {
+            log.Dispose();
         }
 
         Exception? cleanupError = null;

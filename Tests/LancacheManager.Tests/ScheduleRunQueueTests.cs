@@ -1886,7 +1886,7 @@ public sealed class ScheduleRunQueueTests
         }
     }
 
-    private sealed class LoopProbe(
+    internal sealed class LoopProbe(
         string serviceKey,
         bool runOnStartup = false,
         bool queueManualRuns = true,

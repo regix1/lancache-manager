@@ -47,8 +47,9 @@ public class SessionService
     private static readonly SemaphoreSlim _authDisabledAdminLock = new(1, 1);
 
     // Process-wide cache of the single session every X-Api-Key caller runs as, static for the same reason
-    // as the pair above. Only the id is kept: the key authenticates each request on its own, so nothing
-    // asks this session for a token and no copy of one is left behind.
+    // as the pair above, and stored as AppState.ApiKeySessionId so a restart uses the same session. Only
+    // the id is kept: the key authenticates each request on its own, so nothing asks this session for a
+    // token and no copy of one is left behind.
     private static Guid? _apiKeySession;
     private static readonly SemaphoreSlim _apiKeySessionLock = new(1, 1);
 
@@ -527,9 +528,10 @@ public class SessionService
     /// with no row behind it fails that write instead of the read.
     ///
     /// One session is reused for every key-authenticated request, because authentication runs on every
-    /// request and minting per call would add a row per scrape for anything polling with the header. The
-    /// cached session is revalidated against the database on each call, so rotating the key - which
-    /// revokes every session - or revoking this one by hand simply produces a fresh one.
+    /// request and minting per call would add a row per scrape for anything polling with the header. Its
+    /// id is stored, so a restart uses the same row. The session is revalidated against the database on
+    /// each call, so rotating the key - which revokes every session - or revoking this one by hand simply
+    /// produces a fresh one.
     ///
     /// Returns null when the key does not match or the database could not answer, leaving the caller to
     /// carry on as it did before this session existed. Repeated attempts inside
@@ -561,8 +563,10 @@ public class SessionService
 
             try
             {
-                if (_apiKeySession is { } cachedId && await GetLiveSessionAsync(cachedId) is { } reused)
+                if ((_apiKeySession ?? _stateService.GetState().ApiKeySessionId) is { } knownId
+                    && await GetLiveSessionAsync(knownId) is { } reused)
                 {
+                    _apiKeySession = reused.Id;
                     _apiKeySessionRetryAfterUtc = DateTime.MinValue;
                     return reused;
                 }
@@ -574,6 +578,14 @@ public class SessionService
 
                 _apiKeySession = session.Id;
                 _apiKeySessionRetryAfterUtc = DateTime.MinValue;
+                try
+                {
+                    _stateService.UpdateState(state => state.ApiKeySessionId = session.Id);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not store the API key session id; the next start creates another session");
+                }
                 _logger.LogInformation("Created shared API key session {SessionId}", session.Id);
                 return session;
             }

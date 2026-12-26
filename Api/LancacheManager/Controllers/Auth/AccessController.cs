@@ -341,7 +341,7 @@ public sealed class AccessController : ControllerBase
         {
             return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Error("The main administrator must authorize this change"));
         }
-        if (!_accessService.RemoveLogin(id))
+        if (!_accessService.RemoveLogin(id, await _accessService.HasOwnerPasswordAsync()))
         {
             return NotFound(ApiResponse.Error("Login service was not found"));
         }

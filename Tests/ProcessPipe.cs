@@ -7,7 +7,7 @@ internal static class ProcessPipe
     private sealed record Connection(string Command, string[] Arguments, string ProgressPath, int ProcessId,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EvidencePath);
 
-    private sealed record Step(JsonElement Checkpoint, int? ExitCode, JsonElement? Report = null);
+    private sealed record Step(JsonElement Checkpoint, int? ExitCode, JsonElement? Report = null, int? CpuSeconds = null);
 
     public static async Task<int> RunAsync(string command, string[] arguments, string progressPath,
         string controlFile, string failure, bool reportMode = false, string? evidencePath = null)
@@ -48,6 +48,12 @@ internal static class ProcessPipe
                 var completed = step.Checkpoint.TryGetProperty("status", out var status) && status.GetString() == "completed";
                 await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new { @event = completed ? "complete" : "progress" }));
                 await Console.Out.FlushAsync(timeout.Token);
+            }
+            // Works like a program that unpacks a file: it uses the processor and reports nothing.
+            if (step.CpuSeconds is { } seconds)
+            {
+                TimeSpan worked = Environment.CpuUsage.TotalTime + TimeSpan.FromSeconds(seconds);
+                while (Environment.CpuUsage.TotalTime < worked) { }
             }
             if (step.ExitCode is not { } exitCode) continue;
             if (exitCode != 0)

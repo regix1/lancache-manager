@@ -364,10 +364,10 @@ public class ScheduledPrefillConfigController : ControllerBase
     }
 
     /// <summary>
-    /// Runs one named platform's scheduled prefill immediately, leaving every other platform alone.
+    /// Runs one scheduled prefill immediately, leaving every other schedule alone, those of the same platform too.
     /// </summary>
     /// <remarks>
-    /// Backs the per-service Run button on the Schedules page. The whole-schedule Run Now posts to
+    /// Backs the per-schedule Run button on the Schedules page. The whole-schedule Run Now posts to
     /// <c>POST api/system/schedules/{serviceKey}/run</c> and runs every enabled service, because
     /// <c>scheduledPrefill</c> is one registry key and the trigger behind it takes no arguments.
     /// </remarks>
@@ -387,10 +387,10 @@ public class ScheduledPrefillConfigController : ControllerBase
 
         var active = _operationTracker.GetActiveOperations(OperationType.ScheduledPrefill).ToList();
         if (active.Any(operation => operation.Metadata is ScheduledPrefillServiceRunState state
-            && state.ServiceId == platform))
+            && state.ScheduleId == scheduleId))
         {
             return Conflict(ApiResponse.Conflict(
-                $"Scheduled prefill for {platform} is already running"));
+                $"Scheduled prefill '{schedule.ScheduleName}' for {platform} is already running"));
         }
 
         var actor = await _scheduleExecutions.ResolveActorAsync(
@@ -400,7 +400,7 @@ public class ScheduledPrefillConfigController : ControllerBase
         if (operationId is null)
         {
             return Conflict(ApiResponse.Conflict(
-                $"Scheduled prefill for {platform} is already running"));
+                $"Scheduled prefill '{schedule.ScheduleName}' for {platform} is already running"));
         }
 
         return Accepted(new { operationId });

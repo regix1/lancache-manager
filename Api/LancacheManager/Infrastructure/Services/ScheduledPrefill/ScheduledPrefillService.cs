@@ -5,6 +5,7 @@ using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
+using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -47,9 +48,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     private readonly object _scheduleLock = new();
 
     /// <summary>
-    /// Platforms that have actually run at least once in this process. The due-check reads it from the
-    /// base scheduling loop between runs; the per-service tasks of one run write it concurrently, so
-    /// every write takes the set as its lock. Backs the startup-only (<c>-1</c>) due-check, which
+    /// Schedules with no startup run left in this process: they ran, or were saved after the app started. The
+    /// due-check reads it from the base scheduling loop between runs; the per-service tasks of one run write it
+    /// concurrently, so every write takes the set as its lock. Backs the startup-only (<c>-1</c>) due-check, which
     /// fires once per process and ignores the persisted last-run.
     /// </summary>
     private readonly HashSet<Guid> _ranThisProcess = new();
@@ -174,7 +175,10 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 }
             }
 
-            return _stateService.UpdateScheduledPrefillConfig(update, removedIds =>
+            HashSet<Guid> startupOnly = _stateService.GetScheduledPrefillConfig().GetSchedulesInRunOrder()
+                .Where(schedule => schedule is { Enabled: true, IntervalHours: -1d, CustomSchedule: null })
+                .Select(schedule => schedule.ScheduleId).ToHashSet();
+            ScheduledPrefillConfigDto saved = _stateService.UpdateScheduledPrefillConfig(update, removedIds =>
             {
                 if (removedIds.Count > 0 && (recovering || removedIds.Overlaps(activeIds)))
                     throw new ConflictException("An active or recovering scheduled prefill record cannot be deleted.")
@@ -182,6 +186,12 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                         StageKey = "errors.prefill.scheduleRunning"
                     };
             });
+            // A schedule that becomes startup-only with this save runs at the next app start, not now. One that was
+            // startup-only before keeps the startup run it may still be waiting for.
+            lock (_ranThisProcess)
+                _ranThisProcess.UnionWith(saved.GetSchedulesInRunOrder()
+                    .Select(schedule => schedule.ScheduleId).Where(id => !startupOnly.Contains(id)));
+            return saved;
         }
     }
 
@@ -366,7 +376,7 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
     /// <summary>True while a due schedule waits. It starts by itself, at the first tick after the wait has ended.</summary>
     internal bool IsQueued(ScheduledPrefillServiceConfigDto schedule)
     {
-        if (!IsDue(schedule)) return false;
+        if (!IsDue(schedule) || !ScheduleTiming.IsWithinWindow(schedule.CustomSchedule, DateTime.UtcNow)) return false;
         using IServiceScope scope = _scopeFactory.CreateScope();
         return MustWait(PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId), schedule.ScheduleId);
     }
@@ -421,6 +431,14 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
 
                 if (IsDue(schedule))
                 {
+                    // Its planned time was missed, or waited until the hours it may start in were over. That time is
+                    // skipped and the next one counts.
+                    if (!ScheduleTiming.IsWithinWindow(schedule.CustomSchedule, DateTime.UtcNow))
+                    {
+                        StampScheduleBasis([schedule]);
+                        continue;
+                    }
+
                     scope ??= _scopeFactory.CreateScope();
                     PrefillDaemonServiceBase? daemon = PrefillDaemonServiceBase.ResolveDaemon(scope.ServiceProvider, schedule.ServiceId);
                     if (MustWait(daemon, schedule.ScheduleId))
@@ -540,7 +558,9 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 bool bypassDueCheck = trigger is RunTrigger.Manual or RunTrigger.RunAll;
                 dueServices = config.GetSchedulesInRunOrder()
                     .Where(schedule => candidates.Contains(schedule.ScheduleId) && schedule.Enabled)
-                    .Where(schedule => bypassDueCheck || IsDue(schedule)).ToList();
+                    // The hours can end while the tick waits for a container; the next tick then skips that time.
+                    .Where(schedule => bypassDueCheck || IsDue(schedule)
+                        && ScheduleTiming.IsWithinWindow(schedule.CustomSchedule, DateTime.UtcNow)).ToList();
                 foreach (var schedule in dueServices)
                     if (TryClaimRun(schedule, out var claimId))
                         claimedPlatforms.Add(schedule.ScheduleId, claimId);
@@ -912,6 +932,19 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
                 var run = daemon.GetRun(session.Id, status.RunId);
                 if (status.CompletedAtUtc.HasValue)
                 {
+                    // A run that ended while the app was down moves the schedule on, as one this process watched does.
+                    // A start the container refused is listed as an ended run too, and its schedule stays due
+                    // (_staysDueStageKeys). An interrupted run can carry the last two reasons as well, but it lost its
+                    // game history.
+                    if (status is not { HistoryIncomplete: false, Snapshot.Reason: "run-limit" or "instance-changed" or "outcome-unknown" })
+                    {
+                        string key = scheduleId.ToString("N");
+                        lock (_scheduleLock)
+                        {
+                            if (_stateService.GetScheduledPrefillServiceLastRun(key) < status.CompletedAtUtc)
+                                _stateService.SetScheduledPrefillServiceLastRun(key, status.CompletedAtUtc.Value);
+                        }
+                    }
                     // The rule a watched run ends by: a run in which some game landed is a run, failed games or an early stop included.
                     if (status.Snapshot.State is "completed" or "failed"
                         && status.Snapshot.CompletedApps + status.Snapshot.CachedApps > 0

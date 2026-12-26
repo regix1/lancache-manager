@@ -708,6 +708,8 @@ public class StatsController : ControllerBase
             return Conflict(new OperationConflictResponse { StageKey = "errors.conflict.evictionResetBusy" });
         }
 
+        // Also when no download was left to reset, so a second press finishes a first one that stopped here.
+        await _reconciliationService.UnevictDetectionsAsync(_context, CancellationToken.None);
         await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
         await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
         return Ok(new EvictionResetResponse { Reset = resetCount.Value });

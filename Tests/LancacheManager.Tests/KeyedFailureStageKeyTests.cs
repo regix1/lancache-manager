@@ -1079,6 +1079,8 @@ public sealed class KeyedFailureStageKeyTests
         services.AddSingleton<IOperationConflictChecker>(checker);
         services.AddSingleton<IOperationWaitlist>(queue);
         services.AddSingleton(notifications);
+        // An eviction removal reads the logs to their end before it purges them.
+        services.AddSingleton<RustLogProcessorService>(new UnmappedFileRemovalTests.ScriptedImporter());
         return services.BuildServiceProvider();
     }
 

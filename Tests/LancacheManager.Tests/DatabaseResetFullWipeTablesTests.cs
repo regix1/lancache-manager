@@ -410,7 +410,7 @@ public sealed class DatabaseResetFullWipeTablesTests
             transaction,
             StringComparison.Ordinal);
         var firstMutationBranch = source.IndexOf(
-            "if (tablesToClear.Contains(\"Downloads\") && !tablesToClear.Contains(\"LogEntries\"))",
+            "foreach (var tableName in orderedTables)",
             transaction,
             StringComparison.Ordinal);
 

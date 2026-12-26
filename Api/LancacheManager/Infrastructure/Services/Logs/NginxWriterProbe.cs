@@ -5,6 +5,8 @@ namespace LancacheManager.Infrastructure.Services;
 
 internal static class NginxWriterProbe
 {
+    private const int SetStatusFlags = 4;
+    private const int AppendFlag = 1024;
     private const int SetLease = 1024;
     private const int SetOwner = 15;
     private const int OwnerThread = 0;
@@ -20,6 +22,26 @@ internal static class NginxWriterProbe
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
         return ReadIdentity(stream.SafeFileHandle);
+    }
+
+    /// <summary>
+    /// Opens a log so that each write lands at its end, whatever another program wrote there meanwhile.
+    /// <see cref="FileMode.Append"/> writes at the end it saw when it opened, over the lines nginx added since.
+    /// </summary>
+    internal static SafeFileHandle OpenForAppend(string path)
+    {
+        SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Write,
+            FileShare.ReadWrite | FileShare.Delete);
+        if (Fcntl(handle.DangerousGetHandle().ToInt32(), SetStatusFlags, AppendFlag) != 0)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            throw new IOException(
+                $"Could not open '{path}' to append to it",
+                new System.ComponentModel.Win32Exception(error));
+        }
+
+        return handle;
     }
 
     internal static bool IsOpenRefused(string path)
@@ -254,7 +276,7 @@ internal static class NginxWriterProbe
         }
     }
 
-    private static NginxFileIdentity ReadIdentity(SafeFileHandle handle)
+    internal static NginxFileIdentity ReadIdentity(SafeFileHandle handle)
     {
         if (OperatingSystem.IsWindows())
         {

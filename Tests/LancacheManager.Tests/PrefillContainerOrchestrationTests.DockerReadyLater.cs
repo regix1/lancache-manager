@@ -407,6 +407,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         FakeContainer waiting = Assert.IsType<FakeContainer>(gateway.FindByName(ScopedSteamContainerName));
         waiting.Running = newContainerRunning;
         PrefillSessionStatus attemptStatus = (await GetRowAsync(options, attemptId))!.Status;
+        // The start's lists are refused, so its work is still owed when the next session opens.
+        BreakDocker(gateway, ListsRefused);
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(LateDockerLimit);
+        RepairDocker(gateway);
 
         await OpenOwnSessionAsync(daemon).WaitAsync(LateDockerLimit);
 

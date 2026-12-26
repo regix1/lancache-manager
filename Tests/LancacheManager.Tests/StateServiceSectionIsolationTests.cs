@@ -526,6 +526,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         DefaultGuestRefreshRate = RefreshRate.Relaxed,
         GuestRefreshRateLocked = false,
         SharedAdminSessionId = Guid.Parse("11111111-2222-3333-4444-555555555555"),
+        ApiKeySessionId = Guid.Parse("22222222-3333-4444-5555-666666666666"),
         DefaultGuestUseLocalTimezone = true,
         DefaultGuestUseUtcTimezone = true,
         DefaultGuestUse24HourFormat = false,

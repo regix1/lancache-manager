@@ -55,9 +55,11 @@ public sealed class DatabaseResetBesideEvictedRecoveryTests
                 applicationLifetime: null!,
                 new ProcessManager(NullLogger<ProcessManager>.Instance),
                 tracker))
+            .AddSingleton(new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance))
             .BuildServiceProvider();
+        string root = Path.Combine(Path.GetTempPath(), "lm-reset-recovery-" + Guid.NewGuid().ToString("N"));
         var paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
-        ((PathResolverProxy)(object)paths).Root = Path.Combine(Path.GetTempPath(), "lm-reset-recovery-" + Guid.NewGuid().ToString("N"));
+        ((PathResolverProxy)(object)paths).Root = root;
         await using var serviceContext = await database.Factory.CreateDbContextAsync();
         var service = new DatabaseService(
             serviceContext,
@@ -70,7 +72,7 @@ public sealed class DatabaseResetBesideEvictedRecoveryTests
             epicMappingService: null!,
             serviceProvider: app,
             cacheManagementService: null!,
-            stateRepository: null!,
+            stateRepository: StateTestMethods.CreateStateService(root),
             datasourceService: null!,
             operationTracker: tracker);
         var operationId = tracker.RegisterOperation(OperationType.DatabaseReset, "Database reset", new CancellationTokenSource());

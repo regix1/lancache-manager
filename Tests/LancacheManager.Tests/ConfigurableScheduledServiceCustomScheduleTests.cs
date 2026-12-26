@@ -230,6 +230,30 @@ public class ConfigurableScheduledServiceCustomScheduleTests
         Assert.Equal(2, service.Logger.CountWarningsContaining("has no next run"));
     }
 
+    // ---- A person's Run Now is not held to the schedule's hours ----
+
+    [Fact]
+    public async Task HeldRunReleasedOutsideItsHours_WithARunNowInTheSamePass_RunsAsync()
+    {
+        using var service = new CustomScheduleProbeService(TimeSpan.FromHours(6));
+        service.SetRunOnStartup(false);
+        service.UpdateCustomSchedule(ScheduleRunsInsideItsHoursTests.Hours(open: false));
+        // Both wait before the loop starts, so its first pass takes them together.
+        await service.HoldRunAsync(new RunNotice(NotificationMode.All, RunTrigger.Scheduled), _ => { });
+        service.ReleaseHeldRun(_ => null);
+        await service.TryTriggerImmediateRunAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual));
+
+        await service.StartAsync(CancellationToken.None);
+        try
+        {
+            await service.FirstRun.WaitAsync(Timeout);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+        }
+    }
+
     // ---- The other scheduling base honors a schedule the same way ----
 
     [Fact]

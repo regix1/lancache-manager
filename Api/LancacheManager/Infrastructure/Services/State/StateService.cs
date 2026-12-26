@@ -2098,11 +2098,9 @@ public class StateService : IStateService
                 current.ScheduledPrefillServiceLastRunUtc.Comparer);
             state.ScheduledPrefillServiceLastActualRunUtc = new(current.ScheduledPrefillServiceLastActualRunUtc,
                 current.ScheduledPrefillServiceLastActualRunUtc.Comparer);
-            var previousEnabled = current.ScheduledPrefill
+            Dictionary<string, ScheduledPrefillServiceConfigDto> previousSchedules = current.ScheduledPrefill
                 .GetSchedulesInRunOrder()
-                .ToDictionary(
-                    schedule => schedule.ScheduleId.ToString("N"),
-                    schedule => schedule.Enabled);
+                .ToDictionary(schedule => schedule.ScheduleId.ToString("N"));
             var validated = CopyConfig(ScheduledPrefillConfigFactory.Validate(update(CopyConfig(current.ScheduledPrefill))));
             var retainedIds = validated.GetSchedulesInRunOrder()
                 .Select(schedule => schedule.ScheduleId)
@@ -2131,14 +2129,17 @@ public class StateService : IStateService
             {
                 var key = schedule.ScheduleId.ToString("N");
                 var hasExistingLastRun = state.ScheduledPrefillServiceLastRunUtc.ContainsKey(key);
-                var wasEnabledBefore = previousEnabled.TryGetValue(key, out var enabledBefore) && enabledBefore;
+                ScheduledPrefillServiceConfigDto? previous = previousSchedules.GetValueOrDefault(key);
+                bool customScheduleChanged = schedule.CustomSchedule is not null
+                    && StoredVersion.Of(schedule.CustomSchedule) != StoredVersion.Of(previous?.CustomSchedule);
 
                 if (ScheduledPrefillRunGates.ShouldAnchorFirstRunOnSave(
                         schedule.Enabled,
                         schedule.IntervalHours,
                         hasExistingLastRun,
-                        wasEnabledBefore,
-                        schedule.CustomSchedule))
+                        wasEnabledBefore: previous?.Enabled == true,
+                        schedule.CustomSchedule,
+                        customScheduleChanged))
                 {
                     state.ScheduledPrefillServiceLastRunUtc[key] = anchoredAt;
                 }

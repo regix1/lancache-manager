@@ -133,25 +133,27 @@ public sealed class EpicSignInMappingTests
     }
 
     [Fact]
-    public async Task AMappingThatNeverGetsAnswersEndsWithinTheSignInWindowAndKeepsTheGamesReadAsync()
+    public async Task AMappingThatNeverGetsAnswersEndsAtTheReadsOwnTimeLimitAndKeepsTheGamesReadAsync()
     {
         using var rig = new Rig();
+        rig.Service.SignInMappingLimit = TimeSpan.FromSeconds(2);
         rig.Handler.Assets = TwoGames;
         rig.Handler.Before = (request, cancellationToken) => request.RequestUri!.AbsolutePath.StartsWith("/catalog/", StringComparison.Ordinal)
             && request.RequestUri.Query.Contains("id=cb", StringComparison.Ordinal)
             ? Task.Delay(Timeout.Infinite, cancellationToken)
             : Task.CompletedTask;
         var start = await rig.BeginAsync();
-        var login = rig.Fixture.Epic.ContinueIntegrationLogin(rig.Fixture.Owner, start.AttemptId);
-        rig.Fixture.Epic.SetIntegrationLoginExpiry(login, DateTime.UtcNow.AddSeconds(2));
         var submitted = DateTime.UtcNow;
 
         await rig.SubmitAsync(start.AttemptId);
         await rig.MappingEndsAsync();
 
         Assert.True(DateTime.UtcNow - submitted < TimeSpan.FromSeconds(10));
-        // The window's end is the app's limit, so the run ends red, not gray as a person's cancel does.
-        Assert.Equal("failed", Assert.Single(rig.Tracker.GetRuns().Runs).Status);
+        // The read's limit is the app's own, so the run ends red, not gray as a person's cancel does.
+        OperationRun run = Assert.Single(rig.Tracker.GetRuns().Runs);
+        Assert.Equal("failed", run.Status);
+        // The sign-in itself was in time.
+        Assert.DoesNotContain("attemptExpired", $"{run.Message} {run.Error} {run.FailureReason?.StageKey}", StringComparison.Ordinal);
         Assert.True(rig.Service.IsAuthenticated);
         // The game read before the stall is kept under its real title; the one in flight is left out.
         await using var db = await rig.Databases.CreateDbContextAsync();

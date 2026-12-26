@@ -751,11 +751,11 @@ public class PersistentPrefillController : ControllerBase
     }
 
     /// <summary>
-    /// Clears logins for every registered service.
+    /// Clears logins for every registered service that has one: Steam, Epic and Xbox.
     /// </summary>
     /// <remarks>
-    /// Admin "clear all logins" action: for every registered service, forget its login with a HARD
-    /// guarantee. A RUNNING session is cleared via <see cref="PrefillDaemonServiceBase.ForgetRunningPersistentLoginAsync(string, CancellationToken)"/>,
+    /// Admin "clear all logins" action: for every registered service with a login, forget it with a HARD
+    /// guarantee. Battle.net and Riot containers have none and are left alone. A RUNNING session is cleared via <see cref="PrefillDaemonServiceBase.ForgetRunningPersistentLoginAsync(string, CancellationToken)"/>,
     /// which logs out in place, VERIFIES that against the daemon's live status, and escalates to
     /// terminating the container + deleting its named auth volume when the logout did not verifiably
     /// take (an un-updated image reports success while its volume login survives). When no session is

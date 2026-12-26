@@ -288,11 +288,12 @@ public class DatabaseResetProgressContractTests
             applicationLifetime: null!,
             new ProcessManager(NullLogger<ProcessManager>.Instance),
             tracker);
-        await using var services = new ServiceCollection().AddSingleton(owner).AddSingleton<IOperationConflictChecker>(new OperationConflictChecker(tracker, owner, NullLogger<OperationConflictChecker>.Instance)).BuildServiceProvider();
-        var paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
-        ((PathResolverProxy)(object)paths).Root = Path.Combine(
+        await using ServiceProvider services = new ServiceCollection().AddSingleton(owner).AddSingleton(new PrefillSessionService(database.Factory, NullLogger<PrefillSessionService>.Instance)).AddSingleton<IOperationConflictChecker>(new OperationConflictChecker(tracker, owner, NullLogger<OperationConflictChecker>.Instance)).BuildServiceProvider();
+        string root = Path.Combine(
             Path.GetTempPath(),
             "lcm-reset-log-lock-" + Guid.NewGuid().ToString("N"));
+        var paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
+        ((PathResolverProxy)(object)paths).Root = root;
         var logoutsWithoutLock = new List<bool>();
         var deletesUnderLock = new List<bool>();
         var logger = new CapturingLogger<DatabaseService>
@@ -324,7 +325,7 @@ public class DatabaseResetProgressContractTests
             epicMappingService: null!,
             services,
             cacheManagementService: null!,
-            stateRepository: null!,
+            StateTestMethods.CreateStateService(root),
             datasourceService: null!,
             tracker);
 

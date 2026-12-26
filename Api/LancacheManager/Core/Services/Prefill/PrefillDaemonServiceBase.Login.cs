@@ -3938,8 +3938,9 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     /// <summary>
-    /// Forgets every registered service's persistent login with a HARD guarantee, one result row per
-    /// resolvable daemon. A RUNNING session goes through <see cref="ForgetRunningPersistentLoginAsync"/>,
+    /// Forgets the persistent login of every registered service that has one, with a HARD guarantee and one
+    /// result row per resolvable daemon. Battle.net and Riot have no login, so their containers and volumes,
+    /// which hold only their settings and finished games, are left alone. A RUNNING session goes through <see cref="ForgetRunningPersistentLoginAsync"/>,
     /// which logs out in place, verifies that against the daemon's live status, and escalates to
     /// terminating the container + deleting its named auth volume when the logout did not verifiably
     /// take. With no session running, the service's persistent auth volume is removed outright so a
@@ -3956,7 +3957,7 @@ public abstract partial class PrefillDaemonServiceBase
         // report it instead of waiting for the same timeout again.
         var dockerUnavailable = false;
 
-        foreach (var service in Enum.GetValues<PrefillPlatform>())
+        foreach (PrefillPlatform service in Enum.GetValues<PrefillPlatform>().Where(platform => platform.RequiresLogin()))
         {
             var daemon = ResolveDaemon(provider, service);
             if (daemon is null)

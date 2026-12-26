@@ -57,6 +57,8 @@ public sealed class ForceStoppedRunOfOtherOwnersRequestWaitsTests
             .AddScoped(_ => database.Factory.CreateDbContext())
             .AddSingleton(host.Services.GetRequiredService<OperationStateService>())
             .AddSingleton(host.Services.GetRequiredService<IOperationConflictChecker>())
+            // The removal reads the logs to their end before it purges them.
+            .AddSingleton<RustLogProcessorService>(new UnmappedFileRemovalTests.ScriptedImporter())
             .BuildServiceProvider();
         var removals = host.Create<CacheReconciliationService>(services);
 

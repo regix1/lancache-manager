@@ -41,7 +41,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
     /// antiforgery services rather than the null stand-in the unexercised dependencies get. Nothing
     /// here reads the token; it is the real one so the call under test runs the way it runs in the app.
     /// </summary>
-    private static readonly AntiforgeryToken _antiforgeryToken = new ServiceCollection()
+    internal static readonly AntiforgeryToken _antiforgeryToken = new ServiceCollection()
         .AddLogging()
         .AddDataProtection().Services
         .AddAntiforgery()

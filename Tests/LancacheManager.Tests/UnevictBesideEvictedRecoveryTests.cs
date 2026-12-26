@@ -7,8 +7,8 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// The startup recovery of evicted games holds the detection-row lock from its read of the evicted Downloads to its
 /// save of an Evicted Items row for each game it found without one. Removing that game's evicted data while only its
-/// zero-byte Downloads remain clears the game's evicted mark; done inside that window, it must clear the mark after
-/// the save, or the removed game comes back in Evicted Items.
+/// zero-byte Downloads remain deletes the game's row; done inside that window, it must delete the row after the
+/// save, or the removed game comes back in Evicted Items.
 /// </summary>
 [Collection(nameof(DetectionRowLockCollection))]
 public sealed class UnevictBesideEvictedRecoveryTests

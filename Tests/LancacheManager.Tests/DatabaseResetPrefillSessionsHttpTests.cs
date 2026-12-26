@@ -167,7 +167,7 @@ public sealed class DatabaseResetPrefillSessionsHttpTests
 
     // One row in every table a foreign key links, each pointing at its parent. The suite database
     // keeps rows between tests, so the unique client address comes from a fresh Guid.
-    private static async Task SeedLinkedRowsAsync(IDbContextFactory<AppDbContext> contexts)
+    internal static async Task SeedLinkedRowsAsync(IDbContextFactory<AppDbContext> contexts)
     {
         var now = DateTime.UtcNow;
         var address = Guid.NewGuid().ToString("N");
@@ -254,7 +254,7 @@ public sealed class DatabaseResetPrefillSessionsHttpTests
         await seed.SaveChangesAsync();
     }
 
-    private static async Task<OperationInfo> WaitForOperationAsync(EndpointAuthorizationHost host, Guid operationId)
+    internal static async Task<OperationInfo> WaitForOperationAsync(EndpointAuthorizationHost host, Guid operationId)
     {
         var tracker = host.Application.Services.GetRequiredService<IUnifiedOperationTracker>();
         for (var attempt = 0; attempt < 400; attempt++)

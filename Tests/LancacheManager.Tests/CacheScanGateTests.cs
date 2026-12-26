@@ -990,7 +990,8 @@ public sealed class CacheScanGateTests
         var queue = new OperationWaitlistService(tracker,
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
             NullLogger<OperationWaitlistService>.Instance);
-        StatsController controller = NewStatsController(requestContext, tracker, queue, OperationConflictTestServices.Owner);
+        StatsController controller = NewStatsController(
+            requestContext, tracker, queue, OperationConflictTestServices.Owner, NewReconciliation(database));
 
         Task<ActionResult<EvictionResetResponse>> resetTask = controller.ResetEvictionsAsync();
         try
@@ -1118,7 +1119,8 @@ public sealed class CacheScanGateTests
         var queue = new OperationWaitlistService(tracker,
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
             NullLogger<OperationWaitlistService>.Instance);
-        StatsController controller = NewStatsController(requestContext, tracker, queue, OperationConflictTestServices.Owner);
+        StatsController controller = NewStatsController(
+            requestContext, tracker, queue, OperationConflictTestServices.Owner, NewReconciliation(database));
 
         var result = await controller.ResetEvictionsAsync();
 
@@ -1161,7 +1163,8 @@ public sealed class CacheScanGateTests
             var queue = new OperationWaitlistService(harness.Tracker,
                 OperationConflictTestServices.Create(harness.Tracker, NullLogger<OperationConflictChecker>.Instance),
                 NullLogger<OperationWaitlistService>.Instance);
-            StatsController controller = NewStatsController(requestContext, harness.Tracker, queue, harness.Owner);
+            StatsController controller = NewStatsController(
+                requestContext, harness.Tracker, queue, harness.Owner, NewReconciliation(database));
             var repair = OperationConflictTestServices.NewCacheClearRepair(Guid.NewGuid());
             await harness.Owner.PrepareRepairAsync(repair, CancellationToken.None);
             await harness.Owner.StartWorkAsync(repair.Id, "alpha", CancellationToken.None);
@@ -1323,11 +1326,12 @@ public sealed class CacheScanGateTests
         }
     }
 
-    private static StatsController NewStatsController(
+    internal static StatsController NewStatsController(
         AppDbContext requestContext,
         IUnifiedOperationTracker tracker,
         IOperationWaitlist queue,
-        OperationStateService owner)
+        OperationStateService owner,
+        CacheReconciliationService? reconciliation = null)
     {
         var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
         SetField(controller, "_context", requestContext);
@@ -1335,6 +1339,32 @@ public sealed class CacheScanGateTests
         SetField(controller, "_operationTracker", tracker);
         SetField(controller, "_operationQueue", queue);
         SetField(controller, "_operationStateService", owner);
+        SetField(controller, "_reconciliationService", reconciliation);
         return controller;
     }
+
+    /// <summary>
+    /// A reset that succeeds also takes the evicted mark off the detected games and services, so the scan service
+    /// behind it needs the parts that read and write those rows.
+    /// </summary>
+    internal static CacheReconciliationService WithDetectionRows(
+        CacheReconciliationService reconciliation, TestDatabase database)
+    {
+        var rows = new GameCacheDetectionDataService(
+            database.Factory, NullLogger<GameCacheDetectionDataService>.Instance);
+        var detection = (GameCacheDetectionService)RuntimeHelpers.GetUninitializedObject(typeof(GameCacheDetectionService));
+        SetField(detection, "_detectionDataService", rows);
+        SetField(detection, "_detectionCacheLock", new SemaphoreSlim(1, 1));
+        SetField(detection, "_logger", NullLogger<GameCacheDetectionService>.Instance);
+        SetField(reconciliation, "_logger", NullLogger<CacheReconciliationService>.Instance);
+        SetField(reconciliation, "_cacheDetections", rows);
+        SetField(reconciliation, "_evictedDetectionPreservationService", new EvictedDetectionPreservationService());
+        SetField(reconciliation, "_gameCacheDetectionService", detection);
+        return reconciliation;
+    }
+
+    private static CacheReconciliationService NewReconciliation(TestDatabase database) =>
+        WithDetectionRows(
+            (CacheReconciliationService)RuntimeHelpers.GetUninitializedObject(typeof(CacheReconciliationService)),
+            database);
 }

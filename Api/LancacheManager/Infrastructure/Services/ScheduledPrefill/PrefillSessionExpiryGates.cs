@@ -1,4 +1,5 @@
 using LancacheManager.Core.Services.SteamPrefill;
+using LancacheManager.Models;
 
 namespace LancacheManager.Infrastructure.Services.ScheduledPrefill;
 
@@ -21,13 +22,15 @@ public static class PrefillSessionExpiryGates
     /// flagged. Persistent sessions are never torn down by the reaper (see <see cref="ShouldTerminate"/>);
     /// this is the one-time, idempotent flip that asks the admin to re-login in place. The
     /// <c>!session.NeedsRelogin</c> guard matches the prior <c>CleanupExpiredSessions</c> behavior so an
-    /// already-flagged session does not keep re-firing the SignalR push on every tick.
+    /// already-flagged session does not keep re-firing the SignalR push on every tick. A Battle.net or
+    /// Riot session has no login to renew, so it is never flagged.
     /// </summary>
     public static bool ShouldFlagNeedsRelogin(DaemonSession session, DateTime nowUtc) =>
         session.IsPersistent &&
         session.Status == DaemonSessionStatus.Active &&
         IsExpired(session.ExpiresAt, nowUtc) &&
-        !session.NeedsRelogin;
+        !session.NeedsRelogin &&
+        session.Platform.ToPrefillPlatform()!.Value.RequiresLogin();
 
     /// <summary>
     /// True for an active, non-persistent session that has passed its expiry — it should be

@@ -577,7 +577,9 @@ public class LogsController : ControllerBase
             // terminal checkpoint persists its snapshotted positions; make the user stop (or
             // wait out) processing first instead of returning a success that does not stick. An
             // import that only waits for the logs reads its positions after this reset, so it does
-            // not refuse the reset although it already holds IsProcessing.
+            // not refuse the reset although it already holds IsProcessing. No page shows a live pass,
+            // so the reset waits for its end below; the pass saves its positions before it gives
+            // the logs back.
             if (_operationStateService.IngestHoldsLogs())
             {
                 return Conflict(ProcessingActive());

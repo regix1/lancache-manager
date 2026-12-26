@@ -200,26 +200,11 @@ public sealed class ThemeDeleteTests : IDisposable
     private Task StoreAsync(string file) => File.WriteAllTextAsync(PathOf(file), "name = \"Mine\"");
 
     /// <summary>The database refuses every change of a stored choice until <see cref="AllowChoiceWritesAsync"/>; reads go on.</summary>
-    internal static async Task RefuseChoiceWritesAsync(TestDbContextFactory contexts)
-    {
-        await using AppDbContext context = contexts.CreateDbContext();
-        await context.Database.ExecuteSqlRawAsync(
-            """
-            CREATE FUNCTION refuse_choice_write() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN
-                RAISE EXCEPTION 'the choice write was refused';
-            END
-            $$;
-            CREATE TRIGGER refuse_choice_write BEFORE UPDATE ON "UserPreferences"
-                FOR EACH ROW EXECUTE FUNCTION refuse_choice_write();
-            """);
-    }
+    internal static Task RefuseChoiceWritesAsync(TestDbContextFactory contexts)
+        => TestDatabase.RefuseWritesAsync(contexts, "UserPreferences", "UPDATE");
 
-    internal static async Task AllowChoiceWritesAsync(TestDbContextFactory contexts)
-    {
-        await using AppDbContext context = contexts.CreateDbContext();
-        await context.Database.ExecuteSqlRawAsync("DROP TRIGGER refuse_choice_write ON \"UserPreferences\"");
-    }
+    internal static Task AllowChoiceWritesAsync(TestDbContextFactory contexts)
+        => TestDatabase.AllowWritesAsync(contexts);
 
     private static async Task<Guid> SessionWithThemeAsync(
         TestDatabase database, UserPreferencesService preferences, string themeId)

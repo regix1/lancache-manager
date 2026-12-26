@@ -286,6 +286,24 @@ public abstract class ScheduledServiceBase : BackgroundService
     protected Task<RunNotice?> ConsumePendingDeferredRunAsync() => AskAsync<RunNotice?>(reply => new TakeOwed(reply));
 
     /// <summary>
+    /// Ends the <paramref name="owed"/> run the loop just took, and answers null, when it would start outside the hours
+    /// of the custom schedule: the download it waited for outlasted them, so the next planned time counts. A run that a
+    /// person's request is part of is never held to the hours: that request was taken in the same pass
+    /// (<paramref name="manualPending"/>) or raised the owed run's trigger.
+    /// </summary>
+    protected async Task<RunNotice?> SkipOutsideHoursAsync(RunNotice? owed, bool manualPending, string serviceKey)
+    {
+        if (owed is not { Trigger: RunTrigger.Scheduled } || manualPending
+            || ScheduleTiming.IsWithinWindow(ConfiguredCustomSchedule, DateTime.UtcNow))
+        {
+            return owed;
+        }
+
+        await EndRunAsync(owed, serviceKey, error: null, reason: null, canceled: false, report: true);
+        return null;
+    }
+
+    /// <summary>
     /// Takes the run this loop pass does: <paramref name="notice"/> when the loop top took one, else a
     /// request or owed run that arrived after the loop top looked, else a new one with
     /// <paramref name="trigger"/>. Taking a late request here is what keeps it from running a second
@@ -771,16 +789,25 @@ public abstract class ScheduledServiceBase : BackgroundService
     /// settings change ends it early, because the loop has to handle that wake. A wake whose request was
     /// dismissed before this check does not, so the retry keeps its full delay.
     /// </summary>
-    protected async Task WaitForRetryAsync(DateTime retryAt, CancellationToken cancellationToken)
+    /// <returns>
+    /// False when the custom schedule's hours ended meanwhile: the retry is dropped and <see cref="NextRunUtc"/> is
+    /// the next planned time. A settings change answers true, because the loop top has to handle it.
+    /// </returns>
+    protected async Task<bool> WaitForRetryAsync(DateTime retryAt, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested && retryAt > DateTime.UtcNow)
         {
             if (await InterruptibleDelayAsync(TimeUntil(retryAt), cancellationToken)
                 && (IntervalJustChanged || await HasPendingRunAsync()))
             {
-                return;
+                break;
             }
         }
+
+        CustomSchedule? schedule = ConfiguredCustomSchedule;
+        if (IntervalJustChanged || ScheduleTiming.IsWithinWindow(schedule, DateTime.UtcNow)) return true;
+        NextRunUtc = ComputeNextRun(schedule, TimeSpan.Zero);
+        return false;
     }
 
     public override void Dispose()
@@ -1050,7 +1077,8 @@ public abstract class ScheduledServiceBase : BackgroundService
     /// <returns>
     /// ShuttingDown is true when the caller's while loop should break because the service is
     /// stopping. RunFailed is true when the caller should continue straight to its next iteration
-    /// because this attempt already backed off via <see cref="ErrorRetryDelay"/>.
+    /// because this attempt already backed off via <see cref="ErrorRetryDelay"/>; it is false when the
+    /// retry was dropped (<see cref="WaitForRetryAsync"/>).
     /// </returns>
     protected async Task<(bool ShuttingDown, bool RunFailed)> RunScheduledWorkAsync(
         string serviceKey,
@@ -1144,9 +1172,11 @@ public abstract class ScheduledServiceBase : BackgroundService
         // Back off AFTER the finally above has cleared the flag and broadcast the end, so a
         // failed run does not sit falsely "running" (green dot) for the whole retry delay. A Run Now
         // wakes the back-off the way it wakes the interval sleep, so it does not wait out the retry.
-        if (runFailed && NextRunUtc is { } retryAt)
+        // A retry the hours no longer allow is dropped, and the page learns the next planned time.
+        if (runFailed && NextRunUtc is { } retryAt && !await WaitForRetryAsync(retryAt, cancellationToken))
         {
-            await WaitForRetryAsync(retryAt, cancellationToken);
+            runFailed = false;
+            broadcastEnd();
         }
 
         return (shuttingDown, runFailed);

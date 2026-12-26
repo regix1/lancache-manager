@@ -77,6 +77,10 @@ public class DatabaseController : ControllerBase
     /// <remarks>
     /// Uses the same wait-queue model as the full reset: a conflicting bulk operation parks this
     /// request instead of rejecting it.
+    ///
+    /// Some tables only make sense together, so naming one clears its partner too: <c>LogEntries</c>
+    /// and <c>Downloads</c> are always cleared as a pair. The answer to a request that started lists
+    /// every table being cleared.
     /// </remarks>
     /// <param name="request">The table names to clear; an empty or missing list is rejected.</param>
     [HttpDelete("tables")]
@@ -89,6 +93,8 @@ public class DatabaseController : ControllerBase
             return BadRequest(ApiResponse.Error("No tables specified for reset"));
         }
 
+        List<string> clearedTables = DatabaseService.ResolveResetTables(request.Tables);
+
         // Wait-queue model: conflicting requests are parked (visible waiting card), never 409'd.
         // Neither reset path has a single-flight guard of its own; the queue checks and starts under
         // one lock, so a second reset parks behind the first.
@@ -98,7 +104,7 @@ public class DatabaseController : ControllerBase
             OperationType.DatabaseReset, ConflictScope.Bulk(), "Database Reset",
             StartSelectedTablesResetAsync,
             // Only a reset of the same tables joins this one; a full reset or other tables wait on their own card.
-            DatabaseResetRequestKey.ForTables(request.Tables),
+            DatabaseResetRequestKey.ForTables(clearedTables),
             reportRefusal: false, notice: null, target: null);
         if (queueResponse.Status is OperationStartStatus.Queued or OperationStartStatus.AlreadyRunning)
         {
@@ -106,13 +112,13 @@ public class DatabaseController : ControllerBase
         }
 
         _logger.LogInformation("Started selective database reset operation: {OperationId}, Tables: {Tables}",
-            queueResponse.OperationId, string.Join(", ", request.Tables));
+            queueResponse.OperationId, string.Join(", ", clearedTables));
 
         return Accepted(new SelectedTablesResetResponse
         {
             Message = "Database reset started for selected tables",
             OperationId = queueResponse.OperationId,
-            Tables = request.Tables,
+            Tables = clearedTables,
             Status = OperationStatus.Running
         });
     }

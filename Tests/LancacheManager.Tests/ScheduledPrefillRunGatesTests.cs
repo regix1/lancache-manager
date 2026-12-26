@@ -467,6 +467,22 @@ public class ScheduledPrefillRunGatesTests
             schedule: MakeSchedule("0 2 * * *")));
     }
 
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]   // saved again unchanged -> the planned run stays
+    [InlineData(false, true, false)]   // disabled -> anchored when it is enabled
+    public void ShouldAnchorFirstRunOnSave_CustomScheduleOfAnEnabledService_AnchorsWhenItChanged(
+        bool enabled, bool customScheduleChanged, bool expected)
+    {
+        Assert.Equal(expected, ScheduledPrefillRunGates.ShouldAnchorFirstRunOnSave(
+            enabled,
+            intervalHours: 24d,
+            hasExistingLastRun: true,
+            wasEnabledBefore: true,
+            schedule: MakeSchedule("0 2 * * *"),
+            customScheduleChanged));
+    }
+
     [Fact]
     public void ShouldAnchorFirstRunOnLoad_CustomScheduleOnANonPositiveInterval_Seeds()
     {

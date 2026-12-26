@@ -329,18 +329,24 @@ public partial class OperationStateService
         }
     }
 
-    /// <summary>True while an import reads the logs; one that still waits for them does not count.</summary>
+    /// <summary>
+    /// True while an import started by hand reads the logs. One that still waits for them does not count, and
+    /// neither does a live pass: no page shows it, and whoever needs the logs waits for its end.
+    /// </summary>
     internal bool IngestHoldsLogs()
     {
+        LogFileLock? holder;
         _admissionGate.Wait();
         try
         {
-            return _logHolder is { Kind: LogFileLockKind.Ingest };
+            holder = _logHolder;
         }
         finally
         {
             _admissionGate.Release();
         }
+        return holder is { Kind: LogFileLockKind.Ingest }
+            && !(holder.OperationId is { } ingestId && _operationTracker.GetOperation(ingestId)?.LiveIngest == true);
     }
 
     /// <summary>False while a step holds the logs, so no speed tracker child starts during a step.</summary>

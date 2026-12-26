@@ -22,12 +22,12 @@ public sealed class OperationWaitlistRequestKeyTests
         var blocker = tracker.RegisterOperation(OperationType.CacheClearing, "Cache Clear (All)", new CancellationTokenSource());
 
         var downloads = await ResetTablesAsync(controller, "Downloads");
-        var logEntries = await ResetTablesAsync(controller, "LogEntries");
+        OperationStartResponse events = await ResetTablesAsync(controller, "Events");
         var everything = Waiting(await controller.ResetDatabaseAsync());
         var downloadsAgain = await ResetTablesAsync(controller, "Downloads");
         var everythingAgain = Waiting(await controller.ResetDatabaseAsync());
 
-        Assert.Equal(3, new[] { downloads.OperationId, logEntries.OperationId, everything.OperationId }.Distinct().Count());
+        Assert.Equal(3, new[] { downloads.OperationId, events.OperationId, everything.OperationId }.Distinct().Count());
         // The same tables, or the whole database again, is the same work: one card.
         Assert.Equal(downloads.OperationId, downloadsAgain.OperationId);
         Assert.Equal(everything.OperationId, everythingAgain.OperationId);
@@ -45,9 +45,9 @@ public sealed class OperationWaitlistRequestKeyTests
         var controller = new DatabaseController(null!, NullLogger<DatabaseController>.Instance, queue);
         var blocker = tracker.RegisterOperation(OperationType.CacheClearing, "Cache Clear (All)", new CancellationTokenSource());
 
-        var first = await ResetTablesAsync(controller, "Downloads", "LogEntries");
-        var reordered = await ResetTablesAsync(controller, "LogEntries", "Downloads");
-        var fewer = await ResetTablesAsync(controller, "LogEntries");
+        OperationStartResponse first = await ResetTablesAsync(controller, "Events", "ClientGroups");
+        OperationStartResponse reordered = await ResetTablesAsync(controller, "ClientGroups", "Events");
+        OperationStartResponse fewer = await ResetTablesAsync(controller, "Events");
 
         Assert.Equal(first.OperationId, reordered.OperationId);
         Assert.NotEqual(first.OperationId, fewer.OperationId);

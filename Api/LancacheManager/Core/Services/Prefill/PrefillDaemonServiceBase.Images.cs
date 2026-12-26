@@ -294,6 +294,19 @@ public abstract partial class PrefillDaemonServiceBase
 
     internal async Task ReconcilePersistentImageAsync(CancellationToken cancellationToken)
     {
+        // Docker was not ready at the start: this check connects it and makes up for that start's work, so nobody
+        // has to press Start first.
+        bool startWorkOwed;
+        lock (_dockerStartWorkSync)
+        {
+            startWorkOwed = _dockerStartWorkOwed;
+        }
+        if (startWorkOwed)
+        {
+            await ConnectDockerAsync(cancellationToken);
+            await RunOwedDockerStartWorkAsync(cancellationToken);
+        }
+
         if (!HasPersistentImageWork || !_containerGateway.IsAvailable)
         {
             return;
@@ -824,17 +837,21 @@ public abstract partial class PrefillDaemonServiceBase
                 throw ContainerRemovalFailure();
             }
 
-            var volumeResult = await ClearPersistentAuthVolumeAsync(cancellationToken);
-            if (volumeResult == PersistentVolumeClearResult.DockerUnavailable)
+            // The volume of a service without a login holds only its record of finished games, which a Stop keeps.
+            if (Platform.RequiresLogin())
             {
-                throw new ServiceUnavailableException("Docker did not answer while clearing the persistent login volume.")
+                PersistentVolumeClearResult volumeResult = await ClearPersistentAuthVolumeAsync(cancellationToken);
+                if (volumeResult == PersistentVolumeClearResult.DockerUnavailable)
                 {
-                    StageKey = "errors.prefill.dockerUnavailable"
-                };
-            }
-            if (volumeResult == PersistentVolumeClearResult.InUse)
-            {
-                throw new InvalidOperationException("The persistent login volume could not be cleared while canceling the pending image update.");
+                    throw new ServiceUnavailableException("Docker did not answer while clearing the persistent login volume.")
+                    {
+                        StageKey = "errors.prefill.dockerUnavailable"
+                    };
+                }
+                if (volumeResult == PersistentVolumeClearResult.InUse)
+                {
+                    throw new InvalidOperationException("The persistent login volume could not be cleared while canceling the pending image update.");
+                }
             }
         }
 

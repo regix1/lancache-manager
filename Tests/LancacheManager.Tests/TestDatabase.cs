@@ -79,17 +79,37 @@ internal sealed class TestDatabase : IAsyncDisposable
     /// <summary>The database refuses every delete of a row of <paramref name="table"/>, as a fault in that delete.</summary>
     public static async Task RefuseDeletesAsync(TestDbContextFactory contexts, string table)
     {
+        await RefuseWritesAsync(contexts, table, "DELETE", "refuse_row_delete");
+    }
+
+    /// <summary>
+    /// The database refuses the given <paramref name="writes"/> of a row of <paramref name="table"/>, for example
+    /// <c>INSERT OR UPDATE</c>, until <see cref="AllowWritesAsync"/>.
+    /// </summary>
+    public static async Task RefuseWritesAsync(
+        TestDbContextFactory contexts,
+        string table,
+        string writes,
+        string trigger = "refuse_row_write")
+    {
         var refusal = $$"""
-            CREATE FUNCTION refuse_row_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+            CREATE FUNCTION {{trigger}}() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
-                RAISE EXCEPTION 'the row delete was refused';
+                RAISE EXCEPTION 'the row % was refused', lower(TG_OP);
             END
             $$;
-            CREATE TRIGGER refuse_row_delete BEFORE DELETE ON "{{table}}"
-                FOR EACH ROW EXECUTE FUNCTION refuse_row_delete();
+            CREATE TRIGGER {{trigger}} BEFORE {{writes}} ON "{{table}}"
+                FOR EACH ROW EXECUTE FUNCTION {{trigger}}();
             """;
         await using var context = contexts.CreateDbContext();
         await context.Database.ExecuteSqlRawAsync(refusal);
+    }
+
+    /// <summary>Ends what <see cref="RefuseWritesAsync"/> started.</summary>
+    public static async Task AllowWritesAsync(TestDbContextFactory contexts)
+    {
+        await using var context = contexts.CreateDbContext();
+        await context.Database.ExecuteSqlRawAsync("DROP FUNCTION refuse_row_write() CASCADE");
     }
 
     /// <summary>

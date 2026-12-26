@@ -866,15 +866,18 @@ public partial class GameCacheDetectionService : IDisposable
             // Check for cancellation before finalizing
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Every full-scan report came from an empty index: nothing about the disk was
-            // observed, so replacing a non-empty snapshot would wipe real detections over a
-            // mount or path problem. Fail the operation visibly instead; a fresh install
-            // (no previous detections) still completes normally with an empty result.
+            // Every full-scan report came from an empty index. While games or services are stored
+            // whose downloads should still be cached, that is a mount or path problem, and
+            // replacing the snapshot would wipe real detections: fail the operation visibly
+            // instead. A fresh install, and a cache the app's own Clear emptied, complete
+            // normally with an empty result.
             if (fullScanReports > 0 && emptyIndexFullScanReports == fullScanReports)
             {
                 await using var snapshotContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-                var previousDetections = await snapshotContext.CachedGameDetections.CountAsync(cancellationToken);
-                if (previousDetections > 0)
+                int previousDetections = await snapshotContext.CachedGameDetections.CountAsync(g => !g.IsEvicted, cancellationToken)
+                    + await snapshotContext.CachedServiceDetections.CountAsync(s => !s.IsEvicted, cancellationToken);
+                if (previousDetections > 0
+                    && await LiveDownloads(snapshotContext, datasources.Select(datasource => datasource.Name)).AnyAsync(cancellationToken))
                 {
                     throw new InvalidOperationException(
                         $"Game detection indexed zero cache files in every scanned cache directory, but {previousDetections} previously detected entries exist. The previous snapshot was kept; verify the datasource cache paths point at real cache data.");
@@ -1643,13 +1646,9 @@ public partial class GameCacheDetectionService : IDisposable
                 empty => empty.CachePath,
                 (datasource, empty) => KeyValuePair.Create(datasource.Name.ToLowerInvariant(), empty))
             .ToDictionary();
-        List<string> datasourceNames = scannedByName.Keys.ToList();
 
         await using AppDbContext dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var liveDownloads = await dbContext.Downloads
-            .Where(d => datasourceNames.Contains(d.Datasource.ToLower())
-                && !d.IsEvicted
-                && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0))
+        var liveDownloads = await LiveDownloads(dbContext, scannedByName.Keys)
             .Select(d => new
             {
                 Datasource = d.Datasource.ToLower(),
@@ -1758,6 +1757,20 @@ public partial class GameCacheDetectionService : IDisposable
                 "common.notifications.warnings.cacheFoldersEmpty",
                 new Dictionary<string, object?> { ["folders"] = folders }));
         }
+    }
+
+    /// <summary>
+    /// The downloads of <paramref name="datasourceNames"/> whose files should still be in the cache folder: they
+    /// moved bytes and are not marked evicted. The app's own Clear of a folder marks its downloads, so an empty
+    /// folder without any of these is no fault.
+    /// </summary>
+    internal static IQueryable<Download> LiveDownloads(AppDbContext context, IEnumerable<string> datasourceNames)
+    {
+        // Lowercased, because a download's datasource can differ in case from its name.
+        List<string> names = datasourceNames.Select(name => name.ToLowerInvariant()).ToList();
+        return context.Downloads.Where(d => names.Contains(d.Datasource.ToLower())
+            && !d.IsEvicted
+            && (d.CacheHitBytes > 0 || d.CacheMissBytes > 0));
     }
 
     private Task SaveGamesToDatabaseAsync(

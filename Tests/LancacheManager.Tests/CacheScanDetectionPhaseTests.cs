@@ -37,7 +37,7 @@ namespace LancacheManager.Tests;
 // A registry holding a run starts it when the process-wide downloads-ended event fires, so these
 // tests share that event's collection and never see another class raise it mid-test.
 [Collection(nameof(DownloadsEndedEventCollection))]
-public sealed class CacheScanDetectionPhaseTests
+public sealed partial class CacheScanDetectionPhaseTests
 {
     [Theory]
     [InlineData(false, false)]
@@ -1359,6 +1359,7 @@ public sealed class CacheScanDetectionPhaseTests
         PhaseContext.SetField(ctx.Scan, "_datasourceService", ctx.Datasources);
         PhaseContext.SetField(ctx.Scan, "_cacheScanGate", Idle());
         var everyFolder = ctx.Datasources.GetDatasources().Select(source => source.CachePath).Distinct().ToList();
+        everyFolder.ForEach(Directory.Delete);
         var resultLine = JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["success"] = true,
@@ -2100,6 +2101,7 @@ public sealed class CacheScanDetectionPhaseTests
         PhaseContext.SetField(ctx.Scan, "_datasourceService", ctx.Datasources);
         PhaseContext.SetField(ctx.Scan, "_cacheScanGate", Idle());
         var cachePath = Assert.Single(ctx.Datasources.GetDatasources()).CachePath;
+        Directory.Delete(cachePath);
         PhaseContext.SetField(ctx.Scan, "_rustProcessHelper", new ScanResultRustProcessHelper(
             async (operationId, cancellationToken) =>
             {
@@ -2719,9 +2721,9 @@ public sealed class CacheScanDetectionPhaseTests
         Assert.True(stop.IsCancellationRequested, "the stop never landed, so the test proves nothing");
         await using var verify = new AppDbContext(database.Options);
         Assert.True((await verify.Downloads.SingleAsync()).IsEvicted);
-        // The repair run again after the restart evicts no row and ends before this step, so it must run now.
+        // The step finishes what the commit began; the repair run after a restart does it only when the app is gone.
         Assert.True((await verify.CachedGameDetections.SingleAsync()).IsEvicted,
-            $"the evict committed, but a stop after it skipped the detection rows for good ({stopped?.GetType().Name})");
+            $"the evict committed, but a stop after it skipped the detection rows ({stopped?.GetType().Name})");
         Assert.Null(stopped);
     }
 
@@ -3107,8 +3109,15 @@ public sealed class CacheScanDetectionPhaseTests
         return [.. games, .. services];
     }
 
-    /// <summary>One game or service of the given kind: an evicted download, its evicted detection row and maybe a cached download.</summary>
-    private static async Task SeedEvictedTargetAsync(TestDatabase database, EvictionScope scope, bool cachedDownloadLeft)
+    /// <summary>
+    /// One game or service of the given kind: an evicted download, its evicted detection row and maybe a download that
+    /// is not evicted and moved <paramref name="cachedBytes"/>.
+    /// </summary>
+    private static async Task SeedEvictedTargetAsync(
+        TestDatabase database,
+        EvictionScope scope,
+        bool cachedDownloadLeft,
+        long cachedBytes = 1024)
     {
         Download NewDownload(bool evicted)
         {
@@ -3125,6 +3134,7 @@ public sealed class CacheScanDetectionPhaseTests
                     _ => "wsus"
                 },
                 gameName: scope is EvictionScope.Epic or EvictionScope.Named ? "Target Game" : null,
+                bytes: evicted ? 1024 : cachedBytes,
                 isEvicted: evicted);
             download.EpicAppId = scope == EvictionScope.Epic ? "fn" : null;
             download.BattleNetAppId = scope == EvictionScope.Named ? "pro" : null;
@@ -3281,8 +3291,10 @@ public sealed class CacheScanDetectionPhaseTests
         }
         bool? secondStartedWhenRedone = null;
         var evictedRowsAtLastPurge = -1;
+        List<bool> keptUnreadLines = [];
         run.Rust.OnRun = async (index, operationId) =>
         {
+            keptUnreadLines.Add(run.Rust.Arguments.Contains("--keep-unread-lines", StringComparison.Ordinal));
             if (index == 1)
             {
                 // The stop arrives once the first datasource's child has rewritten its log.
@@ -3318,6 +3330,9 @@ public sealed class CacheScanDetectionPhaseTests
         });
         // The stopped run purged the first datasource; the repair purged every datasource again.
         Assert.Equal(names.Prepend(names[0]), run.Rust.Runs.Select(purge => Path.GetFileName(purge.Logs)));
+        // The repair reads the first log from its start again, where every line counts as unread, so only that purge
+        // takes unread lines.
+        Assert.Equal(names.Select(name => name != names[0]).Prepend(true), keptUnreadLines);
         Assert.Contains($"/{names[^1]}-evicted", run.Rust.Runs[^1].Input, StringComparison.Ordinal);
         // No evicted row went before every datasource's log was purged.
         Assert.Equal(datasourceCount * 2, evictedRowsAtLastPurge);
@@ -5101,6 +5116,9 @@ public sealed class CacheScanDetectionPhaseTests
         public CacheClearingService Clearing => _services.GetRequiredService<CacheClearingService>();
         public DatasourceService Datasources => _services.GetRequiredService<DatasourceService>();
         public RustLogProcessorService LogProcessor => _services.GetRequiredService<RustLogProcessorService>();
+        public GameCacheDetectionService Detection => _services.GetRequiredService<GameCacheDetectionService>();
+        /// <summary>Takes the place of an import pass to the end of the logs when it is set before anything asks for the importer.</summary>
+        public Func<ResolvedDatasource, Task<bool>>? OnImport { get; set; }
 
         public static async Task<RepairRun> CreateAsync(
             params (string Name, string[] LogFiles, bool CacheFiles)[] datasources)
@@ -5154,6 +5172,7 @@ public sealed class CacheScanDetectionPhaseTests
             var nginx = new SaveNginxLogRotationService(Path.Combine(root, "logs"), paths);
             var lifetime = new TestHostApplicationLifetime();
 
+            RepairRun run = null!;
             OperationStateService operationState = null!;
             GameCacheDetectionService detection = null!;
             var registrations = new ServiceCollection();
@@ -5199,16 +5218,18 @@ public sealed class CacheScanDetectionPhaseTests
                 Idle(),
                 operationState,
                 null!));
-            registrations.AddSingleton(container => new RustLogProcessorService(
-                NullLogger<RustLogProcessorService>.Instance,
-                paths,
-                notifications,
-                state,
-                container,
-                rust,
-                datasourceService,
-                tracker,
-                TimeProvider.System));
+            registrations.AddSingleton<RustLogProcessorService>(container => run.OnImport is { } onImport
+                ? new UnmappedFileRemovalTests.ScriptedImporter(paths, state, container, datasourceService) { OnRead = onImport }
+                : new RustLogProcessorService(
+                    NullLogger<RustLogProcessorService>.Instance,
+                    paths,
+                    notifications,
+                    state,
+                    container,
+                    rust,
+                    datasourceService,
+                    tracker,
+                    TimeProvider.System));
             registrations.AddSingleton(container => new CacheReconciliationService(
                 container,
                 NullLogger<CacheReconciliationService>.Instance,
@@ -5222,7 +5243,7 @@ public sealed class CacheScanDetectionPhaseTests
                 paths,
                 new GameCacheDetectionDataService(database.Factory, NullLogger<GameCacheDetectionDataService>.Instance),
                 detection,
-                evictedDetectionPreservationService: null!,
+                new EvictedDetectionPreservationService(),
                 operationQueue: null!,
                 lifetime,
                 capability,
@@ -5271,8 +5292,9 @@ public sealed class CacheScanDetectionPhaseTests
                         tracker,
                         NullLogger<BattleNetMappingService>.Instance),
                     NullLogger<BattleNetMappingStartupResolveService>.Instance));
+            run = new RepairRun(root, database, services, lifetime, state, rust, nginx, notificationState);
             await operationState.StartAsync(CancellationToken.None);
-            return new RepairRun(root, database, services, lifetime, state, rust, nginx, notificationState);
+            return run;
         }
 
         public OperationRepair ReadRepair(Guid operationId) =>
@@ -5445,6 +5467,8 @@ public sealed class CacheScanDetectionPhaseTests
                 Idle(),
                 operationStateService,
                 null!));
+            // An eviction removal reads the logs to their end before it purges them.
+            registrations.AddSingleton<RustLogProcessorService>(new UnmappedFileRemovalTests.ScriptedImporter());
             _services = registrations.BuildServiceProvider();
             _lifetime = new TestHostApplicationLifetime();
             _operationStateService = operationStateService = new OperationStateService(
