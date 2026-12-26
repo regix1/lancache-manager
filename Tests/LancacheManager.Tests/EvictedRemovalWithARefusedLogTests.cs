@@ -45,7 +45,7 @@ public sealed class EvictedRemovalWithARefusedLogTests
                 run.Rust.PermissionErrors = 1;
 
                 Guid removalId = await startAsync(run.Scan);
-                OperationInfo ended = await WaitForRemovalAsync(run.Tracker, removalId);
+                OperationInfo ended = await CacheScanDetectionPhaseTests.WaitForTerminalAsync(run.Tracker, removalId);
 
                 await using var check = new AppDbContext(run.Database.Options);
                 int kept = await check.Downloads.CountAsync(download => download.IsEvicted);
@@ -63,19 +63,5 @@ public sealed class EvictedRemovalWithARefusedLogTests
 
         Assert.True(wrong.Count == 0,
             "one log file the app may not read stopped the removal of evicted data:\n" + string.Join("\n", wrong));
-    }
-
-    /// <summary>
-    /// The removal's ending, waited for up to a minute: its import pass, purge and row deletes are dozens of small
-    /// steps, which together can take over 10 s while other tests use the processors.
-    /// </summary>
-    internal static async Task<OperationInfo> WaitForRemovalAsync(UnifiedOperationTracker tracker, Guid removalId)
-    {
-        DateTime deadline = DateTime.UtcNow.AddMinutes(1);
-        while (tracker.GetOperation(removalId)?.Status.IsTerminal() == false && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(10);
-        }
-        return await CacheScanDetectionPhaseTests.WaitForTerminalAsync(tracker, removalId);
     }
 }

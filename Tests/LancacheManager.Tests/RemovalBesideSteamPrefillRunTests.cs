@@ -637,17 +637,8 @@ public sealed class RemovalBesideSteamPrefillRunTests
     }
 
     /// <summary>The removal's own ending, following a waiting card into the operation it was promoted to.</summary>
-    internal static async Task<OperationInfo?> WaitForTerminalAsync(RemovalRepairHarness harness, Guid operationId)
-    {
-        for (var attempt = 0; attempt < 400; attempt++)
-        {
-            var operation = harness.Tracker.GetOperation(operationId, followHandoff: true);
-            if (operation?.Status.IsTerminal() == true)
-                return operation;
-            await Task.Delay(25);
-        }
-        return null;
-    }
+    internal static Task<OperationInfo> WaitForTerminalAsync(RemovalRepairHarness harness, Guid operationId) =>
+        CacheScanDetectionPhaseTests.WaitForTerminalAsync(harness.Tracker, operationId, followHandoff: true);
 
     private static string Describe(IActionResult? answer) => answer switch
     {

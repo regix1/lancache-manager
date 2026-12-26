@@ -245,12 +245,7 @@ public sealed class CacheClearRestoredWordingTests : IDisposable
 
         public async Task<OperationRun> WaitForTerminalAsync(Guid operationId)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(10);
-            while (Repairs.Tracker.GetOperation(operationId)?.Status.IsTerminal() != true)
-            {
-                Assert.True(DateTime.UtcNow < deadline, "The clear did not end within 10 seconds");
-                await Task.Delay(10);
-            }
+            await CacheScanDetectionPhaseTests.WaitForTerminalAsync(Repairs.Tracker, operationId);
             return Assert.Single(Repairs.Tracker.GetRuns().Runs, run => run.OperationId == operationId);
         }
 

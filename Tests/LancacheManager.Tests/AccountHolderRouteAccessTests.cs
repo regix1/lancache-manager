@@ -354,8 +354,8 @@ public sealed class AccountHolderRouteAccessTests
             "/api/operations/runs"
         ];
 
-        // The LAN event calendar is the read a guest keeps, alongside the client name map. That one
-        // answers a guest as though the lookup were off until an admin allows guests to see names,
+        // The LAN event reads are what a guest keeps, the Dashboard's comparison of events included,
+        // alongside the client name map. That one answers a guest as though the lookup were off until an admin allows guests to see names,
         // so it is open in the sense that it answers, not in the sense that it tells a guest anything.
         string[] openToAGuest =
         [
@@ -364,11 +364,12 @@ public sealed class AccountHolderRouteAccessTests
             "/api/events/active",
             "/api/events/calendar",
             $"/api/events/{eventId}",
-            $"/api/events/{eventId}/downloads"
+            $"/api/events/{eventId}/downloads",
+            $"/api/dashboard/event-compare?eventIds={eventId}"
         ];
 
         Assert.Equal(14, closedToAGuest.Length);
-        Assert.Equal(6, openToAGuest.Length);
+        Assert.Equal(7, openToAGuest.Length);
 
         foreach (var route in closedToAGuest)
         {

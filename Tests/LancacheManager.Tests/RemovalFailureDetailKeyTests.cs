@@ -60,7 +60,7 @@ public sealed class RemovalFailureDetailKeyTests
             }));
 
         var (savedError, savedReason) = await repairFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var operation = await WaitForTerminalAsync(tracker, operationId);
+        OperationInfo operation = await CacheScanDetectionPhaseTests.WaitForTerminalAsync(tracker, operationId);
 
         Assert.Equal(OperationStatus.Failed, operation.Status);
         var reason = Assert.IsType<RunWarning>(operation.FailureReason);
@@ -81,21 +81,6 @@ public sealed class RemovalFailureDetailKeyTests
             Assert.NotNull(sentence);
             Assert.DoesNotContain("{{errorDetail}}", sentence);
         }
-    }
-
-    private static async Task<OperationInfo> WaitForTerminalAsync(UnifiedOperationTracker tracker, Guid operationId)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            if (tracker.GetOperation(operationId) is { } operation && operation.Status.IsTerminal())
-            {
-                return operation;
-            }
-
-            await Task.Delay(25);
-        }
-
-        throw new TimeoutException("The removal did not end within 5 seconds.");
     }
 
     private static string? Resolve(JsonElement root, string key)

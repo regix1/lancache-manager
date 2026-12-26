@@ -207,9 +207,7 @@ public sealed class KeyedFailureStageKeyTests
             await using OperationRepairTests.RepairHarness harness = await OperationRepairTests.RepairHarness.CreateAsync(Path.Combine(root, "repairs"));
             (IConfiguration configuration, DatasourceService datasources, IPathResolver paths, string logPath) =
                 await CreateDatasourceSetupAsync(root, schemeOverride: DatasourceSchemeOverrideValues.Monolithic);
-            string purgeBinary = paths.GetRustLogPurgePath();
-            Directory.CreateDirectory(Path.GetDirectoryName(purgeBinary)!);
-            await File.WriteAllTextAsync(purgeBinary, string.Empty);
+            CacheScanDetectionPhaseTests.CreateMissingProgram(paths.GetRustLogPurgePath());
 
             await using (AppDbContext seed = await database.Factory.CreateDbContextAsync())
             {

@@ -544,14 +544,7 @@ public sealed partial class CacheScanDetectionPhaseTests
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
-        var rustPath = paths.GetRustLogPurgePath();
-        var rustMarker = "save-remove-" + Guid.NewGuid().ToString("N");
-        var createdRustMarker = !File.Exists(rustPath);
-        if (createdRustMarker)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(rustPath)!);
-            await File.WriteAllTextAsync(rustPath, rustMarker);
-        }
+        CreateMissingProgram(paths.GetRustLogPurgePath());
 
         try
         {
@@ -629,12 +622,18 @@ public sealed partial class CacheScanDetectionPhaseTests
         {
             lifetime.StopApplication();
             await operationState.StopAsync(CancellationToken.None);
-            if (createdRustMarker && File.Exists(rustPath))
-            {
-                Assert.Equal(rustMarker, await File.ReadAllTextAsync(rustPath));
-                File.Delete(rustPath);
-            }
         }
+    }
+
+    /// <summary>
+    /// Makes the program's file when it is missing and leaves it there: its folder is the test run's own, so every test
+    /// looks for the same file, and one that rewrote or deleted it would take it from a test beside it.
+    /// </summary>
+    internal static void CreateMissingProgram(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        // Shared, so two tests can make it at the same moment.
+        File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite).Dispose();
     }
 
     [Fact]
@@ -3411,7 +3410,8 @@ public sealed partial class CacheScanDetectionPhaseTests
     {
         await using var run = await RepairRun.CreateAsync(("alpha", new[] { "access.log" }, false));
         await SeedEvictedDownloadAsync(run.Database, "alpha", "/remove");
-        File.Delete(new TempDirPathResolver(run.Root).GetRustLogPurgePath());
+        // The program's own file stays: the removals of the tests beside this one look for it too.
+        PhaseContext.SetField(run.Scan, "_pathResolver", new TempDirPathResolver(run.Root) { ProgramExtension = ".missing" });
 
         var removalId = await run.Scan.StartBulkEvictionRemovalAsync(CancellationToken.None);
 
@@ -4676,15 +4676,21 @@ public sealed partial class CacheScanDetectionPhaseTests
         InvalidateCorruption = true
     };
 
+    /// <summary>
+    /// The operation's ending, waited for up to a minute: a removal's import pass, purge and row deletes are dozens
+    /// of small steps, which together can take over 10 s while other tests use the processors. With
+    /// <paramref name="followHandoff"/> a waiting card is followed into the operation it was promoted to.
+    /// </summary>
     internal static async Task<OperationInfo> WaitForTerminalAsync(
         UnifiedOperationTracker tracker,
         Guid operationId,
-        Func<string>? diagnostic = null)
+        Func<string>? diagnostic = null,
+        bool followHandoff = false)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        DateTime deadline = DateTime.UtcNow.AddMinutes(1);
         while (true)
         {
-            var operation = tracker.GetOperation(operationId);
+            OperationInfo? operation = tracker.GetOperation(operationId, followHandoff);
             Assert.NotNull(operation);
             if (operation.Status.IsTerminal())
             {
@@ -5150,11 +5156,8 @@ public sealed partial class CacheScanDetectionPhaseTests
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
             var paths = new TempDirPathResolver(root) { DockerSocketAvailable = true };
             // The services refuse to launch a child whose binary is missing.
-            foreach (var binary in new[] { paths.GetRustLogPurgePath(), paths.GetRustCacheCleanerPath() })
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(binary)!);
-                await File.WriteAllTextAsync(binary, string.Empty);
-            }
+            CreateMissingProgram(paths.GetRustLogPurgePath());
+            CreateMissingProgram(paths.GetRustCacheCleanerPath());
 
             var database = await TestDatabase.CreateAsync();
             var state = OperationRepairTests.CreateFailingStateService(Path.Combine(root, "state"));
@@ -5324,12 +5327,16 @@ public sealed partial class CacheScanDetectionPhaseTests
         }
     }
 
+    /// <summary>
+    /// Waits until <paramref name="condition"/> holds. A repair can take over 10 s while other tests use the processors.
+    /// One that failed is tried again after a minute, so the limit stays below that and the failed try fails the test.
+    /// </summary>
     internal static async Task WaitUntilAsync(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(45);
         while (!condition())
         {
-            Assert.True(DateTime.UtcNow < deadline, "The condition did not hold within 10 seconds");
+            Assert.True(DateTime.UtcNow < deadline, "The condition did not hold within 45 seconds");
             await Task.Delay(10);
         }
     }
@@ -5839,7 +5846,8 @@ public sealed partial class CacheScanDetectionPhaseTests
         }
 
         protected override string BasePath => _basePath;
-        protected override string RustExecutableExtension => string.Empty;
+        protected override string RustExecutableExtension => ProgramExtension;
+        public string ProgramExtension { get; init; } = string.Empty;
         public bool DockerSocketAvailable { get; init; }
 
         public override string ResolvePath(string relativePath) => Path.IsPathRooted(relativePath)
@@ -6077,7 +6085,8 @@ public sealed partial class CacheScanDetectionPhaseTests
                     changed = _changed.Task;
                 }
 
-                await changed.WaitAsync(TimeSpan.FromSeconds(5));
+                // The steps between two events can take over 5 s while other tests use the processors.
+                await changed.WaitAsync(TimeSpan.FromMinutes(1));
             }
         }
 

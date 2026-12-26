@@ -854,6 +854,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         using var endpoint = DaemonClientConnectionLifecycleTests.LoopbackEndpoint.Create(true);
         using var stop = new CancellationTokenSource();
+        var drop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var serveTask = Task.Run(async () =>
         {
             // Connection 1 authenticates and then drops when the test closes it.
@@ -863,8 +864,8 @@ public sealed partial class PrefillContainerOrchestrationTests
                 var auth1 = await DaemonClientConnectionLifecycleTests.ReadRequestWithBodyAsync(stream1, stop.Token);
                 await DaemonClientConnectionLifecycleTests.WriteResponseAsync(
                     stream1, auth1.GetProperty("id").GetString()!, true, null, null, stop.Token);
-                // Close connection 1 shortly after auth so the client sees a genuine authenticated drop.
-                await Task.Delay(50, stop.Token);
+                // TaskCompletionSource.Task takes no token
+                await drop.Task.WaitAsync(stop.Token);
             }
 
             // Subsequent connections on the same client read auth and close without answering.
@@ -878,6 +879,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.True(client is DaemonClientBase { IsAuthenticated: true });
 
         // Wait for Drop 1 (the authenticated connection).
+        drop.SetResult();
         Assert.True(await drops.WaitAsync(bound), "Authenticated drop was not handled.");
         var drop1 = clock.GetUtcNow().UtcDateTime;
 

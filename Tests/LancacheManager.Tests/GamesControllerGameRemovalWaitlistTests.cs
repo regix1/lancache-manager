@@ -1030,7 +1030,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
                 return (0, 0L);
             });
         Guid operationId = await TrackedRemovalOperationRunner.StartAsync(tracker, notifications, config);
-        OperationInfo ended = await WaitForTerminalAsync(tracker, operationId);
+        OperationInfo ended = await CacheScanDetectionPhaseTests.WaitForTerminalAsync(tracker, operationId);
         failure?.Throw();
         if (!ran)
         {
@@ -1200,16 +1200,8 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
 
     internal async Task<OperationRepair> WaitForCompletedRepairAsync(Guid operationId)
     {
-        for (var attempt = 0; attempt < 400; attempt++)
-        {
-            var repair = ReadRepair(operationId);
-            if (repair.Phase == OperationRepairPhase.Completed)
-            {
-                return repair;
-            }
-            await Task.Delay(25);
-        }
-        throw new TimeoutException($"Removal repair {operationId} did not complete.");
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => ReadRepair(operationId).Phase == OperationRepairPhase.Completed);
+        return ReadRepair(operationId);
     }
 
     internal IReadOnlyList<(string Event, object? Value)> ReadMessages()
@@ -1237,21 +1229,8 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         return _rust!.BetaExit.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    internal Task<OperationInfo> WaitForTerminalAsync(Guid operationId) => WaitForTerminalAsync(Tracker, operationId);
-
-    private static async Task<OperationInfo> WaitForTerminalAsync(UnifiedOperationTracker tracker, Guid operationId)
-    {
-        for (var attempt = 0; attempt < 400; attempt++)
-        {
-            var operation = tracker.GetOperation(operationId);
-            if (operation?.Status.IsTerminal() == true)
-            {
-                return operation;
-            }
-            await Task.Delay(25);
-        }
-        throw new TimeoutException($"Removal operation {operationId} did not reach a terminal state.");
-    }
+    internal Task<OperationInfo> WaitForTerminalAsync(Guid operationId) =>
+        CacheScanDetectionPhaseTests.WaitForTerminalAsync(Tracker, operationId);
 
     internal async Task<object?> WaitForCompleteMessageAsync()
     {

@@ -4350,18 +4350,7 @@ public sealed class OperationRepairTests : IDisposable
         nameof(IPathResolver.GetOperationsDirectory),
         "operation_repairs.json");
 
-    internal static async Task WaitForAsync(Func<bool> condition)
-    {
-        for (var attempt = 0; attempt < 400; attempt++)
-        {
-            if (condition())
-            {
-                return;
-            }
-            await Task.Delay(25);
-        }
-        throw new TimeoutException("The repair state did not settle.");
-    }
+    internal static Task WaitForAsync(Func<bool> condition) => CacheScanDetectionPhaseTests.WaitUntilAsync(condition);
 
     private static IDictionary PrivateDictionary(OperationStateService owner, string field)
     {

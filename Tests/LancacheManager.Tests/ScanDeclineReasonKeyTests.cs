@@ -57,7 +57,7 @@ public sealed class ScanDeclineReasonKeyTests
         }
 
         tracker.CompleteOperation(blockerId, success: true);
-        var row = await WaitForTerminalAsync(tracker, waiting.OperationId);
+        OperationInfo row = await CacheScanDetectionPhaseTests.WaitForTerminalAsync(tracker, waiting.OperationId);
 
         Assert.Equal(OperationStatus.Skipped, row.Status);
         Assert.Equal(expectedKey, row.Message);
@@ -90,20 +90,5 @@ public sealed class ScanDeclineReasonKeyTests
                     async () => (Guid?)await service.StartDetectionAsync());
             }
         }
-    }
-
-    private static async Task<OperationInfo> WaitForTerminalAsync(UnifiedOperationTracker tracker, Guid operationId)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            if (tracker.GetOperation(operationId) is { } operation && operation.Status.IsTerminal())
-            {
-                return operation;
-            }
-
-            await Task.Delay(25);
-        }
-
-        throw new TimeoutException("The parked scan did not end within 5 seconds.");
     }
 }

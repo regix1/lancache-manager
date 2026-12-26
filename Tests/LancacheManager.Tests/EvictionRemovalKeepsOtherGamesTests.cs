@@ -137,7 +137,7 @@ public sealed class EvictionRemovalKeepsOtherGamesTests
 
         Guid removalId = await run.Scan.StartScopedEvictionRemovalAsync(
             scope, scope == EvictionScope.Steam ? "570" : "steam", null, null, CancellationToken.None);
-        OperationInfo ended = await EvictedRemovalWithARefusedLogTests.WaitForRemovalAsync(run.Tracker, removalId);
+        OperationInfo ended = await CacheScanDetectionPhaseTests.WaitForTerminalAsync(run.Tracker, removalId);
         Assert.Equal(OperationStatus.Completed, ended.Status);
 
         List<string> purged = run.Rust.PurgedFrom("alpha", "depot_ids");

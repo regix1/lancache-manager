@@ -97,7 +97,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             var run = daemon.GetRun(sessionId, runId)!;
             steam.Set(run, "completed", 100, "completed");
             await daemon.RefreshRunsAsync(sessionId).WaitAsync(TestTimeout);
-            await WaitUntilAsync(() => EndedCards().Length > 0);
+            // The card's event goes out before the operation ends.
+            await WaitUntilAsync(() => tracker.GetOperation(runId)!.Status.IsTerminal());
             Assert.Equal(OperationStatus.Completed, tracker.GetOperation(runId)!.Status);
             Assert.Single(EndedCards());
         }
