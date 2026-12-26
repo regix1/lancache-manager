@@ -10,6 +10,8 @@ export interface LoginService {
   kind: LoginKind;
   displayName: string;
   environmentFields: EnvironmentField[];
+  /** Sent only to the primary administrator, and not when an environment variable sets the list. */
+  allowedSubjects?: string[];
 }
 
 /** Order the setup screen offers the kinds in. Custom OpenID Connect stays last as "Other". */
@@ -36,6 +38,22 @@ export function signInServices(
   mode: AccountMode
 ): LoginService[] {
   return usesOidc(mode) ? [...services] : [];
+}
+
+/**
+ * The mode a sign-in form works in. With single sign-on and no service left, only the primary
+ * administrator can sign in, with a password, so the form asks for one.
+ */
+export function signInMode(services: readonly LoginService[], mode: AccountMode): AccountMode {
+  if (services.length > 0 || !usesOidc(mode)) return mode;
+  return mode === 'apiKeyOidc' ? 'apiKeyPassword' : 'password';
+}
+
+/** The translation key for the line above a sign-in form. */
+export function signInTextKey(services: readonly LoginService[], mode: AccountMode): string {
+  return services.length === 0 && usesOidc(mode)
+    ? 'accessSetup.login.noService'
+    : `accessSetup.login.${mode}`;
 }
 
 /** Both exact redirect paths the identity service has to allow for one kind. */

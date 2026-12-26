@@ -39,6 +39,7 @@ interface AccessSetupRequest {
     displayName?: string;
     tenant?: string;
     authority?: string;
+    /** Left out, the server keeps the stored list while the issuer stays the same. */
     allowedSubjects?: string[];
     teamId?: string;
     keyId?: string;

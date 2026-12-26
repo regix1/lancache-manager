@@ -169,11 +169,12 @@ test(
         authService: {},
         requiresApiKey: accountMode.requiresApiKey,
         usesOidc: accountMode.usesOidc,
+        signInMode: loginService.signInMode,
         signInServices: loginService.signInServices,
+        signInTextKey: loginService.signInTextKey,
         useAuth: () => ({
           refreshAuth: async () => undefined,
           accountMode: 'password',
-          oidcDisplayName: null,
           loginServices: []
         }),
         useErrorHandler: () => ({ notifyError: () => undefined }),

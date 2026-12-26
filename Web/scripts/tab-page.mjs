@@ -100,6 +100,35 @@ export const openTab = async (
   return { context, ...(await addPage(context, { route, tab, shown })) };
 };
 
+const PHONE_WIDTHS = [320, 390];
+const LANGUAGES = ['en', 'zh'];
+
+/**
+ * Opens `target` (`openTab`'s options) with `open` at each of `widths` (by default the two phone
+ * widths) in each language, and hands `read` the page and its `translate`. Fails with every problem
+ * the reads return.
+ */
+export const onPhones = async (
+  browser,
+  { open = openTab, target, read, widths = PHONE_WIDTHS }
+) => {
+  const problems = [];
+  for (const width of widths) {
+    for (const language of LANGUAGES) {
+      const at = `${width} px, ${language}`;
+      const { context, page } = await open(browser, { width, language, ...target });
+      try {
+        assert.equal(await page.evaluate(() => globalThis.innerWidth), width, `${at}: viewport`);
+        const found = await read(page, translator(language));
+        problems.push(...found.map((problem) => `${at}: ${problem}`));
+      } finally {
+        await context.close();
+      }
+    }
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+};
+
 /** Opens the Users page with `openTab`'s options and waits for its list. */
 export const openUsers = (browser, options) =>
   openTab(browser, { ...options, tab: 'users', shown: '.split-view ul.list-rows--items > li' });
@@ -124,17 +153,23 @@ export const showList = async (page, translate) => {
 export const listRow = (page, title) =>
   page.locator('.split-view li > button', { has: page.getByText(title, { exact: true }) }).first();
 
-/** The Management card (or the card inside one) whose title has the key `key`. */
-export const managementCard = (page, key) =>
+/** The Management card (or the card inside one) whose title is `key` in the language of `translate`. */
+export const managementCard = (page, key, translate = t) =>
   page
-    .locator('.group.themed-border-radius', { has: page.getByText(t(key), { exact: true }) })
+    .locator('.group.themed-border-radius', {
+      has: page.getByText(translate(key), { exact: true })
+    })
     .last();
+
+/** The detail pane's setting row whose translated label has the key `key`. */
+export const settingRow = (page, translate, key) =>
+  page.locator('.split-view-detail .user-settings-field-row', {
+    has: page.getByText(translate(key), { exact: true })
+  });
 
 /** The detail pane's Sharp corners row, found by its translated label. */
 export const sharpCornersRow = (page, translate) =>
-  page.locator('.split-view-detail .user-settings-field-row', {
-    has: page.getByText(translate('user.guest.preferences.sharpCorners.label'), { exact: true })
-  });
+  settingRow(page, translate, 'user.guest.preferences.sharpCorners.label');
 
 /**
  * The faked server of `stub` (defaulting to `answers()`), handing `method` requests for `path` to
@@ -189,6 +224,12 @@ export const waitFor = async (check, message) => {
   }
   assert.fail(message);
 };
+
+/** Answers a request the way a server with a fault does. */
+export const failed = (route) => route.fulfill({ status: 500, json: {} });
+
+/** Whether a person can press `button`: it is drawn and not switched off. */
+export const canPress = async (button) => (await button.isVisible()) && (await button.isEnabled());
 
 /**
  * Picks the split view's list row titled `title`, going back to the list first on a phone with
@@ -1053,10 +1094,10 @@ export const epicMappings = (count = 25) =>
     lastSeenAtUtc: '2026-12-07T08:00:00Z'
   }));
 
-/** Clicks the page's Expand all button, then settles. */
-export const expandAll = async (page) => {
+/** Clicks the page's Expand all button, named in the language of `translate`, then settles. */
+export const expandAll = async (page, translate = t) => {
   await page
-    .getByRole('button', { name: t('management.gameDetection.expandAll'), exact: true })
+    .getByRole('button', { name: translate('management.gameDetection.expandAll'), exact: true })
     .first()
     .click();
   await page.evaluate(settle);
@@ -1331,4 +1372,50 @@ export const shownText = (card) => {
     parts.push(transform === 'uppercase' ? text.toUpperCase() : text);
   }
   return parts.join('\n');
+};
+
+/**
+ * Runs in the page: reports every visible text node that extends past a clipping ancestor that
+ * does not draw an ellipsis, skipping boxes collapsed to 1 px or less for screen readers. With
+ * `frame` (a selector), a box it matches counts as clipping too, so text drawn past its side is
+ * reported although nothing hides it. With `whole`, a text that ends in an ellipsis is reported
+ * too. Only the text inside the element `within` (a selector) names is read. `sideways` says
+ * whether the page is wider than the window.
+ */
+export const readCutText = ({ frame = null, within = 'body', whole = false } = {}) => {
+  const document = globalThis.document;
+  const cut = [];
+  const walker = document.createTreeWalker(
+    document.querySelector(within),
+    globalThis.NodeFilter.SHOW_TEXT
+  );
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.textContent.trim()) continue;
+    const holder = node.parentElement;
+    if (!holder.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const text = range.getBoundingClientRect();
+    if (!text.width) continue;
+    let right = text.right;
+    for (let box = holder; box; box = box.parentElement) {
+      const style = globalThis.getComputedStyle(box);
+      const rect = box.getBoundingClientRect();
+      const ends = style.overflowX !== 'visible' || (frame !== null && box.matches(frame));
+      if (ends && rect.width <= 1) break;
+      if (ends && right > rect.right + 1) {
+        if (style.textOverflow === 'ellipsis' && !whole) {
+          right = rect.right;
+          continue;
+        }
+        cut.push(
+          `${holder.tagName}.${(holder.getAttribute('class') ?? '').slice(0, 44)} ends ${right.toFixed(1)} cut at ${rect.right.toFixed(1)} by .${(box.getAttribute('class') ?? '').split(' ')[0]} [${style.overflowX}] "${node.textContent.slice(0, 30)}"`
+        );
+        break;
+      }
+      if (style.position === 'fixed') break;
+    }
+  }
+  const doc = document.documentElement;
+  return { cut, sideways: doc.scrollWidth > doc.clientWidth };
 };

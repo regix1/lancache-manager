@@ -38,10 +38,11 @@ const session = (id) => {
 
 /**
  * A `server` handler for the Downloads page holding only `SESSION_GROUP`: its row in the
- * Downloads list and its sessions when the page asks for them by id.
+ * Downloads list and its sessions when the page asks for them by id. `stub` answers the rest, and
+ * with `isEvicted` the group and its sessions are no longer in the cache.
  */
-export const sessionGroupRoute = () => {
-  const answer = server(adminAnswers);
+export const sessionGroupRoute = ({ stub = adminAnswers, isEvicted = false } = {}) => {
+  const answer = server(stub);
   const newest = session(1);
   const group = {
     id: SESSION_GROUP,
@@ -67,9 +68,9 @@ export const sessionGroupRoute = () => {
     downloadIds: SESSION_IDS,
     clientIps: SESSION_ADDRESSES,
     depotIds: [731],
-    isEvicted: false,
+    isEvicted,
     isPartiallyEvicted: false,
-    primaryDownload: newest,
+    primaryDownload: { ...newest, isEvicted },
     hasRealGameName: true,
     groupType: 'game'
   };
@@ -93,7 +94,7 @@ export const sessionGroupRoute = () => {
     }
     if (path === '/api/downloads/by-ids') {
       const { downloadIds } = JSON.parse(route.request().postData());
-      return route.fulfill({ json: downloadIds.map(session) });
+      return route.fulfill({ json: downloadIds.map((id) => ({ ...session(id), isEvicted })) });
     }
     return answer(route);
   };

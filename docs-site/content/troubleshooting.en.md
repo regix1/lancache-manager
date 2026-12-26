@@ -51,7 +51,7 @@ docker exec -it lancache-manager ls /cache
 1. Open **Management → Schedules**, find the **Steam Game Mapping** row, and click **Run Now** (the play icon at the end of the row).
 2. If some games still have no name, sign in to your Steam account on the **Steam** card under **Management → Integrations**, then run the mapping again. Public mappings work without an account.
 3. To re-import the history, open **Management → Logs & Cache**. On the **Log Processing** card, open the **Actions** menu, choose **Reposition**, and then **Start from Beginning**.
-4. Choose **Process All** from the same menu. Already-processed entries are skipped, so reprocessing is safe.
+4. Choose **Process All** from the same menu. Already-processed entries are skipped, so reprocessing is safe. The exception is history you imported from another database: downloads that are also in these logs are counted twice, so process the logs first and import afterward.
 
 If LANCache Manager cannot read the log folder, it refuses the reposition and keeps the old read position. The message is "The log count for '<datasource\>' could not be read. Check its log directory, then try again."
 

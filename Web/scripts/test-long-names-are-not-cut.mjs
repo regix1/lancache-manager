@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { schedulesAnswers } from './live-refetch-harness.mjs';
-import { answers, expandAll, openTab, pickFilter, sectionToggle } from './tab-page.mjs';
+import {
+  answers,
+  expandAll,
+  openTab,
+  pickFilter,
+  readCutText,
+  sectionToggle
+} from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Checks that a 64-character account name without spaces is never cut off without "..." at 320,
@@ -96,42 +103,6 @@ const longNameAnswers = () => {
     totalPages: 1
   };
   return replies;
-};
-
-// Runs in the page: reports every visible text node that extends past a clipping ancestor that
-// does not draw an ellipsis, skipping boxes collapsed to 1 px or less for screen readers.
-const readCutText = () => {
-  const document = globalThis.document;
-  const cut = [];
-  const walker = document.createTreeWalker(document.body, globalThis.NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.textContent.trim()) continue;
-    const holder = node.parentElement;
-    if (!holder.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    const text = range.getBoundingClientRect();
-    if (!text.width) continue;
-    let right = text.right;
-    for (let box = holder; box; box = box.parentElement) {
-      const style = globalThis.getComputedStyle(box);
-      const rect = box.getBoundingClientRect();
-      if (style.overflowX !== 'visible' && rect.width <= 1) break;
-      if (style.overflowX !== 'visible' && right > rect.right + 1) {
-        if (style.textOverflow === 'ellipsis') {
-          right = rect.right;
-          continue;
-        }
-        cut.push(
-          `${holder.tagName}.${(holder.getAttribute('class') ?? '').slice(0, 44)} ends ${right.toFixed(1)} cut at ${rect.right.toFixed(1)} by .${(box.getAttribute('class') ?? '').split(' ')[0]} [${style.overflowX}] "${node.textContent.slice(0, 30)}"`
-        );
-        break;
-      }
-      if (style.position === 'fixed') break;
-    }
-  }
-  const doc = document.documentElement;
-  return { cut, sideways: doc.scrollWidth > doc.clientWidth };
 };
 
 const management = (section, shown) => ({

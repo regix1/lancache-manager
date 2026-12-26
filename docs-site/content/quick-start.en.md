@@ -65,7 +65,7 @@ This guide installs LANCache Manager with Docker Compose and completes first-run
     | **Database Setup** | Sets the PostgreSQL credentials. |
     | **Administrator Account** | Creates the account you sign in with. It appears when the sign-in mode uses a username and password. |
     | **Permissions Check** | Checks the permissions of your mounts. |
-    | **Import Historical Data** | Imports download history from an external database. Skip it if you have no database from an earlier installation. |
+    | **Import Historical Data** | Imports download history from an external database. Skip it if you have no database from an earlier installation. If your logs still hold the same downloads, skip it too, process the logs, and import afterward from **Management → Data**. |
     | **Platform Setup** | Sets up Steam depot mapping, with optional Epic and Xbox sign-in. |
     | **Log Processing** | Processes existing cache logs so downloads show game names and cover art. |
 

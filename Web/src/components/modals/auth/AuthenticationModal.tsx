@@ -8,7 +8,13 @@ import { LoginServiceButtons } from '@components/features/auth/LoginServiceButto
 import { SetupGate } from '@components/modals/SetupGate';
 import authService from '@services/auth.service';
 import { requiresApiKey, usesOidc } from '@utils/accountMode';
-import { loginErrorKey, signInServices, type LoginService } from '@utils/loginService';
+import {
+  loginErrorKey,
+  signInMode,
+  signInServices,
+  signInTextKey,
+  type LoginService
+} from '@utils/loginService';
 import { useAuth } from '@contexts/useAuth';
 import { useGuestConfig } from '@contexts/useGuestConfig';
 import { useSetupStatus } from '@contexts/useSetupStatus';
@@ -38,10 +44,10 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
     startGuestSession: authStartGuest,
     login: authLogin,
     authenticationEnabled,
-    accountMode,
-    oidcDisplayName,
+    accountMode: savedMode,
     loginServices
   } = useAuth();
+  const accountMode = signInMode(loginServices, savedMode);
   const { guestDurationHours, guestModeLocked: contextGuestModeLocked } = useGuestConfig();
   const guestModeLocked = contextGuestModeLocked;
   const { setupStatus, isSetupStatusKnown } = useSetupStatus();
@@ -131,11 +137,6 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
     setAuthenticating(true);
 
     try {
-      if (usesOidc(accountMode)) {
-        const result = await authService.startOidc(apiKey.trim());
-        window.location.assign(result.url);
-        return;
-      }
       // Use AuthContext login which awaits fetchAuth() to fully settle state
       // before returning, ensuring all downstream contexts react properly
       const result = await authLogin(apiKey, username.trim(), password);
@@ -158,8 +159,7 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
     (!requiresApiKey(accountMode) || apiKey.trim() !== '') &&
     (usesOidc(accountMode) || (username.trim() !== '' && password !== ''));
 
-  // One button per active connection. An installation still on the legacy single custom OpenID
-  // Connect entry advertises no services and keeps the compatibility button below.
+  // One button per active connection.
   const services = signInServices(loginServices, accountMode);
   useKeptPageShown(() => setStartingService(null));
   const startService = async (service: LoginService) => {
@@ -224,7 +224,7 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
       title={title ?? t('modals.auth.defaultTitle')}
     >
       <p className="text-themed-secondary text-center mb-6">
-        {subtitle ?? t(`accessSetup.login.${accountMode}`)}
+        {subtitle ?? t(signInTextKey(loginServices, savedMode))}
         {offerGuest && (
           <>
             <br />
@@ -275,11 +275,7 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
               disabled={!credentialsFilled}
               fullWidth
             >
-              {usesOidc(accountMode)
-                ? t('accessSetup.signInSso', {
-                    name: oidcDisplayName === null ? t('accessSetup.sso') : oidcDisplayName
-                  })
-                : t('modals.auth.actions.authenticate')}
+              {t('modals.auth.actions.authenticate')}
             </Button>
           )}
 

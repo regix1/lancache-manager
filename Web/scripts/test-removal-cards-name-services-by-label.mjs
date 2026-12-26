@@ -67,7 +67,7 @@ const drawnFor = async (service) => {
       status: 'failed',
       stageKey: 'signalr.corruptionRemove.logsPartial',
       percentComplete: 90,
-      context: { service, logLines: 3, permissionErrors: 1, detectionMethod: 'repeated_miss' },
+      context: { service, logLines: 3, otherErrors: 1, detectionMethod: 'repeated_miss' },
       detectionMethod: 'repeated_miss'
     })
   ]);

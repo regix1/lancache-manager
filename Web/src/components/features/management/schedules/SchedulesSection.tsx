@@ -1945,7 +1945,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
     [addNotification, markStarting, clearPending, t]
   );
 
-  // One scheduled-prefill platform, started from its own table row. The platform names and the
+  // One scheduled prefill, started from its own table row. The platform names and the
   // twelve schedule keys share the pending set without colliding, so the same hook covers both.
   const handleRunService = useCallback(
     async (platform: ScheduledPrefillServiceId, scheduleId: string) => {
@@ -1954,9 +1954,9 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       markStarting(pendingKey, request);
 
       try {
-        // Two outcomes: it started, or this platform was already running. Neither draws a popup:
-        // the platform's own card answers both. An already-running answer is left pending on
-        // purpose: the platform is running, and clearing it here would re-enable the row before
+        // Two outcomes: it started, or this schedule was already running. Neither draws a popup:
+        // the schedule's own card answers both. An already-running answer is left pending on
+        // purpose: the schedule is running, and clearing it here would re-enable the row before
         // server truth lands.
         await request;
       } catch (err: unknown) {

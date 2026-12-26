@@ -164,7 +164,8 @@
         "addresses": "For LAN sign-in, Microsoft requires HTTPS. Plain HTTP LAN addresses will not work.",
         "testing": "Microsoft supports localhost and 127.0.0.1 callbacks, but not IPv6 loopback (::1).",
         "credentials": "Copy the application (client) ID, the directory (tenant) ID, and the client secret value.",
-        "subjects": "Use tenant GUID:object GUID, one identity per line. Do not use email addresses."
+        "subjects": "Use tenant GUID:object GUID, one identity per line. Do not use email addresses.",
+        "subjectsKept": "If you enter a different tenant ID, this list is cleared unless you edit it."
       },
       "apple": {
         "title": "Apple",
@@ -184,7 +185,8 @@
         "addresses": "Plain HTTP works when your identity service accepts HTTP callback addresses. Many require HTTPS, so check its callback rules.",
         "testing": "The issuer URL can use HTTP or HTTPS. For a self-signed or private certificate, put its CA certificate in /data/certs and restart the app.",
         "credentials": "Enter the issuer URL, client ID, and client secret from that registration.",
-        "subjects": "Subject IDs from this issuer (the sub claim), one per line. Do not use email addresses or display names."
+        "subjects": "Subject IDs from this issuer (the sub claim), one per line. Do not use email addresses or display names.",
+        "subjectsKept": "If you enter a different issuer URL, this list is cleared unless you edit it."
       }
     },
     "login": {
@@ -192,14 +194,18 @@
       "apiKeyPassword": "Sign in with the installation API key, your username, and password.",
       "apiKeyOidc": "Enter the installation API key, then sign in with a connected service.",
       "oidc": "Sign in with a connected service.",
-      "unauthenticated": "This installation does not require sign-in."
+      "unauthenticated": "This installation does not require sign-in.",
+      "noService": "No sign-in service is available. Only the primary administrator can sign in, with a password."
     },
     "environment": {
       "setByEnvironment": "Set by environment variable",
       "modeSetByEnvironment": "The sign-in mode is set by an environment variable and cannot be changed here.",
       "modeBlocked": "The sign-in mode is set by an environment variable and cannot be changed here. To continue, open this app at an HTTPS address this sign-in service accepts, or change Security__SignInMode and restart the app.",
       "incomplete": "Environment variables set part of this service, but the server cannot use it yet. Enter the missing settings below. If saving still fails, the startup log names the environment variable to fix."
-    }
+    },
+    "notPrimaryAdmin": "This account is not the primary administrator. Sign in with the primary administrator's account.",
+    "lastServiceInUse": "Users sign in with single sign-on, and this is the last service saved in the app. Services set by environment variables do not count. Change the sign-in method first, or connect another service.",
+    "lastServiceNeedsPassword": "The primary administrator has no local password, so this service is the only way to sign in. Choose Change, pick a method with a password, and create one first."
   },
   "app": {
     "title": "LANCache Manager",
@@ -434,6 +440,7 @@
         "cacheFoldersEmpty": "These cache folders held no files, so their games and services were kept from the last scan: {{folders}}. Check that each disk is mounted.",
         "logFoldersMissing": "The downloads were removed, but their log lines stay in these datasources because the log folder is missing: {{datasources}}. Reading those logs again from the start can bring them back.",
         "logLinesKept": "The downloads were removed, but some of their log lines stay in these datasources because a log file could not be changed (permission denied): {{datasources}}. Reading those logs again from the start can bring them back.",
+        "corruptionLogLinesKept": "The corrupted files were removed, but some of their log lines stay in these datasources because a log file could not be changed (permission denied): {{datasources}}. Reading those logs again from the start can bring their download records back.",
         "datasourcesNotRepaired": "The repair finished but skipped these datasources because they were removed or their folders changed: {{datasources}}.",
         "cacheScansSkipped": "The repair finished but did not recheck the cache of these datasources because their log layout changed: {{datasources}}. The next eviction scan checks them once each log folder holds one layout.",
         "servicesFailed": "{{failedCount}} of {{serviceCount}} services failed and keep their own red cards; the other services finished.",
@@ -451,6 +458,8 @@
         "logFileTotalLinesNotSaved": "The log files were deleted and the saved log positions were updated, but the saved log line total could not be updated, so the shown line total may be wrong until the next log import.",
         "signInsNotReset": "These sign-ins could not be reset: {{platforms}}.",
         "prefillSignInsNotReset": "These prefill sign-ins could not be reset: {{platforms}}.",
+        "signInsCleared": "The reset did not finish, but it already signed out of: {{platforms}}. Sign in again where you need them.",
+        "prefillSignInsCleared": "The reset did not finish, but it had already started to clear these prefill sign-ins: {{platforms}}. Check them and sign in again where you need them.",
         "depotBatchesFailed": "{{failed}} of {{total}} Steam app info batches failed, so their depots were not mapped this run.",
         "epicStepsFailed": "The Epic catalog was refreshed, but follow-up steps failed: {{count}}. The server log names them.",
         "xboxStepsFailed": "The Xbox catalog was refreshed, but follow-up steps failed: {{count}}. The server log names them.",
@@ -2315,6 +2324,7 @@
         "confirmClearMessage": "You are about to permanently delete data from the following table(s):",
         "confirmClearWarnings": {
           "clearSummary": "Export anything you need first. This cannot be undone, and historical reports may be affected.",
+          "logEntriesAndDownloads": "Log entries and downloads are cleared together, because each is rebuilt from the same log lines. The next import reads the log files from the start, and downloads whose lines are no longer in them do not come back.",
           "depotMappings": "Games will show as \"Unknown\" until mappings are rebuilt.",
           "events": "All events and their download associations are deleted.",
           "userSessions": "All devices are logged out and cleared, and the Steam, Epic, Xbox and prefill sign-ins go with them, so everyone has to authenticate again.",
@@ -2338,12 +2348,12 @@
           "logEntries": {
             "label": "Log Entries",
             "description": "Raw access log lines read from the nginx cache logs",
-            "details": "One row per cache request, and the source every download and client figure is built from. Comes back if you reprocess the logs; the log files on disk are not touched."
+            "details": "One row per cache request, and the source every download and client figure is built from. Cleared together with Downloads, and rebuilt from the lines still in the log files, which are not touched."
           },
           "downloads": {
             "label": "Downloads",
             "description": "Download records with game names, sizes and hit rates",
-            "details": "Every recorded download, including its game name and cache hit and miss totals. Rebuilt by reprocessing the logs."
+            "details": "Every recorded download, including its game name and cache hit and miss totals. Cleared together with Log Entries, and rebuilt from the lines still in the log files."
           },
           "steamDepotMappings": {
             "label": "Steam Depot Mappings",
@@ -3338,7 +3348,7 @@
           "term": "Datasource",
           "description": "A separate cache + logs pair. Useful if you run multiple LANCache instances."
         },
-        "note": "Already-processed entries are automatically skipped, so reprocessing is safe.",
+        "note": "Already-processed entries are skipped, so reprocessing is safe. The exception is history imported from another database: downloads that are also in these logs are counted twice.",
         "aboutTitle": "About"
       }
     },
@@ -3353,7 +3363,7 @@
       },
       "alerts": {
         "mockMode": "Mock mode is enabled - import functionality is disabled",
-        "skipInfo": "Most users can skip this feature. Only use if you have an existing database from a previous installation that you want to import.",
+        "skipInfo": "Most users can skip this feature. Only use if you have an existing database from a previous installation that you want to import. If the logs of this installation still hold the same downloads, process the logs first and import afterward. The import skips downloads that are already here.",
         "authRequired": "Authentication required to import data"
       }
     },
@@ -7062,7 +7072,7 @@
     "importHistorical": {
       "title": "Import Historical Data",
       "subtitle": "Import download history from external database systems",
-      "skipNotice": "Most users can skip this step. Only use if you have an existing database from a previous installation.",
+      "skipNotice": "Most users can skip this step. Only use if you have an existing database from a previous installation. If your log files still hold the same downloads, skip this step, process the logs, and import afterward from Management, Data.",
       "connectionString": "Connection String",
       "useFields": "Use individual fields",
       "useConnectionString": "Use raw connection string",
@@ -7469,7 +7479,7 @@
       "noChunksFoundService": "No flagged cache files were found for {{service}}; nothing to remove",
       "filteringLogs": "Filtering log files",
       "filteringFile": "Filtering file {{fileIndex}}/{{totalFiles}}",
-      "logsPartial": "Log cleanup for {{service}} was partial: {{logLines}} lines removed before {{permissionErrors}} file(s) could not be modified. Database evidence was kept for a retry.",
+      "logsPartial": "Log cleanup for {{service}} was partial: {{logLines}} lines removed before {{otherErrors}} file(s) could not be modified. Database evidence was kept for a retry.",
       "removingCacheFiles": "Removing {{totalFiles}} flagged cache files",
       "removingCacheFile": "Removing verified cache file {{fileIndex}}/{{totalFiles}}",
       "deletingDb": "Deleting database records attached to removed flagged files",
@@ -8285,6 +8295,7 @@
       "modeUnknown": "The download mode must be Full or Incremental.",
       "languagesUnknown": "Pick at least one language from the list, or all languages.",
       "banSavedCleanupIncomplete": "The ban was saved, but prefill cleanup is incomplete. Retry this action.",
+      "accessOffCleanupIncomplete": "Access is off, but the running prefill could not be stopped. Stop it in Management, Prefill Sessions.",
       "validityDatesNotSaved": "The validity was saved, but the re-login dates were not updated. Save again to finish.",
       "lancacheIpUnresolved": "The LANCache address set in Prefill__LancacheIp could not be resolved to an IP address. Check that setting, then try again.",
       "shuttingDown": "LANCache Manager is shutting down, so no new prefill session can start. Try again after it restarts.",

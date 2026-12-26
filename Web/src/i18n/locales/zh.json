@@ -164,7 +164,8 @@
         "addresses": "通过局域网使用 Microsoft 登录需要 HTTPS。不支持普通 HTTP 局域网地址。",
         "testing": "Microsoft 支持 localhost 和 127.0.0.1 回调，但不支持 IPv6 回环地址（::1）。",
         "credentials": "复制应用程序（客户端）ID、目录（租户）ID 和客户端密钥值。",
-        "subjects": "每行一个身份，格式为 租户 GUID:对象 GUID。请勿使用电子邮件地址。"
+        "subjects": "每行一个身份，格式为 租户 GUID:对象 GUID。请勿使用电子邮件地址。",
+        "subjectsKept": "如果填写其他租户 ID，此列表会被清空，除非您编辑它。"
       },
       "apple": {
         "title": "Apple",
@@ -184,7 +185,8 @@
         "addresses": "如果您的身份服务接受 HTTP 回调地址，就可以使用普通 HTTP。许多服务要求 HTTPS，请检查其回调规定。",
         "testing": "签发者 URL 可以使用 HTTP 或 HTTPS。如果使用自签名或私有证书，请把其 CA 证书放入 /data/certs 并重启应用。",
         "credentials": "输入该注册提供的签发者 URL、客户端 ID 和客户端密钥。",
-        "subjects": "此签发者的主体 ID（sub 声明），每行一个。请勿使用电子邮件地址或显示名称。"
+        "subjects": "此签发者的主体 ID（sub 声明），每行一个。请勿使用电子邮件地址或显示名称。",
+        "subjectsKept": "如果填写其他签发者 URL，此列表会被清空，除非您编辑它。"
       }
     },
     "login": {
@@ -192,14 +194,18 @@
       "apiKeyPassword": "使用实例 API 密钥、用户名和密码登录。",
       "apiKeyOidc": "输入实例 API 密钥，然后使用已连接的服务登录。",
       "oidc": "使用已连接的服务登录。",
-      "unauthenticated": "此实例无需登录。"
+      "unauthenticated": "此实例无需登录。",
+      "noService": "没有可用的登录服务。只有主管理员可以使用密码登录。"
     },
     "environment": {
       "setByEnvironment": "由环境变量设置",
       "modeSetByEnvironment": "登录模式由环境变量设置，无法在此处更改。",
       "modeBlocked": "登录模式由环境变量设置，无法在此处更改。要继续，请通过此登录服务接受的 HTTPS 地址打开此应用，或修改 Security__SignInMode 后重启应用。",
       "incomplete": "环境变量已设置此服务的部分内容，但服务器暂时无法使用。请在下方填写缺少的设置。如果仍然保存失败，启动日志会指出需要修正的环境变量。"
-    }
+    },
+    "notPrimaryAdmin": "此账户不是主管理员。请使用主管理员的账户登录。",
+    "lastServiceInUse": "用户使用单点登录，而这是应用中保存的最后一个服务。由环境变量设置的服务不计算在内。请先更改登录方式，或连接另一个服务。",
+    "lastServiceNeedsPassword": "主管理员没有本地密码，因此此服务是唯一的登录途径。请先选择“更改”，选用带密码的登录方式并创建密码。"
   },
   "app": {
     "title": "LANCache 管理面板",
@@ -434,6 +440,7 @@
         "cacheFoldersEmpty": "以下缓存文件夹中没有文件，因此保留了上次扫描的游戏和服务：{{folders}}。请检查各磁盘是否已挂载。",
         "logFoldersMissing": "下载记录已移除，但由于日志文件夹不存在，这些数据源中的日志行仍然保留：{{datasources}}。从头重新读取这些日志可能会让它们再次出现。",
         "logLinesKept": "下载记录已移除，但由于无法修改日志文件（权限被拒绝），这些数据源中的部分日志行仍然保留：{{datasources}}。从头重新读取这些日志可能会让它们再次出现。",
+        "corruptionLogLinesKept": "已移除损坏的文件，但由于无法修改日志文件（权限被拒绝），这些数据源中的部分日志行仍然保留：{{datasources}}。从头重新读取这些日志可能会让相应的下载记录再次出现。",
         "datasourcesNotRepaired": "修复已完成，但跳过了以下数据源，因为它们已被移除或文件夹已更改：{{datasources}}。",
         "cacheScansSkipped": "修复已完成，但由于日志布局已更改，未重新检查以下数据源的缓存：{{datasources}}。当每个日志文件夹只包含一种布局时，下一次驱逐扫描会检查它们。",
         "servicesFailed": "{{serviceCount}} 个服务中有 {{failedCount}} 个失败，并保留各自的红色卡片；其他服务已完成。",
@@ -451,6 +458,8 @@
         "logFileTotalLinesNotSaved": "日志文件已删除，已保存的日志位置也已更新，但无法更新已保存的日志总行数，因此在下次导入日志之前显示的总行数可能不正确。",
         "signInsNotReset": "以下平台的登录无法重置：{{platforms}}。",
         "prefillSignInsNotReset": "以下平台的预填充登录无法重置：{{platforms}}。",
+        "signInsCleared": "重置未完成，但已注销以下平台：{{platforms}}。请在需要时重新登录。",
+        "prefillSignInsCleared": "重置未完成，但已开始清除以下平台的预填充登录：{{platforms}}。请检查并在需要时重新登录。",
         "depotBatchesFailed": "{{total}} 个 Steam 应用信息批次中有 {{failed}} 个失败，因此本次未映射其仓库。",
         "epicStepsFailed": "Epic 目录已刷新，但有后续步骤失败：{{count}} 个。服务器日志中列出了这些步骤。",
         "xboxStepsFailed": "Xbox 目录已刷新，但有后续步骤失败：{{count}} 个。服务器日志中列出了这些步骤。",
@@ -2315,6 +2324,7 @@
         "confirmClearMessage": "您即将永久删除以下表中的数据：",
         "confirmClearWarnings": {
           "clearSummary": "请先导出您需要的数据。此操作无法撤销，历史报告可能受影响。",
+          "logEntriesAndDownloads": "日志条目和下载会一起清除，因为两者都由相同的日志行重建。下次导入会从头读取日志文件；日志文件中已没有对应日志行的下载不会恢复。",
           "depotMappings": "游戏将显示为\"未知\"，直到重新建立映射。",
           "events": "所有事件及其下载关联都会被删除。",
           "userSessions": "所有设备都会被登出并清除，Steam、Epic、Xbox 和预填充登录也会一并清除，每个人都需要重新认证。",
@@ -2338,12 +2348,12 @@
           "logEntries": {
             "label": "日志条目",
             "description": "从 nginx 缓存日志读取的原始访问日志行",
-            "details": "每条缓存请求一行，所有下载和客户端数据都由它统计而来。重新处理日志即可恢复，磁盘上的日志文件不受影响。"
+            "details": "每条缓存请求一行，所有下载和客户端数据都由它统计而来。与“下载”一起清除，并由日志文件中仍有的日志行重建；日志文件不受影响。"
           },
           "downloads": {
             "label": "下载",
             "description": "包含游戏名称、大小和命中率的下载记录",
-            "details": "每条已记录的下载，含游戏名称与缓存命中和未命中总数。重新处理日志即可重建。"
+            "details": "每条已记录的下载，含游戏名称与缓存命中和未命中总数。与“日志条目”一起清除，并由日志文件中仍有的日志行重建。"
           },
           "steamDepotMappings": {
             "label": "Steam 仓库映射",
@@ -3334,7 +3344,7 @@
           "term": "数据源",
           "description": "单独的缓存 + 日志对。如果运行多个 LANCache 实例，则很有用。"
         },
-        "note": "已处理的条目会自动跳过，因此重新处理是安全的。",
+        "note": "已处理的条目会被跳过，因此重新处理是安全的。从另一个数据库导入的历史记录是例外：这些日志中也有的下载会被重复计算。",
         "aboutTitle": "关于"
       }
     },
@@ -3349,7 +3359,7 @@
       },
       "alerts": {
         "mockMode": "模拟模式已启用 - 导入功能已禁用",
-        "skipInfo": "大多数用户可以跳过此功能。仅当您有现有数据库需要导入时才使用。",
+        "skipInfo": "大多数用户可以跳过此功能。仅当您有现有数据库需要导入时才使用。如果此安装的日志中仍有相同的下载，请先处理日志，然后再导入。导入会跳过这里已有的下载。",
         "authRequired": "导入数据需要身份验证"
       }
     },
@@ -7021,7 +7031,7 @@
     "importHistorical": {
       "title": "导入历史数据",
       "subtitle": "从外部数据库系统导入下载历史",
-      "skipNotice": "大多数用户可以跳过此步骤。仅当您有先前安装的现有数据库时才使用。",
+      "skipNotice": "大多数用户可以跳过此步骤。仅当您有先前安装的现有数据库时才使用。如果您的日志文件中仍有相同的下载，请跳过此步骤，先处理日志，然后在“管理”的“数据”中导入。",
       "connectionString": "连接字符串",
       "useFields": "使用单独字段",
       "useConnectionString": "使用原始连接字符串",
@@ -7428,7 +7438,7 @@
       "noChunksFoundService": "未发现 {{service}} 的已标记缓存文件，无需移除",
       "filteringLogs": "正在过滤日志文件",
       "filteringFile": "正在过滤文件 {{fileIndex}}/{{totalFiles}}",
-      "logsPartial": "{{service}} 的日志清理未全部完成：已移除 {{logLines}} 行，随后有 {{permissionErrors}} 个文件无法修改。数据库记录已保留以便重试。",
+      "logsPartial": "{{service}} 的日志清理未全部完成：已移除 {{logLines}} 行，随后有 {{otherErrors}} 个文件无法修改。数据库记录已保留以便重试。",
       "removingCacheFiles": "正在移除 {{totalFiles}} 个已标记缓存文件",
       "removingCacheFile": "正在移除已验证的缓存文件 {{fileIndex}}/{{totalFiles}}",
       "deletingDb": "正在删除与已移除的已标记文件关联的数据库记录",
@@ -8242,6 +8252,7 @@
       "modeUnknown": "下载模式必须是完整或增量。",
       "languagesUnknown": "请至少选择列表中的一种语言，或选择所有语言。",
       "banSavedCleanupIncomplete": "封禁已保存，但预填充清理未完成。请重试此操作。",
+      "accessOffCleanupIncomplete": "访问权限已关闭，但正在运行的预填充未能停止。请在“管理”的“预填充会话”中停止它。",
       "validityDatesNotSaved": "有效期已保存，但重新登录日期未更新。请再次保存以完成。",
       "lancacheIpUnresolved": "Prefill__LancacheIp 中设置的 LANCache 地址无法解析为 IP 地址。请检查该设置，然后重试。",
       "shuttingDown": "LANCache Manager 正在关闭，无法启动新的预填充会话。请在其重新启动后重试。",

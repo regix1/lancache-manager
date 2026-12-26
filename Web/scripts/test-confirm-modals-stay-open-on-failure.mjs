@@ -537,9 +537,10 @@ const runTablesClearFlow = async () => {
       outsideErrors,
       successAnswer: { status: 'started' },
       subjectCheck: (modal) => {
-        assert.deepEqual(sent, [['LogEntries'], ['LogEntries'], ['LogEntries']]);
+        const pair = ['LogEntries', 'Downloads'];
+        assert.deepEqual(sent, [pair, pair, pair]);
         return (
-          modal.props.confirmLabel.includes('{"count":1}') &&
+          modal.props.confirmLabel.includes('{"count":2}') &&
           textsIn(modal.props.children).includes('management.sections.data.tables.logEntries.label')
         );
       }

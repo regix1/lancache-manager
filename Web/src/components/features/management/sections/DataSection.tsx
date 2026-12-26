@@ -22,10 +22,17 @@ import { type ManagementSection } from '../ManagementNav';
 import DataImporter from '../data/DataImporter';
 
 /**
+ * The server clears these two together (`DatabaseService.ResolveResetTables`), because each is built
+ * from the same log lines, so one click ticks or unticks both.
+ */
+const TABLES_CLEARED_TOGETHER = ['LogEntries', 'Downloads'];
+
+/**
  * Tables whose loss costs the reader something beyond the rows themselves, and the sentence that
  * says so. Tables absent from this list clear without a consequence worth spelling out.
  */
 const TABLE_CLEAR_CONSEQUENCES = [
+  { table: 'LogEntries', key: 'logEntriesAndDownloads' },
   { table: 'SteamDepotMappings', key: 'depotMappings' },
   { table: 'Events', key: 'events' },
   { table: 'UserSessions', key: 'userSessions' },
@@ -309,8 +316,11 @@ const DataSection: React.FC<DataSectionProps> = ({
   ];
 
   const handleTableToggle = (tableName: string) => {
+    const toggled = TABLES_CLEARED_TOGETHER.includes(tableName)
+      ? TABLES_CLEARED_TOGETHER
+      : [tableName];
     setSelectedTables((prev) =>
-      prev.includes(tableName) ? prev.filter((t) => t !== tableName) : [...prev, tableName]
+      prev.includes(tableName) ? prev.filter((t) => !toggled.includes(t)) : [...prev, ...toggled]
     );
   };
 

@@ -211,14 +211,15 @@ export const openStatusCheck = async (browser, { language, expandFailing }) => {
 
 /**
  * Runs in the page through `page.evaluate(readStatusCheckText)`. Walks every text the reader can see
- * on the Status Check page (inside `.management-content`). A text counts as seen when part of it
+ * on the Status Check page (inside `.management-content`), or inside the element the selector
+ * `within` names on another page. A text counts as seen when part of it
  * lies inside every box that clips it; text wholly inside a collapsed or hidden box is skipped.
  * Returns the seen texts, the texts cut off by a clipping box or the viewport's sides, and the Latin
  * words drawn across two lines.
  */
-export const readStatusCheckText = () => {
+export const readStatusCheckText = (within = '.management-content') => {
   const document = globalThis.document;
-  const root = document.querySelector('.management-content');
+  const root = document.querySelector(within);
   const clipsAxis = (style, axis) => ['hidden', 'clip'].includes(style[`overflow${axis}`]);
   const clippers = (element) => {
     const boxes = [];

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Key, Lock, Unlock, Eye } from 'lucide-react';
 import authService, { isAccountHolder } from '@services/auth.service';
 import { requiresApiKey, usesOidc } from '@utils/accountMode';
-import { signInServices, type LoginService } from '@utils/loginService';
+import { signInMode, signInServices, signInTextKey, type LoginService } from '@utils/loginService';
 import ApiService from '@services/api.service';
 import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
@@ -43,10 +43,10 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     sessionExpiresAt,
     authenticationEnabled,
     isMainAdmin,
-    accountMode,
-    oidcDisplayName,
+    accountMode: savedMode,
     loginServices
   } = useAuth();
+  const accountMode = signInMode(loginServices, savedMode);
   const [authChecking, setAuthChecking] = useState(true);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [startingService, setStartingService] = useState<string | null>(null);
@@ -194,11 +194,6 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     setAuthLoading(true);
 
     try {
-      if (usesOidc(accountMode)) {
-        const result = await authService.startOidc(apiKey.trim());
-        window.location.assign(result.url);
-        return;
-      }
       const result = await authService.login(apiKey, accountUsername.trim(), password);
 
       if (!result.success) {
@@ -231,8 +226,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     (!requiresApiKey(accountMode) || apiKey.trim() !== '') &&
     (usesOidc(accountMode) || (accountUsername.trim() !== '' && password !== ''));
 
-  // One button per active connection; the legacy single custom OpenID Connect entry advertises
-  // none and keeps the compatibility button below.
+  // One button per active connection.
   const services = signInServices(loginServices, accountMode);
   useKeptPageShown(() => setStartingService(null));
   const startService = async (service: LoginService) => {
@@ -398,7 +392,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
       case 'guest':
         return t('management.auth.description.guest');
       default: {
-        return t(`accessSetup.login.${accountMode}`);
+        return t(signInTextKey(loginServices, savedMode));
       }
     }
   };
@@ -524,7 +518,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
         }
       >
         <div className="space-y-4">
-          <p className="text-themed-secondary">{t(`accessSetup.login.${accountMode}`)}</p>
+          <p className="text-themed-secondary">{t(signInTextKey(loginServices, savedMode))}</p>
 
           <CredentialFields
             accountMode={accountMode}
@@ -602,13 +596,9 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
                 loading={authLoading}
                 disabled={!credentialsFilled}
               >
-                {usesOidc(accountMode)
-                  ? t('accessSetup.signInSso', {
-                      name: oidcDisplayName === null ? t('accessSetup.sso') : oidcDisplayName
-                    })
-                  : authMode === 'guest'
-                    ? t('management.auth.modal.upgradeToFullAccess')
-                    : t('management.auth.authenticate')}
+                {authMode === 'guest'
+                  ? t('management.auth.modal.upgradeToFullAccess')
+                  : t('management.auth.authenticate')}
               </Button>
             )}
           </div>

@@ -125,7 +125,8 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
   const [keyId, setKeyId] = useState('');
   const [privateKey, setPrivateKey] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [allowedSubjects, setAllowedSubjects] = useState('');
+  // Null until the box is edited; it shows the stored list meanwhile.
+  const [allowedSubjects, setAllowedSubjects] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
   // Keep local testing details separate from the address requirements shown above the URLs.
   const [addressHelp, setAddressHelp] = useState(false);
@@ -345,6 +346,11 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
           setError(failedAttempt(result.message));
           return;
         }
+        const status = await refreshAuth();
+        if (status && !status.isMainAdmin) {
+          setError(failedAttempt(t('accessSetup.notPrimaryAdmin')));
+          return;
+        }
         setError(null);
         // A password retyped while the sign-in ran stays in the box.
         setPassword((current) => (current === password ? '' : current));
@@ -379,7 +385,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         await startTest(selectedConnected.id);
         return;
       }
-      const subjects = allowedSubjects
+      const subjects = (allowedSubjects ?? '')
         .split('\n')
         .map((subject) => subject.trim())
         .filter(Boolean);
@@ -398,9 +404,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                 ...(needsClientSecret(kind) && !setByEnvironment('clientSecret')
                   ? { clientSecret }
                   : {}),
-                ...(displayName.trim() && !setByEnvironment('displayName')
-                  ? { displayName: displayName.trim() }
-                  : {}),
+                ...(setByEnvironment('displayName') ? {} : { displayName: displayName.trim() }),
                 ...(kind === 'microsoft' && !setByEnvironment('tenant')
                   ? { tenant: tenant.trim() }
                   : {}),
@@ -414,9 +418,11 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                       ...(setByEnvironment('privateKey') ? {} : { privateKey })
                     }
                   : {}),
-                ...(subjects.length && !setByEnvironment('allowedSubjects')
-                  ? { allowedSubjects: subjects }
-                  : {})
+                // Left out, the server keeps the stored list while the issuer is the same.
+                ...(setByEnvironment('allowedSubjects') ||
+                (allowedSubjects === null && selectedConnected?.allowedSubjects)
+                  ? {}
+                  : { allowedSubjects: subjects })
               }
             }
           : {})
@@ -1007,7 +1013,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                           setTenant('');
                           setAuthority('');
                           setDisplayName('');
-                          setAllowedSubjects('');
+                          setAllowedSubjects(null);
                         }}
                         icon={<LoginServiceMark kind={candidate} />}
                         title={serviceName(candidate)}
@@ -1023,7 +1029,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                     ))}
                   </div>
                 </fieldset>
-                {!credentialsNeeded && (
+                {!credentialsNeeded && selectedConnected && (
                   <section className={panelClassName} aria-labelledby="access-connected-title">
                     <h4 id="access-connected-title" className="font-semibold text-themed-primary">
                       {t('accessSetup.connectedHeading', { name: sentenceStartLabel(kind) })}
@@ -1036,7 +1042,12 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                       variant="default"
                       size="sm"
                       disabled={busy}
-                      onClick={() => setReconfigure(true)}
+                      onClick={() => {
+                        setReconfigure(true);
+                        setDisplayName(selectedConnected.displayName);
+                        // The stored list is on the form from the start, not behind the disclosure.
+                        if (selectedConnected.allowedSubjects?.length) setAdvanced(true);
+                      }}
                     >
                       {t('accessSetup.reconfigure')}
                     </Button>
@@ -1216,7 +1227,12 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                                   {...field}
                                   {...noAutofill}
                                   name="allowed-subjects"
-                                  value={setByEnvironment('allowedSubjects') ? '' : allowedSubjects}
+                                  value={
+                                    setByEnvironment('allowedSubjects')
+                                      ? ''
+                                      : (allowedSubjects ??
+                                        (selectedConnected?.allowedSubjects ?? []).join('\n'))
+                                  }
                                   rows={3}
                                   disabled={setByEnvironment('allowedSubjects')}
                                   className={inputClassName}
@@ -1224,6 +1240,12 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                                 />
                               )}
                             </FormField>
+                            {(kind === 'microsoft' || kind === 'customOidc') &&
+                            selectedConnected?.allowedSubjects?.length ? (
+                              <p className="text-xs text-themed-muted mt-1">
+                                {t(`accessSetup.services.${kind}.subjectsKept`)}
+                              </p>
+                            ) : null}
                           </div>
                         </>
                       )}

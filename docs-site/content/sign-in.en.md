@@ -116,7 +116,7 @@ Set the provider's fields as `Security__` variables instead of pasting them into
 You allow users by their account ID from the provider, not by email address or display name.
 
 1. In the provider's form, open **Advanced settings**. If the provider is already connected, click **Enter new credentials** first.
-2. Enter the account IDs in **Allowed subjects (optional)**, one per line. The new list replaces the old one, so include every user who should keep access.
+2. Enter the account IDs in **Allowed subjects (optional)**, one per line. For a connected provider the box shows the stored list. Your edited list replaces it, so keep every user who should have access. An unchanged list stays, unless you enter a different issuer URL or tenant ID.
 3. Click **Test connection** and complete the sign-in.
 
 | Provider | ID format |

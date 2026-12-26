@@ -9,7 +9,7 @@ import type { CredentialField } from '@components/ui/CredentialFields.types';
 import { LoginServiceButtons } from './LoginServiceButtons';
 import authService, { isAccountHolder } from '@services/auth.service';
 import { requiresApiKey, usesOidc } from '@utils/accountMode';
-import { signInServices, type LoginService } from '@utils/loginService';
+import { signInMode, signInServices, signInTextKey, type LoginService } from '@utils/loginService';
 import { useAuth } from '@contexts/useAuth';
 import { useErrorHandler, useNotifySuccess } from '@hooks/useErrorHandler';
 import { useKeptPageShown } from '@hooks/useKeptPageShown';
@@ -18,7 +18,8 @@ import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 const AuthenticateTab: React.FC = () => {
   const { t } = useTranslation();
-  const { refreshAuth, accountMode, oidcDisplayName, loginServices } = useAuth();
+  const { refreshAuth, accountMode: savedMode, loginServices } = useAuth();
+  const accountMode = signInMode(loginServices, savedMode);
   const { notifyError } = useErrorHandler();
   const { notifySuccess } = useNotifySuccess();
   const [apiKey, setApiKey] = useState('');
@@ -46,11 +47,6 @@ const AuthenticateTab: React.FC = () => {
     setLoading(true);
 
     try {
-      if (usesOidc(accountMode)) {
-        const result = await authService.startOidc(apiKey.trim());
-        window.location.assign(result.url);
-        return;
-      }
       const result = await authService.login(apiKey, username.trim(), password);
 
       if (!result.success) {
@@ -88,8 +84,7 @@ const AuthenticateTab: React.FC = () => {
     (!requiresApiKey(accountMode) || apiKey.trim() !== '') &&
     (usesOidc(accountMode) || (username.trim() !== '' && password !== ''));
 
-  // One button per active connection; the legacy single custom OpenID Connect entry advertises
-  // none and keeps the compatibility button below.
+  // One button per active connection.
   const services = signInServices(loginServices, accountMode);
   useKeptPageShown(() => setStartingService(null));
   const startService = async (service: LoginService) => {
@@ -129,7 +124,7 @@ const AuthenticateTab: React.FC = () => {
           </div>
           <div>
             <h1 className="auth-upgrade-title">{t('auth.header.title')}</h1>
-            <p className="auth-upgrade-subtitle">{t(`accessSetup.login.${accountMode}`)}</p>
+            <p className="auth-upgrade-subtitle">{t(signInTextKey(loginServices, savedMode))}</p>
           </div>
         </div>
 
@@ -181,11 +176,7 @@ const AuthenticateTab: React.FC = () => {
               disabled={!credentialsFilled}
               fullWidth
             >
-              {usesOidc(accountMode)
-                ? t('accessSetup.signInSso', {
-                    name: oidcDisplayName === null ? t('accessSetup.sso') : oidcDisplayName
-                  })
-                : t('auth.form.submit')}
+              {t('auth.form.submit')}
             </Button>
           )}
         </form>
