@@ -3215,6 +3215,8 @@ pub fn write_linux_v5_test_fixture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::cache_structural_state::wait_for_ended_scan;
     use std::sync::atomic::AtomicU64;
     use std::sync::{Barrier, Condvar, Mutex};
 
@@ -3336,7 +3338,7 @@ mod tests {
     ) -> StructuralScanResult {
         let clock = RealScanClock::new();
         let mut never_cancel = || false;
-        scan_with_runtime_options(
+        let result = scan_with_runtime_options(
             root,
             scan_started,
             Some(SystemTime::from(scan_started)),
@@ -3347,7 +3349,9 @@ mod tests {
             Some((mode, state_scope)),
             &mut never_cancel,
         )
-        .unwrap()
+        .unwrap();
+        wait_for_ended_scan(state_scope);
+        result
     }
 
     #[test]
@@ -4256,6 +4260,7 @@ mod tests {
         assert!(!canceled.scan_summary.state_committed);
         assert_eq!(canceled.scan_summary.baseline_status, "incomplete");
         assert_eq!(canceled.scan_summary.files_inspected, parallelism);
+        wait_for_ended_scan(&scope);
 
         let resumed = durable_scan(
             &root,

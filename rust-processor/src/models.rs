@@ -39,3 +39,22 @@ pub struct PrefillProbeHit {
     pub token: uuid::Uuid,
     pub client_ip: String,
 }
+
+/// Character limits for bounded string columns on "LogEntries". Every value is clamped
+/// to its varchar width before insert so one oversized value from any service cannot
+/// abort the whole batch transaction. A value from a log line is clamped the same way before
+/// it is compared with a stored one, or the two never match.
+pub const LOG_ENTRY_CLIENT_IP_MAX_CHARS: usize = 50;
+pub const LOG_ENTRY_SERVICE_MAX_CHARS: usize = 50;
+pub const LOG_ENTRY_VARCHAR_MAX_CHARS: usize = 16;
+pub const LOG_ENTRY_HTTP_RANGE_MAX_CHARS: usize = 2000;
+pub const LOG_ENTRY_URL_MAX_CHARS: usize = 2000;
+pub const LOG_ENTRY_DATASOURCE_MAX_CHARS: usize = 100;
+
+/// Clamp a value to a column's character limit without splitting a char boundary.
+pub fn clamp_chars(value: &str, max_chars: usize) -> &str {
+    match value.char_indices().nth(max_chars) {
+        Some((byte_index, _)) => &value[..byte_index],
+        None => value,
+    }
+}

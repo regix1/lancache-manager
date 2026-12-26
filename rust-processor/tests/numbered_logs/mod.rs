@@ -124,12 +124,24 @@ impl NumberedLogs {
 
     /// Takes the lines with these numbers out of the logs, lowers the position by what the purge reports, and
     /// checks that the record names the same position. Returns how many lines went.
+    #[allow(dead_code)] // each test binary compiles this module; the renumbering tests purge with `try_purge`
     pub fn purge(
         &mut self,
         numbers: Range<u32>,
         keep_unread: bool,
         environment: &[(&str, &OsStr)],
     ) -> u64 {
+        self.try_purge(numbers, keep_unread, environment)
+            .unwrap_or_else(|messages| panic!("{messages}"))
+    }
+
+    /// `purge` for a run that may be refused, which returns what the program wrote to stderr then.
+    pub fn try_purge(
+        &mut self,
+        numbers: Range<u32>,
+        keep_unread: bool,
+        environment: &[(&str, &OsStr)],
+    ) -> Result<u64, String> {
         let request = self.temp.path().join("request.json");
         let report = self.temp.path().join("report.json");
         let positions = self.temp.path().join("stem-positions.json");
@@ -157,11 +169,9 @@ impl NumberedLogs {
             &arguments,
             &[&[("LD_PRELOAD", self.shim.as_os_str())], environment].concat(),
         );
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
         let written: Value = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
         let taken = written["log_lines_removed_before_position_by_source"][STEM]
             .as_u64()
@@ -170,9 +180,10 @@ impl NumberedLogs {
         if let Some(entry) = log_resume::load(&record).stems.get(STEM) {
             assert_eq!(entry.position, self.position, "{written}");
         }
-        written["lines_removed"].as_u64().unwrap()
+        Ok(written["lines_removed"].as_u64().unwrap())
     }
 
+    #[allow(dead_code)] // each test binary compiles this module; the renumbering tests look at the rows of every import
     pub async fn forget_rows(&self) {
         sqlx::query(r#"DELETE FROM "LogEntries" WHERE "Url" <> $1"#)
             .bind(KEPT_ROW)

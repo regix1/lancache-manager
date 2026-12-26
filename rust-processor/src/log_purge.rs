@@ -42,7 +42,7 @@ use crate::log_discovery::{order_log_series, LogFile};
 use crate::log_layout::{discover_log_sources, kind_for_stem, logical_stem, SourceKind, SourceSet};
 use crate::log_reader::{is_permission_error, LogFileReader};
 use crate::log_resume::{self, FileMark, StemResume};
-use crate::models::LogEntry;
+use crate::models::{clamp_chars, LogEntry, LOG_ENTRY_SERVICE_MAX_CHARS, LOG_ENTRY_URL_MAX_CHARS};
 use crate::parser::{parse_log_line, LogParser};
 use crate::parser_http_detailed::HttpDetailedParser;
 use crate::service_utils;
@@ -80,6 +80,9 @@ struct PublicationRecord {
     published_identity: Option<FileIdentity>,
     changed: bool,
     deleted: bool,
+    /// How many bytes of a replaced or deleted plain log were read. nginx writes on behind them
+    /// until it reopens the log, and the host copies that part into the log under the name.
+    read_bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -323,6 +326,7 @@ fn unchanged_record(path: &Path, identity: FileIdentity) -> PublicationRecord {
         published_identity: Some(identity),
         changed: false,
         deleted: false,
+        read_bytes: None,
     }
 }
 
@@ -356,9 +360,10 @@ fn write_publication_result(records: Vec<PublicationRecord>, success: bool) -> R
 /// and every other checked file as unchanged, which holds only while its identity still matches.
 /// A checked file of `service` that is already gone counts as deleted once no file of its series
 /// is left beside it. A checked file of another series that is gone stays recorded unchanged and
-/// does not fail the publication; the host reads that series again.
+/// does not fail the publication; the host reads that series again. `deleted` holds each file
+/// with its length just before the delete.
 pub fn publish_deleted_files(
-    deleted: &[FileIdentity],
+    deleted: &[(FileIdentity, u64)],
     deletes_succeeded: bool,
     service: &str,
 ) -> Result<()> {
@@ -408,7 +413,11 @@ pub fn publish_deleted_files(
         // A file of the removed service that something outside the app deleted first: with no file of
         // that series left beside it, its lines are gone too. A rotation that renamed or compressed it
         // leaves a series member that still holds its lines, so that run keeps failing.
-        let was_deleted = deleted.contains(&expected.original_identity)
+        let read_bytes = deleted
+            .iter()
+            .find(|(identity, _)| *identity == expected.original_identity)
+            .map(|(_, len)| *len);
+        let was_deleted = read_bytes.is_some()
             || (gone
                 && of_removed_service
                 && !discover_log_sources(
@@ -438,6 +447,7 @@ pub fn publish_deleted_files(
             temporary_identity: None,
             changed: was_deleted,
             deleted: was_deleted,
+            read_bytes,
         });
     }
     write_publication_result(records, success)
@@ -654,7 +664,7 @@ where
     }
 }
 
-/// Read-only scan pass: counts total lines and confirmed-match lines without
+/// Read-only scan pass: counts total lines, confirmed-match lines and bytes read without
 /// creating a temp file or recompressing anything.
 fn scan_file_for_matches<F>(
     path: &Path,
@@ -666,7 +676,7 @@ fn scan_file_for_matches<F>(
     should_remove_line: Option<&LogLinePredicate<'_>>,
     series_offset: u64,
     read_limit: Option<u64>,
-) -> Result<(u64, u64)>
+) -> Result<(u64, u64, u64)>
 where
     F: Fn(&LogEntry) -> bool,
 {
@@ -674,6 +684,7 @@ where
     let mut line: Vec<u8> = Vec::with_capacity(1024);
     let mut lines_total: u64 = 0;
     let mut lines_matched: u64 = 0;
+    let mut bytes_total: u64 = 0;
 
     loop {
         line.clear();
@@ -681,6 +692,7 @@ where
         if bytes_read == 0 {
             break;
         }
+        bytes_total += bytes_read as u64;
 
         if is_read(read_limit, series_offset + lines_total)
             && line_should_be_removed(
@@ -698,7 +710,7 @@ where
         lines_total += 1;
     }
 
-    Ok((lines_total, lines_matched))
+    Ok((lines_total, lines_matched, bytes_total))
 }
 
 /// Whether the line at this series index is one the purge may remove: every line when no read
@@ -822,7 +834,7 @@ where
 
                 // Pass 1: read-only scan. Files with zero confirmed matches are left
                 // completely untouched (no temp file, no recompression).
-                let (lines_total, lines_matched) = scan_file_for_matches(
+                let (lines_total, lines_matched, bytes_total) = scan_file_for_matches(
                     &log_file.path,
                     prefilter,
                     &cachelog,
@@ -863,6 +875,7 @@ where
                                     published_identity: None,
                                     changed: true,
                                     deleted: true,
+                                    read_bytes: (!log_file.is_compressed).then_some(bytes_total),
                                 });
                         }
                         Err(e) => {
@@ -894,6 +907,7 @@ where
                     .tempfile_in(file_dir)?;
 
                 let mut lines_total_rewrite: u64 = 0;
+                let mut bytes_total_rewrite: u64 = 0;
                 let mut lines_removed: u64 = 0;
                 let mut removed_before: u64 = 0;
                 let mut kept_read_bytes: u64 = 0;
@@ -942,6 +956,7 @@ where
                         if bytes_read == 0 {
                             break;
                         }
+                        bytes_total_rewrite += bytes_read as u64;
 
                         let line_index = file_offset + lines_total_rewrite;
                         if is_read(file_read_limit, line_index)
@@ -983,6 +998,26 @@ where
                 let temp_path = temp_file.into_temp_path();
                 let temporary_identity = file_identity(&temp_path)?;
                 let rewritten_len = std::fs::metadata(&temp_path)?.len();
+                // A temporary file belongs to the app and is closed to everyone else. nginx takes the
+                // log over when it reopens it but leaves the rights, so the app could be shut out.
+                let replaced = std::fs::metadata(&log_file.path)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{chown, MetadataExt};
+
+                    let temporary = std::fs::metadata(&temp_path)?;
+                    if (temporary.uid(), temporary.gid()) != (replaced.uid(), replaced.gid()) {
+                        match chown(&temp_path, Some(replaced.uid()), Some(replaced.gid())) {
+                            // Only root may give a file away.
+                            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+                            result => result?,
+                        }
+                    }
+                }
+                // Compared after the change of owner, which can clear mode bits.
+                if std::fs::metadata(&temp_path)?.permissions() != replaced.permissions() {
+                    std::fs::set_permissions(&temp_path, replaced.permissions())?;
+                }
                 let kept_path = temp_path
                     .keep()
                     .map_err(|error| error.error)
@@ -1019,6 +1054,7 @@ where
                             published_identity: Some(published_identity),
                             changed: true,
                             deleted: false,
+                            read_bytes: (!log_file.is_compressed).then_some(bytes_total_rewrite),
                         });
                     Ok(())
                 })() {
@@ -1291,7 +1327,7 @@ pub fn remove_log_entries_for_game(
         "game",
         &prefilter,
         |entry| {
-            if urls_to_remove.contains(&entry.url) {
+            if urls_to_remove.contains(clamp_chars(&entry.url, LOG_ENTRY_URL_MAX_CHARS)) {
                 return true;
             }
 
@@ -1318,7 +1354,7 @@ pub(crate) fn remove_log_entries_for_urls(
         log_dir,
         "URL-matched",
         &prefilter,
-        |entry| urls_to_remove.contains(&entry.url),
+        |entry| urls_to_remove.contains(clamp_chars(&entry.url, LOG_ENTRY_URL_MAX_CHARS)),
         None,
         stem_positions,
         None,
@@ -1336,6 +1372,7 @@ pub fn remove_log_entries_for_service(
     keep_unread_lines: bool,
 ) -> Result<LogRewriteOutcome> {
     let normalized_service = service_utils::normalize_service_name(service);
+    let stored_service = clamp_chars(&normalized_service, LOG_ENTRY_SERVICE_MAX_CHARS);
     let description = format!("service '{}'", service);
     let prefilter = RemovalPrefilter::new(urls_to_remove.iter().map(|url| url.as_bytes()))?;
 
@@ -1343,7 +1380,10 @@ pub fn remove_log_entries_for_service(
         log_dir,
         &description,
         &prefilter,
-        |entry| entry.service == normalized_service && urls_to_remove.contains(&entry.url),
+        |entry| {
+            clamp_chars(&entry.service, LOG_ENTRY_SERVICE_MAX_CHARS) == stored_service
+                && urls_to_remove.contains(clamp_chars(&entry.url, LOG_ENTRY_URL_MAX_CHARS))
+        },
         None,
         stem_positions,
         resume,

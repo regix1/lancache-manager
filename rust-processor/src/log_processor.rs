@@ -192,24 +192,6 @@ const LINE_BUFFER_CAPACITY: usize = 1024;
 const LOG_ENTRY_INSERT_SQL: &str = r#"INSERT INTO "LogEntries" ("Timestamp", "ClientIp", "Service", "Method", "HttpRange", "Url", "StatusCode", "BytesServed", "CacheStatus", "DepotId", "DownloadId", "CreatedAt", "Datasource")
        SELECT * FROM UNNEST($1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[], $8::bigint[], $9::text[], $10::bigint[], $11::bigint[], $12::timestamptz[], $13::text[])"#;
 
-/// Character limits for bounded string columns on "LogEntries". Every value is clamped
-/// to its varchar width before insert so one oversized value from any service cannot
-/// abort the whole batch transaction.
-const LOG_ENTRY_CLIENT_IP_MAX_CHARS: usize = 50;
-const LOG_ENTRY_SERVICE_MAX_CHARS: usize = 50;
-const LOG_ENTRY_VARCHAR_MAX_CHARS: usize = 16;
-const LOG_ENTRY_HTTP_RANGE_MAX_CHARS: usize = 2000;
-const LOG_ENTRY_URL_MAX_CHARS: usize = 2000;
-const LOG_ENTRY_DATASOURCE_MAX_CHARS: usize = 100;
-
-/// Clamp a value to a column's character limit without splitting a char boundary.
-fn clamp_chars(value: &str, max_chars: usize) -> String {
-    match value.char_indices().nth(max_chars) {
-        Some((byte_index, _)) => value[..byte_index].to_string(),
-        None => value.to_string(),
-    }
-}
-
 /// Throttle interval for reloading the Xbox CDN fragment patterns from the DB during a run.
 const XBOX_PATTERN_RELOAD: Duration = Duration::from_secs(60);
 
@@ -2279,13 +2261,13 @@ impl Processor {
                 Vec::with_capacity(entries.len());
             let mut check_urls: Vec<&str> = Vec::with_capacity(entries.len());
             let mut check_bytes: Vec<i64> = Vec::with_capacity(entries.len());
-            let mut check_http_ranges: Vec<String> = Vec::with_capacity(entries.len());
+            let mut check_http_ranges: Vec<&str> = Vec::with_capacity(entries.len());
 
             for entry in entries {
-                check_client_ips.push(&entry.client_ip);
-                check_services.push(&entry.service);
+                check_client_ips.push(clamp_chars(&entry.client_ip, LOG_ENTRY_CLIENT_IP_MAX_CHARS));
+                check_services.push(clamp_chars(&entry.service, LOG_ENTRY_SERVICE_MAX_CHARS));
                 check_timestamps.push(Utc.from_utc_datetime(&entry.timestamp));
-                check_urls.push(&entry.url);
+                check_urls.push(clamp_chars(&entry.url, LOG_ENTRY_URL_MAX_CHARS));
                 check_bytes.push(entry.bytes_served);
                 check_http_ranges.push(clamp_chars(
                     &entry.http_range,
@@ -2307,7 +2289,10 @@ impl Processor {
             .bind(&check_timestamps)
             .bind(&check_urls)
             .bind(&check_bytes)
-            .bind(&self.datasource_name)
+            .bind(clamp_chars(
+                &self.datasource_name,
+                LOG_ENTRY_DATASOURCE_MAX_CHARS,
+            ))
             .bind(&check_http_ranges)
             .fetch_all(&mut **tx)
             .await?;
@@ -2347,10 +2332,10 @@ impl Processor {
                     .timestamp_nanos_opt()
                     .unwrap_or(0);
                 let key = (
-                    entry.client_ip.clone(),
-                    entry.service.clone(),
+                    clamp_chars(&entry.client_ip, LOG_ENTRY_CLIENT_IP_MAX_CHARS).to_string(),
+                    clamp_chars(&entry.service, LOG_ENTRY_SERVICE_MAX_CHARS).to_string(),
                     ts_nanos,
-                    entry.url.clone(),
+                    clamp_chars(&entry.url, LOG_ENTRY_URL_MAX_CHARS).to_string(),
                     entry.bytes_served,
                 );
                 let exact_key = (
@@ -2359,7 +2344,7 @@ impl Processor {
                     key.2,
                     key.3.clone(),
                     key.4,
-                    clamp_chars(&entry.http_range, LOG_ENTRY_HTTP_RANGE_MAX_CHARS),
+                    clamp_chars(&entry.http_range, LOG_ENTRY_HTTP_RANGE_MAX_CHARS).to_string(),
                 );
                 if legacy.contains(&key) || existing_keys.contains(&exact_key) {
                     skip_count += 1;
@@ -2754,18 +2739,21 @@ impl Processor {
         for entry in &new_entries {
             pending_inserts.push(PendingLogEntry {
                 timestamp: Utc.from_utc_datetime(&entry.timestamp),
-                client_ip: clamp_chars(&entry.client_ip, LOG_ENTRY_CLIENT_IP_MAX_CHARS),
-                service: clamp_chars(&entry.service, LOG_ENTRY_SERVICE_MAX_CHARS),
-                method: clamp_chars(&entry.method, LOG_ENTRY_VARCHAR_MAX_CHARS),
-                http_range: clamp_chars(&entry.http_range, LOG_ENTRY_HTTP_RANGE_MAX_CHARS),
-                url: clamp_chars(&entry.url, LOG_ENTRY_URL_MAX_CHARS),
+                client_ip: clamp_chars(&entry.client_ip, LOG_ENTRY_CLIENT_IP_MAX_CHARS).to_string(),
+                service: clamp_chars(&entry.service, LOG_ENTRY_SERVICE_MAX_CHARS).to_string(),
+                method: clamp_chars(&entry.method, LOG_ENTRY_VARCHAR_MAX_CHARS).to_string(),
+                http_range: clamp_chars(&entry.http_range, LOG_ENTRY_HTTP_RANGE_MAX_CHARS)
+                    .to_string(),
+                url: clamp_chars(&entry.url, LOG_ENTRY_URL_MAX_CHARS).to_string(),
                 status_code: entry.status_code,
                 bytes_served: entry.bytes_served,
-                cache_status: clamp_chars(&entry.cache_status, LOG_ENTRY_VARCHAR_MAX_CHARS),
+                cache_status: clamp_chars(&entry.cache_status, LOG_ENTRY_VARCHAR_MAX_CHARS)
+                    .to_string(),
                 depot_id: entry.depot_id.map(|d| d as i64),
                 download_id,
                 created_at: now,
-                datasource: clamp_chars(&self.datasource_name, LOG_ENTRY_DATASOURCE_MAX_CHARS),
+                datasource: clamp_chars(&self.datasource_name, LOG_ENTRY_DATASOURCE_MAX_CHARS)
+                    .to_string(),
             });
         }
 
@@ -5367,13 +5355,13 @@ mod session_continuity_tests {
         assert!(log_resume::resume_point(remount_entry, 3, &remount_paths, &[]).is_none());
         assert_eq!(
             log_resume::deleted_prefix_records(remount_entry, &remount_paths, &[]),
-            3
+            0
         );
 
         let (remount_second, remount_parsed) =
             run_counted(pool, remount.path(), 3, "a2-second", "resume-a2").await;
         assert_eq!(remount_second["source_positions"]["access.log"], 4);
-        assert_eq!(remount_parsed, 4);
+        assert_eq!(remount_parsed, 1);
         assert_eq!(
             stored_rows(pool, "resume-a2").await,
             vec![
@@ -8605,7 +8593,7 @@ mod log_entry_clamp_tests {
         let multibyte = "é".repeat(20);
         let clamped = clamp_chars(&multibyte, LOG_ENTRY_VARCHAR_MAX_CHARS);
         assert_eq!(clamped.chars().count(), LOG_ENTRY_VARCHAR_MAX_CHARS);
-        assert!(multibyte.starts_with(&clamped));
+        assert!(multibyte.starts_with(clamped));
     }
 
     #[test]

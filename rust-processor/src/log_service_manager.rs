@@ -1448,7 +1448,7 @@ fn remove_service_from_logs(
     let mut permission_errors: usize = 0;
     let mut deleted_files: usize = 0;
     let mut deletion_failures: usize = 0;
-    let mut deleted_identities: Vec<log_purge::FileIdentity> = Vec::new();
+    let mut deleted_identities: Vec<(log_purge::FileIdentity, u64)> = Vec::new();
     let mut rewrite_failures: usize = 0;
     let tagged_files = log_files.len();
 
@@ -1488,11 +1488,13 @@ fn remove_service_from_logs(
             )
             .lines;
 
-            // Read before the delete: the host's check matches a deleted file by this identity.
-            let identity = log_purge::file_identity(&log_file.path);
+            // Read before the delete: the host's check matches a deleted file by this identity, and
+            // keeps the lines nginx writes behind this length.
+            let identity = log_purge::file_identity(&log_file.path)
+                .and_then(|identity| Ok((identity, fs::metadata(&log_file.path)?.len())));
             if identity
                 .as_ref()
-                .is_ok_and(|now| bound_identities.get(log_file.path.as_path()) != Some(now))
+                .is_ok_and(|(now, _)| bound_identities.get(log_file.path.as_path()) != Some(now))
             {
                 deletion_failures += 1;
                 eprintln!(
@@ -1520,7 +1522,8 @@ fn remove_service_from_logs(
                             let mut twin = log_file.path.clone().into_os_string();
                             twin.push(format!(".{extension}"));
                             let twin = PathBuf::from(twin);
-                            let twin_identity = log_purge::file_identity(&twin);
+                            let twin_identity = log_purge::file_identity(&twin)
+                                .and_then(|identity| Ok((identity, fs::metadata(&twin)?.len())));
                             match fs::remove_file(&twin) {
                                 Ok(()) => {
                                     deleted_files += 1;

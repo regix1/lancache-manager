@@ -448,22 +448,19 @@ fn delete_directory_rsync(
     files_counter: &AtomicU64,
     bytes_counter: &AtomicU64,
 ) -> Result<()> {
-    use std::process::Command;
+    delete_directory_rsync_with(dir_path, files_counter, bytes_counter, run_rsync)
+}
 
-    delete_directory_rsync_with(
-        dir_path,
-        files_counter,
-        bytes_counter,
-        |empty_dir, target_dir| {
-            Command::new("rsync")
-                .arg("-a")
-                .arg("--delete")
-                .arg("--stats")
-                .arg(format!("{}/", empty_dir.display()))
-                .arg(format!("{}/", target_dir.display()))
-                .output()
-        },
-    )
+/// `-r` and not `-a`, which copies the owner and rights of the empty folder onto the cache folder.
+#[cfg(target_os = "linux")]
+fn run_rsync(empty_dir: &Path, target_dir: &Path) -> io::Result<std::process::Output> {
+    std::process::Command::new("rsync")
+        .arg("-r")
+        .arg("--delete")
+        .arg("--stats")
+        .arg(format!("{}/", empty_dir.display()))
+        .arg(format!("{}/", target_dir.display()))
+        .output()
 }
 
 #[cfg(target_os = "linux")]
@@ -1246,17 +1243,6 @@ mod tests {
     // each rsync test takes it through the poison and fails only on its own result.
     #[cfg(target_os = "linux")]
     static RSYNC_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    #[cfg(target_os = "linux")]
-    fn run_rsync(empty_dir: &Path, target_dir: &Path) -> io::Result<std::process::Output> {
-        std::process::Command::new("rsync")
-            .arg("-a")
-            .arg("--delete")
-            .arg("--stats")
-            .arg(format!("{}/", empty_dir.display()))
-            .arg(format!("{}/", target_dir.display()))
-            .output()
-    }
 
     #[test]
     fn preserve_mode_reports_only_successful_unlinks() {

@@ -21,6 +21,8 @@ fn test_database_url() -> String {
 pub struct IngestSchema {
     /// Connected with `search_path` set to the schema, for fixture rows and reading results.
     pub pool: PgPool,
+    /// The datasource the imports write their rows for, `default` unless the test names another.
+    pub datasource: String,
     admin: PgPool,
     name: String,
     database_url: String,
@@ -110,6 +112,7 @@ impl IngestSchema {
         .expect("create fixture schema");
         Self {
             pool,
+            datasource: "default".to_string(),
             admin,
             name,
             database_url,
@@ -180,7 +183,7 @@ impl IngestSchema {
             .arg(logs)
             .arg(state.join("progress.json"))
             .arg(if auto_map { "1" } else { "0" })
-            .arg("default")
+            .arg(&self.datasource)
             .arg(&positions)
             .env("DATABASE_URL", self.scoped_database_url())
             .env("TZ", "UTC");

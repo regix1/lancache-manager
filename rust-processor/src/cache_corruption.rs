@@ -24,6 +24,10 @@ use lancache_processor::cancel;
 use lancache_processor::db;
 use lancache_processor::log_layout;
 use lancache_processor::log_purge;
+use lancache_processor::models::{
+    clamp_chars, LOG_ENTRY_CLIENT_IP_MAX_CHARS, LOG_ENTRY_DATASOURCE_MAX_CHARS,
+    LOG_ENTRY_HTTP_RANGE_MAX_CHARS, LOG_ENTRY_SERVICE_MAX_CHARS, LOG_ENTRY_URL_MAX_CHARS,
+};
 use lancache_processor::parser::LogParser;
 use lancache_processor::progress_events;
 use lancache_processor::progress_utils::{self, write_progress, ProgressData};
@@ -821,20 +825,29 @@ async fn delete_database_observations(
     let mut log_entries_deleted = 0usize;
 
     for observation in observations {
+        let url =
+            LogParser::normalize_url(&observation.service.to_lowercase(), &observation.raw_url);
+        // The import cuts a value to its column's width, so each value is compared cut the same way.
         let rows = sqlx::query(EXACT_DB_DELETE_SQL)
-            .bind(&observation.service)
-            .bind(datasource)
-            .bind(&observation.client_ip)
+            .bind(clamp_chars(
+                &observation.service,
+                LOG_ENTRY_SERVICE_MAX_CHARS,
+            ))
+            .bind(clamp_chars(datasource, LOG_ENTRY_DATASOURCE_MAX_CHARS))
+            .bind(clamp_chars(
+                &observation.client_ip,
+                LOG_ENTRY_CLIENT_IP_MAX_CHARS,
+            ))
             .bind(observation.timestamp)
             .bind(&observation.method)
-            .bind(LogParser::normalize_url(
-                &observation.service.to_lowercase(),
-                &observation.raw_url,
-            ))
+            .bind(clamp_chars(&url, LOG_ENTRY_URL_MAX_CHARS))
             .bind(observation.http_status)
             .bind(&observation.cache_status)
             // New no-range rows persist ""; historical nullable rows never match this predicate.
-            .bind(database_http_range(observation))
+            .bind(clamp_chars(
+                database_http_range(observation),
+                LOG_ENTRY_HTTP_RANGE_MAX_CHARS,
+            ))
             .bind(observation.bytes_served)
             .fetch_all(&mut *transaction)
             .await
@@ -1327,7 +1340,9 @@ async fn run_remove_logs(
         stem_positions,
         resume,
     )?;
-    if log_outcome.permission_errors > 0 || log_outcome.other_errors > 0 {
+    // A log the app may not change keeps its lines, and the host names it on the card. A retry could not
+    // change it either, so only the other errors stop the cleanup.
+    if log_outcome.other_errors > 0 {
         // The strict rewrite succeeds file by file, so lines are already gone from the files
         // it finished before the one that failed. Flush the removed-line counts into a
         // checkpoint BEFORE bailing: the host reads them from here to pull the saved read
@@ -1384,7 +1399,8 @@ async fn run_remove_logs(
             "logLinesBySource": log_outcome.lines_removed_by_stem,
             "logLinesBeforePositionBySource": log_outcome.lines_removed_before_position_by_stem,
             "downloads": downloads_deleted,
-            "logEntries": log_entries_deleted
+            "logEntries": log_entries_deleted,
+            "permissionErrors": log_outcome.permission_errors
         }),
         100.0,
         evidence.exact_paths.len(),

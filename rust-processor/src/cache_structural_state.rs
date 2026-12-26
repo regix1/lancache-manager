@@ -216,6 +216,38 @@ async fn acquire_state_lock(
     })
 }
 
+/// Waits until the server has ended the sessions of `scope`'s dropped scans. Dropping a scan only closes its
+/// socket, and the server gives the advisory lock back once it has seen that, which takes longer on a busy
+/// machine. A test that scans one scope twice calls this in between, or its second scan can be refused.
+#[cfg(test)]
+pub(crate) fn wait_for_ended_scan(scope: &str) {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let mut connection = PgConnection::connect_with(&db::build_connect_options().unwrap())
+            .await
+            .unwrap();
+        let hashes: Vec<String> =
+            sqlx::query_scalar("SELECT namespace_hash FROM structural_namespaces WHERE scope = $1")
+                .bind(scope)
+                .fetch_all(&mut connection)
+                .await
+                .unwrap();
+        for hash in hashes {
+            // The unlock is explicit, so the next scan does not wait for this session to end.
+            for statement in [
+                "SELECT pg_advisory_lock($1)",
+                "SELECT pg_advisory_unlock($1)",
+            ] {
+                sqlx::query(statement)
+                    .bind(advisory_lock_key(&hash).unwrap())
+                    .execute(&mut connection)
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+}
+
 pub struct StructuralState {
     runtime: Runtime,
     /// Carries the session advisory lock for the whole scan. Dropping the connection (including
@@ -1203,6 +1235,7 @@ mod tests {
             .unwrap();
         assert_eq!(first.publish().unwrap(), (0, 1));
         drop(first);
+        wait_for_ended_scan(&scope);
 
         let mut second =
             StructuralState::open(namespace(&scope), StructuralScanMode::Incremental).unwrap();
@@ -1320,6 +1353,7 @@ mod tests {
             .unwrap();
         first.publish().unwrap();
         drop(first);
+        wait_for_ended_scan(&scope);
 
         // Stand in for a future build having written the state.
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
@@ -1355,6 +1389,7 @@ mod tests {
             .unwrap();
         first.publish().unwrap();
         drop(first);
+        wait_for_ended_scan(&scope);
 
         let mut remounted = fingerprint(7);
         remounted.dev += 4_000;
@@ -1387,6 +1422,7 @@ mod tests {
             .unwrap();
         first.publish().unwrap();
         drop(first);
+        wait_for_ended_scan(&scope);
 
         let mut second =
             StructuralState::open(namespace(&scope), StructuralScanMode::Incremental).unwrap();
@@ -1417,6 +1453,7 @@ mod tests {
             .unwrap();
         first.interrupt().unwrap();
         drop(first);
+        wait_for_ended_scan(&scope);
 
         let mut resumed =
             StructuralState::open(namespace(&scope), StructuralScanMode::Incremental).unwrap();
@@ -1447,6 +1484,7 @@ mod tests {
             .unwrap();
         first.interrupt().unwrap();
         drop(first);
+        wait_for_ended_scan(&scope);
 
         let mut resumed =
             StructuralState::open(namespace(&scope), StructuralScanMode::Incremental).unwrap();
@@ -1486,6 +1524,7 @@ mod tests {
             .unwrap();
         first.interrupt().unwrap();
         drop(first);
+        wait_for_ended_scan(&scope);
         let second = StructuralState::open(namespace(&scope), StructuralScanMode::Full).unwrap();
         assert!(!second.resumed());
         assert_eq!(second.effective_mode(), EffectiveScanMode::Full);
@@ -1546,6 +1585,7 @@ mod tests {
             .unwrap();
         first.publish().unwrap();
         drop(first);
+        wait_for_ended_scan(&scope);
         let mut second =
             StructuralState::open(namespace(&scope), StructuralScanMode::Incremental).unwrap();
         assert!(matches!(
@@ -1607,6 +1647,7 @@ mod tests {
             StructuralState::open(namespace(&scope), StructuralScanMode::Incremental).unwrap();
         let generation = state.staging_generation.clone();
         drop(state);
+        wait_for_ended_scan(&scope);
 
         // Forge exactly what a SIGKILL leaves behind: still `running`, heartbeat still fresh.
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
@@ -1646,6 +1687,7 @@ mod tests {
         first.publish().unwrap();
         let previous_active = first.active_generation.clone().unwrap();
         drop(first);
+        wait_for_ended_scan(&scope);
 
         let mut second =
             StructuralState::open(namespace(&scope), StructuralScanMode::Incremental).unwrap();

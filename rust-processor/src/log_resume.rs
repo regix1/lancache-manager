@@ -2,7 +2,6 @@
 //! the device, so a remount refuses a resume. If the sidecar is missing or invalidated, one pass
 //! uses the line skip and writes a fresh sidecar.
 
-use crate::log_discovery::LogFile;
 use crate::log_purge::{file_identity, FileIdentity};
 use crate::log_reader::{open_file_shared_read, LogFileReader};
 use anyhow::Result;
@@ -307,9 +306,9 @@ fn identity_matches(entry: &StemResume, mark: usize, identity: &FileIdentity, le
 /// Which saved mark each log of a stem stands for, oldest log first: an index into `older_files`,
 /// and `older_files.len()` for the last read log. None is a log the record does not name.
 ///
-/// logrotate gives a log it compresses or copies a new identity, so such a log is found by its
-/// uncompressed bytes. The file system hands a deleted log's number to a new log, so a match by
-/// identity alone also has to keep the order the marks have.
+/// logrotate gives a log it compresses or copies a new identity, and some mounts give every log a
+/// new one, so such a log is found by its uncompressed bytes. The file system hands a deleted log's
+/// number to a new log, so a match by identity alone also has to keep the order the marks have.
 pub fn marks_of_logs(
     entry: &StemResume,
     files: &[PathBuf],
@@ -368,13 +367,20 @@ pub fn marks_of_logs(
                 None => newest.saturating_sub(mark) < files.len() - index,
             }
     };
-    // Adds the matches by identity alone.
+    // Adds the matches by identity alone. A compressed log was saved without a hash, so under a new
+    // identity its length names it, once the bytes of a newer log show that the saved logs are here.
     let with_identities = |proven: &[Option<usize>]| {
         let mut named = proven.to_vec();
         for index in 0..files.len() {
             if let (None, (Some(identity), Some(len))) = (named[index], &listed[index]) {
                 named[index] = (0..=last).find(|mark| {
-                    fits(&named, index, *mark) && identity_matches(entry, *mark, identity, *len)
+                    fits(&named, index, *mark)
+                        && (identity_matches(entry, *mark, identity, *len)
+                            || (!plain(&files[index])
+                                && proven.iter().flatten().any(|newer| newer > mark)
+                                && entry.older_files.get(*mark).is_some_and(|older| {
+                                    !older.unread && older.offset.is_none() && older.len == *len
+                                })))
                 });
             }
         }
@@ -403,8 +409,8 @@ pub fn marks_of_logs(
         named
     };
 
-    // A log is decompressed only while a saved hash is missing its log: first the logs no
-    // identity names, newest first, because logrotate compresses the newest.
+    // A log is read, and a compressed one decompressed, only while a saved hash is missing its log:
+    // first the logs no identity names, newest first, because logrotate compresses the newest.
     let mut missing: Vec<usize> = (0..=last)
         .filter(|mark| hashed(*mark) && !proven.contains(&Some(*mark)))
         .collect();
@@ -416,12 +422,10 @@ pub fn marks_of_logs(
         if proven[index].is_some() || listed[index].1.is_none() {
             continue;
         }
-        let copied = LogFile::from_path(path).rotation_number.is_some();
         let found = missing.iter().position(|mark| {
             let (offset, len, crc) = match entry.older_files.get(*mark) {
-                Some(older) if !plain(path) => (older.offset, older.len, older.tail_crc),
-                None if copied => (Some(entry.offset), entry.offset, Some(entry.tail_crc)),
-                _ => return false,
+                Some(older) => (older.offset, older.len, older.tail_crc),
+                None => (Some(entry.offset), entry.offset, Some(entry.tail_crc)),
             };
             offset.is_some_and(|offset| {
                 tail_crc(path, offset).ok() == crc && (len == offset || tail_crc(path, len).is_ok())
@@ -774,8 +778,8 @@ mod tests {
         saved.older_files = vec![older_mark];
         std::fs::rename(&older, &moved_older).expect("move saved older fixture");
         std::fs::rename(&current, &moved_current).expect("move saved current fixture");
-        std::fs::write(&older, b"old-a\nold-b\n").expect("replace older fixture");
-        std::fs::write(&current, b"current-a\ncurrent-b\n").expect("replace current fixture");
+        std::fs::write(&older, b"new-a\nnew-b\n").expect("replace older fixture");
+        std::fs::write(&current, b"newer-a\nnewer-b\n").expect("replace current fixture");
 
         assert_eq!(
             deleted_prefix_records(&saved, &[older, current], &[]),
