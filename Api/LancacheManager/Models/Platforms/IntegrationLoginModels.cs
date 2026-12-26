@@ -19,7 +19,17 @@ public sealed record IntegrationAccess(
     bool CanRecover,
     string? OwnershipReason,
     Guid? AttemptId = null,
-    DateTime? LoginExpiresAtUtc = null);
+    DateTime? LoginExpiresAtUtc = null)
+{
+    /// <summary>
+    /// This access while a sign-in runs that the store no longer counts as pending: nobody can start or take over a
+    /// sign-in until it ends. A sign-in that was refused anyway keeps its own reason.
+    /// </summary>
+    public IntegrationAccess WhileLoginRuns() =>
+        CanSignIn || CanRecover
+            ? this with { CanSignIn = false, CanRecover = false, OwnershipReason = "login-in-progress" }
+            : this;
+}
 
 /// <summary>How one sign-in ended, kept by its attempt id for a browser that missed the ending.</summary>
 public sealed record IntegrationLoginEnding(

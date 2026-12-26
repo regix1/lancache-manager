@@ -218,7 +218,9 @@ function ServicePrefillPanel({
   const [unknownAppIds, setUnknownAppIds] = useState<string[]>([]);
   const [cacheApps, setCacheApps] = useState<AppCacheStatus[]>([]);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
-  const [gameLoadError, setGameLoadError] = useState<string | null>(null);
+  const [gameLoadError, setGameLoadError] = useState<{ title: string; message: string } | null>(
+    null
+  );
   const [isUsingGamesCache, setIsUsingGamesCache] = useState(false);
   const [isClearingAllCache, setIsClearingAllCache] = useState(false);
   const cachedAppIdsRef = useRef(cachedAppIds);
@@ -835,7 +837,10 @@ function ServicePrefillPanel({
             cacheStatusResolved = unknownIds.length === 0;
           } catch (error: unknown) {
             if (!isCurrent()) return;
-            setGameLoadError(getErrorMessage(error));
+            setGameLoadError({
+              title: t('prefill.gameSelection.cacheCheckFailed'),
+              message: getErrorMessage(error)
+            });
             cachedIds = eligible;
             outdatedIds = [];
             unknownIds = eligible;
@@ -895,8 +900,12 @@ function ServicePrefillPanel({
             'StatusUnavailable'
           )
         );
-        setGameLoadError(getErrorMessage(error));
-        if (asked) addLog('error', t('prefill.log.failedLoadLibrary'));
+        // Once the library is here, only the list of its cached games can have failed.
+        const title = fetchedGames
+          ? t('prefill.gameSelection.cacheCheckFailed')
+          : t('prefill.log.failedLoadLibrary');
+        setGameLoadError({ title, message: getErrorMessage(error) });
+        if (asked) addLog('error', title);
       } finally {
         if (isCurrent()) setIsLoadingGames(false);
       }
@@ -1824,7 +1833,8 @@ function ServicePrefillPanel({
         unknownAppIds={unknownAppIds}
         cacheApps={cacheApps}
         cacheMessage={cacheMessage}
-        error={gameLoadError}
+        error={gameLoadError?.message ?? null}
+        errorTitle={gameLoadError?.title}
         isUsingCache={isUsingGamesCache}
         onRescan={reloadGamesOnce}
         onClearAllCache={isAdmin && sessionType !== 'user' ? handleClearAllFromCache : undefined}

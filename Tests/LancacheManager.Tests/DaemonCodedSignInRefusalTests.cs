@@ -256,6 +256,61 @@ public sealed class DaemonCodedSignInRefusalTests
     }
 
     [Fact]
+    public async Task ASteamSavedSignInThatCannotReachSteamNamesTheLostSteamConnectionAsync()
+    {
+        IDaemonClient client = RejectingClient(() => Task.FromResult<DaemonStatus?>(
+            new DaemonStatus { Status = "awaiting-login", ErrorCode = "auth-lost" }));
+        (SavedLoginDaemon service, DaemonSession session) = await CreateServiceAsync(client);
+
+        await StartSavedSignInAsync(service, session);
+
+        Assert.Equal("errors.steam.connectionFailed", session.LastLoginFailureKey);
+        Assert.Equal("errors.steam.connectionFailed", service.GetLoginEnding(session, session.LoginAttempt)?.StageKey);
+        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+        (_, ErrorResponse? refusal) = await service.ResolveStartWithoutChallengeAsync(session, loginCommandDispatched: true);
+        Assert.Equal("errors.steam.connectionFailed", refusal?.StageKey);
+    }
+
+    // A login Steam refuses leaves no code on the status, and a status that cannot be read says nothing about Steam.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("login-failed")]
+    [InlineData("no-status")]
+    [InlineData("silent")]
+    [InlineData("socket-lost")]
+    public async Task ASteamSavedSignInRejectedForAnotherReasonKeepsTheRefusedSignInAsync(string? answer)
+    {
+        IDaemonClient client = RejectingClient(() => answer switch
+        {
+            "no-status" => Task.FromResult<DaemonStatus?>(null),
+            "silent" => Task.FromException<DaemonStatus?>(
+                new OperationCanceledException("The daemon did not answer status in time.", new TimeoutException())),
+            "socket-lost" => Task.FromException<DaemonStatus?>(new IOException("The daemon connection closed.")),
+            _ => Task.FromResult<DaemonStatus?>(new DaemonStatus { Status = "awaiting-login", ErrorCode = answer })
+        });
+        (SavedLoginDaemon service, DaemonSession session) = await CreateServiceAsync(client);
+
+        await StartSavedSignInAsync(service, session);
+
+        AssertRefusedSignIn(service, session);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task AnotherStoresRejectedSavedSignInNamesNoSteamConnectionAsync(PrefillPlatform platform)
+    {
+        IDaemonClient client = RejectingClient(() => Task.FromResult<DaemonStatus?>(
+            new DaemonStatus { Status = "awaiting-login", ErrorCode = "auth-lost" }));
+        (SavedLoginDaemon service, DaemonSession session) = await CreateServiceAsync(client);
+        service.SignInPlatform = platform;
+
+        await StartSavedSignInAsync(service, session);
+
+        AssertRefusedSignIn(service, session);
+    }
+
+    [Fact]
     public async Task ASavedSignInWhoseChallengeNeverComesKeepsTheRefusedSignInAsync()
     {
         var client = DispatchProxy.Create<IDaemonClient, UnansweredChallengeClient>();
@@ -439,6 +494,10 @@ public sealed class DaemonCodedSignInRefusalTests
         {
         }
 
+        public PrefillPlatform SignInPlatform { get; set; } = PrefillPlatform.Steam;
+
+        protected override PrefillPlatform Platform => SignInPlatform;
+
         public override IntegrationLoginAvailability GetIntegrationLoginAvailability(Guid? accountId, IntegrationCaller? caller = null)
             => new(true, null, null);
 
@@ -449,6 +508,39 @@ public sealed class DaemonCodedSignInRefusalTests
             CancellationToken cancellationToken,
             IntegrationLease? lease = null)
             => session.Client.ProvideEpicAutoLoginWithDispatchAsync(session.Id, "saved-refresh", onCommandDispatched, cancellationToken);
+    }
+
+    private static IDaemonClient RejectingClient(Func<Task<DaemonStatus?>> statusAfterLogin)
+    {
+        IDaemonClient client = DispatchProxy.Create<IDaemonClient, RejectedLoginClient>();
+        ((RejectedLoginClient)(object)client).StatusAfterLogin = statusAfterLogin;
+        return client;
+    }
+
+    /// <summary>A daemon that takes the saved login, does not sign in with it, and then answers the given status.</summary>
+    private class RejectedLoginClient : NullReturningProxy
+    {
+        private bool _loginSent;
+
+        public Func<Task<DaemonStatus?>> StatusAfterLogin { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod?.Name)
+            {
+                case nameof(IDaemonClient.CancelLoginWithOutcomeAsync):
+                    return Task.FromResult(true);
+                case nameof(IDaemonClient.ProvideEpicAutoLoginWithDispatchAsync):
+                    _loginSent = true;
+                    return Task.FromResult(false);
+                case nameof(IDaemonClient.GetStatusAsync):
+                    return _loginSent
+                        ? StatusAfterLogin()
+                        : Task.FromResult<DaemonStatus?>(new DaemonStatus { Status = "awaiting-login" });
+                default:
+                    return base.Invoke(targetMethod, args);
+            }
+        }
     }
 
     /// <summary>A daemon whose saved-login challenge never arrives: the client answers the saved login as not taken.</summary>

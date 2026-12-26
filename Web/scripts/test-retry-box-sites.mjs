@@ -144,6 +144,7 @@ test('game cache detection keeps its box while the Retry read runs, and Retry sh
     mockMode: false,
     setLoadError: errors.set,
     setIsLoadingInitialCache: noop,
+    imagesOwedRef: { current: false },
     syncCachedDetection: () => read.promise,
     getErrorMessage: (error) => error.message
   });

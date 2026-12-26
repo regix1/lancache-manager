@@ -44,3 +44,16 @@ export const mountDialog = async (file, name, props, bindings) => {
     }
   };
 };
+
+/** The shipped custom schedule dialog, mounted with `props`. */
+export const mountCustomSchedule = (props) =>
+  mountDialog(
+    'src/components/features/management/schedules/custom-schedule/CustomScheduleModal.tsx',
+    'CustomScheduleModal',
+    props,
+    {
+      // The time zone menu is not read here, and its few hundred rows take most of each draw.
+      listZoneRegions: () => [],
+      useReaderClock: () => ({ use24Hour: true, useLocalTimezone: false, useUtc: true })
+    }
+  );

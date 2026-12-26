@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openCodeStep } from './integration-sign-in-page.mjs';
-import { waitFor } from './tab-page.mjs';
+import { FREE, openCodeStep, saysRunning } from './integration-sign-in-page.mjs';
+import { waitFor, waitForDialogClosed } from './tab-page.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 /**
@@ -9,13 +9,11 @@ import { settle, translator, withBrowser } from './transpile-module.mjs';
  * while one is. Once this page knows its attempt ended, by a refusal, a save or a confirmed cancel, the line is gone,
  * although the next status read is still out, and that read brings it back in no frame. A saved Epic sign-in still maps
  * its games on the server, which refuses another one until that ends, so there the line stays in every frame until then.
+ * The Steam card also names the account of a saved sign-in at once.
  */
 
 const t = translator('en');
 const RUNNING = t('errors.integration.loginInProgress');
-
-const saysRunning = (page) =>
-  page.evaluate((running) => globalThis.document.body.textContent.includes(running), RUNNING);
 
 /** In the page: remembers whether the line is drawn, and whether it is missing, in any frame from now on. */
 const watchLine = (running) => {
@@ -30,23 +28,21 @@ const watchLine = (running) => {
 const lineSeen = (page) => page.evaluate(() => globalThis.lineSeen);
 
 const ENDINGS = {
-  refused: async ({ server, submit, page }) => {
-    await submit.click();
-    await waitFor(() => server.code !== null, 'the code was never sent');
+  refused: async ({ server, sendCode, page }) => {
+    await sendCode();
     server.attemptId = null;
     server.code.resolve('refused');
     await page.getByText(t('prefill.auth.signInRefused')).waitFor();
   },
-  saved: async ({ server, submit }) => {
-    await submit.click();
-    await waitFor(() => server.code !== null, 'the code was never sent');
+  saved: async ({ server, sendCode }) => {
+    await sendCode();
     server.saved = true;
     server.code.resolve('saved');
   },
   canceled: async ({ back }) => back.click()
 };
 
-for (const platform of ['Steam', 'Epic']) {
+for (const platform of ['Steam', 'Epic', 'Xbox']) {
   for (const place of ['integrations', 'wizard']) {
     test(`${platform}, ${place}: an ended sign-in is not called one in progress`, async () => {
       await withBrowser(async (browser) => {
@@ -55,11 +51,13 @@ for (const platform of ['Steam', 'Epic']) {
           for (const [ending, end] of Object.entries(ENDINGS)) {
             // The Epic card has its own test below.
             if (platform === 'Epic' && place === 'integrations' && ending === 'saved') continue;
+            // An Xbox sign-in takes no code here, so only the person's Cancel ends it from this page.
+            if (platform === 'Xbox' && ending !== 'canceled') continue;
             const opened = await openCodeStep(browser, width, { platform, place });
             const { context, page, server } = opened;
             try {
-              // The wizard's Epic step is the sign-in itself, so it draws no line at its own attempt.
-              const drawsLine = platform !== 'Epic' || place !== 'wizard';
+              // The wizard's Epic and Xbox steps are the sign-in itself, so they draw no line at their own attempt.
+              const drawsLine = platform === 'Steam' || place !== 'wizard';
               assert.equal(await saysRunning(page), drawsLine, 'the line at a running sign-in');
               server.holdReads = true;
               server.mapping = platform === 'Epic';
@@ -83,6 +81,71 @@ for (const platform of ['Steam', 'Epic']) {
     });
   }
 }
+
+/** In the page: every name the Steam card gives its account, in the order it draws them. */
+const watchAccount = () => {
+  const seen = [];
+  globalThis.accountsSeen = seen;
+  const note = () => {
+    const title = globalThis.document.querySelector('.steam-integration .mgmt-row__title');
+    const name = title.textContent;
+    if (name !== seen.at(-1)) seen.push(name);
+    globalThis.requestAnimationFrame(note);
+  };
+  note();
+};
+
+test('Steam, integrations: the card names the account of a saved sign-in before the next status read', async () => {
+  const bob = {
+    ...FREE,
+    mode: 'authenticated',
+    isAuthenticated: true,
+    canLogout: true,
+    username: 'bob'
+  };
+  await withBrowser(async (browser) => {
+    const broken = [];
+    for (const width of [1440, 390]) {
+      for (const [before, free] of [
+        [t('management.steamAuth.status.anonymous'), FREE],
+        ['bob', bob]
+      ]) {
+        for (const answer of ['saved', 'lost']) {
+          const opened = await openCodeStep(browser, width, { free });
+          const { context, page, server, sendCode } = opened;
+          try {
+            server.holdReads = true;
+            await page.evaluate(watchAccount);
+            await sendCode();
+            server.saved = true;
+            server.code.resolve(answer);
+            if (answer === 'lost') {
+              // Only the read that asks how this sign-in ended is let go; the card's own read stays out.
+              await waitFor(
+                () => server.reads.some((read) => read.asksEnding),
+                'the page never asked how the sign-in ended'
+              );
+              for (const read of server.reads) if (read.asksEnding) read.resolve();
+            }
+            await waitForDialogClosed(page);
+            await page.evaluate(settle);
+            const label = `${width} px, ${before}, answer ${answer}`;
+            const held = await page.evaluate(() => globalThis.accountsSeen.at(-1));
+            if (held !== 'alice') broken.push(`${label}: "${held}" before the read`);
+            server.holdReads = false;
+            for (const read of server.reads.splice(0)) read.resolve();
+            await page.evaluate(settle);
+            const seen = await page.evaluate(() => globalThis.accountsSeen);
+            if (seen.join() !== `${before},alice`) broken.push(`${label}: ${seen.join(' > ')}`);
+          } finally {
+            await context.close();
+          }
+        }
+      }
+    }
+    assert.deepEqual(broken, [], broken.join('\n'));
+  });
+});
 
 test('Epic, integrations: a saved sign-in is called one in progress until its games are mapped', async () => {
   await withBrowser(async (browser) => {

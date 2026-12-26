@@ -673,7 +673,13 @@ public sealed class LancacheServerLocator : ILancacheServerLocator
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://{ip}/lancache-heartbeat");
+            // A URL takes an IPv6 address only in square brackets. A configured address can have them already.
+            string host = IPAddress.TryParse(ip, out IPAddress? address)
+                && address.AddressFamily == AddressFamily.InterNetworkV6
+                && !ip.StartsWith('[')
+                ? $"[{ip}]"
+                : ip;
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://{host}/lancache-heartbeat");
             using var response = await _heartbeatProbeClient.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 

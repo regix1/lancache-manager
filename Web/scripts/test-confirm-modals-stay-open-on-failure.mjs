@@ -486,6 +486,7 @@ const runLogRemovalFlow = async () => {
 const runTablesClearFlow = async () => {
   const { hooks, draw, unmount } = hookStore();
   const outsideErrors = [];
+  const sent = [];
   let heldCall = null;
   const holdNextCall = () => {
     heldCall = deferred();
@@ -500,7 +501,10 @@ const runTablesClearFlow = async () => {
       APP_EVENTS: { NAVIGATE_TO_TAB: 'navigate-to-tab' },
       useAccordionGroupItem: () => undefined,
       ApiService: {
-        resetSelectedTables: () => heldCall.promise
+        resetSelectedTables: (tables) => {
+          sent.push(tables);
+          return heldCall.promise;
+        }
       }
     })
   );
@@ -532,7 +536,14 @@ const runTablesClearFlow = async () => {
       findModal: (root) => elementsIn(root).find((el) => el.type?.name === 'ConfirmationModal'),
       holdNextCall,
       outsideErrors,
-      successAnswer: { status: 'started' }
+      successAnswer: { status: 'started' },
+      subjectCheck: (modal) => {
+        assert.deepEqual(sent, [['LogEntries'], ['LogEntries'], ['LogEntries']]);
+        return (
+          modal.props.confirmLabel.includes('{"count":1}') &&
+          textsIn(modal.props.children).includes('management.sections.data.tables.logEntries.label')
+        );
+      }
     });
   } finally {
     unmount();

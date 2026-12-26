@@ -20,8 +20,11 @@ const TEXT = 'initialization.logProcessing';
 const SOURCES = [datasource(), datasource({ name: 'beta' })];
 const PROCESS_ALL = `${TEXT}.processAllLogs`;
 
-/** The step with its start requests held; `press` clicks the import button of a start. */
-const openStep = async () => {
+/**
+ * The step with its start requests held, on a server that answers `status`; `press` clicks the
+ * import button of a start.
+ */
+const openStep = async (status = { isProcessing: false, status: 'idle' }) => {
   const hub = eventHub();
   const translation = { t: (key) => key };
   let page;
@@ -47,7 +50,7 @@ const openStep = async () => {
       setInterval: () => 0,
       clearInterval: () => undefined,
       ApiService: {
-        getProcessingStatus: async () => ({ isProcessing: false, status: 'idle' }),
+        getProcessingStatus: async () => status,
         getLogPositions: async () => [],
         resetLogPosition: request('reset'),
         resetDatasourceLogPosition: request('reset'),
@@ -158,6 +161,19 @@ test('an import started again waits for its own progress, not the ending of the 
     }
   }
   assert.deepEqual(stale, [], `the new import shows how the last one ended: ${stale.join('; ')}`);
+});
+
+test('after a reload the bar of a running import starts at the percent of the server', async () => {
+  const running = { isProcessing: true, operationId: 'first', status: 'processing' };
+  // The server leaves the percent out until the import has reported its first progress.
+  for (const [answer, percent] of [
+    [{ ...running, percentComplete: 63.5 }, 63.5],
+    [running, 0]
+  ]) {
+    const step = await openStep(answer);
+    assert.equal(step.box(), `status.words.running at ${percent} %`);
+    step.unmount();
+  }
 });
 
 test('with two datasources every import button stays after an import completed', async () => {

@@ -351,6 +351,8 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
 
   // GitHub-only mode - auto-download view
   if (hideOptions) {
+    // A Retry keeps the error on screen until its answer, so the error alone does not say this.
+    const downloadFailed = error !== null && !initializing;
     const headerSurface =
       STATUS_SURFACE_CLASSES[
         progress === 100
@@ -380,13 +382,17 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
               ? t('initialization.depotInit.downloadComplete')
               : initializing
                 ? t('initialization.depotInit.downloadingMappings')
-                : t('initialization.depotInit.preparingDownload')}
+                : downloadFailed
+                  ? t('initialization.depotInit.downloadFailed')
+                  : t('initialization.depotInit.preparingDownload')}
           </h3>
-          <p className="text-sm text-themed-secondary max-w-md">
-            {progress === 100
-              ? t('initialization.depotInit.downloadCompleteDesc')
-              : t('initialization.depotInit.fetchingDesc')}
-          </p>
+          {!downloadFailed && (
+            <p className="text-sm text-themed-secondary max-w-md">
+              {progress === 100
+                ? t('initialization.depotInit.downloadCompleteDesc')
+                : t('initialization.depotInit.fetchingDesc')}
+            </p>
+          )}
         </div>
 
         {/* Progress */}

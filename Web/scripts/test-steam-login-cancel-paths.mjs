@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
-import { bindLifted, collectNodes, liftConstArrow, parseSource } from './transpile-module.mjs';
+import { openCodeStep } from './integration-sign-in-page.mjs';
+import { waitFor } from './tab-page.mjs';
+import {
+  bindLifted,
+  browserTest,
+  collectNodes,
+  liftConstArrow,
+  parseSource,
+  settle,
+  translator
+} from './transpile-module.mjs';
 
 /**
  * The two ways a Steam sign-in is abandoned without the server being told.
@@ -10,7 +20,10 @@ import { bindLifted, collectNodes, liftConstArrow, parseSource } from './transpi
  * as signing in and every later attempt is refused with "a Steam sign-in is already in progress",
  * for up to two minutes. Dismissing the modal and the setup wizard send the cancel. Switching to
  * manual code entry is not an abandon: the typed code goes into the phone wait's own sign-in.
+ * The cases in a browser need a build and `PLAYWRIGHT_PATH`.
  */
+
+const translate = translator('en');
 
 const MODAL_PATH = 'src/components/modals/auth/SteamAuthModal.tsx';
 const WIZARD_STEP_PATH = 'src/components/initialization/steps/SteamPicsAuthStep.tsx';
@@ -110,6 +123,57 @@ test('a sign-in that succeeded does not cancel itself', async () => {
   assert.equal(cancelLogins, 0);
   assert.deepEqual(submitting, [true, false]);
 });
+
+for (const place of ['integrations', 'wizard']) {
+  browserTest(
+    `${place}: Cancel ends a sign-in at once while the page still asks what became of its code`,
+    async (browser) => {
+      for (const width of [1440, 390]) {
+        const opened = await openCodeStep(browser, width, { place });
+        const { context, page, server, dialog, back, button, sendCode } = opened;
+        try {
+          const attempt = server.attemptId;
+          server.holdReads = true;
+          await sendCode();
+          server.code.resolve('lost');
+          await waitFor(
+            () => server.reads.some((read) => read.asksEnding),
+            'the page never asked how the sign-in ended'
+          );
+          const label = `${width} px`;
+          assert.equal(await back.isEnabled(), true, `${label}: Cancel is off`);
+          // Two presses, the second one before the dialog has faded out.
+          await back.evaluate(async (cancel) => {
+            cancel.click();
+            await new Promise((resolve) => globalThis.setTimeout(resolve));
+            if (!cancel.isConnected) throw new Error('the dialog was gone before the second press');
+            cancel.click();
+          });
+          await waitFor(() => server.cancels.length > 0, 'the sign-in was never canceled');
+          await page
+            .getByText(translate('modals.steamAuth.emailVerification.title'))
+            .waitFor({ state: 'detached' });
+          await page.evaluate(settle);
+          assert.deepEqual(server.cancels, [attempt], `${label}: cancels sent`);
+
+          // The held read of the canceled sign-in keeps nothing off in the next one.
+          if (place === 'integrations') {
+            await page.locator('.steam-integration .mgmt-row__actions button').first().click();
+            await dialog.locator('input[type="text"]').fill('alice');
+            await dialog.locator('input[type="password"]').fill('secret');
+            assert.equal(
+              await button('modals.steamAuth.actions.login').isEnabled(),
+              true,
+              `${label}: the next sign-in cannot start`
+            );
+          }
+        } finally {
+          await context.close();
+        }
+      }
+    }
+  );
+}
 
 test('the setup wizard hands the modal a cancel of its own', () => {
   const sourceFile = parseSource(WIZARD_STEP_PATH, ts.ScriptKind.TSX);

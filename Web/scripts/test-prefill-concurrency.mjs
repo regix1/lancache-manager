@@ -4,6 +4,7 @@ import { compileToUrl, bindLifted, liftHookCallback, liftConstArrow } from './tr
 import { moduleUrl } from './transpile-module.mjs';
 import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
 import { runningRun, runningSession, signInPushes, signInStore } from './prefill-page.mjs';
+import { containerListWait } from './scheduled-containers.mjs';
 
 const {
   mergePrefillRuns,
@@ -251,6 +252,7 @@ test('persistent cancellation targets the selected run while another cancel is p
             releases.push(resolve);
           })
       },
+      waitForContainerList: containerListWait(),
       loadPersistentContainers: async () => undefined
     }
   );
@@ -303,6 +305,7 @@ test('a persistent run cancel keeps the earlier error on screen until the cancel
             release = () => (fail ? reject(new Error('refused')) : resolve());
           })
       },
+      waitForContainerList: containerListWait(),
       loadPersistentContainers: async () => undefined
     }
   );

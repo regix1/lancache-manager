@@ -894,6 +894,36 @@ export const answers = () => {
   };
 };
 
+/** The session id of the guest `withGuest` signs in. */
+export const GUEST_SESSION = '4a6c8e0b-2d4f-4a6c-9e0b-000000000001';
+
+/** `answers()` with one guest signed in beside the admin, whose stored preferences hold `stored`. */
+export const withGuest = (stored = {}) => {
+  const stub = answers();
+  const [own] = stub['/api/sessions'].sessions;
+  stub['/api/sessions'] = {
+    ...stub['/api/sessions'],
+    sessions: [
+      own,
+      {
+        ...own,
+        id: GUEST_SESSION,
+        sessionType: 'guest',
+        username: null,
+        accountId: null,
+        isCurrentSession: false,
+        ipAddress: '192.168.2.10'
+      }
+    ],
+    pagination: { totalPages: 1, totalCount: 2, page: 1 }
+  };
+  stub[`/api/user-preferences/session/${GUEST_SESSION}`] = {
+    ...stub['/api/user-preferences'],
+    ...stored
+  };
+  return stub;
+};
+
 /** The second client `withLivingRoom` adds. */
 export const LIVING_ROOM = 'Living Room PC';
 

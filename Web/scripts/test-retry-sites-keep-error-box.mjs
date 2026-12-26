@@ -130,6 +130,7 @@ const mountGameCache = () => {
       applyCachedDetectionSnapshot: () => undefined,
       clearCachedDetectionSnapshot: () => undefined,
       setLoadError: setter('loadError'),
+      setLastDetectionTime: () => undefined,
       invalidateImageCache: undefined,
       notifyError: () => undefined,
       t
@@ -143,6 +144,7 @@ const mountGameCache = () => {
     setServices: () => undefined,
     setLastDetectionTime: () => undefined,
     setIsLoadingInitialCache: setter('isLoadingInitialCache'),
+    imagesOwedRef: { current: false },
     syncCachedDetection,
     getErrorMessage: (error) => error.message,
     sessionStore: { getItem: () => null, setItem: () => undefined },

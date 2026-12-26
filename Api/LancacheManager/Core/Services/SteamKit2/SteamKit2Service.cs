@@ -180,7 +180,13 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         }
     }
 
-    public IntegrationAccess GetIntegrationAccess(IntegrationCaller caller) => _steamAuthRepository.GetIntegrationAccess(caller);
+    public IntegrationAccess GetIntegrationAccess(IntegrationCaller caller)
+    {
+        IntegrationAccess access = _steamAuthRepository.GetIntegrationAccess(caller);
+        // The store forgets the sign-in of a deleted account at once, but Steam's answer to it is still waited for.
+        return _loginReporter is null ? access : access.WhileLoginRuns();
+    }
+
     public IntegrationLoginEnding? GetIntegrationLoginEnding(IntegrationCaller caller, Guid attemptId)
         => _steamAuthRepository.GetIntegrationLoginEnding(caller, attemptId);
 

@@ -153,6 +153,33 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
     }
 
     /// <summary>
+    /// A deleted account's sign-in goes on until Steam or its own window ends it, and every other sign-in is refused
+    /// until then, so the status offers none either.
+    /// </summary>
+    [Fact]
+    public async Task TheStatusDuringADeletedAccountsSignInRefusesASignInWithItsReasonAsync()
+    {
+        SteamKit2Service service = CreateService(CreateTracker(), new SemaphoreSlim(0, 1));
+        SteamAuthStorageService storage = GetPrivateField<SteamAuthStorageService>(service, "_steamAuthRepository");
+        var deleted = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
+        var other = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
+        Task<SteamKit2Service.AuthenticationResult> signIn = service.AuthenticateAsync("account", "password", caller: deleted);
+        await WaitForActiveSignInAsync(service);
+        await storage.ClearAccountLoginsAsync(new HashSet<Guid> { deleted.AccountId!.Value }, CancellationToken.None);
+
+        IntegrationAccess during = service.GetIntegrationAccess(other);
+        ConflictException refused = await Assert.ThrowsAsync<ConflictException>(
+            () => service.AuthenticateAsync("other", "password", caller: other));
+
+        Assert.Equal("errors.integration.loginInProgress", refused.StageKey);
+        Assert.False(during.CanSignIn);
+        Assert.Equal("login-in-progress", during.OwnershipReason);
+        service.CancelLogin();
+        await signIn.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(service.GetIntegrationAccess(other).CanSignIn);
+    }
+
+    /// <summary>
     /// A cancel from another tab reads as a cancel from the moment the sign-in stops counting as running, not only once
     /// the canceled sign-in has unwound. The sign-in is parked in its own cancel log line, so the read lands in between.
     /// </summary>

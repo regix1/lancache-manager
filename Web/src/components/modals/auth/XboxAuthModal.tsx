@@ -6,12 +6,12 @@ import { Button } from '@components/ui/Button';
 import { XboxIcon } from '@components/ui/XboxIcon';
 import { LoginSteps } from './LoginSteps';
 import { LoginAttemptStatus } from './LoginAttemptStatus';
+import { accessReasonKey } from './accessReason';
 import { cancelAuthModalLogin, cancelHiddenLogin } from './authModalCancel';
 import { useCopyFeedback } from '@hooks/useCopyFeedback';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { copyText } from '@utils/clipboard';
 import { useTranslation } from 'react-i18next';
-import { getIntegrationReasonKey } from '../../../types';
 
 // The Xbox modal only consumes the device-code slice of an auth flow. Both the prefill-daemon
 // flow (SteamLoginFlowState/SteamAuthActions, a superset) and the manager-side useXboxMappingAuth
@@ -26,6 +26,7 @@ interface XboxAuthModalState {
   deviceUserCode: string;
   deviceVerificationUri: string;
   error: string | null;
+  errorKey?: string;
   /** Persistent-container flow only: the i18n key of what the Log in waits for before it starts. */
   loginWaitKey?: string | null;
   /** Persistent-container flow only: Xbox refused the saved account, so this device code is a new one. */
@@ -90,6 +91,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
     [state, loginDeadline, onRetry]
   );
   const shown = useHeldValue(opened ? live : null) ?? live;
+  const accessReason = accessReasonKey(shown);
 
   const { handleAuthenticate, cancelPendingRequest } = actions;
 
@@ -220,11 +222,9 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
           </div>
         }
       >
-        {shown.canAuthenticate === false && (
+        {accessReason && (
           <p className="text-sm text-themed-muted" role="status">
-            {shown.accessUnavailable
-              ? t('errors.integration.statusUnavailable')
-              : t(getIntegrationReasonKey(shown.ownershipReason))}
+            {t(accessReason)}
           </p>
         )}
         {shown.recovering && (

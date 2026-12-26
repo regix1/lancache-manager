@@ -84,6 +84,43 @@ public sealed class ThemeUploadAndDeleteTests : IDisposable
         Assert.DoesNotContain("ocean.json", response.FilesDeleted);
     }
 
+    [Theory]
+    [InlineData("[]", false)]
+    [InlineData("[]", true)]
+    [InlineData("\"x\"", false)]
+    [InlineData("\"x\"", true)]
+    [InlineData("""{"name":5,"colors":{}}""", false)]
+    [InlineData("""{"name":5,"colors":{}}""", true)]
+    [InlineData("""{"name":null,"colors":{}}""", false)]
+    public async Task AJsonThemeOfTheWrongShapeIsRefusedWithASentenceAsync(string text, bool createOnly)
+    {
+        ActionResult<ThemeUploadResponse> upload = await Controller().UploadThemeAsync(
+            ThemeConcurrentSaveTests.Form("wrong.json", text), createOnly: createOnly);
+
+        BadRequestObjectResult refused = Assert.IsType<BadRequestObjectResult>(upload.Result);
+        Assert.False(string.IsNullOrWhiteSpace(Assert.IsType<ErrorResponse>(refused.Value).Error), "the answer names no reason");
+        Assert.Empty(Directory.GetFileSystemEntries(_themes.ThemesDirectory));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATomlThemeKeepsItsIdBesideAJsonThemeOfThatIdAsync(bool createOnly)
+    {
+        const string json = """{"name":"Ocean","colors":{}}""";
+        const string toml = "name = \"Ocean\"\n";
+        ThemeController controller = Controller();
+        string jsonPath = Path.Combine(_themes.ThemesDirectory, "ocean.json");
+        await File.WriteAllTextAsync(jsonPath, json);
+
+        ActionResult<ThemeUploadResponse> upload = await controller.UploadThemeAsync(
+            ThemeConcurrentSaveTests.Form("ocean.toml", toml), createOnly: createOnly);
+
+        Assert.Equal("ocean", Assert.IsType<ThemeUploadResponse>(Assert.IsType<OkObjectResult>(upload.Result).Value).ThemeId);
+        Assert.Equal(toml, await File.ReadAllTextAsync(Path.Combine(_themes.ThemesDirectory, "ocean.toml")));
+        Assert.Equal(json, await File.ReadAllTextAsync(jsonPath));
+    }
+
     [Fact]
     public async Task AnUploadIsStoredUpToOneMegabyteAndNamedWhenItIsOverTheLimitAsync()
     {

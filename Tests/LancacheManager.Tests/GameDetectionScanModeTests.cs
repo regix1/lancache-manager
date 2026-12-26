@@ -2,9 +2,12 @@ using System.Reflection;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -210,6 +213,47 @@ public sealed class GameDetectionScanModeTests : IDisposable
         registry.ResetToDefaults();
 
         Assert.Equal(GameDetectionScanMode.Full, state.GetGameDetectionScanMode());
+    }
+
+    // The scan is over when its time is stored, so a settings file that cannot be written costs only that time:
+    // the open pages still hear of the ending, and the kept card still replaces the older one of its kind.
+    [Fact]
+    public async Task AFullScanWhoseTimeCannotBeStoredStillUpdatesTheSchedulesAndKeepsItsEndingAsync()
+    {
+        OperationRepairTests.FailingStateService state = OperationRepairTests.CreateFailingStateService(_root);
+        var notifications = new ScheduledRunReporterTests.CapturingNotificationService();
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
+        var logger = new CapturingLogger<ServiceScheduleRegistry>();
+        _ = new ServiceScheduleRegistry(
+            Array.Empty<IHostedService>(), state, notifications,
+            ScheduleExecutionTestService.Create(), tracker, logger: logger);
+
+        Guid older = EndFullScanWithAWarning(tracker);
+        await OperationRepairTests.WaitForAsync(() => state.GetGameDetectionLastFullScan() is not null);
+        await notifications.WhenEventAsync(SignalREvents.SchedulesUpdated).WaitAsync(TimeSpan.FromSeconds(10));
+        int broadcasts = notifications.Events.Count(item => item.EventName == SignalREvents.SchedulesUpdated);
+
+        state.FailStateWrites = true;
+        Guid newer = EndFullScanWithAWarning(tracker);
+
+        await OperationRepairTests.WaitForAsync(() =>
+            notifications.Events.Count(item => item.EventName == SignalREvents.SchedulesUpdated) > broadcasts
+            && tracker.GetRuns().Runs.All(run => run.OperationId != older));
+        Assert.True(Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == newer).Retained);
+        Assert.Contains(logger.Entries, entry =>
+            entry.Level == LogLevel.Warning && entry.Exception is ServiceUnavailableException);
+    }
+
+    private static Guid EndFullScanWithAWarning(UnifiedOperationTracker tracker)
+    {
+        using var cts = new CancellationTokenSource();
+        Guid scan = tracker.RegisterOperation(
+            OperationType.GameDetection, "Game Detection", cts,
+            new GameDetectionMetrics { ScanType = DetectionScanType.Full });
+        tracker.CompleteOperation(scan, success: true, onCompleting: run =>
+            run.Warnings.Add(RunWarning.FromKey("common.notifications.warnings.datasourcesNotCleared")));
+        return scan;
     }
 
     private static ServiceScheduleRegistry CreateRegistry(IStateService stateService)

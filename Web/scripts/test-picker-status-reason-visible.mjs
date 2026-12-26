@@ -1,51 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore } from './component-hooks.mjs';
-import { elementsIn, featureTree, inert, textsIn } from './component-tree.mjs';
-import { appTranslator, declaredValue, make } from './transpile-module.mjs';
+import { elementsIn, ofType, textsIn } from './component-tree.mjs';
+import { drawPicker } from './prefill-panel.mjs';
+import { english } from './transpile-module.mjs';
 
 // The prefill game picker that ships, drawn with its real cache status modules and byte formatter:
 // an unknown cache status shows its reason on screen, an update shows its size when the Steam
 // service sized it, and a library that is still loading says so instead of counting zero games.
-
-const MODAL = 'src/components/features/prefill/GameSelectionModal.tsx';
-const t = (key, options) => appTranslator.t(key, options);
-const LoadingSpinner = inert('LoadingSpinner');
-const Button = inert('Button');
-// The shipped formatter; its module reaches the app's i18n setup, which a test cannot load, and
-// reads the translator only for a negative size.
-const formatBytes = make('src/utils/formatters.ts', 'formatBytes', {
-  i18n: appTranslator,
-  FILE_SIZE_UNITS: declaredValue('src/utils/constants.ts', 'FILE_SIZE_UNITS')
-});
-
-/** The element tree the picker draws for `props`, opened on a Steam library. */
-const drawPicker = async (props) => {
-  const { hooks, draw } = hookStore({ effects: false });
-  const { Root: GameSelectionModal } = await featureTree(MODAL, 'GameSelectionModal', {
-    React: { ...React, ...hooks },
-    ...hooks,
-    useTranslation: () => ({ t }),
-    useErrorHandler: () => ({ notifyError: () => undefined }),
-    LoadingSpinner,
-    Button,
-    formatBytes,
-    getErrorMessage: (error) => error.message,
-    isTimeoutError: () => false
-  });
-  return draw(() =>
-    GameSelectionModal({
-      opened: true,
-      onClose: () => undefined,
-      serviceId: 'steam',
-      games: [],
-      selectedAppIds: [],
-      onSave: async () => undefined,
-      ...props
-    })
-  );
-};
 
 /** One cached game and the cache answer the Steam service gave for it. */
 const cachedGame = (appId, answer) => ({
@@ -72,14 +33,14 @@ test('a game whose cache status is unknown shows its reason as visible text unde
 
   assert.deepEqual(statusWords(tree), ['Status unknown']);
   assert.ok(reason, 'the row draws no element for its cache reason');
-  assert.equal(reason.props.children, t('prefill.gameSelection.cacheReasons.missingApp'));
+  assert.equal(reason.props.children, english('prefill.gameSelection.cacheReasons.missingApp'));
   assert.equal(
     String(reason.props.className).split(/\s+/).includes('sr-only'),
     false,
     'the cache reason is hidden from sight in an sr-only element'
   );
-  const row = elements.find(
-    (element) => element.type === Button && element.props['data-game-app-id'] === '242920'
+  const row = ofType(tree, 'Button').find(
+    (element) => element.props['data-game-app-id'] === '242920'
   );
   assert.equal(row.props['aria-describedby'], reasonId);
 });
@@ -101,7 +62,7 @@ test('while the library loads the picker shows a spinner with a loading line, ne
   const line = elementsIn(loading).find((element) => {
     const children = [element.props.children].flat();
     return (
-      children.some((child) => React.isValidElement(child) && child.type === LoadingSpinner) &&
+      children.some((child) => child?.type?.name === 'LoadingSpinner') &&
       children.includes('Loading your library…')
     );
   });

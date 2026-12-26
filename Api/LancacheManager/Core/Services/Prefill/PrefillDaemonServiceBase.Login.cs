@@ -1909,12 +1909,30 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 lease.Dispose();
             }
+            // The Steam daemon answers a refused login and a Steam it cannot reach the same way; only its status names a
+            // lost connection. A status that cannot be read leaves the refused sign-in.
+            DaemonStatus? rejectedStatus = null;
+            if (!accepted && Platform == PrefillPlatform.Steam)
+            {
+                try
+                {
+                    rejectedStatus = await session.Client.GetStatusAsync(cancellationToken);
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "Could not read why the daemon rejected the saved login for session {SessionId}", session.Id);
+                }
+            }
             lock (session.PrefillLock)
             {
                 ThrowIfLoginRevoked(session, loginId);
             }
             if (!accepted)
             {
+                if (rejectedStatus?.ErrorCode == "auth-lost")
+                {
+                    session.LastLoginFailure = RunWarning.FromKey("errors.steam.connectionFailed");
+                }
                 await FailLoginFastAsync(session, session.Id, "Integration login was rejected by the daemon.");
                 return null;
             }
@@ -3891,7 +3909,8 @@ public abstract partial class PrefillDaemonServiceBase
                 {
                     try
                     {
-                        session = await daemon.AdoptRunningPersistentSessionAsync(cancellationToken);
+                        await daemon.ConnectDockerAsync(cancellationToken);
+                        session = await daemon.AdoptRunningPersistentSessionCoreAsync(cancellationToken);
                     }
                     catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {

@@ -5,7 +5,7 @@ import { eventHub, hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import {
   DEFAULT_PREFERENCES,
-  PREFILL_SERVICES,
+  guestSession,
   mountSessionPreferencesPane
 } from './session-preferences-pane.mjs';
 import { authModule, compileToUrl, compileTree, englishI18n } from './transpile-module.mjs';
@@ -120,17 +120,11 @@ const mountPane = async ({ session, row, viewer, failWrites = false }) => {
   };
 };
 
-const GUEST_SESSION = {
-  id: 'guest-1',
-  sessionType: 'guest',
-  isCurrentSession: false,
-  ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false]))
-};
 const ACCOUNT_SESSION = { id: 'account-1', sessionType: 'user', isCurrentSession: false };
 
 test('a Save whose writes fail keeps every edit drawn and reports the failure once', async () => {
   const pane = await mountPane({
-    session: GUEST_SESSION,
+    session: guestSession(),
     row: {},
     viewer: 'admin',
     failWrites: true

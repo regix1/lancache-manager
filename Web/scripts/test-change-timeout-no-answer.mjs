@@ -9,6 +9,7 @@ import { startWizard } from './log-processing-step.mjs';
 import { LOST_ANSWERS } from './lost-answers.mjs';
 import {
   PREFILL_SERVICES,
+  guestSession,
   mountSessionPreferencesPane,
   storedRow
 } from './session-preferences-pane.mjs';
@@ -375,17 +376,9 @@ test('session preferences show no answer under save title on timeout and clear o
   ];
 
   for (const item of cases) {
-    const session = {
-      id: 'guest-1',
-      sessionType: 'guest',
-      isCurrentSession: false,
-      ...Object.fromEntries(
-        PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false])
-      ),
-      ...Object.fromEntries(
-        PREFILL_SERVICES.map((service) => [service.sessionExpiresAtField, null])
-      )
-    };
+    const session = guestSession(
+      Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionExpiresAtField, null]))
+    );
     const server = { stored: storedRow({ refreshRate: 'STANDARD', sharpCorners: false }) };
     const api = {
       getFetchOptions: () => ({}),

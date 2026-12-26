@@ -11,9 +11,9 @@ import FormField from '@components/ui/FormField';
 import { StepHeader } from '@components/initialization/StepHeader';
 import { SignInReason } from '@components/initialization/SignInReason';
 import LoadingSpinner from '@components/common/LoadingSpinner';
+import { accessReasonKey } from '@components/modals/auth/accessReason';
 import { useEpicMappingAuth } from '@hooks/useEpicMappingAuth';
 import { describeEpicMappingRun } from '@hooks/useEpicMappingRun';
-import { getIntegrationReasonKey } from '../../../types';
 
 interface EpicAuthStepProps {
   onComplete: () => void;
@@ -44,9 +44,6 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
   // whether a mapping runs, or a new sign-in is under way, the saved sign-in decides nothing.
   const mapping = state.mapping;
   const savedSignIn = authStatus?.canManage === true && authStatus.isAuthenticated;
-  const signedInStatus =
-    authStatus?.isAuthenticated === true &&
-    (authStatus.canManage === true || authStatus.ownershipReason === 'login-in-progress');
   const mappingKnown =
     mapping !== undefined && mapping.phase !== 'none' && mapping.phase !== 'unknown';
   const mappingRunning = mappingKnown ? mapping.phase === 'running' : state.codeAccepted === true;
@@ -61,23 +58,25 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
     ? mapping.phase === 'done'
     : savedSignInDecides && authStatus.lastCollectionUtc != null;
   const mappingFailed = !succeededForCaller && (mappingEnded || savedSignInDecides);
-  // While the first read is out nothing is known yet, so nothing is said.
-  const reason = statusLoading
+  // The hook drops a failure that no longer holds, and the box goes in the same draw.
+  const shownError = state.error === null ? null : error;
+  // While the first read is out nothing is known yet, so nothing is said. A failure on the page that already gives the
+  // reason says it alone.
+  const reasonKey = statusLoading
     ? null
     : state.canAuthenticate === false
-      ? state.accessUnavailable
-        ? t('errors.integration.statusUnavailable')
-        : t(getIntegrationReasonKey(state.ownershipReason))
+      ? accessReasonKey({ ...state, errorKey: shownError ? state.errorKey : undefined })
       : state.recovering
-        ? t('errors.integration.recovery')
+        ? 'errors.integration.recovery'
         : null;
+  const reason = reasonKey && t(reasonKey);
   useEffect(() => {
     setError(null);
   }, [identity]);
 
   useEffect(() => {
-    if (signedInStatus) setError(null);
-  }, [signedInStatus]);
+    if (savedSignIn) setError(null);
+  }, [savedSignIn]);
 
   // A Retry starts the sign-in inside the hook, so its success shows here only as the code step opening.
   useEffect(() => {
@@ -160,9 +159,9 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
             onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
           />
         )}
-        {error && (
-          <Alert color="error" key={error.attempt}>
-            {error.text}
+        {shownError && (
+          <Alert color="error" key={shownError.attempt}>
+            {shownError.text}
           </Alert>
         )}
         <Button
@@ -253,9 +252,9 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
             onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
           />
         )}
-        {error && (
-          <Alert color="error" key={error.attempt}>
-            {error.text}
+        {shownError && (
+          <Alert color="error" key={shownError.attempt}>
+            {shownError.text}
           </Alert>
         )}
 
@@ -311,9 +310,9 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
           onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
         />
       )}
-      {error && (
-        <Alert color="error" key={error.attempt}>
-          {error.text}
+      {shownError && (
+        <Alert color="error" key={shownError.attempt}>
+          {shownError.text}
         </Alert>
       )}
 

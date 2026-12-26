@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { FREE, openCodeStep, openIntegrations, RECOVERABLE } from './integration-sign-in-page.mjs';
+import {
+  FREE,
+  openCodeStep,
+  openIntegrations,
+  openWizard,
+  PLATFORMS,
+  RECOVERABLE
+} from './integration-sign-in-page.mjs';
 import { waitFor, waitForDialogClosed } from './tab-page.mjs';
-import { settle, translator, withBrowser } from './transpile-module.mjs';
+import { browserTest, settle, translator } from './transpile-module.mjs';
 
 /**
  * A code request the server refuses before it looks at the sign-in, for too many requests or because another job runs.
@@ -41,14 +47,20 @@ const FIRST_STEP = {
   Epic: 'modals.epicAuth.actions.continue'
 };
 
-const browserTest = (name, run) =>
-  test(name, { skip: !process.env.PLAYWRIGHT_PATH }, () => withBrowser(run));
+/** The start of "Expires in 4m 59s", which stands beside a sign-in that waits for its code. */
+const TIME_LEFT = t('prefill.persistent.loginTimeRemaining', { time: '' }).trim();
+
+/** What the server tells this caller while somebody else signs in. */
+const OTHERS_SIGN_IN = {
+  ...FREE,
+  canManage: false,
+  canSignIn: false,
+  ownershipReason: 'login-in-progress'
+};
 
 /** Sends the typed code and answers it with `refusal`, then lets a status read land. */
-const refuse = async ({ page, server, submit }, refusal) => {
-  const before = server.code;
-  await submit.click();
-  await waitFor(() => server.code !== before, 'the code was never sent');
+const refuse = async ({ page, server, sendCode }, refusal) => {
+  await sendCode();
   const readsBefore = server.statusReads;
   server.code.resolve(refusal);
   await waitFor(() => server.statusReads > readsBefore, 'the status was never read');
@@ -82,7 +94,7 @@ const failSteamStart = async (browser, readEnding) => {
 };
 
 /** Refuses the code twice, the second time being the person sending the kept code again, then cancels. */
-const checkKept = async (opened, refusal, width) => {
+const checkKept = async (opened, refusal, width, place) => {
   const { server, dialog, box, submit, back } = opened;
   const attempt = server.attemptId;
   for (const time of ['first', 'second']) {
@@ -93,6 +105,8 @@ const checkKept = async (opened, refusal, width) => {
     assert.equal(await submit.isEnabled(), true, `${label}: the code cannot be sent`);
     const reason = dialog.getByText(t(refusal.stageKey), { exact: true });
     assert.equal(await reason.isVisible(), true, `${label}: the reason is not shown`);
+    if (place === 'integrations')
+      assert.equal(await dialog.getByText(TIME_LEFT).isVisible(), true, `${label}: no time left`);
   }
   assert.equal(server.attemptId, attempt);
   await back.click();
@@ -143,7 +157,7 @@ for (const platform of ['Steam', 'Epic']) {
           for (const width of [1440, 390]) {
             const opened = await openCodeStep(browser, width, { platform, place, free });
             try {
-              await checkKept(opened, refusal, width);
+              await checkKept(opened, refusal, width, place);
             } finally {
               await opened.context.close();
             }
@@ -164,18 +178,122 @@ for (const place of ['integrations', 'wizard']) {
       const { context, server, dialog, box, button } = opened;
       try {
         server.attemptId = null;
-        Object.assign(free, {
-          canManage: false,
-          canSignIn: false,
-          ownershipReason: 'login-in-progress'
-        });
+        Object.assign(free, OTHERS_SIGN_IN);
         await refuse(opened, IN_PROGRESS);
         await button(FIRST_STEP.Steam).waitFor();
         const failure = dialog.getByRole('alert').getByText(t(IN_PROGRESS.stageKey));
         assert.equal(await failure.isVisible(), true, 'the reason is not shown');
+        assert.equal(await dialog.getByText(t(IN_PROGRESS.stageKey)).count(), 1, 'said twice');
         assert.notEqual(await box.first().inputValue(), 'LATE1', 'the code step is still open');
       } finally {
         await context.close();
+      }
+    }
+  );
+}
+
+/**
+ * Opens `platform`'s sign-in in `place`, where the server refuses every start with `refusal`. `read` gives the page the
+ * status `next` and returns how often `dialog`, which in the wizard is the wizard itself, then says that somebody else
+ * signs in, and its height.
+ */
+const openRefused = async (browser, width, { platform, place, status = FREE, refusal }) => {
+  const { status: path, posts, wizard } = PLATFORMS[platform];
+  const server = { status, reads: 0 };
+  const own = {
+    [`GET ${path}`]: async (route) => {
+      await route.fulfill({ json: server.status });
+      server.reads += 1;
+    },
+    [`POST ${posts[0]}`]: (route) =>
+      route.fulfill({
+        status: refusal.status,
+        json: { error: 'refused', stageKey: refusal.stageKey }
+      })
+  };
+  const opened =
+    place === 'wizard'
+      ? await openWizard(browser, width, own, ...wizard)
+      : await openIntegrations(browser, width, own);
+  const { page, hub, dialog } = opened;
+  const drawn = async () => {
+    await page.evaluate(settle);
+    return {
+      reasons: await dialog.getByText(t(IN_PROGRESS.stageKey)).count(),
+      height: await dialog.evaluate((box) => box.offsetHeight)
+    };
+  };
+  const read = async (next) => {
+    const before = server.reads;
+    server.status = next;
+    // Xbox has its status read on its own push, the other two on the shared one.
+    if (platform === 'Xbox') hub.send('XboxMappingAuthStateChanged', { status: 'failed' });
+    else hub.send('IntegrationLoginEnded', { attemptId: 'somebody-else' });
+    await waitFor(() => server.reads > before, 'the status was never read');
+    return drawn();
+  };
+  const start = async () => {
+    await PLATFORMS[platform].open(opened, place);
+    await dialog.getByText(t(refusal.stageKey)).first().waitFor();
+    return drawn();
+  };
+  return { ...opened, drawn, read, start };
+};
+
+for (const [platform, place] of [
+  ['Steam', 'integrations'],
+  ['Steam', 'wizard'],
+  ['Epic', 'integrations'],
+  ['Epic', 'wizard'],
+  ['Xbox', 'integrations'],
+  ['Xbox', 'wizard']
+]) {
+  browserTest(
+    `${platform}, ${place}: a start refused because somebody else signs in gives that reason once, in one height, while that lasts`,
+    async (browser) => {
+      for (const width of [1440, 390]) {
+        const { context, start, read } = await openRefused(browser, width, {
+          platform,
+          place,
+          refusal: IN_PROGRESS
+        });
+        try {
+          const refused = await start();
+          assert.equal(refused.reasons, 1, `${width} px: after the refusal`);
+          // The other sign-in reaches the page's status, and later ends.
+          assert.deepEqual(await read(OTHERS_SIGN_IN), refused, `${width} px: it runs`);
+          assert.equal((await read(FREE)).reasons, 0, `${width} px: it ended`);
+        } finally {
+          await context.close();
+        }
+      }
+    }
+  );
+}
+
+for (const platform of ['Epic', 'Xbox']) {
+  browserTest(
+    `${platform}, wizard: somebody else's sign-in is named once beside no failure and beside another one`,
+    async (browser) => {
+      const refusal = { status: 429, stageKey: 'errors.rateLimit.tooManyRequests' };
+      for (const width of [1440, 390]) {
+        const { context, dialog, button, drawn, start, read } = await openRefused(browser, width, {
+          platform,
+          place: 'wizard',
+          status: OTHERS_SIGN_IN,
+          refusal
+        });
+        try {
+          assert.equal((await drawn()).reasons, 1, `${width} px: no failure`);
+          assert.equal(await button('common.retry').count(), 1, `${width} px: no way to ask again`);
+          assert.equal((await read(FREE)).reasons, 0, `${width} px: nobody signs in`);
+          assert.equal((await start()).reasons, 0, `${width} px: another failure`);
+          assert.equal((await read(OTHERS_SIGN_IN)).reasons, 1, `${width} px: both`);
+          const failure = dialog.getByRole('alert').getByText(t(refusal.stageKey));
+          assert.equal(await failure.count(), 1, `${width} px: the failure is gone`);
+        } finally {
+          await context.close();
+        }
       }
     }
   );

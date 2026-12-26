@@ -122,6 +122,27 @@ public sealed class ThemeFileAccessRefusalTests
         Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
+    [Fact]
+    public async Task ARefusedFolderHoldsEveryThemeAndAMissingOneHoldsNoneAsync()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        using ThemeControllerCancelTests themes = new();
+        _ = themes.Themes();
+        string folder = themes.ThemesDirectory;
+        string theme = Path.Combine(folder, "My Theme.toml");
+        await File.WriteAllTextAsync(theme, Toml);
+        Assert.False(ThemeController.ThemeExists(folder, "gone"));
+
+        RefusedFolder.Refuse(folder, theme);
+        Assert.True(ThemeController.ThemeExists(folder, "MyTheme"), "a refused folder lost a theme");
+        Assert.True(ThemeController.ThemeExists(folder, "gone"), "a refused folder says which themes it holds");
+        RefusedFolder.Open(folder);
+
+        Directory.Delete(folder, recursive: true);
+        Assert.False(ThemeController.ThemeExists(folder, "MyTheme"), "a missing folder holds a theme");
+    }
+
     private static async Task<(int? Status, string? StageKey)> WithoutRightsAsync(
         bool closeTheFolderAbove, Func<ThemeController, Task<IActionResult?>> request)
     {

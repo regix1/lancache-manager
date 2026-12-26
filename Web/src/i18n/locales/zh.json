@@ -2526,6 +2526,7 @@
         "riotIntegration": "Riot 集成",
         "xboxIntegration": "Xbox 集成",
         "loadingEndpoints": "加载端点中...",
+        "loginUnchecked": "已保存登录信息，但无法验证。下次刷新时会重试。",
         "epicDaemonStatus": {
           "title": "Epic Games",
           "loadingStatus": "正在加载 Epic 状态...",
@@ -5380,6 +5381,7 @@
       "noCachedGames": "没有已缓存的游戏",
       "noGamesAvailable": "没有可用游戏",
       "noSelectedGames": "尚未选择游戏",
+      "cacheCheckFailed": "无法检查哪些游戏已缓存",
       "appId": "应用 ID：{{id}}",
       "cachedBadge": "已缓存",
       "saveSelection": "保存选择",
@@ -5535,7 +5537,8 @@
         "mobileConfirmationTimedOut": "手机确认已超时。请改为输入两步验证码。",
         "codeRejected": "Steam 未接受该验证码。验证码很快过期且每个只能使用一次，请输入身份验证器中当前的验证码。",
         "emailCodeRejected": "Steam 未接受该邮箱验证码。请查看 Steam 发送的最新邮件，并输入其中的验证码。",
-        "codeNotUsed": "与 Steam 的连接在该验证码完成登录前断开。请输入身份验证器中当前的验证码。"
+        "codeNotUsed": "与 Steam 的连接在该验证码完成登录前断开。请输入身份验证器中当前的验证码。",
+        "codeNoAnswer": "未收到该验证码的验证结果。请输入当前的验证码。"
       },
       "success": {
         "authenticatedAs": "已成功以 {{username}} 身份登录"
@@ -6954,6 +6957,7 @@
       "downloadingMappings": "正在下载仓库映射",
       "downloadComplete": "下载完成！",
       "downloadCompleteDesc": "GitHub 仓库数据已成功导入",
+      "downloadFailed": "下载失败",
       "fetchingDesc": "正在从 GitHub 获取预创建的仓库映射...",
       "currentStatus": "当前状态：",
       "jsonMappings": "JSON：{{formattedCount}} 个映射。",
@@ -8131,7 +8135,8 @@
       "oauthFailed": "Epic OAuth 失败：{{status}}。请检查您的授权码。",
       "noActiveRefresh": "没有正在进行的刷新可供取消",
       "refreshRejected": "Epic 拒绝了已保存的登录信息。请重新登录。",
-      "exchangeCodeFailed": "Epic 无法准备已保存的登录信息。"
+      "exchangeCodeFailed": "Epic 无法准备已保存的登录信息。",
+      "unavailable": "Epic 未能正常响应（状态码 {{status}}）。您的授权码可能没有问题。请稍候片刻，然后重新开始登录。"
     },
     "events": {
       "notFound": "找不到 ID 为 {{id}} 的事件"
@@ -8250,7 +8255,9 @@
       "loginIdentityRequired": "取消请求未指明要取消的登录。请刷新页面后重试。",
       "sessionIdRequired": "请求未指明预填充会话。请刷新页面后重试。",
       "runIdRequired": "请求未指明预填充运行。请刷新页面后重试。",
-      "credentialRequired": "请先输入所需的登录信息再发送。"
+      "credentialRequired": "请先输入所需的登录信息再发送。",
+      "scheduleRunning": "有预填充正在运行，或预填充容器正在重新连接或被替换。请等待其结束后再删除此计划。",
+      "lastSchedule": "无法删除服务的最后一个计划。"
     },
     "rateLimit": {
       "tooManyRequests": "来自此地址的请求过多。请等待限制重置后重试。"
@@ -8288,7 +8295,8 @@
       "deleteFailed": "删除主题失败",
       "deletePermission": "权限被拒绝，无法删除主题文件",
       "readPermission": "权限被拒绝，无法读取主题文件",
-      "savePermission": "权限被拒绝，无法保存主题文件"
+      "savePermission": "权限被拒绝，无法保存主题文件",
+      "changedMeanwhile": "此主题在此期间已被更改，因此未删除。请检查后再次删除。"
     },
     "validation": {
       "failed": "验证失败"

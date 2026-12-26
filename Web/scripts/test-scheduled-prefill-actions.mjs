@@ -3,11 +3,12 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { sameStoredValue } from '../src/components/features/user/preferenceDraftUtils.ts';
 import ts from 'typescript';
-import { hookStore } from './component-hooks.mjs';
+import { hookStore, stubTimeout } from './component-hooks.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { failedAttempt, failedWith, isUnansweredError, shownTexts } from './failure-attempt.mjs';
 import {
   component,
+  containerListWait,
   containerSignalRSource,
   containerSource,
   flush,
@@ -28,6 +29,7 @@ import {
   findSoleNode,
   liftConstArrow,
   liftHookCallback,
+  loadApi,
   parseSource
 } from './transpile-module.mjs';
 
@@ -3662,6 +3664,7 @@ test('logout keeps the shared container running on refusal and succeeds on retry
     setErrorActions: (update) => {
       errorActions = update(errorActions);
     },
+    waitForContainerList: containerListWait(),
     loadPersistentContainers: async () => calls.push(['load']),
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message
@@ -3874,6 +3877,135 @@ test('a retried card action keeps its last error on the card until the retry end
   assert.equal(state.errors.steam, undefined);
   assert.equal(state.errorActions.steam, undefined);
   card.unmount();
+});
+
+/** The five actions of a container's card that read the container list once the server has answered. */
+const LIST_READING_ACTIONS = {
+  Start: {
+    request: 'startPersistentPrefillContainer',
+    press: (state) => state.handleStartPersistent('steam'),
+    busy: (state) => state.actions.steam === 'start'
+  },
+  Stop: {
+    request: 'stopPersistentPrefillContainer',
+    press: (state) => state.handleStopPersistent('steam'),
+    busy: (state) => state.actions.steam === 'stop'
+  },
+  'Log out': {
+    request: 'logoutPersistentPrefillContainer',
+    answer: { forgotten: true },
+    press: (state) => state.handleLogoutPersistent('steam'),
+    busy: (state) => state.actions.steam === 'logout'
+  },
+  'Cancel of a run': {
+    request: 'cancelPersistentPrefill',
+    press: (state) => state.handleCancelPersistentDownload('steam', 'run-1'),
+    busy: (state) => state.cancelingRunIds.includes('run-1')
+  },
+  'End of a reconnecting run': {
+    request: 'endReconnectingPersistentRun',
+    press: (state) => state.handleEndReconnectingRun('steam', 'run-1'),
+    busy: (state) => state.endingRunIds.includes('run-1')
+  }
+};
+
+/**
+ * A signed-in Steam container with one reconnecting run, on a mocked clock. `reads` holds every list
+ * read sent after the first one, open until the test answers it.
+ */
+const cardOnMockedClock = async (t, { request, answer }) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const list = [
+    {
+      ...steamContainer('session'),
+      isAuthenticated: true,
+      runs: [activityRun('run-1', 'running', { sessionId: 'session', recovering: true })]
+    }
+  ];
+  const card = mountContainers(list, {
+    ...NO_LOGIN_STORE,
+    isPrefillRunActive: (run) => run.snapshot.state === 'running',
+    isTimeoutError: () => false
+  });
+  t.after(card.unmount);
+  const state = await card.settle();
+  const reads = [];
+  card.api.getPersistentPrefillContainers = () => {
+    const read = deferred();
+    reads.push(read);
+    return read.promise;
+  };
+  card.api[request] = async () => answer;
+  return { card, state, reads, list };
+};
+
+for (const [name, action] of Object.entries(LIST_READING_ACTIONS)) {
+  test(`${name}: the button is free 30 s after the answer while the container list never comes`, async (t) => {
+    const { card, state, reads } = await cardOnMockedClock(t, action);
+
+    // A push from the server sends a list read first, so the action's own read waits behind it.
+    card.emit('SteamDaemonSessionUpdated', { isPersistent: true, sessionId: 'session' });
+    t.mock.timers.tick(500);
+    assert.equal(reads.length, 1, 'the push sent no list read');
+
+    void action.press(state);
+    assert.equal(action.busy(await card.settle()), true, 'the press did nothing');
+    t.mock.timers.tick(29_999);
+    assert.equal(action.busy(await card.settle()), true, 'the button gave up before the limit');
+    t.mock.timers.tick(1);
+    assert.equal(action.busy(await card.settle()), false, 'the button is still busy');
+    assert.equal(card.draw().errors.steam, undefined, 'a late list is no failure of the action');
+  });
+
+  test(`${name}: a container list that answers in time frees the button and leaves no timer`, async (t) => {
+    const asked = [];
+    const timers = new Set();
+    const { card, state, reads, list } = await cardOnMockedClock(t, action);
+    t.mock.method(globalThis, 'setTimeout', (_run, ms) => {
+      const timer = { ms };
+      asked.push(ms);
+      timers.add(timer);
+      return timer;
+    });
+    t.mock.method(globalThis, 'clearTimeout', (timer) => timers.delete(timer));
+
+    void action.press(state);
+    assert.equal(action.busy(await card.settle()), true);
+    assert.equal(reads.length, 1);
+    reads[0].resolve(list);
+    assert.equal(action.busy(await card.settle()), false);
+    assert.deepEqual(asked, [30_000]);
+    assert.deepEqual([...timers], []);
+  });
+}
+
+test('the container list is asked for with the limit, with and without a signal of the caller', async (t) => {
+  const { timeouts, controllers } = stubTimeout(t);
+  const api = await loadApi('container-list-limit');
+  t.mock.method(console, 'error', () => undefined);
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (_url, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      })
+  );
+  for (const [caller, signal] of [
+    ['without a signal', undefined],
+    ['with a signal', new AbortController().signal]
+  ]) {
+    let ending = 'still out';
+    void api.getPersistentPrefillContainers(signal).then(
+      () => (ending = 'answered'),
+      (error) => (ending = error.name)
+    );
+    assert.deepEqual(timeouts.splice(0), [30_000], caller);
+    controllers.pop().abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    await flush();
+    await flush();
+    assert.equal(ending, 'TimeoutError', caller);
+  }
 });
 
 test('settled empty container status does not re-enter initial loading during refresh', async () => {
@@ -4476,8 +4608,7 @@ test('feature owner keeps actual container and challenge subscriptions balanced 
     useErrorHandler: () => ({ notifyError: () => undefined }),
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,
-    setInterval: () => 1,
-    clearInterval: () => undefined
+    useMinuteClock: Date.now
   });
   const props = {
     onRunNow: () => undefined,

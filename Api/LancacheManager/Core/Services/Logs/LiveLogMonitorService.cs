@@ -240,9 +240,13 @@ public class LiveLogMonitorService : ScheduledBackgroundService
         }
         else
         {
+            // -1 makes the first tick run one pass from the stored position, which reads the lines written
+            // while the app was stopped. A datasource without a start position keeps the real sizes: a pass
+            // for it would read the old log from line 1.
+            bool startUnset = _stateService.IsLogStartUnset(ds.Name);
             foreach ((string filePath, long size) in measuredSizes)
             {
-                _lastFileSizes[WatermarkKey(ds.Name, Path.GetFileName(filePath))] = size;
+                _lastFileSizes[WatermarkKey(ds.Name, Path.GetFileName(filePath))] = startUnset ? size : -1;
                 _logger.LogInformation("Datasource '{Name}': Initial {Stem} size: {Size:N0} bytes",
                     ds.Name, Path.GetFileName(filePath), size);
             }

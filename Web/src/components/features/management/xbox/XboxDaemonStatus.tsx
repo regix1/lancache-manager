@@ -197,7 +197,9 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
         detail={
           isAuthenticated
             ? t('management.sections.integrations.xboxDaemonStatus.connectedDesc')
-            : t('management.sections.integrations.xboxDaemonStatus.notConnectedDesc')
+            : authStatus?.canManage === true && authStatus.loginUnchecked
+              ? t('management.sections.integrations.loginUnchecked')
+              : t('management.sections.integrations.xboxDaemonStatus.notConnectedDesc')
         }
         extraDetail={
           isAuthenticated &&

@@ -486,7 +486,8 @@ public class PrefillSessionService
     /// <param name="replaceOrphaned">
     /// True for a persistent teardown that erases the login (a person's Stop, Clear stored logins' hard
     /// removal, a KillOnRestart shutdown, a banned user's removal), which also ends a row an errored
-    /// replacement marked Orphaned. Every other caller leaves an Orphaned row alone, so a detached container
+    /// replacement marked Orphaned, and for a finished image update, whose earlier failed pass marked the old
+    /// row Orphaned. Every other caller leaves an Orphaned row alone, so a detached container
     /// still recreates.
     /// </param>
     public async Task TerminateSessionAsync(
@@ -712,17 +713,20 @@ public class PrefillSessionService
 
     /// <summary>
     /// Marks orphaned sessions (sessions marked as Active in DB but not in memory).
-    /// Called on startup to detect containers that may still be running.
+    /// Called on startup to detect containers that may still be running, and again before a later use of a
+    /// container when Docker was not ready then. The rows of <paramref name="liveSessionIds"/>, the sessions
+    /// this run of the app already has, are left alone; the set is empty at startup.
     /// </summary>
-    public async Task<List<PrefillSession>> MarkOrphansAsync(PrefillPlatform platform)
+    public async Task<List<PrefillSession>> MarkOrphansAsync(PrefillPlatform platform, IReadOnlySet<string> liveSessionIds)
     {
+        List<string> live = liveSessionIds.ToList();
         await using var context = await _contextFactory.CreateDbContextAsync();
 
         // Platform-scoped: each of the five hosted daemon services calls this from its own StartAsync.
         // A global sweep would let a later service re-orphan the rows an earlier service just reactivated
         // (Active -> Orphaned -> Active), leaving persisted state disagreeing with the live sessions.
         var activeSessions = await context.PrefillSessions
-            .Where(s => s.Status == PrefillSessionStatus.Active && s.Platform == platform)
+            .Where(s => s.Status == PrefillSessionStatus.Active && s.Platform == platform && !live.Contains(s.SessionId))
             .ToListAsync();
 
         foreach (var session in activeSessions)

@@ -148,7 +148,8 @@ public class CacheClearingService : ScheduledBackgroundService
                     // The emit runs inside CompleteOperation, before the run can be reaped.
                     BuildClearCompleteEvent(capturedOperationId, info, completion,
                         _operationTracker.GetOperation(capturedOperationId)!)),
-                ownerCompletes: true
+                ownerCompletes: true,
+                datasource: datasourceName
             );
             var operationId = _currentTrackerOperationId.Value;
             capturedOperationId = operationId;
@@ -734,14 +735,22 @@ public class CacheClearingService : ScheduledBackgroundService
 
             // The next size scan estimates this mode from this run instead of from the scanner's
             // synthetic benchmark. An already-empty cache, or a run whose tracker entry is gone,
-            // measured nothing.
+            // measured nothing. The files are gone by now, so a failed write is logged and the run goes on to
+            // its end.
             if (totalFilesDeleted > 0 && duration > 0)
             {
-                _stateService.SetCacheClearRate(deleteMode, new CacheClearRate
+                try
                 {
-                    FilesDeleted = totalFilesDeleted,
-                    DurationSeconds = duration
-                });
+                    _stateService.SetCacheClearRate(deleteMode, new CacheClearRate
+                    {
+                        FilesDeleted = totalFilesDeleted,
+                        DurationSeconds = duration
+                    });
+                }
+                catch (ServiceUnavailableException ex)
+                {
+                    _logger.LogWarning(ex, "Failed to store the measured speed of cache clear {OperationId}", operationId);
+                }
             }
 
             await SaveClearCheckpointAsync(
@@ -992,7 +1001,8 @@ public class CacheClearingService : ScheduledBackgroundService
                 BuildClearCompleteEvent(repair.Id, terminal, completion, _operationTracker.GetOperation(repair.Id)!)),
             startedAt: repair.StartedAt,
             notice: repair.Notice,
-            ownerCompletes: true);
+            ownerCompletes: true,
+            datasource: metrics.DatasourceName);
         if (!restored)
         {
             cts.Dispose();

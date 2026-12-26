@@ -347,8 +347,8 @@ public partial class EpicMappingService
         MappingOperationReporter reporter,
         CancellationToken cancellationToken)
     {
-        var snapshot = _authStorage.GetIntegrationSnapshot();
-        var version = snapshot.Version;
+        if (_authStorage.GetCurrentIntegrationSnapshot() is not (long version, EpicAuthData login))
+            throw new OperationCanceledException();
         var releaseVersion = _authStorage.IntegrationReleaseVersion;
         var activeTokens = _currentTokens;
         void EnsureCurrent()
@@ -357,10 +357,9 @@ public partial class EpicMappingService
             if (_authStorage.IsIntegrationCurrent(version)) return;
             // Every saved-login write moves the version, so a token rotation of this same login keeps the run going;
             // a logout, a pending sign-in or a different account still stops it.
-            var current = _authStorage.GetIntegrationSnapshot();
-            if (_authStorage.IntegrationReleaseVersion != releaseVersion
-                || current.Auth.AccountId != snapshot.Auth.AccountId
-                || !_authStorage.IsIntegrationCurrent(current.Version))
+            if (_authStorage.GetCurrentIntegrationSnapshot() is not { } current
+                || _authStorage.IntegrationReleaseVersion != releaseVersion
+                || current.Auth.AccountId != login.AccountId)
             {
                 throw new OperationCanceledException();
             }
@@ -378,7 +377,7 @@ public partial class EpicMappingService
             {
                 activeTokens = await TakeLoginAndRenewAsync(
                     releaseVersion,
-                    snapshot.Auth.AccountId,
+                    login.AccountId,
                     waits => reporter.ReportAsync(
                         0,
                         waits ? "common.notifications.operationWaiting" : "signalr.epicMapping.starting",

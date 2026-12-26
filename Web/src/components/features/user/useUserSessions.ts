@@ -74,7 +74,7 @@ interface UserSessionsState {
   loadError: string | null;
   /** True once one load finished without error; a later failure never clears it. */
   loaded: boolean;
-  /** showLoading shows the loading state while nothing is loaded yet (Retry); change events pass false. */
+  /** showLoading raises `loading` for this read, also over loaded rows (Retry); change events pass false. */
   reload: (showLoading?: boolean) => Promise<void>;
   getSessionStatus: (session: Session) => SessionStatus;
 }
@@ -119,16 +119,6 @@ export const useUserSessions = (): UserSessionsState => {
   // one follow-up read.
   const loadInFlightRef = useRef(false);
   const restartedReadRef = useRef<RestartedRead | null>(null);
-  const sessionsRef = useRef(sessions);
-  const historySessionsRef = useRef<Session[]>([]);
-
-  useEffect(() => {
-    sessionsRef.current = sessions;
-  }, [sessions]);
-
-  useEffect(() => {
-    historySessionsRef.current = historySessions;
-  }, [historySessions]);
 
   // Invalidate the prior identity before paint. A passive effect would leave a window where an
   // already-resolved request for the previous account could commit private rows into the new view.
@@ -138,8 +128,6 @@ export const useUserSessions = (): UserSessionsState => {
     sessionIdentityRef.current = sessionIdentity;
     loadRequestRef.current += 1;
     restartedReadRef.current = null;
-    sessionsRef.current = [];
-    historySessionsRef.current = [];
     setSessions([]);
     setHistorySessions([]);
     setLoadError(null);
@@ -160,8 +148,6 @@ export const useUserSessions = (): UserSessionsState => {
       if (mockMode) {
         restartedReadRef.current = null;
         loadInFlightRef.current = false;
-        sessionsRef.current = [];
-        historySessionsRef.current = [];
         setSessions([]);
         setHistorySessions([]);
         setLoadError(null);
@@ -170,13 +156,7 @@ export const useUserSessions = (): UserSessionsState => {
       }
       loadInFlightRef.current = true;
       try {
-        if (
-          showLoading &&
-          sessionsRef.current.length === 0 &&
-          historySessionsRef.current.length === 0
-        ) {
-          setLoading(true);
-        }
+        if (showLoading) setLoading(true);
         // The server pages over ALL active sessions (pageSize capped at 100), so load every
         // active session, following server pages when needed. History rides along on the first
         // response only.
@@ -219,8 +199,6 @@ export const useUserSessions = (): UserSessionsState => {
           (rows: Session[], write: (rows: Session[]) => Session[]) => write(rows),
           loadedHistory
         );
-        sessionsRef.current = loadedSessions;
-        historySessionsRef.current = loadedHistory;
         setSessions(loadedSessions);
         setHistorySessions(loadedHistory);
         setLoadError(null);
@@ -289,16 +267,8 @@ export const useUserSessions = (): UserSessionsState => {
       const historyWrite = (rows: Session[]) =>
         rows.filter((session: Session) => session.id !== event.sessionId);
       keepWithRead(sessionsWrite, historyWrite);
-      setSessions((previous: Session[]) => {
-        const remaining = sessionsWrite(previous);
-        sessionsRef.current = remaining;
-        return remaining;
-      });
-      setHistorySessions((previous: Session[]) => {
-        const remaining = historyWrite(previous);
-        historySessionsRef.current = remaining;
-        return remaining;
-      });
+      setSessions(sessionsWrite);
+      setHistorySessions(historyWrite);
     },
     [keepWithRead]
   );

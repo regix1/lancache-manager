@@ -377,10 +377,11 @@ public sealed class ClientHostnameService : IClientHostnameService
     }
 
     /// <summary>
-    /// The addresses one name resolves to. Both address families are asked for at once so a
-    /// dual-stacked machine answers in a single round trip, and each query is bounded exactly like
-    /// a reverse one. Nothing here is cached: a name is typed in by hand and asked about once, and
-    /// the person typing it has usually just changed the record they are checking for.
+    /// The addresses one name resolves to. The DNS servers are asked one after the other, as a
+    /// reverse lookup asks them, until one names an address. Both address families are asked for at
+    /// once so a dual-stacked machine answers in a single round trip, and each query is bounded
+    /// exactly like a reverse one. Nothing here is cached: a name is typed in by hand and asked about
+    /// once, and the person typing it has usually just changed the record they are checking for.
     /// </summary>
     public async Task<ClientAddressLookupOutcome> ResolveAddressesAsync(
         string hostname,
@@ -392,31 +393,38 @@ public sealed class ClientHostnameService : IClientHostnameService
             return new ClientAddressLookupOutcome(Array.Empty<string>(), ClientAddressLookupReason.NoRecords);
         }
 
-        var resolver = await GetLookupClientAsync(cancellationToken);
-        if (resolver == null)
+        CachedResolver chain = await GetLookupClientsAsync(null, cancellationToken);
+        if (chain.Resolvers.Count == 0)
         {
             return new ClientAddressLookupOutcome(Array.Empty<string>(), ClientAddressLookupReason.NoResolver);
         }
 
-        var queries = await Task.WhenAll(
-            QueryAddressesAsync(resolver.Client, name, QueryType.A, cancellationToken),
-            QueryAddressesAsync(resolver.Client, name, QueryType.AAAA, cancellationToken));
-
-        // De-duplicated across the two families, in the order the resolver gave them, so a machine
-        // that answers on both stacks is not offered the same address twice.
-        var addresses = queries
-            .SelectMany(query => query.Addresses)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (addresses.Count > 0)
+        bool answered = false;
+        foreach (HostnameResolver resolver in chain.Resolvers)
         {
-            return new ClientAddressLookupOutcome(addresses, ClientAddressLookupReason.None);
+            (IReadOnlyList<string> Addresses, bool Answered)[] queries = await Task.WhenAll(
+                QueryAddressesAsync(resolver.Client, name, QueryType.A, cancellationToken),
+                QueryAddressesAsync(resolver.Client, name, QueryType.AAAA, cancellationToken));
+
+            // De-duplicated across the two families, in the order the resolver gave them, so a machine
+            // that answers on both stacks is not offered the same address twice.
+            List<string> addresses = queries
+                .SelectMany(query => query.Addresses)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (addresses.Count > 0)
+            {
+                Promote(resolver.Address);
+                return new ClientAddressLookupOutcome(addresses, ClientAddressLookupReason.None);
+            }
+
+            answered = answered || queries.Any(query => query.Answered);
         }
 
         // Which of the three silences this was decides whether the person typing should fix their
         // DNS, their spelling, or simply try again, so an empty list is never left to speak for
         // itself.
-        if (!queries.Any(query => query.Answered))
+        if (!answered)
         {
             return new ClientAddressLookupOutcome(Array.Empty<string>(), ClientAddressLookupReason.ResolverTimeout);
         }
@@ -601,17 +609,7 @@ public sealed class ClientHostnameService : IClientHostnameService
     }
 
     /// <summary>
-    /// The first resolver in the trusted chain, after any promotion. Used as the "is anyone there"
-    /// gate and for forward lookups.
-    /// </summary>
-    internal async Task<HostnameResolver?> GetLookupClientAsync(CancellationToken cancellationToken)
-    {
-        CachedResolver chain = await GetLookupClientsAsync(null, cancellationToken);
-        return chain.Resolvers.Count == 0 ? null : chain.Resolvers[0];
-    }
-
-    /// <summary>
-    /// Every DNS server one reverse lookup will ask, cached briefly because network configuration
+    /// Every DNS server one lookup will ask, cached briefly because network configuration
     /// can change while the app is running. <paramref name="clientIp"/> is the address about to be
     /// looked up: its subnet decides which router addresses belong in the chain, so a chain built
     /// for one subnet is rebuilt when a client from another turns up. Pass null when the caller has

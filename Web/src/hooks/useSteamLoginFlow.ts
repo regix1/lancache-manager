@@ -6,13 +6,15 @@ import { getErrorMessage } from '@utils/error';
 import { ApiError } from '@services/apiError';
 import { createUuid } from '@utils/uuid';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
-import {
-  getIntegrationReasonKey,
-  type IntegrationAccess,
-  type IntegrationLoginEnding
-} from '../types';
+import { signInRefusalKey } from '@components/modals/auth/accessReason';
+import type { IntegrationAccess, IntegrationLoginEnding } from '../types';
 import { STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS } from './loginAttemptTimeout';
-import { attemptAfterRefusal, useEndedAttemptAccess } from './useEndedAttemptAccess';
+import {
+  attemptAfterRefusal,
+  isOwnSignInSaved,
+  useEndedAttemptAccess,
+  useRunningSignInRefusal
+} from './useEndedAttemptAccess';
 import {
   ENDING_STATUS_RETRIES,
   ENDING_STATUS_RETRY_MS,
@@ -29,7 +31,8 @@ interface SteamLoginFlowOptions {
     refresh: () => Promise<void>;
   };
   loginUrl: string;
-  onSuccess?: (message: string) => void;
+  /** Runs once the sign-in is saved; `username` is the name it was sent with. */
+  onSuccess?: (message: string, username: string) => void;
   onError?: (message: string) => void;
   getExtraRequestBody?: () => Record<string, unknown>;
 }
@@ -119,10 +122,12 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
   const [attemptId, setAttemptId] = useState<string | null>(null);
   const { access, endedAccess, attemptStarted, attemptEnded, attemptSaved } =
     useEndedAttemptAccess(integrationAccess);
-  // The attempt whose answer this page lost and whose ending it is waiting to be told about.
+  // The attempt whose answer this page lost and whose ending it is waiting to be told about. `sentCode` is the kind of
+  // code that request carried, null for the name and password or an empty code box.
   const [endingWait, setEndingWait] = useState<{
     attemptId: string;
     username: string;
+    sentCode: 'twoFactor' | 'email' | null;
     deadline: number;
   } | null>(null);
   // The phone approval the code box was opened beside. It keeps waiting on the server, so its ending is read here
@@ -147,7 +152,8 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
   const [needsEmailCode, setNeedsEmailCode] = useState(false);
   const [waitingForMobileConfirmation, setWaitingForMobileConfirmation] = useState(false);
   const [useManualCode, setUseManualCode] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; key?: string } | null>(null);
+  useRunningSignInRefusal(integrationAccess, error, setError);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
   // When the phone-approval wait gives up, so the modal counts down the same window that will end
   // it instead of running a clock of its own. Null the rest of the time, which is the truth: the
@@ -213,12 +219,16 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
 
   // Reads once how the sign-in with this attempt id ended and acts on it: true when it saved, false when it ended
   // another way (or the form moved on to another attempt), null while the server still runs it with nothing to show.
+  // `sentCode` is the kind of code whose answer was lost, null when no code was sent or its refusal named the reason.
   // `unknownAttempt` is the failure shown when the server no longer knows the attempt.
   const readLoginEnding = async (
     askedAttempt: string,
     askedUsername: string,
     final: boolean,
-    unknownAttempt = t('errors.integration.attemptExpired')
+    sentCode: 'twoFactor' | 'email' | null,
+    unknownAttempt: { text: string; key?: string } = {
+      text: t('errors.integration.attemptExpired')
+    }
   ): Promise<boolean | null> => {
     const identity = integration?.identity;
     const status = await fetch(
@@ -231,48 +241,52 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
           IntegrationAccess & {
             loginEnding?: IntegrationLoginEnding;
             pendingPrompt?: 'twoFactor' | 'email';
-            isAuthenticated?: boolean;
+            isAuthenticated: boolean;
           }
         >(response)
       )
       .catch(() => null);
     if (identityRef.current !== identity || attemptRef.current !== askedAttempt) return false;
-    const endWithError = (message: string, undecided = false): false => {
+    const endWithError = (failure: { text: string; key?: string }, undecided = false): false => {
       resetAuthForm();
       if (!undecided) attemptEnded(askedAttempt);
-      setError(message);
-      onError?.(message);
+      setError(failure);
+      onError?.(failure.text);
       return false;
     };
     if (status === null) {
       if (!final) return null;
-      const result = endWithError(t('errors.integration.attemptExpired'), true);
+      const result = endWithError({ text: t('errors.integration.attemptExpired') }, true);
       uncertainEndingRef.current = true;
       errorAccessRef.current = integrationAccessRef.current;
       return result;
     }
     const ending = status.loginEnding?.attemptId === askedAttempt ? status.loginEnding : null;
     if (ending?.status === 'completed') {
-      if (
-        status.isAuthenticated &&
-        (status.canManage === true || status.ownershipReason === 'login-in-progress')
-      ) {
+      if (isOwnSignInSaved(status, true)) {
         attemptRef.current = null;
         attemptSaved(askedAttempt);
-        onSuccess?.(t('modals.steamAuth.success.authenticatedAs', { username: askedUsername }));
+        onSuccess?.(
+          t('modals.steamAuth.success.authenticatedAs', { username: askedUsername }),
+          askedUsername
+        );
         resetAuthForm();
         return true;
       }
       // Saved, then signed out (a logout from another tab) before this read.
-      return endWithError(t('modals.steamAuth.errors.authenticationFailed'));
+      return endWithError({ text: t('modals.steamAuth.errors.authenticationFailed') });
     }
-    if (ending) return endWithError(t(ending.stageKey, ending.context ?? {}));
+    if (ending) return endWithError({ text: t(ending.stageKey, ending.context ?? {}) });
     // With no ending and another attempt (or none) running, the server no longer knows this one.
     if (status.attemptId !== askedAttempt) return endWithError(unknownAttempt);
     if (status.pendingPrompt) {
-      // A code ask after the password or phone step moves the sign-in on; on a code step already
-      // open, the reason the last code was refused stays.
-      if (!needsTwoFactor && !needsEmailCode) setError(null);
+      // The server still wants the kind of code whose answer was lost: the step it was sent from says so, unless it
+      // already shows a reason. A step that opens now shows none, and one opened beside the phone approval keeps what
+      // it shows.
+      if (status.pendingPrompt === sentCode) {
+        const failure = { text: t('modals.steamAuth.errors.codeNoAnswer') };
+        setError((shown) => (shown === null ? failure : shown));
+      } else if (sentCode !== null || (!needsTwoFactor && !needsEmailCode)) setError(null);
       setWaitingForMobileConfirmation(false);
       if (status.pendingPrompt === 'email') openEmailStep();
       else setNeedsTwoFactor(true);
@@ -284,7 +298,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     // A final read (at the attempt's deadline) decides even while the server still names the attempt: a browser clock
     // that runs ahead must not leave the dialog waiting with nothing left to come.
     if (final) {
-      const result = endWithError(t('errors.integration.attemptExpired'), true);
+      const result = endWithError({ text: t('errors.integration.attemptExpired') }, true);
       uncertainEndingRef.current = true;
       errorAccessRef.current = integrationAccessRef.current;
       return result;
@@ -338,7 +352,8 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     if (!endingWait) return;
     const waited = endingWait.attemptId;
     const waitedDeadline = endingWait.deadline;
-    void readLoginEnding(waited, endingWait.username, final).then((decided) => {
+    const { username: askedUsername, sentCode } = endingWait;
+    void readLoginEnding(waited, askedUsername, final, sentCode).then((decided) => {
       if (decided === null) return;
       // A slow read for an attempt the form already left must not end the wait of a newer one.
       setEndingWait((wait) => (wait?.attemptId === waited ? null : wait));
@@ -350,7 +365,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     if (!phoneWait) return;
     const waited = phoneWait.attemptId;
     const waitedDeadline = phoneWait.deadline;
-    void readLoginEnding(waited, phoneWait.username, final).then((decided) => {
+    void readLoginEnding(waited, phoneWait.username, final, null).then((decided) => {
       if (decided === null) return;
       setPhoneWait((wait) => (wait?.attemptId === waited ? null : wait));
       refreshAfterEnding(waitedDeadline);
@@ -440,11 +455,11 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
         ? !attemptRef.current
         : access?.canSignIn !== true && access?.canRecover !== true)
     ) {
-      setError(
-        accessUnavailable || (continuation && !attemptRef.current)
-          ? t('errors.integration.statusUnavailable')
-          : t(getIntegrationReasonKey(access?.ownershipReason))
+      const key = signInRefusalKey(
+        accessUnavailable || (continuation && !attemptRef.current),
+        access?.ownershipReason
       );
+      setError({ text: t(key), key });
       return false;
     }
     if (!username.trim() || !password.trim()) {
@@ -488,18 +503,25 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     setAttemptId(submittedAttempt);
     if (!continuation) attemptStarted();
 
+    // An app code step sent with an empty box starts the phone approval, so no code went out.
+    const sentCode = needsEmailCode
+      ? 'email'
+      : (needsTwoFactor || useManualCode) && twoFactorCode.trim()
+        ? 'twoFactor'
+        : null;
     // The answer was lost (this page's two-minute wait ran out, the connection dropped, or something in between
     // answered in its own words) while the server can still finish this sign-in. Read how it ended once; when nothing
     // is decided, wait for the server's ending push, a reconnect, or the attempt's own deadline.
     const readLostAnswer = async (): Promise<boolean> => {
       setLoginDeadline(null);
       if (!submittedAttempt) return false;
-      const decided = await readLoginEnding(submittedAttempt, username, false);
+      const decided = await readLoginEnding(submittedAttempt, username, false, sentCode);
       if (decided === null && current()) {
         // The server's attempt window, from the moment the answer was lost.
         setEndingWait({
           attemptId: submittedAttempt,
           username,
+          sentCode,
           deadline: Date.now() + 15 * 60 * 1000
         });
       }
@@ -570,13 +592,17 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       } catch (_jsonError) {
         return await readLostAnswer();
       }
-      const errorMsg = refusal?.body?.stageKey
-        ? t(refusal.body.stageKey, refusal.body.context ?? {})
-        : t('modals.steamAuth.errors.authenticationFailed');
+      const refusalKey = refusal?.body?.stageKey;
+      const failure = {
+        text: refusalKey
+          ? t(refusalKey, refusal?.body?.context ?? {})
+          : t('modals.steamAuth.errors.authenticationFailed'),
+        key: refusalKey
+      };
       const attempt =
         submittedAttempt && !response.ok && !result.attemptId ? attemptAfterRefusal(refusal) : null;
       if (submittedAttempt && attempt === 'unknown') {
-        const decided = await readLoginEnding(submittedAttempt, username, false, errorMsg);
+        const decided = await readLoginEnding(submittedAttempt, username, false, null, failure);
         if (decided === true || !current()) return decided === true;
         if (!continuation) {
           // The read opened the code step the server waits at.
@@ -587,7 +613,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       }
       // The sign-in is still open at its code step, so the person can send the code again or cancel.
       if (continuation && (attempt === 'kept' || attempt === 'unknown')) {
-        setError(errorMsg);
+        setError(failure);
         return false;
       }
       // The attempt answered. Nothing below waits, so a new failure replaces this in the same render.
@@ -626,7 +652,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
         if (result.success) {
           attemptRef.current = null;
           if (submittedAttempt) attemptSaved(submittedAttempt);
-          onSuccess?.(t('modals.steamAuth.success.authenticatedAs', { username }));
+          onSuccess?.(t('modals.steamAuth.success.authenticatedAs', { username }), username);
           resetAuthForm();
           return true;
         }
@@ -634,7 +660,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
         setWaitingForMobileConfirmation(false);
         setLoginDeadline(null);
         const refused = t('modals.steamAuth.errors.authenticationFailed');
-        setError(refused);
+        setError({ text: refused });
         return false;
       }
 
@@ -654,15 +680,15 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
         setEmailCode((typed) => (typed === emailCode ? '' : typed));
         setTwoFactorCode((typed) => (typed === twoFactorCode ? '' : typed));
         if (result.expiresAtUtc) setLoginDeadline(Date.parse(result.expiresAtUtc));
-        if (refusal?.body?.stageKey) setError(errorMsg);
+        if (refusalKey) setError(failure);
         return false;
       }
       if (submittedAttempt && attempt === 'ended') attemptEnded(submittedAttempt);
       resetAuthForm();
       // After the reset, which clears the previous attempt's error along with the typed
       // credentials. A wrong password lands here, and this is the line the modal shows.
-      setError(errorMsg);
-      onError?.(errorMsg);
+      setError(failure);
+      onError?.(failure.text);
       return false;
     } catch (err: unknown) {
       if (!current()) return false;
@@ -695,6 +721,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     nowSignedIn &&
     (!wasSignedInRef.current ||
       (uncertainEndingRef.current && integrationAccess !== errorAccessRef.current));
+  const shownError = formCurrent && !staleErrorCleared ? error : null;
 
   const state = buildSteamOnlyState(
     formCurrent && (loading || endingWait !== null),
@@ -706,7 +733,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     formCurrent ? password : '',
     formCurrent ? twoFactorCode : '',
     formCurrent ? emailCode : '',
-    formCurrent && !staleErrorCleared ? error : null
+    shownError ? shownError.text : null
   );
 
   const actions: SteamAuthActions = {
@@ -735,6 +762,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
   return {
     state: {
       ...state,
+      errorKey: shownError?.key,
       ...(integration
         ? {
             attemptId: formCurrent ? attemptId : null,

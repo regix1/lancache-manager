@@ -54,17 +54,17 @@ import { useRefusedSave } from '@hooks/useRefusedSave';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { CommunityThemeImporter } from './CommunityThemeImporter';
 import { colorGroups } from './constants';
-import { type Theme, type ThemeFile, type ThemeManagerProps, type EditableTheme } from './types';
+import {
+  type Theme,
+  type ThemeFile,
+  type StoredTheme,
+  type ThemeManagerProps,
+  type EditableTheme
+} from './types';
 import { uploadBody } from './uploadBody';
 import { toTheme } from '@components/modals/theme/constants';
 import type { SaveResult } from '@/types';
 import { useNotifications } from '@contexts/notifications';
-
-/** What the server answers to a stored theme file. */
-interface StoredTheme {
-  themeId: string;
-  version: string;
-}
 
 // How light a theme's page canvas actually is, used to order the slider's stops. Relative
 // luminance is the sRGB weighting every contrast check already uses, and it ranks identically to
@@ -88,11 +88,12 @@ const themeLightness = (theme: Theme): number => {
 const MAX_THEME_ID_LENGTH = 50;
 const COPY_SUFFIX = '-custom';
 
-// The theme an edit writes. A community theme is copied, so its next update does not undo the edit.
+// The theme an edit writes, into the file it was read from. A community theme is copied, so its next
+// update does not undo the edit; the copy is a new file and takes no name along.
 const themeFromEdit = (theme: Theme, values: EditableTheme): Theme => {
   if (!theme.meta.isCommunityTheme) {
     const edited = toTheme(theme.meta.id, values);
-    return { ...edited, meta: { ...theme.meta, ...edited.meta } };
+    return { ...edited, meta: { ...theme.meta, ...edited.meta }, fileName: theme.fileName };
   }
   // The base is cut, not the suffix, or the copy of a long id would take the original's own id. The
   // server stores a new theme under a lowercase id, so the page asks for the copy by that id.
@@ -102,12 +103,20 @@ const themeFromEdit = (theme: Theme, values: EditableTheme): Theme => {
   return { ...copy, meta: { ...copy.meta, basedOn: theme.meta.name, isCommunityTheme: false } };
 };
 
-// Replaces a matching theme in place so list order holds, or appends a new theme at the end.
+// The custom CSS as it was typed. A theme file has one line break more after it, because its closing
+// quotes stand on a line of their own; kept, it would add an empty line with each save.
+const typedCss = (theme: Theme): string => (theme.css?.content || '').replace(/\r?\n$/, '');
+
+// Lists a theme that was saved just now, its custom CSS as the file holds it. It replaces a matching
+// theme in place so list order holds, or is added at the end.
 const putTheme = (listed: Theme[], saved: Theme): Theme[] => {
-  const index = listed.findIndex((theme) => theme.meta.id === saved.meta.id);
-  if (index === -1) return [...listed, saved];
+  const stored = saved.css?.content
+    ? { ...saved, css: { content: `${saved.css.content}\n` } }
+    : saved;
+  const index = listed.findIndex((theme) => theme.meta.id === stored.meta.id);
+  if (index === -1) return [...listed, stored];
   const next = [...listed];
-  next[index] = saved;
+  next[index] = stored;
   return next;
 };
 
@@ -133,13 +142,12 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   const [createSaving, setCreateSaving] = useState(false);
   const [editSaveError, setEditSaveError] = useState<FailureAttempt | null>(null);
   const [createSaveError, setCreateSaveError] = useState<FailureAttempt | null>(null);
-  const [themePendingDeletion, setThemePendingDeletion] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
-  // The themes "Delete all" was opened for. A failed press can leave a theme deleted whose cleanup on
-  // the server did not finish, so the next press asks for all of them again.
-  const [cleanupThemeIds, setCleanupThemeIds] = useState<string[] | null>(null);
+  // The themes a delete dialog was opened for, as they were listed then: each press names the same
+  // files and versions, so a repeat cannot delete a theme that somebody stored meanwhile.
+  const [themePendingDeletion, setThemePendingDeletion] = useState<Theme | null>(null);
+  // A failed press of "Delete all" can leave a theme deleted whose cleanup on the server did not
+  // finish, so the next press asks for all of them again.
+  const [cleanupThemesPending, setCleanupThemesPending] = useState<Theme[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [editingTheme, setEditingTheme] = useState<Theme | null>(null);
   const [themeManagementExpanded, setThemeManagementExpanded] = useState(true);
@@ -190,12 +198,13 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   const { currentPreferences, setOptimisticPreference, resyncPreferences } =
     useSessionPreferences();
 
-  // Sync currentTheme with context when it changes (handles SignalR updates)
+  // Sync currentTheme with context when it changes (handles SignalR updates). It names the chosen
+  // theme during a preview too
   useEffect(() => {
-    if (currentPreferences?.selectedTheme && !previewTheme) {
+    if (currentPreferences?.selectedTheme) {
       setCurrentTheme(currentPreferences.selectedTheme);
     }
-  }, [currentPreferences?.selectedTheme, previewTheme]);
+  }, [currentPreferences?.selectedTheme]);
 
   // Load themes on mount
   useEffect(() => {
@@ -350,10 +359,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       }
       themeService.applyTheme(theme);
       setCurrentTheme(themeId);
-      // Tell the context too. Clearing the preview below re-runs the sync effect, and until the
-      // server's broadcast lands the context still names the OLD theme, so that effect would write
-      // it straight back over this line: the active tick and the dropdown jump to the previous
-      // theme for a round-trip, then jump forward again.
+      // Tell the context too: until the server's broadcast lands it still names the OLD theme, and
+      // everything that reads the choice from it would show that one for a round-trip.
       setOptimisticPreference('selectedTheme', themeId);
       // Committing a theme ends any preview that was running. Clearing it raises the
       // preview-change event, which is how the header's stop-preview button knows to disappear
@@ -401,18 +408,20 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         if (stopping) {
           await themeService.stopPreview();
         } else {
-          // The theme to return to: a running preview's own, else the one on screen at this turn,
-          // which a choice queued ahead may have just painted. Read before the download and stored
-          // with the preview id after the paint, because the header's stop runs outside this queue
-          // and can end the running preview while the download is out
-          const originalThemeId =
-            themeService.getOriginalThemeBeforePreview() ?? themeService.getCurrentThemeId();
+          // The theme to return to: the chosen one at this turn, which a choice queued ahead may
+          // have just stored. Read before the download and stored with the preview id after the
+          // paint, because the header's stop runs outside this queue and can end the running preview
+          // while the download is out
+          const originalThemeId = themeService.getThemeAfterPreview();
           // A theme deleted in another window answers 404 and paints nothing, so no preview starts
           if (!(await themeService.setTheme(themeId))) {
             notifyError(t('management.themes.notifications.previewFailed'));
             return false;
           }
-          themeService.setOriginalThemeBeforePreview(originalThemeId);
+          // A preview that still runs has its theme to return to already, or a newer one pushed since
+          if (!themeService.getPreviewTheme()) {
+            themeService.setOriginalThemeBeforePreview(originalThemeId);
+          }
           themeService.setPreviewTheme(themeId);
         }
         return true;
@@ -432,18 +441,21 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       version: theme.meta.version || '1.0.0',
       isDark: theme.meta.isDark ?? true,
       ...theme.colors,
-      customCSS: theme.css?.content || ''
+      customCSS: typedCss(theme)
     });
   };
 
-  // Sends a theme's file. With `expectedVersion` it replaces the stored theme of that version, and with
-  // `createOnly` it never replaces one.
+  // Sends a theme's file. With `expectedVersion` it replaces the stored theme of that version, in the
+  // file it was listed from, and with `createOnly` it never replaces one.
   const uploadTheme = async (
     theme: Theme,
     fields: { expectedVersion?: string; createOnly?: boolean; keepId?: boolean }
   ): Promise<SaveResult<StoredTheme, ThemeFile>> => {
     const body = uploadBody(themeService.exportTheme(theme), `${theme.meta.id}.toml`);
-    if (fields.expectedVersion) body.append('expectedVersion', fields.expectedVersion);
+    if (fields.expectedVersion) {
+      body.append('expectedVersion', fields.expectedVersion);
+      if (theme.fileName) body.append('fileName', theme.fileName);
+    }
     if (fields.createOnly) body.append('createOnly', 'true');
     if (fields.keepId) body.append('keepId', 'true');
     const response = await fetch(
@@ -514,7 +526,12 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         createdThemeRef.current?.themeId ?? editingTheme!.meta.id
       );
       if (theme) {
-        fillEditForm({ ...theme, fileVersion: current.version });
+        fillEditForm({
+          ...theme,
+          fileVersion: current.version,
+          // The copy of a community theme is a file of its own, not the one that was opened
+          fileName: createdThemeRef.current ? undefined : editingTheme!.fileName
+        });
         setEditSaveError(null);
         setSaveUnanswered(false);
       }
@@ -571,9 +588,12 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         return false;
       }
       // The reload paints a running preview, so a copied theme is previewed as its copy. Read now:
-      // another window may have ended the preview.
+      // another window may have ended the preview, or may be the one that shows it.
       if (copied && themeService.getPreviewTheme() === openedThemeId) {
-        themeService.setPreviewTheme(savedThemeId);
+        themeService.setPreviewTheme(
+          savedThemeId,
+          themeService.getPreviewShownHere() === openedThemeId
+        );
       }
     }
     window.location.reload();
@@ -738,14 +758,20 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     await loadThemes();
   };
 
-  const handleDelete = (themeId: string, themeName: string) => {
-    setThemePendingDeletion({ id: themeId, name: themeName });
+  const handleDelete = (themeId: string) => {
+    setThemePendingDeletion(themes.find((theme) => theme.meta.id === themeId) ?? null);
   };
 
-  const deleteTheme = async (themeId: string, signal: AbortSignal): Promise<void> => {
+  const deleteTheme = async (theme: Theme, signal: AbortSignal): Promise<void> => {
+    // The page lists TOML themes only; a JSON theme, or another TOML file, can have the same id
+    const file = new URLSearchParams({
+      format: 'toml',
+      fileName: theme.fileName ?? `${theme.meta.id}.toml`
+    });
+    // A theme that somebody changed since the dialog opened answers 409 and stays
+    if (theme.fileVersion) file.set('expectedVersion', theme.fileVersion);
     const response = await fetch(
-      // The page lists TOML themes only; a JSON theme can have the same id
-      `${API_BASE}/themes/${themeId}?format=toml`,
+      `${API_BASE}/themes/${theme.meta.id}?${file}`,
       ApiService.getFetchOptions({
         method: 'DELETE',
         signal
@@ -756,6 +782,9 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     await assertOkOrGone(response);
   };
 
+  const isChangedMeanwhile = (error: unknown): boolean =>
+    error instanceof ApiError && error.status === 409;
+
   // Deleted themes leave the stored choice, the preview and the list. Answers how the choice save
   // ended, or 'saved' when the choice was not deleted.
   const leaveDeletedThemes = async (deletedIds: string[]): Promise<SaveAnswer> => {
@@ -764,10 +793,11 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       choice = await saveThemeChoice('dark-default');
       if (choice === 'failed') {
         // The choice showed its own message; the deleted colors must not stay on screen, and a
-        // running preview would still point back to the deleted theme
+        // running preview would still point back to the deleted theme. The default is stored before
+        // the preview ends, because a window that shows the preview then goes to the stored theme
+        await themeService.setTheme('dark-default');
         themeService.clearPreviewTheme();
         themeService.clearOriginalThemeBeforePreview();
-        await themeService.setTheme('dark-default');
         setCurrentTheme('dark-default');
       }
     }
@@ -789,10 +819,12 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
     setDeleting(true);
     try {
-      await deleteTheme(themePendingDeletion.id, AbortSignal.timeout(SAVE_TIMEOUT_MS));
-      await leaveDeletedThemes([themePendingDeletion.id]);
+      await deleteTheme(themePendingDeletion, AbortSignal.timeout(SAVE_TIMEOUT_MS));
+      await leaveDeletedThemes([themePendingDeletion.meta.id]);
       setThemePendingDeletion(null);
     } catch (error) {
+      // The dialog holds the old version, so the next delete starts from the list read below
+      if (isChangedMeanwhile(error)) setThemePendingDeletion(null);
       if (isTimeoutError(error)) {
         notifyError(t('common.errors.changeNoAnswer'));
       } else {
@@ -807,11 +839,11 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   };
 
   const cleanupThemes = async () => {
-    setCleanupThemeIds(customThemes.map((theme) => theme.meta.id));
+    setCleanupThemesPending(customThemes);
   };
 
   const confirmCleanup = async () => {
-    if (!cleanupThemeIds) return;
+    if (!cleanupThemesPending) return;
 
     setDeleting(true);
     try {
@@ -820,14 +852,14 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       // One limit for all of them: the dialog cannot be closed while they run
       const signal = AbortSignal.timeout(SAVE_TIMEOUT_MS);
 
-      for (const themeId of cleanupThemeIds) {
+      for (const theme of cleanupThemesPending) {
         if (signal.aborted) {
           failures.push(signal.reason);
           break;
         }
         try {
-          await deleteTheme(themeId, signal);
-          deletedIds.push(themeId);
+          await deleteTheme(theme, signal);
+          deletedIds.push(theme.meta.id);
         } catch (error) {
           failures.push(error);
           if (isTimeoutError(error)) break;
@@ -835,14 +867,17 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       }
 
       const choice = await leaveDeletedThemes(deletedIds);
-      if (failures.length > 0) throw failures.find(isTimeoutError) ?? failures[0];
-      setCleanupThemeIds(null);
+      if (failures.length > 0) {
+        throw failures.find(isChangedMeanwhile) ?? failures.find(isTimeoutError) ?? failures[0];
+      }
+      setCleanupThemesPending(null);
       // A reload would take the message of a choice that was not stored off the screen
       if (choice === 'saved') {
         window.location.reload();
         return;
       }
     } catch (error) {
+      if (isChangedMeanwhile(error)) setCleanupThemesPending(null);
       if (isTimeoutError(error)) {
         notifyError(t('common.errors.changeNoAnswer'));
       } else {
@@ -930,7 +965,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   };
 
   const handleExportTheme = (theme: Theme) => {
-    const toml = themeService.exportTheme(theme);
+    const css = typedCss(theme);
+    const toml = themeService.exportTheme({ ...theme, css: css ? { content: css } : undefined });
     downloadTextFile(toml, `${theme.meta.id}.toml`, 'text/plain');
   };
 
@@ -1484,7 +1520,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         <p className="text-themed-secondary">
           <Trans
             i18nKey="modals.theme.delete.message"
-            values={{ name: themePendingDeletion?.name ?? '' }}
+            values={{ name: themePendingDeletion?.meta.name ?? '' }}
             components={{ strong: <strong /> }}
           />
         </p>
@@ -1494,8 +1530,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       </ConfirmationModal>
 
       <ConfirmationModal
-        opened={cleanupThemeIds !== null}
-        onClose={() => setCleanupThemeIds(null)}
+        opened={cleanupThemesPending !== null}
+        onClose={() => setCleanupThemesPending(null)}
         onConfirm={confirmCleanup}
         title={t('modals.theme.delete.title')}
         confirmLabel={t('modals.theme.delete.confirmButton')}

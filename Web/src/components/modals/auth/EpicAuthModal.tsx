@@ -8,12 +8,12 @@ import FormField from '@components/ui/FormField';
 import { ProgressBar } from '@components/ui/ProgressBar';
 import { LoginSteps } from './LoginSteps';
 import { LoginAttemptStatus } from './LoginAttemptStatus';
+import { accessReasonKey } from './accessReason';
 import { cancelAuthModalLogin, cancelHiddenLogin } from './authModalCancel';
 import { type EpicAuthState, type EpicAuthActions } from '@hooks/useEpicMappingAuth';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { describeEpicMappingRun } from '@hooks/useEpicMappingRun';
 import { useTranslation } from 'react-i18next';
-import { getIntegrationReasonKey } from '../../../types';
 
 interface EpicAuthModalProps {
   opened: boolean;
@@ -63,6 +63,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
   );
   const shown = useHeldValue(opened ? live : null) ?? live;
   const mapping = shown.mapping;
+  const accessReason = accepted ? null : accessReasonKey(shown);
 
   const { setAuthorizationCode, handleAuthenticate, cancelPendingRequest } = actions;
 
@@ -224,13 +225,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
         {shown.recovering && (
           <p className="text-sm text-themed-secondary">{t('errors.integration.recovery')}</p>
         )}
-        {!accepted && shown.canAuthenticate === false && (
-          <p className="text-sm text-themed-secondary">
-            {shown.accessUnavailable
-              ? t('errors.integration.statusUnavailable')
-              : t(getIntegrationReasonKey(shown.ownershipReason))}
-          </p>
-        )}
+        {accessReason && <p className="text-sm text-themed-secondary">{t(accessReason)}</p>}
         <LoginSteps
           steps={[t('modals.epicAuth.steps.link'), t('modals.epicAuth.steps.code')]}
           pastFirstStep={shown.needsAuthorizationCode}

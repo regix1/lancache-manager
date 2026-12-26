@@ -114,6 +114,9 @@ const { useXboxMappingAuth } = await import(
     '@contexts/notifications': notificationsStubUrl,
     './useErrorHandler': errorHandlerStubUrl,
     './useReconnectRefetch': reconnectUrl,
+    './useEndedAttemptAccess': await compileToUrl('../src/hooks/useEndedAttemptAccess.ts', {
+      react: reactUrl
+    }),
     './useSignInEndingWait': await compileToUrl('../src/hooks/useSignInEndingWait.ts', {
       react: reactUrl,
       '@contexts/SignalRContext/useSignalR': signalRStubUrl,
@@ -127,8 +130,13 @@ const { useXboxMappingAuth } = await import(
     ),
     '@services/apiError': moduleUrl('export class ApiError extends Error {}'),
     '@utils/uuid': moduleUrl("export const createUuid = () => 'attempt-a';"),
-    '../types': moduleUrl(
-      "export const integrationReasonKeys = {}; export const getIntegrationReasonKey = reason => { throw new Error('Unrecognized integration reason: ' + reason); };"
+    '@components/modals/auth/accessReason': await compileToUrl(
+      '../src/components/modals/auth/accessReason.ts',
+      {
+        '../../../types': moduleUrl(
+          "export const getIntegrationReasonKey = reason => { throw new Error('Unrecognized integration reason: ' + reason); };"
+        )
+      }
     ),
     '@utils/error': errorUtilStubUrl
   })

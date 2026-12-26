@@ -20,11 +20,3 @@ export interface ValidationResult {
   stageKey: string;
   recordCount?: number;
 }
-
-export interface PostgresConnectionConfig {
-  host: string;
-  port: number;
-  database: string;
-  username: string;
-  password: string;
-}

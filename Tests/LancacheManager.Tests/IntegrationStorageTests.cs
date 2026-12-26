@@ -497,10 +497,11 @@ public sealed class IntegrationStorageTests
         using var fixture = new IntegrationFixture();
         fixture.Seed();
         fixture.Storage.FailSavedWrite = true;
-        Assert.Throws<IOException>(() => fixture.Storage.UpdateAuthData(auth => auth.RefreshToken = "next"));
+        fixture.Storage.UpdateAuthData(auth => auth.RefreshToken = "next");
         Assert.Equal("next", fixture.Storage.GetAuthData().RefreshToken);
         Assert.Equal("next", fixture.FreshStorage().GetAuthData().RefreshToken);
-        Assert.Equal("token", fixture.Storage.GetSavedLogin(fixture.Owner.AccountId!.Value).RefreshToken);
+        Assert.False(File.Exists(fixture.SavedPath(fixture.Owner.AccountId!.Value)));
+        Assert.Null(fixture.Storage.GetSavedLogin(fixture.Owner.AccountId!.Value).RefreshToken);
         fixture.Storage.FailSavedWrite = false;
         fixture.Storage.SaveAuthData(fixture.Storage.GetAuthData());
         Assert.Equal("next", fixture.Storage.GetSavedLogin(fixture.Owner.AccountId.Value).RefreshToken);
@@ -598,6 +599,29 @@ public sealed class IntegrationStorageTests
         string? expected = overAnOldLogin ? "token" : null;
         Assert.Equal(expected, fixture.Storage.GetAuthData().RefreshToken);
         Assert.Equal(expected, fixture.FreshStorage().GetAuthData().RefreshToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASignInWhoseAccountCopyCannotBeWrittenIsDoneAndItsOlderCopyNeverComesBackAsync(bool overAnOldLogin)
+    {
+        using var fixture = new IntegrationFixture();
+        if (overAnOldLogin) fixture.Seed();
+        Guid account = fixture.Owner.AccountId!.Value;
+        IntegrationLogin login = await fixture.Storage.BeginIntegrationLoginAsync(fixture.Owner);
+        fixture.Storage.FailSavedWrite = true;
+        bool committed = false;
+
+        Assert.True(fixture.Storage.CompleteIntegrationLogin(login, fixture.Credentials("new-token"), () => committed = true));
+
+        Assert.True(committed);
+        Assert.Equal("new-token", fixture.FreshStorage().GetAuthData().RefreshToken);
+        await using (IntegrationLease release = await fixture.Storage.BeginIntegrationReleaseAsync(fixture.Owner))
+            fixture.Storage.CompleteIntegrationRelease(release);
+        Assert.Null(fixture.Storage.GetSavedLogin(account).RefreshToken);
+        Assert.Null(fixture.FreshStorage().GetSavedLogin(account).RefreshToken);
+        Assert.Null(fixture.Storage.GetAuthData().RefreshToken);
     }
 
     /// <summary>A page reads the status when the event arrives, so the sign-out has to be over by then.</summary>
@@ -719,8 +743,22 @@ internal sealed class IntegrationFixture : IDisposable
         public bool FailStoredWrite { get; set; }
         public int Writes { get; private set; }
 
+        private readonly SaveBesideRead _besideRead = new();
+
         public FailingStorage(AuthCredentialFormatTests.TempDirPathResolver paths, SecureStateEncryptionService encryption)
             : base(NullLogger<SteamAuthStorageService>.Instance, paths, encryption) { }
+
+        public Task SavedBesideRead => _besideRead.Saved;
+
+        /// <summary>Another caller saves the login right after the next <see cref="GetIntegrationSnapshot"/> read it.</summary>
+        public void SaveBesideNextRead(Func<Task> save) => _besideRead.OnNextRead(save);
+
+        public override (long Version, SteamAuthData Auth) GetIntegrationSnapshot()
+        {
+            (long Version, SteamAuthData Auth) snapshot = base.GetIntegrationSnapshot();
+            _besideRead.AfterRead(SyncRoot, snapshot.Version, () => IntegrationVersion);
+            return snapshot;
+        }
 
         protected override PersistedSteamAuthData SaveFile(string path, SteamAuthData auth, bool savedLogin = false)
         {

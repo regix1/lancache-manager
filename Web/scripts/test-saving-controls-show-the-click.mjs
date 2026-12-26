@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { LoadingSpinner } from './markup-shape.mjs';
+import { guestSession } from './session-preferences-pane.mjs';
 import { compileToUrl, compileTree, inert, make, moduleUrl } from './transpile-module.mjs';
 import {
   dropPendingPreference,
@@ -187,12 +188,7 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
     ApiService: api
   });
   const [steam] = PREFILL_SERVICES;
-  let session = {
-    id: 'guest-1',
-    sessionType: 'guest',
-    isCurrentSession: false,
-    ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false]))
-  };
+  let session = guestSession();
   const props = () => ({
     session,
     availableThemes: [],

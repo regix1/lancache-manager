@@ -311,8 +311,10 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
             return method.Invoke(file, args);
         });
 
-    private static string ThemeIdOf(ActionResult result) =>
-        Assert.IsType<ThemeUploadResponse>(Assert.IsType<OkObjectResult>(result).Value).ThemeId;
+    internal static ThemeUploadResponse SavedOf(ActionResult? answer) =>
+        Assert.IsType<ThemeUploadResponse>(Assert.IsType<OkObjectResult>(answer).Value);
+
+    private static string ThemeIdOf(ActionResult result) => SavedOf(result).ThemeId;
 
     private Task<ActionResult> UploadAsync(string file, string text, string? expectedVersion = null, bool createOnly = false, bool keepId = false) =>
         UploadAsync(Form(file, text), expectedVersion, createOnly, keepId);

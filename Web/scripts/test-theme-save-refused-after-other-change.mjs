@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deferred } from './login-hook-drivers.mjs';
 import {
+  createSaveButton,
   descriptionInput,
   editSaveButton,
+  message,
+  nameInput,
   openThemePage,
+  saveWithoutAnswer,
   themeToml,
   versionOf
 } from './stored-theme-files.mjs';
@@ -18,13 +22,9 @@ import { settle, translator, withBrowser } from './transpile-module.mjs';
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const t = translator('en');
 
-const nameInput = (dialog) => dialog.locator('input[type="text"]').nth(0);
 const authorInput = (dialog) => dialog.locator('input[type="text"]').nth(1);
 const primaryColorInput = (dialog) => dialog.locator('input[type="text"]').nth(2);
-const createSaveButton = (dialog) =>
-  dialog.getByRole('button', { name: t('modals.theme.create.saveButton') });
 const alertBox = (dialog) => dialog.locator('.alert-error');
-const inlineError = (dialog) => dialog.locator('p[role="alert"]');
 const closeXButton = (dialog) =>
   dialog.locator(`button[aria-label="${t('common.close')}"]`).first();
 const cancelButton = (dialog) => dialog.getByRole('button', { name: t('common.cancel') });
@@ -69,7 +69,7 @@ test(
         await v.page.evaluate(settle);
         assert.equal(
           await dialog.locator('textarea').first().inputValue(),
-          '.new { color: blue; }\n'
+          '.new { color: blue; }'
         );
         await dialog.getByText(t('modals.theme.form.themeInfo'), { exact: true }).click();
         await v.page.evaluate(settle);
@@ -237,15 +237,12 @@ test(
         v.state.files.set('mine', broken);
         await editSaveButton(dialog).click();
         await waitFor(
-          async () => (await inlineError(dialog).count()) === 1,
+          async () => (await message(dialog).count()) === 1,
           'unreadable error never appeared inside dialog'
         );
 
         assert.equal(await alertBox(dialog).count(), 0);
-        assert.equal(
-          await inlineError(dialog).textContent(),
-          t('management.themes.errors.unreadable')
-        );
+        assert.equal(await message(dialog).textContent(), t('management.themes.errors.unreadable'));
         assert.equal(await nameInput(dialog).inputValue(), 'Typed');
 
         await editSaveButton(dialog).click();
@@ -272,7 +269,7 @@ test(
         await primaryColorInput(dialog).fill('#ff00aa');
         await createSaveButton(dialog).click();
         await waitFor(
-          async () => (await inlineError(dialog).count()) === 1,
+          async () => (await message(dialog).count()) === 1,
           'nameTaken text never appeared inside create dialog'
         );
 
@@ -282,7 +279,7 @@ test(
         assert.equal(await dialog.isVisible(), true);
         assert.equal(await nameInput(dialog).inputValue(), 'Mine');
         assert.equal(await primaryColorInput(dialog).inputValue(), '#ff00aa');
-        assert.equal(await inlineError(dialog).textContent(), t('errors.themes.nameTaken'));
+        assert.equal(await message(dialog).textContent(), t('errors.themes.nameTaken'));
         assert.equal(
           await v.page.getByText(t('management.themes.notifications.createFailed')).count(),
           0
@@ -308,7 +305,7 @@ test(
         await nameInput(dialog).fill('Another name');
         await editSaveButton(dialog).click();
         await waitFor(
-          async () => (await inlineError(dialog).count()) === 1,
+          async () => (await message(dialog).count()) === 1,
           'nameTaken text never appeared inside edit dialog'
         );
 
@@ -317,7 +314,7 @@ test(
         assert.equal(v.state.uploads[0].expectedVersion, undefined);
         assert.equal(await dialog.isVisible(), true);
         assert.equal(await nameInput(dialog).inputValue(), 'Another name');
-        assert.equal(await inlineError(dialog).textContent(), t('errors.themes.nameTaken'));
+        assert.equal(await message(dialog).textContent(), t('errors.themes.nameTaken'));
         assert.equal(
           await v.page.getByText(t('management.themes.notifications.updateFailed')).count(),
           0
@@ -343,7 +340,7 @@ test(
         const editDialog = await v.openEdit('Mine');
         await editSaveButton(editDialog).click();
         await waitFor(
-          async () => (await inlineError(editDialog).count()) === 1,
+          async () => (await message(editDialog).count()) === 1,
           'edit 503 error missing'
         );
         await v.page.evaluate(() => {
@@ -373,7 +370,7 @@ test(
         await nameInput(createDialog).fill('Fresh Theme');
         await createSaveButton(createDialog).click();
         await waitFor(
-          async () => (await inlineError(createDialog).count()) === 1,
+          async () => (await message(createDialog).count()) === 1,
           'create 503 error missing'
         );
         await v.page.evaluate(() => {
@@ -401,7 +398,7 @@ test(
         await createSaveButton(createDialog).click();
         await waitFor(
           async () =>
-            (await inlineError(createDialog).textContent()) ===
+            (await message(createDialog).textContent()) ===
             t('management.themes.notifications.nameRequired'),
           'nameRequired error missing in create dialog'
         );
@@ -484,13 +481,7 @@ test(
         // Edit with lost answer
         const editDialog = await v.openEdit('Mine');
         await nameInput(editDialog).fill('First Name');
-        v.state.loseAnswer = true;
-        await editSaveButton(editDialog).click();
-        await waitFor(
-          async () => (await inlineError(editDialog).count()) === 1,
-          'lost answer error missing in edit dialog'
-        );
-        assert.equal(await editDialog.isVisible(), true);
+        await saveWithoutAnswer(v, editDialog, editSaveButton);
 
         await nameInput(editDialog).fill('Second Name');
         await editSaveButton(editDialog).click();
@@ -502,12 +493,7 @@ test(
         // Create with lost answer
         const createDialog = await v.openCreate();
         await nameInput(createDialog).fill('Lost Create');
-        v.state.loseAnswer = true;
-        await createSaveButton(createDialog).click();
-        await waitFor(
-          async () => (await inlineError(createDialog).count()) === 1,
-          'lost answer error missing in create dialog'
-        );
+        await saveWithoutAnswer(v, createDialog, createSaveButton);
         await createSaveButton(createDialog).click();
         await createDialog.waitFor({ state: 'hidden' });
         assert.equal(await v.page.getByText(t('errors.themes.nameTaken')).count(), 0);
@@ -591,11 +577,11 @@ test(
         v.state.files.delete('mine');
         await editSaveButton(dialog).click();
         await waitFor(
-          async () => (await inlineError(dialog).count()) === 1,
+          async () => (await message(dialog).count()) === 1,
           'notFound error missing in edit dialog'
         );
         assert.equal(
-          await inlineError(dialog).textContent(),
+          await message(dialog).textContent(),
           t('errors.themes.notFound', { id: 'mine' })
         );
         assert.equal(await nameInput(dialog).inputValue(), 'Still Typed');

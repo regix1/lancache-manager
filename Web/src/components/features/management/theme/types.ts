@@ -38,12 +38,20 @@ export interface Theme {
   css?: { content?: string };
   /** Version hash of the theme file on the server; built-in themes have none. */
   fileVersion?: string;
+  /** Name of the theme file on the server; a theme without one is `<id>.toml`. */
+  fileName?: string;
 }
 
 /** A theme file as held on the server, paired with the version hash of its text. */
 export interface ThemeFile {
   version?: string;
   content: string;
+}
+
+/** What the server answers to a stored theme file. */
+export interface StoredTheme {
+  themeId: string;
+  version: string;
 }
 
 export interface ColorGroup {

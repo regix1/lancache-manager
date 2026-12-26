@@ -316,8 +316,11 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
           // between items, or after an item was deduplicated onto a removal it does not own.
           setCardOperationId(null, true);
 
+          // Kept apart from the ref, which an X empties: the item had a run of this batch's own.
+          let itemHadRun = false;
           const ctx: BatchQueueItemContext = {
             setOperationId: (opId) => {
+              if (opId) itemHadRun = true;
               currentItemOperationIdRef.current = opId;
               setCardOperationId(opId, false);
               // The X can land while the item's POST is still in flight, before any id
@@ -354,9 +357,9 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
             } else {
               failed += 1;
               lastError = err instanceof Error ? err : new Error(String(err));
-              // Read before the finally clears it: no id means the request failed before the server
-              // answered with one, or the item joined a removal this batch does not own.
-              failedWithoutRun = currentItemOperationIdRef.current === null;
+              // No id ever arrived: the request failed before the server answered with one, or the
+              // item joined a removal this batch does not own.
+              failedWithoutRun = !itemHadRun;
               // A real failure after X is still a failure: it is counted and the batch ends red with it.
               if (wasCanceled()) failedAfterCancel = true;
             }

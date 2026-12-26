@@ -5,7 +5,7 @@ import { eventHub, hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import {
   DEFAULT_PREFERENCES,
-  PREFILL_SERVICES,
+  guestSession,
   mountPane,
   storedRow
 } from './session-preferences-pane.mjs';
@@ -49,17 +49,11 @@ test.afterEach(() => {
   globalThis.window = shippedWindow;
 });
 
-const GUEST_SESSION = {
-  id: 'guest-1',
-  sessionType: 'guest',
-  isCurrentSession: false,
-  ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false]))
-};
 const ACCOUNT_SESSION = { id: 'account-1', sessionType: 'user', isCurrentSession: false };
 
 test("a session's preference rows wait for one Save, keep a pushed change, and only Save shows busy", async () => {
   for (const order of ordersOf(['edit', 'push'])) {
-    const pane = await mountPane(GUEST_SESSION, {});
+    const pane = await mountPane(guestSession(), {});
     await pane.settle();
     const cleanSave = pane.saveButton(pane.view());
     const steps = {
@@ -196,7 +190,7 @@ const settingsServer = (requests, extra = () => null) => {
 };
 
 test("an account session's pane offers the guest's rows, and the account's window follows its own rate", async () => {
-  const guest = await mountPane(GUEST_SESSION, {});
+  const guest = await mountPane(guestSession(), {});
   await guest.settle();
   const guestLabels = guest.rowLabels(guest.view());
   const account = await mountPane(ACCOUNT_SESSION, {});

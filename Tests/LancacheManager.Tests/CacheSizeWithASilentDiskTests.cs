@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using System.Text.Json;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
@@ -144,6 +145,40 @@ public sealed class CacheSizeWithASilentDiskTests
         Directory.CreateDirectory(betaFolder);
         await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
         Assert.Equal(2, await CountSnapshotsAsync(harness));
+    }
+
+    [Theory]
+    [InlineData(@"/mnt/lan\040cache", "/mnt/lan cache")]
+    [InlineData(@"/mnt/lan\011cache", "/mnt/lan\tcache")]
+    [InlineData(@"/mnt/lan\012cache", "/mnt/lan\ncache")]
+    [InlineData(@"/mnt/lan\134cache", @"/mnt/lan\cache")]
+    [InlineData(@"/mnt/lan\134040cache", @"/mnt/lan\040cache")]
+    [InlineData("/mnt/cache", "/mnt/cache")]
+    public void AMountPathIsReadAsItIsOnTheDisk(string written, string path)
+    {
+        Assert.Equal(path, LinuxPathResolver.DecodeMountPath(written));
+    }
+
+    [Theory]
+    [InlineData("/mnt/lan cache", "/mnt/lan cache", "ro,relatime")]
+    [InlineData("/mnt/lan cache/steam", "/mnt/lan cache", "ro,relatime")]
+    [InlineData("/mnt/cache/steam", "/mnt/cache", "ro,relatime")]
+    [InlineData("/mnt/cache/deep/steam", "/mnt/cache/deep", "rw,relatime")]
+    [InlineData("/mnt/cache2", "/", "rw,relatime")]
+    public void TheNearestMountIsFoundByWholeFolderNames(string folder, string mountPoint, string options)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        string[] mounts =
+        [
+            "overlay / overlay rw,relatime 0 0",
+            @"/dev/sdb1 /mnt/lan\040cache ext4 ro,relatime 0 0",
+            "/dev/sdc1 /mnt/cache/deep ext4 rw,relatime 0 0",
+            "/dev/sdd1 /mnt/cache ext4 ro,relatime 0 0"
+        ];
+
+        Assert.Equal((mountPoint, options), LinuxPathResolver.FindMount(folder, mounts));
+        Assert.Null(LinuxPathResolver.FindMount(folder, []));
     }
 
     [Fact]

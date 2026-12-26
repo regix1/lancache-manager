@@ -26,9 +26,6 @@ public sealed class PersistentStartSocketFailureTests
             using var orchestration = new PrefillContainerOrchestrationTests();
             (_, IDbContextFactory<AppDbContext> dbFactory) = PrefillContainerOrchestrationTests.NewDatabase();
             var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
-            await PrefillContainerOrchestrationTests.SeedActivePersistentRowAsync(
-                sessionService,
-                DateTime.UtcNow.AddDays(30));
 
             var gateway = new RecordingContainerGateway();
             ScheduledPrefillConfigDto config = PrefillContainerOrchestrationTests.Config(
@@ -39,6 +36,11 @@ public sealed class PersistentStartSocketFailureTests
                 deps,
                 gateway,
                 () => new FakeReconnectDaemonClient { ConnectHandler = connect });
+            // The app's start ends before the row is there, so only the Start below creates a container.
+            await daemon.StartAsync(CancellationToken.None);
+            await PrefillContainerOrchestrationTests.SeedActivePersistentRowAsync(
+                sessionService,
+                DateTime.UtcNow.AddDays(30));
 
             (int status, string? stageKey) = await PrefillContainerOrchestrationTests.StartRouteAsync(daemon, deps);
 

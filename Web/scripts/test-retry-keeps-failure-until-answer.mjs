@@ -220,6 +220,8 @@ for (const ending of ['answers', 'fails'])
     const request = deferred();
     const running = bindLifted(liftConstArrow(importPath, 'handleValidate'), {
       getEffectiveConnectionString: () => 'Host=db',
+      pgConfig: { port: '5432' },
+      showRawConnectionString: false,
       validationRequestRef: { current: 0 },
       setValidationResult: result.set,
       setValidating: () => undefined,

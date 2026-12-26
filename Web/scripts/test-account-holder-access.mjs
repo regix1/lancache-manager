@@ -374,6 +374,21 @@ test('a guest that loses prefill access is still moved off the prefill tab', () 
   assert.equal(forcedOffTab('guest', 'management'), true);
 });
 
+test('nobody stays on the Events page once their account session has ended', () => {
+  assert.equal(forcedOffTab('guest', 'events'), true, 'a guest stays on the Events page');
+  const signedOut = { authMode: 'unauthenticated', activeTab: 'events', prefillEnabled: false };
+  assert.ok(
+    tabSwitchConditions.some((condition) => run(condition, signedOut)),
+    'a signed-out person stays on the Events page'
+  );
+  for (const sessionType of ['admin', 'user'])
+    assert.equal(
+      forcedOffTab(sessionType, 'events'),
+      false,
+      `the ${sessionType} role is moved off`
+    );
+});
+
 test('the preference cache treats a user as an account session and still scopes a guest', () => {
   assert.match(preferencesAuthFields, /\bisAdmin\b/);
   assert.doesNotMatch(

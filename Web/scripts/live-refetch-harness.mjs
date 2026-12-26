@@ -549,6 +549,26 @@ export const openCreateTheme = async (page, t) => {
   return dialog;
 };
 
+/** The card of theme `name` of that page. */
+export const themeCard = (page, name) =>
+  page.locator('.grid > *', { has: page.getByText(name, { exact: true }) }).first();
+
+/** Opens the menu on the card of theme `name` of that page. */
+export const openThemeMenu = async (page, name) => {
+  await themeCard(page, name).locator('button').last().click();
+  await page.evaluate(settle);
+};
+
+/** Opens the edit dialog of theme `name` of that page. */
+export const openEditTheme = async (page, t, name) => {
+  await openThemeMenu(page, name);
+  await page.getByText(t('management.themes.actions.editTheme'), { exact: true }).click();
+  const dialog = page.locator('[role="dialog"]').last();
+  await dialog.waitFor({ state: 'visible' });
+  await page.evaluate(settle);
+  return dialog;
+};
+
 /** The signed-in admin's answers with full schedule cards, an empty dashboard and `runs` listed. */
 export const makeBaseStub = (runs) => ({
   ...adminAnswers,

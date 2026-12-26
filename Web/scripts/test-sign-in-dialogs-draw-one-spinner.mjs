@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore } from './component-hooks.mjs';
-import { buttonLabeled, ofType, withStubs } from './component-tree.mjs';
+import { buttonLabeled, ofType } from './component-tree.mjs';
 import { FREE, openCodeStep, openIntegrations } from './integration-sign-in-page.mjs';
+import { drawSignInDialog } from './steam-auth-modal.mjs';
 import { waitFor } from './tab-page.mjs';
-import { make, settle, translator, withBrowser } from './transpile-module.mjs';
+import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 /**
  * While a sign-in request is out, the status strip draws the dialog's only spinner. The pressed button keeps its word
@@ -87,39 +86,15 @@ for (const [name, open, key] of [
   });
 }
 
-/** The dialog in `file` as a container sign-in draws it while a Retry's new attempt runs. */
-const retryRunning = (file, name) => {
-  const store = hookStore();
-  const Dialog = make(
-    file,
-    name,
-    withStubs(file, {
-      React: { ...React, ...store.hooks },
-      ...store.hooks,
-      useTranslation: () => ({ t: (key) => key }),
-      useSignalR: () => ({ on: () => undefined, off: () => undefined }),
-      useHeldValue: (value) => value,
-      useCopyFeedback: () => [false, () => undefined]
-    })
-  );
-  const tree = store.draw(() =>
-    Dialog({
-      opened: true,
-      onClose: () => undefined,
+for (const name of ['XboxAuthModal', 'SteamAuthModal', 'EpicAuthModal']) {
+  test(`${name} keeps the word on Retry while the new attempt runs, with the strip's spinner alone`, () => {
+    const drawn = drawSignInDialog(name, {
       state: { loading: true, error: 'the failure before', username: '', password: '' },
       actions: {},
       dismissBehavior: 'keep-pending',
       awaitingChallenge: true,
       onRetry: () => undefined
-    })
-  );
-  store.unmount();
-  return tree;
-};
-
-for (const name of ['XboxAuthModal', 'SteamAuthModal', 'EpicAuthModal']) {
-  test(`${name} keeps the word on Retry while the new attempt runs, with the strip's spinner alone`, () => {
-    const drawn = retryRunning(`src/components/modals/auth/${name}.tsx`, name);
+    });
     const [strip] = ofType(drawn, 'LoginAttemptStatus');
     const retry = buttonLabeled(drawn, 'common.retry');
     assert.equal(strip.props.busy, true);

@@ -196,6 +196,64 @@ public sealed class DeletedThemePreferenceTests : IDisposable
         Assert.Equal("dark-default", scene.State.GetDefaultGuestTheme());
     }
 
+    [Theory]
+    [InlineData(false, "MyTheme.toml")]
+    [InlineData(false, "My Theme.toml")]
+    [InlineData(true, "MyTheme.toml")]
+    [InlineData(true, "My Theme.toml")]
+    public async Task ADeletedThemeIsNobodysChoiceAlsoWhenAnotherFileHasItsIdNowAsync(bool cleanup, string deletedFile)
+    {
+        await using Scene scene = await CreateSceneAsync();
+        await scene.WriteThemeFileAsync(deletedFile, "mine", "Mine");
+        // A read serves the first name by ordinal order when no file has the exact name.
+        await scene.WriteThemeFileAsync("My.Theme.toml", "other", "Other");
+        Assert.IsType<OkObjectResult>((await scene.Themes.SetDefaultGuestThemeAsync(
+            new ThemePreferenceRequest { ThemeId = "MyTheme" })).Result);
+        UserSession chose = await scene.AddSessionAsync(SessionType.Guest, "MyTheme");
+
+        Assert.IsType<OkObjectResult>(cleanup
+            ? scene.Themes.CleanupThemes().Result
+            : scene.Themes.DeleteTheme("MyTheme", fileName: deletedFile).Result);
+
+        string[] left = cleanup ? [] : ["My.Theme.toml"];
+        Assert.Equal(left, Directory.GetFiles(scene.ThemesDirectory).Select(file => Path.GetFileName(file)));
+        Assert.Equal("dark-default", await scene.StoredThemeAsync(chose.Id));
+        Assert.Equal("dark-default", scene.State.GetDefaultGuestTheme());
+    }
+
+    [Fact]
+    public async Task TheDeleteOfAHiddenFileLeavesTheChoicesOfItsIdAsync()
+    {
+        await using Scene scene = await CreateSceneAsync();
+        await scene.WriteThemeFileAsync("MyTheme.toml", "mine", "Mine");
+        await scene.WriteThemeFileAsync("My Theme.toml", "other", "Other");
+        scene.State.SetDefaultGuestTheme("MyTheme");
+        UserSession chose = await scene.AddSessionAsync(SessionType.Guest, "MyTheme");
+
+        Assert.IsType<OkObjectResult>(scene.Themes.DeleteTheme("MyTheme", fileName: "My Theme.toml").Result);
+
+        Assert.Equal("MyTheme", await scene.StoredThemeAsync(chose.Id));
+        Assert.Equal("MyTheme", scene.State.GetDefaultGuestTheme());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheDeleteOfAFileWithABuiltInIdLeavesTheBuiltInThemeChosenAsync(bool cleanup)
+    {
+        await using Scene scene = await CreateSceneAsync();
+        await scene.WriteThemeFileAsync("light-default.toml", "light-default", "Mine");
+        scene.State.SetDefaultGuestTheme("light-default");
+
+        Assert.IsType<OkObjectResult>(cleanup
+            ? scene.Themes.CleanupThemes().Result
+            : scene.Themes.DeleteTheme("light-default", fileName: "light-default.toml").Result);
+
+        Assert.Empty(Directory.GetFiles(scene.ThemesDirectory));
+        Assert.Equal("light-default", await scene.StoredThemeAsync(scene.Admin.Id));
+        Assert.Equal("light-default", scene.State.GetDefaultGuestTheme());
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

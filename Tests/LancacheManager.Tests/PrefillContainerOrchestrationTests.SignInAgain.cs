@@ -3251,7 +3251,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var priorId = Guid.NewGuid().ToString("N")[..16];
         await sessions.CreateSessionAsync(priorId, ScheduledPrefillConstants.DeriveSystemUserId(), $"container-{priorId}",
             SteamPersistentContainerName, signedIn.AddDays(30), signedIn, PrefillPlatform.Steam.ToString());
-        await sessions.MarkOrphansAsync(PrefillPlatform.Steam);
+        await sessions.MarkOrphansAsync(PrefillPlatform.Steam, new HashSet<string>());
         var client = new ScriptedLoginDaemonClient();
         using var daemon = new TestSteamDaemon(
             MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, steamEnabled: true), validityDays: 30),

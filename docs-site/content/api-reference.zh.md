@@ -108,11 +108,11 @@ curl -b jar.txt http://cache.lan:8080/api/dashboard/batch
 | 服务自定义计划 | `PUT /api/system/schedules/{serviceKey}/customSchedule` | `expected`（`intervalHours`、`customSchedule`） | `error: "changed-elsewhere"`、`current` |
 | 计划预填充计划 | `PUT /api/system/schedules/scheduledPrefill/services/{platform}/schedules/{scheduleId}` | `expected`（已保存的计划） | `error: "changed-elsewhere"`、`current` |
 | 计划预填充时间 | `PUT /api/system/schedules/scheduledPrefill/services/{platform}/schedules/{scheduleId}/timing` | `expected`（`intervalHours`、`customSchedule`） | `error: "changed-elsewhere"`、`current` |
-| 主题文件（TOML） | `POST /api/themes/upload` | `expectedVersion` 表单字段（取自 `GET /api/themes/{id}` 的 `X-Theme-Version` 响应头，或前一次上传返回的 `version`） | `error: "changed-elsewhere"`、`current`（`version`、`content`） |
+| 主题文件（TOML） | `POST /api/themes/upload` | `expectedVersion` 表单字段（取自 `GET /api/themes/{id}` 的 `X-Theme-Version` 响应头，或前一次上传返回的 `version`）；若主题文件名不是 `{id}.toml`，还需传入 `fileName` 表单字段（取自 `GET /api/themes`） | `error: "changed-elsewhere"`、`current`（`version`、`content`） |
 
 - 在界面中，对话框会保持打开并显示较新的版本，并提供**恢复我的更改**以填回之前输入的内容。**管理 → 客户端**中的昵称没有该按钮：应用会载入较新的名称和描述，你需要重新输入更改。
-- `POST /api/themes/upload` 也接受 `createOnly` 表单字段；设为 `true` 时，若同名主题已存在且内容不同则返回 `409`；若 ID 已被其他名称的主题占用，则分配一个空闲 ID，并在 `themeId` 中返回。若同时将 `keepId` 设为 `true`，ID 已被占用时则返回 `409`。不传 `createOnly` 和 `expectedVersion` 上传 TOML 文件会覆盖同 ID 的现有主题。
-- `DELETE /api/themes/{id}` 只删除一个主题。TOML 主题和 JSON 主题可以使用相同的 ID：可用 `?format=toml` 或 `?format=json` 指定；未指定时先删除 TOML 主题。
+- `POST /api/themes/upload` 也接受 `createOnly` 表单字段；设为 `true` 时，若同名主题已存在且内容不同则返回 `409`；若 ID 已被其他名称的主题占用，则分配一个空闲 ID，并在 `themeId` 中返回。若同时将 `keepId` 设为 `true`，ID 已被占用时则返回 `409`。不传 `createOnly` 和 `expectedVersion` 上传 TOML 文件会写入 `{id}.toml`，并覆盖该文件中的现有主题；若该 ID 已被其他名称的文件占用，则返回 `409`。
+- `DELETE /api/themes/{id}` 只删除一个主题。TOML 主题和 JSON 主题可以使用相同的 ID：可用 `?format=toml` 或 `?format=json` 指定；未指定时先删除 TOML 主题。不传 `fileName` 时仅指 `{id}.toml` 或 `{id}.json`；若文件使用其他名称，请用 `?fileName=` 传入 `GET /api/themes` 返回的文件名。传入 `?expectedVersion=`（取自 `X-Theme-Version` 响应头）时只删除你读取过的版本：若主题在此之后发生了变化，则不会删除，并返回 `409`，响应中不含已保存的内容。
 - `/api/user-preferences` 下的 `PUT` 和 `PATCH` 路由在 `selectedTheme` 指定的主题不存在时返回 `404`。
 - 请求的用户名已被占用时，`PUT /api/accounts/{id}` 也会返回 `409`。
 

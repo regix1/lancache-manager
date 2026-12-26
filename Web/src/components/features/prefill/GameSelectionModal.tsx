@@ -59,6 +59,8 @@ interface GameSelectionModalProps {
   cacheApps?: readonly AppCacheStatus[];
   cacheMessage?: string | null;
   error?: string | null;
+  /** What `error` failed at; left out, it is the library itself. */
+  errorTitle?: string;
   isUsingCache?: boolean;
   onRescan?: () => Promise<void>;
   /** Drops every cached tag at once, for when the cache was emptied outside the app. */
@@ -81,6 +83,7 @@ export function GameSelectionModal({
   cacheApps = [],
   cacheMessage = null,
   error = null,
+  errorTitle,
   isUsingCache = false,
   onRescan,
   onClearAllCache,
@@ -590,7 +593,7 @@ export function GameSelectionModal({
           {error && onRescan && (
             <ErrorBlock
               className="game-selection-modal__alert"
-              title={t('prefill.log.failedLoadLibrary')}
+              title={errorTitle === undefined ? t('prefill.log.failedLoadLibrary') : errorTitle}
               message={error}
               retryLabel={t('common.retry')}
               onRetry={handleRescan}

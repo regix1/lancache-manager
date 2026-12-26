@@ -14,6 +14,21 @@
   background-clip: padding-box;
 }
 
+/* Game detection without results: everything it draws shares a box as tall as the five loading rows
+   of the first read, so nothing below the section moves. */
+.detection-placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  /* Five rows of 5rem, the four gaps between them and the room above and below. */
+  min-height: calc(5 * 5rem + 4 * 0.75rem + 1rem);
+}
+
+/* The text or the spinner stands in the middle of the room the Unmapped list leaves. */
+.detection-placeholder > :last-child {
+  margin-block: auto;
+}
+
 /* Sub-section label inside an expanded section ("Cache Size", "Deletion method").
    Type stack comes from .caps-label on the element. */
 .mgmt-subhead {

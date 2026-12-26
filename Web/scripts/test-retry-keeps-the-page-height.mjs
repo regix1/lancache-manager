@@ -8,6 +8,7 @@ import {
   prefillSessionAnswers,
   steamHubRoute
 } from './prefill-page.mjs';
+import { countsRow } from './removal-managers.mjs';
 import { checkRetryKeepsHeight } from './retry-card.mjs';
 import { answers } from './tab-page.mjs';
 import { builtAppOrigin, server, translator, withBrowser } from './transpile-module.mjs';
@@ -59,15 +60,10 @@ const press = (key) => (page) => page.getByText(t(key), { exact: true }).first()
 const openPicker = (page) => page.getByRole('button', { name: 'Select Apps' }).first().click();
 
 const logCounts = (datasource, counted) => ({
+  ...countsRow(false, 18250),
   datasource,
   logsPath: `/logs/${datasource}`,
-  logsWritable: true,
-  logsDiskFull: false,
-  enabled: true,
-  countFailed: !counted,
-  countQueued: false,
-  serviceCounts: counted ? { steam: 18250 } : {},
-  unreadableLogs: []
+  ...(!counted && { countFailed: true, serviceCounts: {} })
 });
 
 const sessionRow = {

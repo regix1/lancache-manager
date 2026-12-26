@@ -59,7 +59,10 @@ const buildForm = ({ connectionString, api }) => {
     },
     setProgress: () => undefined,
     onImportComplete: () => undefined,
-    batchSize: 1000,
+    pgConfig: { port: '5432' },
+    showRawConnectionString: false,
+    batchSize: '1000',
+    DEFAULT_BATCH_SIZE: '1000',
     overwriteExisting: false,
     validationResult: {
       valid: true,

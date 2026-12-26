@@ -12,6 +12,7 @@ using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -519,14 +520,14 @@ public sealed partial class PrefillContainerOrchestrationTests
             created.Env.Where(entry => entry.StartsWith("LANCACHE_IP=", StringComparison.Ordinal)));
     }
 
-    // An image update ends the old session without a person, so an Orphaned row stays Orphaned and a
-    // FullPersistence restart can still recreate from it. A person's Stop of the successor ends its row
-    // as Canceled and erases the login in every mode.
+    // A finished image update ends the old row even when it reads Orphaned, as a failed earlier pass leaves it: its
+    // container is gone, and a FullPersistence restart recreates from the successor's row. A person's Stop of the
+    // successor ends its row as Canceled and erases the login in every mode.
     [Theory]
     [InlineData(PersistenceMode.KillOnRestart)]
     [InlineData(PersistenceMode.KeepAcrossRestart)]
     [InlineData(PersistenceMode.FullPersistence)]
-    public async Task ImageUpdateLeavesOrphanedRowAndExplicitStopTerminatesAsync(PersistenceMode mode)
+    public async Task ImageUpdateEndsTheOldRowAndExplicitStopTerminatesAsync(PersistenceMode mode)
     {
         var (options, database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
@@ -561,7 +562,10 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         var successor = Assert.Single(SessionsOf(daemon).Values, current => current.IsPersistent);
         Assert.NotEqual(session.Id, successor.Id);
-        Assert.Equal(PrefillSessionStatus.Orphaned, (await GetRowAsync(options, session.Id))!.Status);
+        PrefillSession replaced = (await GetRowAsync(options, session.Id))!;
+        Assert.Equal(PrefillSessionStatus.Canceled, replaced.Status);
+        Assert.Equal("system", replaced.TerminatedBy);
+        Assert.Equal(PrefillSessionStatus.Active, (await GetRowAsync(options, successor.Id))!.Status);
         Assert.Equal(0, client.LogoutCount);
 
         await daemon.StopPersistentSessionAsync(successor.Id, "admin");
@@ -570,7 +574,6 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Equal(PrefillSessionStatus.Canceled, stopped.Status);
         Assert.Equal("admin", stopped.TerminatedBy);
         Assert.Equal(1, client.LogoutCount);
-        Assert.Equal(PrefillSessionStatus.Orphaned, (await GetRowAsync(options, session.Id))!.Status);
     }
 
     // A manager restart after an image update created its new container, but before that container's
@@ -932,6 +935,45 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.StopPersistentSessionAsync(scenario.Session.Id, "admin");
 
         Assert.Equal(PrefillSessionStatus.Canceled, (await GetRowAsync(scenario.Options, scenario.Session.Id))!.Status);
+    }
+
+    // An image update whose new container Docker refuses leaves the removed container's row Orphaned rather than
+    // Active, and answers with Docker's error, also when the database refuses that row. The next check creates the
+    // container and ends the row.
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart, false)]
+    [InlineData(PersistenceMode.KeepAcrossRestart, false)]
+    [InlineData(PersistenceMode.FullPersistence, false)]
+    [InlineData(PersistenceMode.FullPersistence, true)]
+    public async Task RefusedImageUpdateContainer_LeavesTheOldRowOrphanedAndTheNextCheckEndsItAsync(
+        PersistenceMode mode, bool rowRefused)
+    {
+        var refusedRow = new FailingRowSave(entry => entry.Entity.Status == PrefillSessionStatus.Orphaned)
+        {
+            FailuresLeft = rowRefused ? 1 : 0
+        };
+        (TestSteamDaemon created, RecordingContainerGateway gateway, DaemonSession old, DbContextOptions<AppDbContext> options, _, _) =
+            await NewPendingImageChangeAsync(mode, new Queue<IDaemonClient>([new FakeReconnectDaemonClient()]), refusedRow);
+        using TestSteamDaemon daemon = created;
+        gateway.FailNextCreateContainer(new DockerApiException(HttpStatusCode.InternalServerError, "no space left on device"));
+
+        DockerApiException error = await Assert.ThrowsAsync<DockerApiException>(
+            () => daemon.ReconcilePersistentImageAsync(CancellationToken.None));
+
+        Assert.Contains("no space left on device", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, refusedRow.FailuresLeft);
+        Assert.Equal(rowRefused ? PrefillSessionStatus.Active : PrefillSessionStatus.Orphaned,
+            (await GetRowAsync(options, old.Id))!.Status);
+        Assert.True(daemon.HasPersistentImageWork);
+
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+
+        DaemonSession successor = Assert.IsType<DaemonSession>(daemon.GetActivePersistentSession());
+        Assert.NotEqual(old.Id, successor.Id);
+        Assert.Equal(PrefillSessionStatus.Active, (await GetRowAsync(options, successor.Id))!.Status);
+        PrefillSession ended = (await GetRowAsync(options, old.Id))!;
+        Assert.Equal(PrefillSessionStatus.Canceled, ended.Status);
+        Assert.Equal("Persistent container image updated", ended.TerminationReason);
     }
 
     // A Stop retried after a pending image update's Stop failed finds that session, so the Stop route
@@ -2153,9 +2195,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         DaemonSession Session,
         DbContextOptions<AppDbContext> Options,
         IDbContextFactory<AppDbContext> Database,
-        PrefillSessionService Sessions)> NewPendingImageChangeAsync(PersistenceMode mode, Queue<IDaemonClient> clients)
+        PrefillSessionService Sessions)> NewPendingImageChangeAsync(
+            PersistenceMode mode, Queue<IDaemonClient> clients, params IInterceptor[] interceptors)
     {
-        var (options, database) = NewDatabase();
+        var (options, database) = NewDatabase(interceptors);
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var status = IdleStatus(Guid.NewGuid().ToString());
         var oldClient = new FakeReconnectDaemonClient { StatusHandler = _ => Task.FromResult<DaemonStatus?>(status) };

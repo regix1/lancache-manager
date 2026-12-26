@@ -4,6 +4,10 @@ import './index.css';
 import '@/i18n';
 import themeService from './services/theme.service';
 import { initializeFavicon } from './utils/favicon';
+import { throwTimeoutReason } from './utils/fetchTimeout';
+
+// Before the first request, which loadSavedTheme below can send.
+throwTimeoutReason();
 
 // Bootstrap the UI with cached/default theme values only.
 // Authenticated preference hydration happens after auth settles inside the app.

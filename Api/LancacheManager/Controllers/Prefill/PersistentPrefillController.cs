@@ -106,74 +106,69 @@ public class PersistentPrefillController : ControllerBase
     [ProducesResponseType(typeof(List<PersistentPrefillSessionDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<PersistentPrefillSessionDto>>> ListAsync(CancellationToken cancellationToken)
     {
-        var results = new List<PersistentPrefillSessionDto>();
+        // Every container is asked at once, so one that does not answer holds up the list for its own reply limit only.
+        PersistentPrefillSessionDto[] rows = await Task.WhenAll(
+            PrefillDaemonServiceBase.ResolveAllDaemons(_serviceProvider).SelectMany(daemon => daemon.GetAllSessions()
+                .Where(session => session.IsPersistent)
+                .Select(session => ReadRowAsync(daemon, session))));
+        return Ok(rows.ToList());
 
-        foreach (var daemon in PrefillDaemonServiceBase.ResolveAllDaemons(_serviceProvider))
+        async Task<PersistentPrefillSessionDto> ReadRowAsync(PrefillDaemonServiceBase daemon, DaemonSession session)
         {
-            foreach (DaemonSession session in daemon.GetAllSessions())
+            var isRunning = session.Status == DaemonSessionStatus.Active;
+
+            // Query the daemon's REAL token expiry + live login state only for running sessions.
+            // The daemon status is the UI's source of truth for authentication (not NeedsRelogin),
+            // because persistent containers always start unauthenticated and are logged in
+            // interactively. A person's cancel keeps the row signed out while that mark is set, even
+            // when the daemon still reports logged-in. Resilient: a single failing/slow status call
+            // must never sink the whole list, so it is per-session try/caught (auth defaults false
+            // when unavailable). A read that failed is reported as unknown, never as signed out.
+            DateTimeOffset? daemonAuthExpiresAtUtc = null;
+            bool isAuthenticated = false;
+            bool authUnknown = false;
+            if (isRunning)
             {
-                if (!session.IsPersistent)
+                try
                 {
-                    continue;
+                    DaemonStatus? status = await daemon.GetSessionStatusAsync(session.Id, cancellationToken);
+                    daemonAuthExpiresAtUtc = status?.AuthExpiryUtc;
+                    authUnknown = status is null;
+                    isAuthenticated = status?.Status == "logged-in"
+                        && !ScheduledPrefillRunGates.PersonCanceledSignIn(session);
                 }
-
-                var isRunning = session.Status == DaemonSessionStatus.Active;
-
-                // Query the daemon's REAL token expiry + live login state only for running sessions.
-                // The daemon status is the UI's source of truth for authentication (not NeedsRelogin),
-                // because persistent containers always start unauthenticated and are logged in
-                // interactively. A person's cancel keeps the row signed out while that mark is set, even
-                // when the daemon still reports logged-in. Resilient: a single failing/slow status call
-                // must never sink the whole list, so it is per-session try/caught (auth defaults false
-                // when unavailable). A read that failed is reported as unknown, never as signed out.
-                DateTimeOffset? daemonAuthExpiresAtUtc = null;
-                bool isAuthenticated = false;
-                bool authUnknown = false;
-                if (isRunning)
+                catch
                 {
-                    try
-                    {
-                        var status = await daemon.GetSessionStatusAsync(session.Id, cancellationToken);
-                        daemonAuthExpiresAtUtc = status?.AuthExpiryUtc;
-                        authUnknown = status is null;
-                        isAuthenticated = status?.Status == "logged-in"
-                            && !ScheduledPrefillRunGates.PersonCanceledSignIn(session);
-                    }
-                    catch
-                    {
-                        daemonAuthExpiresAtUtc = null;
-                        isAuthenticated = false;
-                        authUnknown = true;
-                    }
+                    daemonAuthExpiresAtUtc = null;
+                    isAuthenticated = false;
+                    authUnknown = true;
                 }
-
-                // The honest re-login date is the EARLIER of the manager's validity window and the
-                // daemon's real token expiry, so the UI never promises a window longer than the token.
-                var effectiveRelogin = ComputeEffectiveRelogin(session.ExpiresAt, daemonAuthExpiresAtUtc);
-                var capabilities = session.Capabilities is { SupportsConcurrentPrefill: true } negotiated ? negotiated : null;
-
-                results.Add(new PersistentPrefillSessionDto
-                {
-                    // From the session this loop holds: a stop during the status read above removes its id.
-                    Runs = DaemonSessionDto.FromSession(session).Runs,
-                    DaemonInstanceId = session.Capabilities?.DaemonInstanceId,
-                    Features = capabilities?.Features?.ToArray() ?? [],
-                    MaxConcurrentRuns = capabilities?.MaxConcurrentRuns,
-                    ActiveRunCount = session.Runs.Values.Count(run => run.IsActive),
-                    Recovering = session.Recovering,
-                    SessionId = session.Id,
-                    Service = ParsePlatform(session.Platform),
-                    IsRunning = isRunning,
-                    IsAuthenticated = isAuthenticated,
-                    AuthUnknown = authUnknown,
-                    AuthExpiresAtUtc = effectiveRelogin,
-                    NeedsRelogin = session.NeedsRelogin,
-                    DaemonAuthExpiresAtUtc = daemonAuthExpiresAtUtc
-                });
             }
-        }
 
-        return Ok(results);
+            // The honest re-login date is the EARLIER of the manager's validity window and the
+            // daemon's real token expiry, so the UI never promises a window longer than the token.
+            DateTime effectiveRelogin = ComputeEffectiveRelogin(session.ExpiresAt, daemonAuthExpiresAtUtc);
+            DaemonStatus? capabilities = session.Capabilities is { SupportsConcurrentPrefill: true } negotiated ? negotiated : null;
+
+            return new PersistentPrefillSessionDto
+            {
+                // From the session this row holds: a stop during the status read above removes its id.
+                Runs = DaemonSessionDto.FromSession(session).Runs,
+                DaemonInstanceId = session.Capabilities?.DaemonInstanceId,
+                Features = capabilities?.Features?.ToArray() ?? [],
+                MaxConcurrentRuns = capabilities?.MaxConcurrentRuns,
+                ActiveRunCount = session.Runs.Values.Count(run => run.IsActive),
+                Recovering = session.Recovering,
+                SessionId = session.Id,
+                Service = ParsePlatform(session.Platform),
+                IsRunning = isRunning,
+                IsAuthenticated = isAuthenticated,
+                AuthUnknown = authUnknown,
+                AuthExpiresAtUtc = effectiveRelogin,
+                NeedsRelogin = session.NeedsRelogin,
+                DaemonAuthExpiresAtUtc = daemonAuthExpiresAtUtc
+            };
+        }
     }
 
     /// <summary>

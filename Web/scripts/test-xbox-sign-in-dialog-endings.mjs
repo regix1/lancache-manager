@@ -31,6 +31,7 @@ const DIALOG = 'src/components/modals/auth/XboxAuthModal.tsx';
 const STATUS_STRIP = 'src/components/modals/auth/LoginAttemptStatus.tsx';
 const COUNTDOWN = 'src/components/modals/auth/PersistentLoginCountdown.tsx';
 const HELD_VALUE = 'src/hooks/useHeldValue.ts';
+const ENDED_ACCESS = 'src/hooks/useEndedAttemptAccess.ts';
 
 const CODE_STEP = 'modals.xboxAuth.enterCodeTitle';
 const SIGN_IN_STEP = 'modals.xboxAuth.signInTitle';
@@ -42,7 +43,13 @@ const t = (key) => key;
 const { cancelAuthModalLogin } = await import(
   await compileToUrl('../src/components/modals/auth/authModalCancel.ts')
 );
-const { getIntegrationReasonKey } = await import(await compileToUrl('../src/types.ts'));
+const typesUrl = await compileToUrl('../src/types.ts');
+const { getIntegrationReasonKey } = await import(typesUrl);
+const { accessReasonKey, signInRefusalKey } = await import(
+  await compileToUrl('../src/components/modals/auth/accessReason.ts', {
+    '../../../types': typesUrl
+  })
+);
 
 /**
  * The shipped dialog with its status strip and countdown on hook stores of their own. `read(props)`
@@ -85,7 +92,7 @@ const mountDialog = () => {
       useCopyFeedback: () => [false, () => undefined],
       copyText: async () => true,
       cancelAuthModalLogin,
-      getIntegrationReasonKey,
+      accessReasonKey,
       LoginAttemptStatus: StatusStrip,
       useHeldValue: make(HELD_VALUE, 'useHeldValue', dialog.hooks)
     })
@@ -179,7 +186,9 @@ const mountSignIn = async () => {
       }),
       getErrorMessage: (error) => error.message,
       createUuid: () => ATTEMPT,
-      getIntegrationReasonKey,
+      signInRefusalKey,
+      useEndedAttemptAccess: make(ENDED_ACCESS, 'useEndedAttemptAccess', host.hooks),
+      isOwnSignInSaved: make(ENDED_ACCESS, 'isOwnSignInSaved', {}),
       useHeldValue: make(HELD_VALUE, 'useHeldValue', host.hooks)
     })
   );

@@ -1,7 +1,10 @@
+import assert from 'node:assert/strict';
 import path from 'node:path';
 import React from 'react';
 import { hookStore } from './component-hooks.mjs';
-import { elementsIn, withStubs } from './component-tree.mjs';
+import { buttonLabeled, elementsIn, withStubs } from './component-tree.mjs';
+import { mount, setup, steamContext, useSteamAuthentication } from './integration-sign-in.mjs';
+import { settle } from './sign-in-ending.mjs';
 import {
   attributesOf,
   normalizePath,
@@ -9,9 +12,14 @@ import {
   repository,
   sourceFiles
 } from './source-contracts.mjs';
-import { make } from './transpile-module.mjs';
+import { compileToUrl, make } from './transpile-module.mjs';
 
-const MODAL = 'src/components/modals/auth/SteamAuthModal.tsx';
+const { accessReasonKey, signInRefusalKey } = await import(
+  await compileToUrl('../src/components/modals/auth/accessReason.ts', {
+    '../../../types': await compileToUrl('../src/types.ts')
+  })
+);
+
 const LOGIN_FLOW = 'src/hooks/useSteamLoginFlow.ts';
 const CODE_BUTTON = 'modals.steamAuth.actions.enterCodeManually';
 const CODE_INPUT = 'modals.steamAuth.placeholders.guardCode';
@@ -37,39 +45,43 @@ const mounts = sourceFiles()
     }));
   });
 
+/** What the shipped sign-in dialog `name` (Steam, Epic or Xbox) draws while it is open with `props`. */
+const drawSignInDialog = (name, props) => {
+  const file = `src/components/modals/auth/${name}.tsx`;
+  const store = hookStore();
+  const Dialog = make(
+    file,
+    name,
+    withStubs(file, {
+      // The dialog calls some hooks through `React.`, so those come from the same store.
+      React: { ...React, ...store.hooks },
+      ...store.hooks,
+      useTranslation: () => ({ t: (key) => key }),
+      useSignalR: () => ({ on: noop, off: noop }),
+      useHeldValue: (value) => value,
+      accessReasonKey,
+      useCopyFeedback: () => [false, noop]
+    })
+  );
+  const tree = store.draw(() => Dialog({ opened: true, onClose: noop, ...props }));
+  store.unmount();
+  return tree;
+};
+
 /**
  * Draws the modal as `mount` draws it, with `state` and `actions`, and says what it offers; `elements` is
  * every element it drew, so a test can press its controls.
  */
 const drawModal = (mount, state, actions) => {
-  const store = hookStore();
-  const Modal = make(
-    MODAL,
-    'SteamAuthModal',
-    withStubs(MODAL, {
-      // The modal calls some hooks through `React.`, so those come from the same store.
-      React: { ...React, ...store.hooks },
-      ...store.hooks,
-      useTranslation: () => ({ t: (key) => key }),
-      useSignalR: () => ({ on: noop, off: noop })
-    })
-  );
-  const elements = elementsIn(
-    store.draw(() =>
-      Modal({
-        opened: true,
-        onClose: noop,
-        state,
-        actions,
-        dismissBehavior: mount.props.dismissBehavior?.replace(/^"(.*)"$/, '$1'),
-        disableAutoLogoutClose: mount.props.disableAutoLogoutClose === true,
-        onCancelLogin: noop
-      })
-    ),
-    // FormField hands its input the field props through a render-prop child.
-    {}
-  );
-  store.unmount();
+  const tree = drawSignInDialog('SteamAuthModal', {
+    state,
+    actions,
+    dismissBehavior: mount.props.dismissBehavior?.replace(/^"(.*)"$/, '$1'),
+    disableAutoLogoutClose: mount.props.disableAutoLogoutClose === true,
+    onCancelLogin: noop
+  });
+  // FormField hands its input the field props through a render-prop child.
+  const elements = elementsIn(tree, {});
   return {
     elements,
     phoneWait: state.waitingForMobileConfirmation === true,
@@ -79,6 +91,43 @@ const drawModal = (mount, state, actions) => {
         (element.type === 'input' && element.props.placeholder === CODE_INPUT)
     )
   };
+};
+
+/**
+ * The dialog of Management > Integrations with a name and a password typed. The test puts its own `fetch` in place
+ * first. `view` is the mounted hook, `drawn` is every element the dialog draws now, `button` finds one by its label,
+ * and `press` and `type` act on a button that is on and on the code box.
+ */
+const openSteamSignIn = async () => {
+  setup();
+  globalThis.hubConnected = true;
+  globalThis.steamSignIn = steamContext({ saved: false });
+  const view = await mount(() => useSteamAuthentication());
+  const window = mounts.find(({ file }) => file.endsWith('SteamLoginManager.tsx'));
+  const drawn = () => {
+    const { state, actions } = view.render();
+    return drawModal(window, state, actions).elements;
+  };
+  const button = (label) => buttonLabeled(drawn()[0], label);
+  const press = async (label) => {
+    const found = button(label);
+    assert.ok(found, `the dialog draws no ${label}`);
+    assert.ok(!found.props.disabled, `${label} is off`);
+    void found.props.onClick();
+    await settle(view);
+  };
+  const type = async (value) => {
+    const box = drawn().find(
+      (element) => element.type === 'input' && element.props.placeholder === CODE_INPUT
+    );
+    assert.ok(box, 'the dialog draws no code box');
+    box.props.onChange({ target: { value } });
+    await settle(view);
+  };
+  view.read().actions.setUsername('user');
+  view.read().actions.setPassword('password');
+  view.render();
+  return { view, drawn, button, press, type };
 };
 
 /**
@@ -113,6 +162,7 @@ const integrationFlow = (answer) => {
         attemptEnded: noop,
         attemptSaved: noop
       }),
+      isOwnSignInSaved: make('src/hooks/useEndedAttemptAccess.ts', 'isOwnSignInSaved', {}),
       ApiService: {
         getFetchOptions: () => ({}),
         getJsonFetchOptions: (body, options) => ({ ...options, body: JSON.stringify(body) }),
@@ -123,7 +173,7 @@ const integrationFlow = (answer) => {
       },
       getErrorMessage: (error) => error.message,
       createUuid: () => 'attempt-1',
-      getIntegrationReasonKey: (reason) => reason,
+      signInRefusalKey,
       STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS: 120000,
       SAVE_TIMEOUT_MS: 30000,
       // The request's own two-minute timer is not what this test waits on.
@@ -141,4 +191,12 @@ const integrationFlow = (answer) => {
   return { view, requests, cancels, unmount: store.unmount };
 };
 
-export { CODE_BUTTON, CODE_INPUT, drawModal, integrationFlow, mounts };
+export {
+  CODE_BUTTON,
+  CODE_INPUT,
+  drawModal,
+  drawSignInDialog,
+  integrationFlow,
+  mounts,
+  openSteamSignIn
+};

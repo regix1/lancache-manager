@@ -89,9 +89,14 @@ public sealed class LogFolderRefusedAtTheFirstStartTests : IDisposable
         using LogsControllerRustFileOperationsTests.ControllerFixture restart = NewStart(root);
         var restarted = new StalledLogMountLiveMonitorTests.MonitorRuns(restart);
         await restarted.RunStartupAsync().WaitAsync(Limit);
-        // Only the log of the refused folder grows, so its import is the one that begins.
         await File.AppendAllLinesAsync(LogOf(sources[0]), ["new" + new string('x', 12_000)], CancellationToken.None);
         string refusedName = NameOf(sources[0]);
+        // Each start imports every datasource once, and the imports of this fixture never end. With the others
+        // off, the import of the refused folder is the one that begins.
+        foreach (string source in sources.Skip(1))
+        {
+            restart.Datasources.GetDatasource(NameOf(source))!.Enabled = false;
+        }
         // An import writes this file before its child starts.
         string importStart = Path.Combine(restart.OperationsPath, $"rust_positions_{refusedName}.json");
         for (int tick = 0; tick < 3 && !File.Exists(importStart); tick++)

@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createComponent, turns } from './component-hooks.mjs';
+import { turns } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn } from './component-tree.mjs';
-import { mount, setup, steamContext, useSteamAuthentication } from './integration-sign-in.mjs';
-import { ask, challenge, deferred, persistent } from './login-hook-drivers.mjs';
+import {
+  ask,
+  challenge,
+  containerAtCodeStep,
+  deferred,
+  pageAtCodeStep,
+  persistent
+} from './login-hook-drivers.mjs';
 import { settle } from './sign-in-ending.mjs';
 import { reply } from './sign-out-auth-service.mjs';
-import { CODE_INPUT, drawModal, mounts } from './steam-auth-modal.mjs';
+import { CODE_INPUT, drawModal, mounts, openSteamSignIn } from './steam-auth-modal.mjs';
 import { MemoryStorage } from './transpile-module.mjs';
 
 /**
@@ -20,9 +26,6 @@ const REFUSED = 'modals.steamAuth.errors.emailCodeRejected';
 
 /** Management > Integrations, and the setup wizard, which draws the same hook. */
 const openIntegration = async () => {
-  setup();
-  globalThis.hubConnected = true;
-  globalThis.steamSignIn = steamContext({ saved: false });
   const shippedFetch = globalThis.fetch;
   const sent = [];
   let answer = null;
@@ -34,10 +37,7 @@ const openIntegration = async () => {
     await answer.promise;
     return reply(400, { requiresEmailCode: true, stageKey: REFUSED, attemptId });
   };
-  const view = await mount(() => useSteamAuthentication());
-  view.read().actions.setUsername('user');
-  view.read().actions.setPassword('password');
-  view.render();
+  const { view } = await openSteamSignIn();
   await view.read().actions.handleAuthenticate();
   return {
     view: view.render,
@@ -64,29 +64,23 @@ const daemonStep = (flow, view, prompt, next) => ({
 
 const openPrefillPage = async () => {
   const flow = await persistent(new MemoryStorage(), 'Steam');
-  const page = await flow.sessionDriver('Steam');
-  flow.startReply = async () => ask('email-1', 'steamguard');
-  void page.logIn();
-  await turns(3);
+  const page = await pageAtCodeStep(flow, 'Steam', 'steamguard');
   return daemonStep(flow, page.render, page.prompt, ask('email-2', 'steamguard'));
 };
 
 const openContainer = async () => {
   const flow = await persistent(new MemoryStorage(), 'Steam');
-  const component = createComponent();
-  flow.reply = { ...challenge('email-1', 'steamguard'), sessionId: 'session' };
-  await flow.start();
-  const steam = await flow.steamHook();
+  const container = await containerAtCodeStep(flow, 'Steam', 'steamguard');
   const step = daemonStep(
     flow,
-    () => component.render(() => steam.usePersistentSteamAuth()),
+    container.render,
     (next) => flow.handlers.get('challenge:Steam')({ sessionId: 'session', challenge: next }),
     challenge('email-2', 'steamguard')
   );
   return {
     ...step,
     close: () => {
-      component.unmount();
+      container.unmount();
       flow.close();
     }
   };

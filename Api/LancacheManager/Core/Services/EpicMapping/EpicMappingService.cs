@@ -29,6 +29,8 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
 
     // Auth state
     private bool _isAuthenticated;
+    // A login is saved, but the last try to renew it ended without Epic refusing it.
+    private bool _loginUnchecked;
     private string? _displayName;
     private DateTime? _lastCollectionUtc;
     private int _gamesDiscovered;
@@ -177,19 +179,21 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
     public EpicMappingAuthStatus GetAuthStatus(IntegrationCaller? caller = null, Guid? attemptId = null)
     {
         var access = caller is null ? null : GetIntegrationAccess(caller);
+        // A saved sign-in maps its games before it ends, and a start is refused until then.
+        if (_processingLogin is not null) access = access?.WhileLoginRuns();
         // Read before the account flag: a completed ending is recorded after the account is marked signed in, so a read
         // that finds it also finds the account signed in, unless a sign-out came after.
         var loginEnding = caller is null || attemptId is null ? null : _authStorage.GetIntegrationLoginEnding(caller, attemptId.Value);
         return new EpicMappingAuthStatus
         {
             IsAuthenticated = _isAuthenticated,
+            LoginUnchecked = _loginUnchecked,
             CanManage = access?.CanManage ?? false,
-            CanSignIn = _processingLogin is null && (access?.CanSignIn ?? false),
+            CanSignIn = access?.CanSignIn ?? false,
             CanLogout = access?.CanLogout ?? false,
             CanCancel = access?.CanCancel ?? false,
             CanRecover = access?.CanRecover ?? false,
-            // The browser words every refused sign-in from its reason, so the mapping's refusal carries one too.
-            OwnershipReason = _processingLogin is not null && access?.CanSignIn == true ? "login-in-progress" : access?.OwnershipReason,
+            OwnershipReason = access?.OwnershipReason,
             AttemptId = access?.AttemptId,
             LoginExpiresAtUtc = access?.LoginExpiresAtUtc,
             LoginEnding = loginEnding,

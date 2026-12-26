@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
-import { shownGameName } from './prefill-panel.mjs';
+import { ofType } from './component-tree.mjs';
+import { drawPicker, mountPanel, shownGameName } from './prefill-panel.mjs';
 import {
   appTranslator,
   bindLifted,
@@ -730,8 +731,61 @@ test('a failed cached-ids request still shows the library with its error', async
     ownedSet.map((game) => game.appId),
     ['A', 'B', 'C']
   );
-  assert.equal(loadError, 'cached ids down');
+  assert.deepEqual(loadError, {
+    title: 'prefill.gameSelection.cacheCheckFailed',
+    message: 'cached ids down'
+  });
 });
+
+/** The failure the shipped game picker draws with `props`: its title and its text. */
+const pickerFailure = async (props) => {
+  const [failure] = ofType(await drawPicker({ ...props, opened: true }), 'ErrorBlock');
+  return failure && { title: failure.props.title, message: failure.props.message };
+};
+
+/** Each read behind the game picker that can fail, and the key of the sentence that names it. */
+const PICKER_READ_FAILURES = {
+  'the library': 'prefill.log.failedLoadLibrary',
+  'the list of the cached games': 'prefill.gameSelection.cacheCheckFailed',
+  'the check of the cached games': 'prefill.gameSelection.cacheCheckFailed'
+};
+
+for (const [failed, title] of Object.entries(PICKER_READ_FAILURES)) {
+  test(`the game picker and its log line name ${failed} when that read fails`, async () => {
+    const answer = async (read, body) => {
+      if (read === failed) throw new Error(`${read} is down`);
+      return body;
+    };
+    const page = await mountPanel({
+      api: {
+        getPrefillCachedApps: () => answer('the list of the cached games', [{ appId: '10' }]),
+        getPrefillCacheStatus: () => answer('the check of the cached games', {})
+      },
+      fetch: async (url) => ({
+        ok: true,
+        json: () =>
+          String(url).endsWith('/games')
+            ? answer('the library', [{ appId: 10, name: 'Alpha' }])
+            : {}
+      })
+    });
+    try {
+      await page.propsOf('GameSelectionModal').onRescan();
+      await page.settle();
+      assert.deepEqual(await pickerFailure(page.propsOf('GameSelectionModal')), {
+        title,
+        message: `${failed} is down`
+      });
+      // A failed check of the games' status keeps the list and writes no line of its own.
+      assert.deepEqual(
+        page.logs.filter(({ type }) => type === 'error').map(({ message }) => message),
+        failed === 'the check of the cached games' ? [] : [title]
+      );
+    } finally {
+      page.unmount();
+    }
+  });
+}
 
 test('ordinary picker reload bursts run one active pass and one catch-up pass', async () => {
   let release;

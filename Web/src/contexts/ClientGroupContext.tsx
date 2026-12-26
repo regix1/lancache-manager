@@ -85,7 +85,8 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
   // Mock mode shows generated groups to every viewer.
   const nicknamesHidden = !mockMode && !mayLoadNicknames;
   const authModeRef = useRef(authMode);
-  const mayLoadNicknamesRef = useRef(mayLoadNicknames);
+  // False in mock mode too: a read there would put real nicknames over the generated groups.
+  const mayLoadNicknamesRef = useRef(mayLoadNicknames && !mockMode);
   // When the newest load that is still trusted began. A load reads state the server has already
   // committed, so anything that changed before this instant is covered by it.
   const loadStartedAtRef = useRef(0);
@@ -133,7 +134,7 @@ export const ClientGroupProvider: React.FC<ClientGroupProviderProps> = ({ childr
     // Written here rather than in their own effect so their ordering against the load below is
     // defined.
     authModeRef.current = authMode;
-    mayLoadNicknamesRef.current = mayLoadNicknames;
+    mayLoadNicknamesRef.current = mayLoadNicknames && !mockMode;
     if (authLoading) return;
     // Mock mode labels the generated addresses with the groups the generated client totals were
     // folded under, rather than a real network's nicknames.

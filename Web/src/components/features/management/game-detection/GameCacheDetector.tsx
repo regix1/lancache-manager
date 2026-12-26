@@ -267,7 +267,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // The game and service removal dialogs: the request in flight, and why the server refused it.
   const [removalConfirming, setRemovalConfirming] = useState(false);
   const [removalError, setRemovalError] = useState<FailureAttempt | null>(null);
-  const [lastDetectionTime, setLastDetectionTime] = useState<string | null>(null);
+  // undefined until a read first answers or fails; null when no scan time is known.
+  const [lastDetectionTime, setLastDetectionTime] = useState<string | null | undefined>(undefined);
   const [scanType, setScanType] = useState<'full' | 'incremental' | 'load' | null>(null);
   const datasources = config.dataSources;
   const [selectedDatasource, setSelectedDatasource] = useState<string | null>(null);
@@ -308,11 +309,17 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   const [bulkCountExpiresAt, setBulkCountExpiresAt] = useState<string | null>(null);
   const [removeAllRunning, setRemoveAllRunning] = useState(false);
   const [isLoadingInitialCache, setIsLoadingInitialCache] = useState(() => !mockMode);
+  // A Retry or a refresh leaves what the section shows in place. A read that a newer one replaced does
+  // not end this, because its answer is dropped.
+  const firstReadOut = lastDetectionTime === undefined;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [initialLoadRetry, setInitialLoadRetry] = useState(0);
   // The first load, Retry, "Load previous results", the reconnect reload and the scheduled
   // reloads can overlap; only the newest read writes the results and the section error.
   const cachedDetectionRequestRef = useRef(0);
+  // A scan asked for new game pictures and no read has asked for them yet. Another event can replace
+  // the scan's timer, so the wish outlives it.
+  const imagesOwedRef = useRef(false);
 
   // Format last detection time with timezone awareness
   const formattedLastDetectionTime = useFormattedDateTime(lastDetectionTime);
@@ -390,6 +397,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       }
     ) => {
       const request = ++cachedDetectionRequestRef.current;
+      // Taken as the read starts, so a scan that ends while it is out asks the next read.
+      if (options?.invalidateImages) imagesOwedRef.current = false;
       try {
         const snapshot = await loadCachedDetectionSnapshot(options?.changedAt);
 
@@ -409,7 +418,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
 
         return snapshot;
       } catch (err) {
+        if (options?.invalidateImages) imagesOwedRef.current = true;
         if (request === cachedDetectionRequestRef.current) {
+          setLastDetectionTime((shown) => shown ?? null);
           options?.onError?.(err);
         }
         // The caller's onError shows the failure; this line keeps the console record.
@@ -436,10 +447,11 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       // Taken now and not in the timer: Evicted Items hears the same event and reads from a timer
       // of its own, and the two reads share one request.
       const changedAt = performance.now();
+      if (invalidateImages) imagesOwedRef.current = true;
       scheduleCachedDetectionReload(() => {
         void syncCachedDetection(errorContext, {
           changedAt,
-          invalidateImages,
+          invalidateImages: imagesOwedRef.current,
           onError: (error) => setLoadError(getErrorMessage(error))
         });
       });
@@ -484,6 +496,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           // Also for the first read: one still out from a page that was left may hold what was true
           // before a change this page never heard of.
           changedAt: performance.now(),
+          // A Retry after a scan's read failed brings the pictures that read owed.
+          invalidateImages: imagesOwedRef.current,
           onError: (error) => setLoadError(getErrorMessage(error))
         });
         if (!snapshot?.hasCachedResults) {
@@ -1227,6 +1241,24 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         hasResults ||
         unmappedServices !== null ||
         (!loading && !loadError)));
+  // Without results the body ends in the loading rows, the empty text or the scan spinner; only a
+  // failed read leaves none of them.
+  const holdsLoadingHeight = !hasResults && (loading || !loadError);
+  const scanSpinner = showBlockingLoader && (
+    <LoadingState
+      variant="spinner"
+      message={
+        isDetectionCanceling
+          ? t('common.notifications.canceling')
+          : datasources.length > 1
+            ? t('management.gameDetection.scanningMultipleDatasources', {
+                count: datasources.length
+              })
+            : t('management.gameDetection.scanningSingle')
+      }
+      submessage={t('management.gameDetection.scanningNote')}
+    />
+  );
   const allExpanded = servicesExpanded && gamesExpanded && unmappedExpanded;
 
   // Sequential per-item cache-removal queue. The app-root BulkRemovalProvider
@@ -1822,25 +1854,13 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
               </div>
             )}
 
-            {/* Loading State */}
-            {showBlockingLoader && (
-              <LoadingState
-                variant="spinner"
-                message={
-                  isDetectionCanceling
-                    ? t('common.notifications.canceling')
-                    : datasources.length > 1
-                      ? t('management.gameDetection.scanningMultipleDatasources', {
-                          count: datasources.length
-                        })
-                      : t('management.gameDetection.scanningSingle')
-                }
-                submessage={t('management.gameDetection.scanningNote')}
-              />
-            )}
+            {/* Above the results, or alone when there is no cache to list */}
+            {(hasResults || !cacheExist) && scanSpinner}
 
             {cacheExist && (
-              <>
+              <div
+                className={holdsLoadingHeight ? 'detection-placeholder' : 'space-y-3 empty:hidden'}
+              >
                 {/* Previous Results Summary */}
                 {lastDetectionTime && hasResults && (
                   <div className="space-y-2">
@@ -1973,8 +1993,13 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
                   </AccordionSection>
                 )}
 
+                {/* Until the first read answers, nobody knows whether there are results */}
+                {!hasResults && !loading && !loadError && firstReadOut && (
+                  <LoadingState shape="rows" rows={5} />
+                )}
+
                 {/* Empty State - shown only when the scan has no mapped or unmapped results */}
-                {!hasResults && !loading && !loadError && (
+                {!hasResults && !loading && !loadError && !firstReadOut && (
                   <EmptyState
                     title={
                       selectedDatasource
@@ -2002,7 +2027,10 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
                     }
                   />
                 )}
-              </>
+
+                {/* Without results the spinner stands where the text does */}
+                {!hasResults && scanSpinner}
+              </div>
             )}
           </div>
         )}

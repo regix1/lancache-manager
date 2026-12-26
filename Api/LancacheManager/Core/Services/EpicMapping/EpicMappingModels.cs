@@ -21,6 +21,11 @@ public class EpicMappingAuthStatus
     /// </summary>
     public IntegrationLoginEnding? LoginEnding { get; set; }
     public bool IsAuthenticated { get; set; }
+    /// <summary>
+    /// True while a login is saved but the last try to renew it ended for another reason than a refusal, so the app is not
+    /// signed in and the next refresh tries again.
+    /// </summary>
+    public bool LoginUnchecked { get; set; }
     public string? DisplayName { get; set; }
     public DateTime? LastCollectionUtc { get; set; }
     public int GamesDiscovered { get; set; }

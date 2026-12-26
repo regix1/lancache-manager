@@ -320,12 +320,25 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         }
     }
 
-    public (long Version, TAuthData Auth) GetIntegrationSnapshot()
+    public virtual (long Version, TAuthData Auth) GetIntegrationSnapshot()
     {
         lock (_lock)
         {
             var auth = GetAuthData();
             return (_version, auth);
+        }
+    }
+
+    /// <summary>
+    /// The saved login and its version, or null while a sign-in is pending or a sign-out runs. Both are read in one step:
+    /// a save between <see cref="GetIntegrationSnapshot"/> and <see cref="IsIntegrationCurrent"/> would look like one of them.
+    /// </summary>
+    public (long Version, TAuthData Auth)? GetCurrentIntegrationSnapshot()
+    {
+        lock (_lock)
+        {
+            (long Version, TAuthData Auth) snapshot = GetIntegrationSnapshot();
+            return IsIntegrationCurrent(snapshot.Version) ? snapshot : null;
         }
     }
 
@@ -805,11 +818,15 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             if (saveSavedLogin) _version++;
             if (saveSavedLogin && GetOwnerAccountId(data) is { } accountId && HasCredentials(data))
             {
-                try { _savedLogins[accountId] = SaveFile(GetSavedLoginPath(accountId), data, savedLogin: true); }
+                string savedPath = GetSavedLoginPath(accountId);
+                try { _savedLogins[accountId] = SaveFile(savedPath, data, savedLogin: true); }
                 catch (Exception ex)
                 {
+                    // The main file holds the login, so the save is done. The older copy goes, or it could bring back an
+                    // old login after a sign-out.
                     _logger.LogError(ex, "Active {AuthDataLabel} credentials were saved, but the account's saved copy could not be updated", AuthDataLabel);
-                    throw;
+                    DeleteSavedLoginFile(savedPath);
+                    _savedLogins.Remove(accountId);
                 }
             }
         }

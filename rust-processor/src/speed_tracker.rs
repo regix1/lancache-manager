@@ -593,7 +593,7 @@ impl SpeedTracker {
         }
     }
 
-    async fn run(&mut self) -> Result<()> {
+    async fn run(&mut self, configured: &[(String, PathBuf)]) -> Result<()> {
         eprintln!(
             "SpeedTracker started - monitoring {} log file(s)",
             self.sources.len()
@@ -605,8 +605,15 @@ impl SpeedTracker {
         // readable instead of defaulting to byte 0 and replaying its whole file.
 
         let mut last_broadcast = Instant::now();
+        let mut last_source_search = Instant::now();
 
         loop {
+            // A service writes its log file with its first download, which can be long after this start.
+            if last_source_search.elapsed() >= Duration::from_secs(60) {
+                self.add_new_sources(discover_tracked_sources(configured));
+                last_source_search = Instant::now();
+            }
+
             // Read new entries from every tracked source's current file
             for source in self.sources.clone() {
                 if let Err(e) = self.read_new_entries(&source) {
@@ -627,6 +634,23 @@ impl SpeedTracker {
             }
 
             tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+        }
+    }
+
+    /// Adds the sources that are not tracked yet; each anchors at its EOF on its first read. A known
+    /// source keeps its position and its datasources, also when `found` lacks it or one of them: a
+    /// log is missing for a moment during a rotation, and a folder that cannot be resolved right now
+    /// is left out of the search.
+    fn add_new_sources(&mut self, found: Vec<TrackedSource>) {
+        for source in found {
+            match self
+                .sources
+                .iter_mut()
+                .find(|known| known.path == source.path)
+            {
+                Some(known) => merge_aliases(&mut known.datasources, &source.datasources),
+                None => self.sources.push(source),
+            }
         }
     }
 
@@ -1975,7 +1999,7 @@ async fn main() -> Result<()> {
 
     let pool = db::create_pool().await?;
     let mut tracker = SpeedTracker::new(pool, sources);
-    tracker.run().await
+    tracker.run(&configured).await
 }
 
 #[cfg(test)]
@@ -3635,6 +3659,67 @@ mod tests {
         let tracked = discover_tracked_sources(&configured);
         assert_eq!(tracked.len(), 1);
         assert_eq!(tracked[0].datasources, vec!["Primary", "Secondary"]);
+    }
+
+    // A log that appears while the tracker runs is read from the moment the search finds it. The
+    // logs known before keep their positions, also one that the search misses, and a folder that
+    // stands for two datasources stays one entry.
+    #[tokio::test]
+    async fn a_later_search_adds_new_logs_and_keeps_the_known_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steam = tmp.path().join("steam-access.log");
+        let epic = tmp.path().join("epicgames-access.log");
+        std::fs::write(&steam, detailed_steam_line("10.0.0.1", 654321, 999, "MISS")).unwrap();
+        let configured = [
+            ("Primary".to_string(), tmp.path().to_path_buf()),
+            ("Secondary".to_string(), tmp.path().to_path_buf()),
+        ];
+        let mut tracker = lazy_tracker(discover_tracked_sources(&configured));
+        let read_all = |tracker: &mut SpeedTracker| {
+            for source in tracker.sources.clone() {
+                tracker.read_new_entries(&source).unwrap();
+            }
+        };
+        read_all(&mut tracker);
+
+        // The new log holds a line already, and a known log gets one just before the search.
+        std::fs::write(&epic, detailed_steam_line("10.0.0.2", 654321, 999, "MISS")).unwrap();
+        append_bytes(
+            &steam,
+            detailed_steam_line("10.0.0.3", 654321, 1000, "MISS").as_bytes(),
+        );
+        // Only one of the two datasources can be resolved at the moment of the search.
+        tracker.add_new_sources(discover_tracked_sources(&configured[..1]));
+        read_all(&mut tracker);
+        assert_eq!(tracker.sources.len(), 2);
+        assert_eq!(tracker.sources[0].datasources, vec!["Primary", "Secondary"]);
+        append_bytes(
+            &epic,
+            detailed_steam_line("10.0.0.4", 654321, 2000, "MISS").as_bytes(),
+        );
+        read_all(&mut tracker);
+        let clients: Vec<&str> = tracker
+            .entries
+            .iter()
+            .map(|entry| entry.client_ip.as_str())
+            .collect();
+        assert_eq!(clients, vec!["10.0.0.3", "10.0.0.4"]);
+
+        // The steam log is gone for a moment, as during a rotation, and the next search brings the
+        // second datasource of the new log.
+        std::fs::remove_file(&steam).unwrap();
+        tracker.add_new_sources(discover_tracked_sources(&configured));
+        read_all(&mut tracker);
+        assert_eq!(tracker.sources.len(), 2);
+        assert_eq!(tracker.sources[1].datasources, vec!["Primary", "Secondary"]);
+        std::fs::write(
+            &steam,
+            detailed_steam_line("10.0.0.5", 654321, 3000, "MISS"),
+        )
+        .unwrap();
+        read_all(&mut tracker);
+        assert_eq!(tracker.entries.len(), 3);
+        assert_eq!(tracker.entries[2].client_ip, "10.0.0.5");
     }
 
     #[cfg(unix)]

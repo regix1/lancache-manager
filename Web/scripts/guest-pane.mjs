@@ -4,7 +4,7 @@ import { hookStore, saveFailure } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { failedWith } from './failure-attempt.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
-import { compileTree, englishI18n, make, moduleUrl } from './transpile-module.mjs';
+import { compileTree, declaredValue, englishI18n, make, moduleUrl } from './transpile-module.mjs';
 
 /** The shipped error helpers, their text read as its key the way `mountPane` reads the pane's. */
 const { getChangeErrorMessage, getErrorMessage, isTimeoutError, isUnansweredError } = await import(
@@ -20,6 +20,10 @@ const SAVE_TIMEOUT_MS = (
     '@services/auth.service': moduleUrl('export default { sessionId: null };')
   })
 )('SAVE_TIMEOUT_MS');
+const MAX_THREAD_VALUE = declaredValue(
+  'src/components/features/prefill/hooks/prefillConstants.ts',
+  'MAX_THREAD_VALUE'
+);
 
 /** The service icons are drawings; the pane only passes them on. */
 const serviceIcons = Object.fromEntries(
@@ -104,6 +108,7 @@ export const guestPane = (hooks, t, bindings) => {
     guestTimeFormatKeys: timeFormats.guestTimeFormatKeys,
     toGuestPrefillConfig: guestPrefill.toGuestPrefillConfig,
     getThreadOptions: threads.getThreadOptions,
+    MAX_THREAD_VALUE,
     withoutSent: drafts.withoutSent,
     sameStoredValue: preferenceDraftUtils.sameStoredValue,
     ...bindings
@@ -118,6 +123,7 @@ export const guestProps = (guestDuration) => ({
   guestDuration,
   onDurationChange: async () => undefined,
   guestDefaultsError: null,
+  guestDefaultsLoaded: true,
   guestModeLocked: false,
   onToggleGuestLock: async () => undefined,
   guestCount: 0,

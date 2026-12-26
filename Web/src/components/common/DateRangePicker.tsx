@@ -54,9 +54,10 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
     [eventClock]
   );
 
+  const readerToday = (): CalendarDay => getDateInTimezone(new Date(), readerZone);
+
   const [currentMonth, setCurrentMonth] = useState(() => {
-    if (!startDate) return new Date();
-    const { year, month } = getDateInTimezone(startDate, readerZone);
+    const { year, month } = startDate ? getDateInTimezone(startDate, readerZone) : readerToday();
     return new Date(year, month, 1);
   });
 
@@ -87,8 +88,6 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
   // grid draws and the label reads. Day and month numbers outside their normal range are handed
   // straight to getDayStartInTimezone, which normalizes them the way Date.UTC does: day 0 is the
   // last day of the previous month, and a negative day counts back from there.
-  const readerToday = (): CalendarDay => getDateInTimezone(new Date(), readerZone);
-
   const selectDayRange = (from: CalendarDay, to: CalendarDay): void => {
     onStartDateChange(getDayStartInTimezone(from.year, from.month, from.day, readerZone));
     onEndDateChange(getDayStartInTimezone(to.year, to.month, to.day, readerZone));
@@ -248,7 +247,8 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
                 setHoveredDate(null);
                 setClickCount(0);
                 setLastClickedDate(null);
-                setCurrentMonth(new Date());
+                const { year, month } = readerToday();
+                setCurrentMonth(new Date(year, month, 1));
               }}
               className="flex-1 px-3 py-2 text-sm bg-[var(--theme-bg-tertiary)] text-[var(--theme-text-primary)] rounded-lg hover:bg-[var(--theme-bg-primary)] transition-colors border border-[var(--theme-border-primary)]"
             >

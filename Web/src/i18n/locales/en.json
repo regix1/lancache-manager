@@ -2526,6 +2526,7 @@
         "riotIntegration": "Riot Integration",
         "xboxIntegration": "Xbox Integration",
         "loadingEndpoints": "Loading endpoints...",
+        "loginUnchecked": "A login is saved, but it could not be checked. The next refresh tries again.",
         "epicDaemonStatus": {
           "title": "Epic Games",
           "loadingStatus": "Loading Epic status...",
@@ -5387,6 +5388,7 @@
       "noCachedGames": "No cached games",
       "noGamesAvailable": "No games available",
       "noSelectedGames": "No games selected",
+      "cacheCheckFailed": "Could not check which games are cached",
       "appId": "App ID: {{id}}",
       "cachedBadge": "Cached",
       "saveSelection": "Save selection",
@@ -5542,7 +5544,8 @@
         "mobileConfirmationTimedOut": "Mobile confirmation timed out. Please enter your 2FA code instead.",
         "codeRejected": "Steam did not accept that code. Codes expire quickly and each one works once, so enter the current code from your authenticator.",
         "emailCodeRejected": "Steam did not accept that email code. Check the latest message from Steam and enter the code it contains.",
-        "codeNotUsed": "The connection to Steam dropped before that code could finish signing you in. Enter the current code from your authenticator."
+        "codeNotUsed": "The connection to Steam dropped before that code could finish signing you in. Enter the current code from your authenticator.",
+        "codeNoAnswer": "No answer came back for that code. Enter the current code."
       },
       "success": {
         "authenticatedAs": "Successfully authenticated as {{username}}"
@@ -6995,6 +6998,7 @@
       "downloadingMappings": "Downloading Depot Mappings",
       "downloadComplete": "Download Complete!",
       "downloadCompleteDesc": "GitHub depot data has been imported successfully",
+      "downloadFailed": "Download Failed",
       "fetchingDesc": "Fetching pre-created depot mappings from GitHub...",
       "currentStatus": "Current Status:",
       "jsonMappings": "JSON: {{formattedCount}} mappings.",
@@ -8174,7 +8178,8 @@
       "oauthFailed": "Epic OAuth failed: {{status}}. Check your authorization code.",
       "noActiveRefresh": "No active refresh to cancel",
       "refreshRejected": "Epic rejected the saved login. Sign in again.",
-      "exchangeCodeFailed": "Epic could not prepare the saved login."
+      "exchangeCodeFailed": "Epic could not prepare the saved login.",
+      "unavailable": "Epic did not answer properly (status {{status}}). Your code may be fine. Wait a moment, then start the sign-in again."
     },
     "events": {
       "notFound": "Event with ID {{id}} not found"
@@ -8293,7 +8298,9 @@
       "loginIdentityRequired": "The cancel request does not name a sign-in. Reload the page and try again.",
       "sessionIdRequired": "The request does not name a prefill session. Reload the page and try again.",
       "runIdRequired": "The request does not name a prefill run. Reload the page and try again.",
-      "credentialRequired": "Enter the requested sign-in detail before sending it."
+      "credentialRequired": "Enter the requested sign-in detail before sending it.",
+      "scheduleRunning": "A prefill is running, or a prefill container is reconnecting or being replaced. Wait until that has ended, then delete the schedule.",
+      "lastSchedule": "The last schedule of a service cannot be deleted."
     },
     "rateLimit": {
       "tooManyRequests": "Too many requests from this address. Wait for the limit to reset and try again."
@@ -8331,7 +8338,8 @@
       "deleteFailed": "Failed to delete theme",
       "deletePermission": "Permission denied - cannot delete theme file",
       "readPermission": "Permission denied - cannot read the theme files",
-      "savePermission": "Permission denied - cannot save the theme file"
+      "savePermission": "Permission denied - cannot save the theme file",
+      "changedMeanwhile": "This theme was changed in the meantime, so it was not deleted. Check it, then delete it again."
     },
     "validation": {
       "failed": "Validation failed"

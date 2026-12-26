@@ -512,11 +512,23 @@ public sealed class EpicSignInMappingTests
         await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         var status = rig.Service.GetAuthStatus(rig.Fixture.Owner);
+        // The login belongs to another account, so the main administrator would be offered to take it over.
+        EpicMappingAuthStatus takeover = rig.Service.GetAuthStatus(rig.Fixture.Other);
+        ConflictException refused = await Assert.ThrowsAsync<ConflictException>(
+            () => rig.Service.GetAuthorizationUrl(rig.Fixture.Other, recover: true));
 
         Assert.False(status.CanSignIn);
         Assert.Equal("login-in-progress", status.OwnershipReason);
+        Assert.Equal("errors.epic.authInProgress", refused.StageKey);
+        Assert.False(takeover.CanRecover);
+        Assert.Equal("login-in-progress", takeover.OwnershipReason);
         gate.SetResult();
         await rig.MappingEndsAsync();
+
+        takeover = rig.Service.GetAuthStatus(rig.Fixture.Other);
+        Assert.True(takeover.CanRecover);
+        Assert.Equal("reauthentication-required", takeover.OwnershipReason);
+        await rig.Service.GetAuthorizationUrl(rig.Fixture.Other, recover: true);
     }
 
     [Fact]

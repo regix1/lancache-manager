@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  answers,
+  GUEST_SESSION,
   lateServer,
   listRow,
   openUsers,
   pickRow,
   sharpCornersRow,
-  watchPick
+  watchPick,
+  withGuest
 } from './tab-page.mjs';
 import { failedReset } from './reset-readers.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
@@ -21,38 +22,12 @@ import { settle, translator, withBrowser } from './transpile-module.mjs';
 // only with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
 
 const translate = translator('en');
-const GUEST_SESSION = '4a6c8e0b-2d4f-4a6c-9e0b-000000000001';
 const GUEST_PREFERENCES = `/api/user-preferences/session/${GUEST_SESSION}`;
 const GUEST = translate('activeSessions.filters.guest');
 const GUEST_ACCESS = translate('activeSessions.access.title');
 
-/** `answers()` with one guest signed in, whose stored row limits Steam to 8 threads. */
-const withGuest = () => {
-  const stub = answers();
-  const [own] = stub['/api/sessions'].sessions;
-  stub['/api/sessions'] = {
-    ...stub['/api/sessions'],
-    sessions: [
-      own,
-      {
-        ...own,
-        id: GUEST_SESSION,
-        sessionType: 'guest',
-        username: null,
-        accountId: null,
-        isCurrentSession: false,
-        ipAddress: '192.168.2.10'
-      }
-    ],
-    pagination: { totalPages: 1, totalCount: 2, page: 1 }
-  };
-  stub[GUEST_PREFERENCES] = {
-    ...stub['/api/user-preferences'],
-    sharpCorners: true,
-    steamMaxThreadCount: 8
-  };
-  return stub;
-};
+/** The guest's stored row, which limits Steam to 8 threads. */
+const STORED = { sharpCorners: true, steamMaxThreadCount: 8 };
 
 /** The Steam row of the guest pane. */
 const steamRow = (page) =>
@@ -69,7 +44,7 @@ const readOnceThenLeave = async (browser, reads) => {
   const opened = await openUsers(browser, {
     width: 1440,
     language: 'en',
-    route: lateServer(withGuest(), GUEST_PREFERENCES, reads),
+    route: lateServer(withGuest(STORED), GUEST_PREFERENCES, reads),
     fixedClock: true
   });
   assert.equal(await opened.page.evaluate(() => globalThis.innerWidth), 1440, 'viewport width');
@@ -118,7 +93,7 @@ test(
       const reads = { mode: 'now' };
       const { context, page, hub } = await readOnceThenLeave(browser, reads);
       try {
-        const pushed = { ...withGuest()[GUEST_PREFERENCES], steamMaxThreadCount: null };
+        const pushed = { ...withGuest(STORED)[GUEST_PREFERENCES], steamMaxThreadCount: null };
         hub.send('UserPreferencesUpdated', { sessionId: GUEST_SESSION, preferences: pushed });
         await page.evaluate(settle);
         reads.mode = 'late';

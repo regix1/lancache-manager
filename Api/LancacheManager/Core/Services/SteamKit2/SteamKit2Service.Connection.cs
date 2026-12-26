@@ -39,15 +39,14 @@ public partial class SteamKit2Service
                     ReleaseLoginOwner(kept);
                 if (_loginAttempt is null && !_steamAuthRepository.IsIntegrationCurrent(_sessionAuthVersion))
                 {
-                    var snapshot = _steamAuthRepository.GetIntegrationSnapshot();
-                    if (!_steamAuthRepository.RunIfCurrent(snapshot.Version, () =>
-                    {
-                        var previous = _steamClient;
-                        InitializeSteamClient();
-                        _sessionCredential = null;
-                        _isLoggedOn = false;
-                        previous?.Disconnect();
-                    })) throw new OperationCanceledException();
+                    // Only a pending sign-in or a sign-out stops the session here. A save beside it and a container that uses
+                    // the saved login do not: the logon below reads the login again.
+                    if (_steamAuthRepository.GetCurrentIntegrationSnapshot() is null) throw new OperationCanceledException();
+                    var previous = _steamClient;
+                    InitializeSteamClient();
+                    _sessionCredential = null;
+                    _isLoggedOn = false;
+                    previous?.Disconnect();
                 }
             }
             // Another caller may finish the handoff while this request waits for the gate.
@@ -362,12 +361,11 @@ public partial class SteamKit2Service
         {
             _sessionCredential = null;
         }
-        var snapshot = _steamAuthRepository.GetIntegrationSnapshot();
-        var refreshToken = snapshot.Auth.RefreshToken;
-        var authMode = snapshot.Auth.Mode;
 
-        if (!UseAnonymousSession() && !string.IsNullOrEmpty(refreshToken) && authMode == SteamAuthMode.Authenticated.ToWireString()
-            && _steamAuthRepository.IsIntegrationCurrent(snapshot.Version))
+        // The login is read last, so a sign-in that starts during the check before it is still seen here.
+        if (!UseAnonymousSession() && _steamAuthRepository.GetCurrentIntegrationSnapshot() is { } snapshot
+            && snapshot.Auth.RefreshToken is { Length: > 0 } refreshToken
+            && snapshot.Auth.Mode == SteamAuthMode.Authenticated.ToWireString())
         {
             var username = snapshot.Auth.Username;
             lock (_loginOwnerLock)

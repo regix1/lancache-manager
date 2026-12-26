@@ -3,10 +3,8 @@ import test from 'node:test';
 import { turns } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn, ofType } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { mountDialog } from './schedule-dialog.mjs';
+import { mountCustomSchedule } from './schedule-dialog.mjs';
 
-const DIALOG =
-  'src/components/features/management/schedules/custom-schedule/CustomScheduleModal.tsx';
 const BASE_KEY = 'management.schedules.customSchedule';
 
 // Expressions the repeat controls cannot show; each has a run inside every window below.
@@ -53,11 +51,7 @@ const mountSchedule = async () => {
       return { status: 'saved' };
     }
   };
-  const { render, unmount } = await mountDialog(DIALOG, 'CustomScheduleModal', props, {
-    // The time zone menu is not read here, and its few hundred rows take most of each draw.
-    listZoneRegions: () => [],
-    useReaderClock: () => ({ use24Hour: true, useLocalTimezone: false, useUtc: true })
-  });
+  const { render, unmount } = await mountCustomSchedule(props);
   const boxes = () => elementsIn(render()).filter((element) => element.type === 'input');
   return {
     sent,

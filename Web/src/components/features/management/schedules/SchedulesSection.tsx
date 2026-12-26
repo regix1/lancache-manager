@@ -28,6 +28,7 @@ import type { CustomSchedule } from './custom-schedule/types';
 import { useCountdownTimer } from '@hooks/useCountdownTimer';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import { useManagerLoading } from '@hooks/useManagerLoading';
+import { useMinuteClock } from '@hooks/useMinuteClock';
 import { useOptimisticPending } from '@hooks/useOptimisticPending';
 import { useTimeoutCallback } from '@/hooks/useTimeoutCallback';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
@@ -602,6 +603,8 @@ const hasScheduleScanRun = (
 
 interface ScheduleRowProps {
   service: ServiceScheduleInfo;
+  /** Never read here: formatLastRun reads the clock itself, and a new value draws the memo row again. */
+  now: number;
   isAdmin: boolean;
   onIntervalChange: (key: string, intervalHours: number) => Promise<void>;
   onCustomScheduleChange: (
@@ -1383,6 +1386,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
   const { t } = useTranslation();
   const { defaultMode } = useScheduleDisplayModes();
   const { mockMode } = useMockMode();
+  const now = useMinuteClock();
   const [schedules, setSchedules] = useState<ServiceScheduleInfo[]>([]);
   const { isLoading, setLoading, markLoaded } = useManagerLoading(true);
   const [error, setError] = useState<string | null>(null);
@@ -2096,6 +2100,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
             <ScheduleRow
               key={service.key}
               service={service}
+              now={now}
               isAdmin={isAdmin}
               onIntervalChange={handleIntervalChange}
               onCustomScheduleChange={handleCustomScheduleChange}

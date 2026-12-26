@@ -15,7 +15,7 @@ import { server, settle, translator, withBrowser } from './transpile-module.mjs'
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH, timeout: 120000 };
 const en = translator('en');
-// How far after its answer each end time sits, and how far past it the clock then runs. Both stay
+// How far after its first answer each end time sits, and how far past it the clock then runs. Both stay
 // well under the live connection's 30 s timeout, counted from the page's load.
 const AHEAD_MS = 15000;
 const PAST_MS = 2000;
@@ -23,17 +23,19 @@ const PAST_MS = 2000;
 const EVENT_NAME = 'Winter LAN';
 const XBOX_TITLE = en('management.sections.integrations.xboxDaemonStatus.title');
 
-// When the last end time was answered, in ms since 1970: the page's clock runs from real time.
-let answeredMs = 0;
+// The end time of the open screen, in ms since 1970: the page's clock runs from real time. The first
+// answer sets it and every later one repeats it, since the page reads again while its clock runs.
+let endsMs = null;
 
-/** A route answering `paths` with a body built at request time, then `answers` for the rest. */
+/** A route answering `paths` with a body built around `endsMs`, then `answers` for the rest. */
 const answeredAt = (answers, paths) => {
   const rest = server(answers);
+  endsMs = null;
   return async (route) => {
     const { pathname } = new URL(route.request().url());
     if (route.request().method() === 'GET' && paths[pathname]) {
-      answeredMs = Date.now();
-      await route.fulfill({ json: paths[pathname](answeredMs) });
+      endsMs ??= Date.now() + AHEAD_MS;
+      await route.fulfill({ json: paths[pathname](endsMs) });
       return;
     }
     await rest(route);
@@ -49,13 +51,13 @@ const screens = [
         language: 'en',
         installedClock: true,
         route: answeredAt(adminAnswers, {
-          '/api/events': (now) => [
+          '/api/events': (ends) => [
             {
               ...eventRow(
                 7,
                 EVENT_NAME,
-                new Date(now - 3600000).toISOString(),
-                new Date(now + AHEAD_MS).toISOString()
+                new Date(ends - 3600000).toISOString(),
+                new Date(ends).toISOString()
               ),
               colorIndex: 2
             }
@@ -85,7 +87,7 @@ const screens = [
         installedClock: true,
         stored: { 'management-active-section': 'integrations' },
         route: answeredAt(adminAnswers, {
-          '/api/xbox/game-mappings/auth-status': (now) => ({
+          '/api/xbox/game-mappings/auth-status': (ends) => ({
             isAuthenticated: true,
             canManage: true,
             canSignIn: true,
@@ -96,7 +98,7 @@ const screens = [
             lastCollectionUtc: null,
             gamesDiscovered: 0,
             loginInProgress: false,
-            expiresAtUtc: new Date(now + AHEAD_MS).toISOString()
+            expiresAtUtc: new Date(ends).toISOString()
           })
         }),
         tab: 'management',
@@ -134,12 +136,12 @@ test('an end time read while drawing changes its text once it passes', runsIfPla
           `${screen.name}: before its end time it reads "${before}"`
         );
         const pageNow = await page.evaluate(() => Date.now());
-        const runMs = Math.max(0, answeredMs + AHEAD_MS - pageNow) + PAST_MS;
+        const runMs = Math.max(0, endsMs - pageNow) + PAST_MS;
         await page.clock.runFor(runMs);
         await page.evaluate(settle);
         const pageAfter = await page.evaluate(() => Date.now());
         assert.ok(
-          pageAfter > answeredMs + AHEAD_MS,
+          pageAfter > endsMs,
           `${screen.name}: the page's clock reads ${pageAfter}, not past the end time`
         );
         const after = await screen.read(page);

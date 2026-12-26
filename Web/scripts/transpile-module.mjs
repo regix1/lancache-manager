@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import i18next from 'i18next';
 import typescript from 'typescript';
@@ -865,6 +866,10 @@ export const withBrowser = async (body) => {
     await browser.close();
   }
 };
+
+/** A test whose `body` gets a fresh browser, skipped without `PLAYWRIGHT_PATH`. */
+export const browserTest = (name, body) =>
+  test(name, { skip: !process.env.PLAYWRIGHT_PATH }, () => withBrowser(body));
 
 const contentTypes = {
   '.html': 'text/html',

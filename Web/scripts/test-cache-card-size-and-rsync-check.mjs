@@ -2,8 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
-import { elementsIn, featureTree } from './component-tree.mjs';
-import { make, ordersOf, translator } from './transpile-module.mjs';
+import { elementsIn, featureTree, ofType } from './component-tree.mjs';
+import {
+  englishI18n,
+  loadNotificationModules,
+  make,
+  operationBusyFor,
+  operationRunRow,
+  ordersOf,
+  pushRun,
+  translator
+} from './transpile-module.mjs';
 
 /**
  * The Disk Cache Management card, drawn as it ships on a hook store with the shipped cache size
@@ -14,11 +23,15 @@ import { make, ordersOf, translator } from './transpile-module.mjs';
  *     "click Scan to calculate" empty state or the calculating spinner for a figure it already has.
  *   - The card asks the server whether rsync is installed. When that request fails, the card tells
  *     the user so, instead of drawing exactly what it draws when rsync is not installed.
+ *   - The disk that shows the running clear comes from the clear's own run, so a reload, another
+ *     window and a confirmation dialog that was closed again change nothing about it.
+ *   - The saved scan is read with a read-only cache folder too, and that read starts no scan.
  */
 
 const CARD = 'src/components/features/management/cache/CacheManager.tsx';
 const SIZE_STATE = 'src/contexts/CacheSizeContext.tsx';
 const translate = translator('en');
+const storeModules = await loadNotificationModules(englishI18n);
 
 /** A saved Cache Size scan, as GET /api/cache/size returns it. */
 const savedScan = {
@@ -86,9 +99,9 @@ const notificationsOf = (runList) => () => ({
 /**
  * The shipped card with the shipped cache size provider, both on one hook store. `api` answers the
  * card's and the provider's requests; `onError` is the card's error prop. `mode.mockMode` is read on
- * every draw, so a case turns demo mode on and off by setting it.
+ * every draw, so a case turns demo mode on and off by setting it. `runList` is what the run list holds.
  */
-const mountCard = async (api, onError, mode = { mockMode: false }) => {
+const mountCard = async (api, onError, mode = { mockMode: false }, cacheReadOnly = false) => {
   const handlers = new Map();
   const signalR = {
     on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
@@ -150,10 +163,10 @@ const mountCard = async (api, onError, mode = { mockMode: false }) => {
     }),
     useNotifications,
     useRepairEnd,
-    useOperationBusy: () => false,
+    useOperationBusy: (options) => operationBusyFor(options, runList.runs),
     useSelectionSet: () => ({ selected: new Set(['alpha']), toggle: () => undefined }),
     useDirectoryPermissionsContext: () => ({
-      cacheReadOnly: false,
+      cacheReadOnly,
       logsReadOnly: false,
       cacheExist: true,
       logsExist: true,
@@ -194,7 +207,7 @@ const mountCard = async (api, onError, mode = { mockMode: false }) => {
     runList.repairingRuns = [];
     return repairing;
   };
-  return { drawCard, settle, fire, endClearRepair, config };
+  return { drawCard, settle, fire, endClearRepair, config, runList };
 };
 
 test('a one-datasource clear keeps the cache size figure on the card while it reloads', async () => {
@@ -227,9 +240,7 @@ test('a one-datasource clear keeps the cache size figure on the card while it re
     assert.ok(clearButton, 'the card drew no Clear button for a datasource');
     clearButton.props.onClick({ stopPropagation: () => undefined });
     const confirming = await card.settle();
-    const dialog = elementsIn(confirming.at(-1)).find(
-      (element) => typeName(element) === 'ConfirmationModal'
-    );
+    const [dialog] = ofType(confirming.at(-1), 'ConfirmationModal');
     assert.equal(dialog?.props.opened, true, 'the Clear button did not open the confirm dialog');
     await dialog.props.onConfirm();
     await card.settle();
@@ -559,9 +570,7 @@ const clearAllRunning = async (deletesScanAt = RUN_END) => {
   assert.ok(clearAll, 'the card drew no Clear all item in its actions menu');
   clearAll.props.onClick();
   const confirming = await app.settle();
-  const dialog = elementsIn(confirming).find(
-    (element) => typeName(element) === 'ConfirmationModal'
-  );
+  const [dialog] = ofType(confirming, 'ConfirmationModal');
   assert.equal(dialog?.props.opened, true, 'Clear all did not open the confirm dialog');
   await dialog.props.onConfirm();
   await app.settle();
@@ -755,6 +764,134 @@ test('the disk cache card draws the delete mode saved in another window when the
     );
     assert.equal(removeAll?.props.variant, 'filled');
     assert.equal(preserve?.props.variant, 'default');
+  } finally {
+    globalThis.document = shippedDocument;
+  }
+});
+
+const quietApi = {
+  getCacheSize: async () => ({ ...savedScan }),
+  isRsyncAvailable: async () => ({ available: false })
+};
+
+/** A cache clear of `datasource` (null: of every disk) as the page's run list holds it. */
+const runningClear = (datasource, status = 'running') =>
+  storeModules.deriveRuns(
+    pushRun(
+      storeModules,
+      storeModules.createRunStoreState(),
+      operationRunRow('clear', {
+        operationType: 'cacheClearing',
+        name: 'Cache Clearing',
+        message: 'signalr.cacheClear.clearing',
+        status,
+        datasource
+      })
+    )
+  );
+
+/** The disks whose Clear button spins, and the words of "Clear all". */
+const busyClears = (tree) => {
+  const spinning = elementsIn(tree)
+    .filter((element) => typeName(element) === 'DatasourceListItem')
+    .filter((item) =>
+      elementsIn(item).some(
+        (element) =>
+          typeName(element) === 'Button' &&
+          element.props.color === 'destructive' &&
+          element.props.loading
+      )
+    )
+    .map((item) => item.props.name);
+  const menu = elementsIn(tree).find((element) => typeName(element) === 'SectionActionsMenu');
+  const clearAll = elementsIn(menu.props.children(() => undefined)).find(
+    (element) => typeName(element) === 'ActionMenuDangerItem'
+  );
+  return { spinning, clearAll: clearAll.props.children };
+};
+
+test('the spinner stands on the disk the running clear was asked for', async () => {
+  const shippedDocument = globalThis.document;
+  globalThis.document = tabDocument().page;
+  try {
+    const clearAll = translate('common.clearAll');
+    const clearing = translate('common.clearing');
+    // A page that was just loaded, or another window: this card never opened the dialog.
+    const card = await mountCard(quietApi, () => undefined);
+    await card.settle();
+    assert.deepEqual(busyClears(card.drawCard()), { spinning: [], clearAll });
+
+    card.runList.runs = runningClear('beta');
+    assert.deepEqual(busyClears(card.drawCard()), { spinning: ['beta'], clearAll });
+
+    card.runList.runs = runningClear(null);
+    assert.deepEqual(busyClears(card.drawCard()), { spinning: [], clearAll: clearing });
+
+    card.runList.runs = runningClear(null, 'queued');
+    assert.deepEqual(busyClears(card.drawCard()), { spinning: [], clearAll });
+  } finally {
+    globalThis.document = shippedDocument;
+  }
+});
+
+test('a dialog that was closed again moves no spinner, and keeps its words while it fades', async () => {
+  const shippedDocument = globalThis.document;
+  globalThis.document = tabDocument().page;
+  try {
+    const card = await mountCard(quietApi, () => undefined);
+    const opened = (await card.settle()).at(-1);
+    elementsIn(opened)
+      .find((element) => typeName(element) === 'Button' && element.props.color === 'destructive')
+      .props.onClick({ stopPropagation: () => undefined });
+    const [asking] = ofType(card.drawCard(), 'ConfirmationModal');
+    assert.equal(asking.props.opened, true, 'the Clear button did not open the dialog');
+    asking.props.onClose();
+
+    // Another window clears every disk.
+    card.runList.runs = runningClear(null);
+    const after = card.drawCard();
+    const [fading] = ofType(after, 'ConfirmationModal');
+    assert.equal(fading.props.opened, false);
+    assert.equal(
+      fading.props.title,
+      translate('management.cache.confirmClear', { datasource: 'alpha' })
+    );
+    assert.equal(fading.props.confirmLabel, asking.props.confirmLabel);
+    assert.deepEqual(busyClears(after), {
+      spinning: [],
+      clearAll: translate('common.clearing')
+    });
+  } finally {
+    globalThis.document = shippedDocument;
+  }
+});
+
+test('a read-only cache folder shows the saved size and starts no scan', async () => {
+  const shippedDocument = globalThis.document;
+  globalThis.document = tabDocument().page;
+  try {
+    const asked = [];
+    const card = await mountCard(
+      {
+        ...quietApi,
+        getCacheSize: async (force) => {
+          asked.push(force);
+          return { ...savedScan };
+        }
+      },
+      () => undefined,
+      { mockMode: false },
+      true
+    );
+    const shown = (await card.settle()).at(-1);
+    assert.equal(sizePanel(shown), 'the figure');
+    assert.deepEqual(
+      elementsIn(shown).filter((element) => element.props.children === 'earlier').length,
+      1,
+      'the time of the saved scan is missing'
+    );
+    assert.equal(asked.length, 1);
+    assert.notEqual(asked[0], true, 'the read started a scan');
   } finally {
     globalThis.document = shippedDocument;
   }

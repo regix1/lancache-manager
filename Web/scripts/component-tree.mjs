@@ -121,6 +121,14 @@ export const elementsIn = (node, field = undefined) => {
 export const ofType = (tree, name) =>
   elementsIn(tree).filter((element) => element.type?.name === name);
 
+/** Whether an element carries the class `name`. */
+export const hasClass = (element, name) =>
+  typeof element.props?.className === 'string' && element.props.className.split(' ').includes(name);
+
+/** Every drawn element that carries the class `name`. */
+export const withClass = (tree, name) =>
+  elementsIn(tree).filter((element) => hasClass(element, name));
+
 /** The texts of every string child in a drawn tree. */
 export const textsIn = (tree) =>
   elementsIn(tree).flatMap((element) =>

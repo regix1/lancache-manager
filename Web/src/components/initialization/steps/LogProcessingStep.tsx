@@ -239,7 +239,7 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
           setProcessing(true);
           setProgress({
             ...status,
-            progress: status.progress ?? 0
+            progress: status.percentComplete ?? 0
           });
         } else if (status.status?.toLowerCase() === 'completed' && sessionStartedRef.current) {
           // Processing already finished before component mounted

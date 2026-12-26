@@ -31,7 +31,8 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 /// <param name="BlockedByTarget">The target that blocker works on; null when it has none.</param>
 /// <param name="BlockedByTargetKind">The scope kind of <paramref name="BlockedByTarget"/>, the same values as
 /// <paramref name="TargetKind"/>; null when the blocker's scope is bulk.</param>
-/// <param name="BlockedByDatasource">The datasource that blocker works in when it is a log removal; null otherwise.</param>
+/// <param name="BlockedByDatasource">The datasource that blocker works in when it is a log removal or the clear of one
+/// datasource; null otherwise.</param>
 /// <param name="PreviousOperationId">The waiting operation this run took over from, set on its first row.</param>
 /// <param name="NextOperationId">The final operation doing this run's work after it handed it on (the end
 /// of the handoff chain), the same meaning as <see cref="OperationStatusResponse.NextOperationId"/>; null
@@ -62,7 +63,8 @@ internal sealed class RunVisibilityJsonConverter : JsonStringEnumConverter<RunVi
 /// then says it waits for downloads unless a blocker is named.</param>
 /// <param name="FailedDatasource">The datasource a failed log processing run stopped on, which its error key's text
 /// names; null for every other run.</param>
-/// <param name="Datasource">The datasource a log removal or a waiting request for one works in; null for every other run.</param>
+/// <param name="Datasource">The datasource a log removal or a waiting request for one works in, or the one a cache clear
+/// was asked for; null for a clear of all datasources and for every other run.</param>
 /// <param name="DatabaseError">The database error that stopped that datasource; null when there was none.</param>
 /// <param name="FailureReason">A failed run's key and the values its sentence names; null for every other run.</param>
 /// <param name="WaitingForLogLock">True while the run waits for the log file lock with no tracked operation holding it.</param>

@@ -78,6 +78,7 @@ test('an older prefill batch that fails last leaves every service panel in place
     {
       prefillConfigRequestRef,
       prefillChangedRef,
+      prefillLoadedRef: { current: new Set() },
       setDraftPrefill: () => undefined,
       fetch: start,
       ApiService: { getFetchOptions: () => ({}) },
@@ -138,6 +139,7 @@ const prefillBatchHarness = (services, startingError) => {
     {
       prefillConfigRequestRef,
       prefillChangedRef,
+      prefillLoadedRef: { current: new Set() },
       fetch: start,
       ApiService: { getFetchOptions: () => ({}) },
       assertOk: async (response) => response,

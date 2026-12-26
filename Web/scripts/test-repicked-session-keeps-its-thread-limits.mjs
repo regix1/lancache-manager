@@ -5,6 +5,7 @@ import { elementsIn } from './component-tree.mjs';
 import {
   DEFAULT_PREFERENCES,
   PREFILL_SERVICES,
+  guestSession,
   mountSessionPreferencesPane
 } from './session-preferences-pane.mjs';
 
@@ -19,12 +20,9 @@ import {
  */
 
 const ADMIN_SESSION_ID = 'admin-1';
-const SESSION = {
-  id: 'guest-1',
-  sessionType: 'guest',
-  isCurrentSession: false,
-  ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, true]))
-};
+const SESSION = guestSession(
+  Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, true]))
+);
 const STEAM_LIMIT = 8;
 const STEAM = PREFILL_SERVICES.find(
   (service) => service.preferenceThreadField === 'steamMaxThreadCount'

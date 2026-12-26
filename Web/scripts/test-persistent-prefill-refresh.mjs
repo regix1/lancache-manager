@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bindLifted, liftConstArrow, liftHookCallback, compileToUrl } from './transpile-module.mjs';
 import { failedAttempt, shownText } from './failure-attempt.mjs';
-import { mountContainers, NO_LOGIN_STORE, steamContainer } from './scheduled-containers.mjs';
+import {
+  containerListWait,
+  mountContainers,
+  NO_LOGIN_STORE,
+  steamContainer
+} from './scheduled-containers.mjs';
 
 const { mergePrefillRuns, dropUnlistedFinishedRuns } = await import(
   await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
@@ -386,6 +391,7 @@ test('a Stop settles while every slow list answer queues the next read', async (
     },
     setErrors: () => undefined,
     setErrorActions: () => undefined,
+    waitForContainerList: containerListWait({ setTimeout: setTimer, clearTimeout: clearTimer }),
     loadPersistentContainers: load,
     getErrorMessage: String
   });

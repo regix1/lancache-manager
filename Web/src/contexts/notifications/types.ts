@@ -111,6 +111,8 @@ export interface UnifiedNotification {
   targetKind?: RemoveJumpKind;
   /** Typed scope key paired with targetKind. */
   targetKey?: string;
+  /** The datasource the run was asked for, copied from its row; absent on a cache clear of all datasources. */
+  datasource?: string;
   /** UTC ISO timestamp until which a finished count's stored result stays usable. */
   resultExpiresAt?: string;
   /** Number of queued items still waiting behind the active item of a bulk removal. */

@@ -7,8 +7,10 @@ using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using static LancacheManager.Infrastructure.Utilities.SignalRNotifications;
 
@@ -126,11 +128,57 @@ public sealed class CacheClearRestoredWordingTests : IDisposable
         Assert.Equal(0, context.GetProperty("activeCount").GetInt32());
     }
 
+    // The speed is saved after the files are gone, so a settings file that cannot be written leaves a clear
+    // that worked, and a line in the log.
+    [Fact]
+    public async Task AClearWhoseSpeedCannotBeStoredEndsCompletedAsync()
+    {
+        var logger = new CapturingLogger<CacheClearingService>();
+        await using ClearRun run = await ClearRun.CreateAsync(_root, start: true, logger);
+        run.Cleaner.OnTicked = () => run.State.FailStateWrites = true;
+
+        Guid clearId = Assert.IsType<Guid>(await run.Clearing.StartCacheClearAsync());
+
+        OperationRun ended = await run.WaitForTerminalAsync(clearId);
+        Assert.Equal("completed", ended.Status);
+        Assert.Null(ended.FailureReason);
+        Assert.Null(run.State.GetCacheClearRate(CacheDeleteMode.Preserve));
+        Assert.Contains(logger.Entries, entry =>
+            entry.Level == LogLevel.Warning && entry.Exception is ServiceUnavailableException);
+    }
+
+    // The page puts its spinner on the disk the run row names. The progress names the disk in work, also during
+    // a clear of all, so only the row tells the two apart.
+    [Theory]
+    [InlineData("alpha")]
+    [InlineData(null)]
+    public async Task TheRunRowNamesTheDatasourceTheClearWasAskedForAsync(string? asked)
+    {
+        await using ClearRun live = await ClearRun.CreateAsync(Path.Combine(_root, "live"), start: true);
+        OperationRun? ticked = null;
+        live.Cleaner.OnTicked = () => ticked = Assert.Single(live.Repairs.Tracker.GetRuns().Runs);
+
+        Guid clearId = Assert.IsType<Guid>(await live.Clearing.StartCacheClearAsync(asked));
+
+        await live.WaitForTerminalAsync(clearId);
+        Assert.Equal("running", ticked!.Status);
+        Assert.Equal(asked, ticked.Datasource);
+        OperationRepair saved = live.State.LoadOperationRepairs().Single(repair => repair.Id == clearId);
+
+        // A restart restores the run from its saved record.
+        await using ClearRun restarted = await ClearRun.CreateAsync(Path.Combine(_root, "restarted"), start: false);
+        await restarted.Clearing.RestoreRepairAsync(saved, CancellationToken.None);
+
+        OperationRun restored = Assert.Single(
+            restarted.Repairs.Tracker.GetRuns().Runs, row => row.OperationId == clearId);
+        Assert.Equal(asked, restored.Datasource);
+    }
+
     internal sealed class ClearRun : IAsyncDisposable
     {
         private ClearRun(
             OperationRepairTests.RepairHarness repairs,
-            StateService state,
+            OperationRepairTests.FailingStateService state,
             FakeCleaner cleaner,
             CacheClearingService clearing,
             ScheduledRunReporterTests.CapturingNotificationService notifications)
@@ -143,12 +191,13 @@ public sealed class CacheClearRestoredWordingTests : IDisposable
         }
 
         public OperationRepairTests.RepairHarness Repairs { get; }
-        public StateService State { get; }
+        public OperationRepairTests.FailingStateService State { get; }
         public FakeCleaner Cleaner { get; }
         public CacheClearingService Clearing { get; }
         public ScheduledRunReporterTests.CapturingNotificationService Notifications { get; }
 
-        public static async Task<ClearRun> CreateAsync(string root, bool start)
+        public static async Task<ClearRun> CreateAsync(
+            string root, bool start, ILogger<CacheClearingService>? logger = null)
         {
             var cache = Path.Combine(root, "cache", "alpha");
             var logs = Path.Combine(root, "logs", "alpha");
@@ -181,7 +230,7 @@ public sealed class CacheClearRestoredWordingTests : IDisposable
             var notifications = new ScheduledRunReporterTests.CapturingNotificationService();
             var cleaner = new FakeCleaner(paths);
             var clearing = new CacheClearingService(
-                NullLogger<CacheClearingService>.Instance,
+                logger ?? NullLogger<CacheClearingService>.Instance,
                 notifications,
                 configuration,
                 paths,

@@ -1087,9 +1087,75 @@ public partial class XboxScheduledRefreshProgressTests
         await rig.AssertLoginIsFreeAsync();
     }
 
+    [Fact]
+    public async Task AnXboxSignInWhoseAccountCopyCannotBeWrittenEndsSignedInAndTheNextRenewalUsesItAsync()
+    {
+        using var rig = new RenewalRig();
+        rig.Storage.FailNextSave(accountCopy: true);
+
+        XboxDeviceCodeChallenge start = await rig.Service.StartLoginAsync(null, caller: rig.Owner).WaitAsync(RenewalRig.Limit);
+        await WaitForAsync(() => !rig.Service.GetAuthStatus().LoginInProgress);
+
+        XboxMappingAuthStatus status = rig.Service.GetAuthStatus(rig.Owner, start.AttemptId);
+        Assert.True(status.IsAuthenticated);
+        Assert.Equal(OperationStatus.Completed, status.LoginEnding?.Status);
+        Assert.Equal("replacement", rig.StoredToken());
+        Assert.NotEqual("original", rig.Storage.GetSavedLogin(rig.Owner.AccountId!.Value).RefreshToken);
+        await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit);
+        Assert.Equal(["replacement"], rig.Handler.SentTokens);
+    }
+
+    [Theory]
+    [InlineData("reconnect")]
+    [InlineData("refresh")]
+    public async Task AnXboxLoginThatCouldNotBeCheckedSaysSoUntilARenewalWorksAsync(string place)
+    {
+        using var rig = new RenewalRig();
+        Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
+        rig.Handler.OnRenewal = () => throw StubHttpMessageHandler.UnreachableException(timeout: true, "login.live.com");
+
+        await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit);
+
+        Assert.False(rig.Service.IsAuthenticated);
+        Assert.True(rig.Service.GetAuthStatus().LoginUnchecked);
+        Assert.NotEmpty(rig.Harness.Notifications.EventsFor(SignalREvents.XboxAuthStatusChanged));
+
+        rig.Handler.OnRenewal = null;
+        await rig.RunAsync(place).WaitAsync(RenewalRig.Limit);
+        Assert.True(rig.Service.IsAuthenticated);
+        Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
+    }
+
+    [Theory]
+    [InlineData("refusal")]
+    [InlineData("sign-out")]
+    [InlineData("sign-in")]
+    public async Task ARefusalASignOutAndASignInEndTheUncheckedXboxLoginAsync(string ending)
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.OnRenewal = () => throw StubHttpMessageHandler.UnreachableException(timeout: false, "login.live.com");
+        await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit);
+        Assert.True(rig.Service.GetAuthStatus().LoginUnchecked);
+
+        if (ending == "refusal")
+        {
+            rig.Handler.OnRenewal = () => throw new ValidationException("refused");
+            await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit);
+        }
+        else if (ending == "sign-out") await rig.Service.LogoutAsync(rig.Owner).WaitAsync(RenewalRig.Limit);
+        else
+        {
+            await rig.Service.StartLoginAsync(null, caller: rig.Owner).WaitAsync(RenewalRig.Limit);
+            await WaitForAsync(() => !rig.Service.GetAuthStatus().LoginInProgress);
+        }
+
+        Assert.Equal(ending == "sign-in", rig.Service.IsAuthenticated);
+        Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
+    }
+
     [Theory]
     [InlineData("refresh", false, "warned")]
-    [InlineData("refresh", true, "warned")]
+    [InlineData("refresh", true, "completed")]
     [InlineData("reconnect", false, "completed")]
     [InlineData("reconnect", true, "completed")]
     public async Task AnXboxRenewalWhoseSaveFailsKeepsTheNewLoginInForceUntilTheNextSaveWritesItAsync(
@@ -1101,6 +1167,7 @@ public partial class XboxScheduledRefreshProgressTests
         Assert.Equal(expectedEnd, await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
 
         Assert.True(rig.Service.IsAuthenticated);
+        Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
         Assert.Equal("renewed-1", rig.Storage.GetAuthData().RefreshToken);
         // The account's own copy is written after the main file.
         Assert.Equal(accountCopy ? "renewed-1" : "original", rig.StoredToken());

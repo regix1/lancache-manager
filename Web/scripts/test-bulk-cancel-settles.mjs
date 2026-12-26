@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mountBulkRemoval } from './bulk-removal-page.mjs';
+import { turns } from './component-hooks.mjs';
 import {
+  appTranslator,
   bindLifted,
   compileToUrl,
   liftConstArrow,
   loadNotificationModules,
+  nextRunRevision,
   operationRunRow,
   pushRun
 } from './transpile-module.mjs';
@@ -30,7 +34,7 @@ const moduleUrl = (source) =>
 const storeModules = await loadNotificationModules(
   moduleUrl('export default { t: (key) => key, exists: () => true };')
 );
-const { createRunStoreState, deriveNotifications, settleBulkCards } = storeModules;
+const { applyRun, createRunStoreState, deriveNotifications, settleBulkCards } = storeModules;
 
 /**
  * Builds fresh stub modules and a freshly compiled hook per test - data URLs are cached by
@@ -704,4 +708,109 @@ test('a timed-out item after X ends the batch canceled with warning, not failed'
   assert.equal(card.details.notificationType, 'warning');
   assert.equal(card.detailMessage, 'common.errors.changeNoAnswer');
   assert.notEqual(card.details.failedWithoutRun, true);
+});
+
+for (const [name, xFirst] of [
+  ['before', true],
+  ['after', false]
+])
+  test(`a canceled batch leaves once its item's failure is closed elsewhere, X pressed ${name} the id arrived`, async () => {
+    const { hook, react, notificationsModule } = await loadQueueHook(`failure-closed-${name}`);
+    const { notifications, updateNotification } = notificationsModule;
+    const { run } = hook.useBatchQueue();
+    let context;
+    let failItem;
+
+    const runPromise = run({
+      items: ['a', 'b'],
+      openNotification: openBatchCard(notifications),
+      processItem: (_item, ctx) => {
+        context = ctx;
+        return new Promise((_resolve, reject) => {
+          failItem = reject;
+        });
+      },
+      finalize: finalizeWith(updateNotification)
+    });
+
+    if (xFirst) clickCancel(notifications, react.__effects);
+    context.setOperationId('op-a');
+    if (!xFirst) clickCancel(notifications, react.__effects);
+    failItem(new Error('Game removal failed for a'));
+    await runPromise;
+
+    const card = notifications.find((n) => n.id === 'bulk');
+    assert.equal(card.status, 'failed', 'the batch must end red, or this case proves nothing');
+    assert.notEqual(card.details.failedWithoutRun, true, 'the item had a run of this batch');
+
+    const failure = operationRunRow('op-a', {
+      operationType: 'gameRemoval',
+      name: 'Game Removal',
+      status: 'failed',
+      error: 'disk full',
+      retained: true
+    });
+    const kept = settleBulkCards(
+      pushRun(storeModules, createRunStoreState(), failure, notifications),
+      notifications
+    );
+    assert.deepEqual(kept.release, [], 'the batch card stays while the failure is open');
+    const closed = pushRun(
+      storeModules,
+      kept.next,
+      { ...failure, closed: true, revision: nextRunRevision() },
+      notifications
+    );
+    assert.deepEqual(
+      settleBulkCards(closed, notifications).release,
+      ['bulk'],
+      'the failure was closed on another screen, but the red batch card stays'
+    );
+  });
+
+const warnedRemoval = (operationId) =>
+  operationRunRow(operationId, {
+    operationType: 'serviceRemoval',
+    name: 'Service Removal',
+    status: 'completed',
+    retained: true,
+    warnings: [{ stageKey: 'datasourcesFailed', context: { datasources: 'beta' } }]
+  });
+
+test('a batch that waits for an item which left something behind ends amber', async () => {
+  const page = mountBulkRemoval();
+  const items = ['steam', 'wsus'].map((service_name) => ({
+    kind: 'service',
+    service: { service_name }
+  }));
+  const running = page.shown().runCacheRemoval(items, {});
+  await turns(5);
+  assert.ok(page.runEnds.has('run-1'), 'the batch does not wait for its first item');
+
+  // The end the store reports for the row, handed to the waiting batch as the provider does.
+  const [warnedEnd] = applyRun(createRunStoreState(), warnedRemoval('run-1'), {
+    keepSuccessVisible: false,
+    localCards: [],
+    pushed: true
+  }).ended;
+  page.runEnds.get('run-1')(warnedEnd);
+  await turns(5);
+  page.runEnds.get('run-2')({ operationId: 'run-2', status: 'completed' });
+  await running;
+
+  assert.equal(page.card().status, 'completed');
+  assert.equal(page.card().details.notificationType, 'warning', 'the batch card ends green');
+  assert.equal(
+    page.card().detailMessage,
+    appTranslator.t('common.notifications.warnings.bulkItemsWarned', { count: 1 })
+  );
+});
+
+test('a closed row reports that its run left something behind', () => {
+  const [end] = applyRun(
+    createRunStoreState(),
+    { ...warnedRemoval('op-closed'), closed: true },
+    { keepSuccessVisible: false, localCards: [], pushed: true }
+  ).ended;
+  assert.equal(end.warned, true);
 });

@@ -563,9 +563,11 @@ public sealed class EpicTokenWriteTests
         using var rig = new RenewalRig();
         rig.Storage.FailNextSave(accountCopy);
 
-        Assert.Equal("failed", await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
+        // The main file holds the login, so a failed copy fails nothing.
+        Assert.Equal(accountCopy ? "completed" : "failed", await rig.RunAsync(place).WaitAsync(RenewalRig.Limit));
 
         Assert.True(rig.Service.IsAuthenticated);
+        Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
         Assert.Equal("renewed-1", rig.CurrentTokens?.RefreshToken);
         Assert.Equal("renewed-1", rig.Storage.GetAuthData().RefreshToken);
         // The account's own copy is written after the main file.
@@ -688,6 +690,24 @@ public sealed class EpicTokenWriteTests
         Assert.Equal("renewed-1", rig.StoredToken());
     }
 
+    /// <summary>The refresh renewed the login itself, and a container stores its new token while the refresh looks who is signed in.</summary>
+    [Fact]
+    public async Task ARunningRefreshGoesOnWhenAContainerStoresItsTokenBesideItsCheckOfTheLoginAsync()
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.OnLibrary = () =>
+        {
+            rig.Storage.SaveBesideNextRead(auth => auth.RefreshToken = "left-by-container");
+            return Task.CompletedTask;
+        };
+
+        Assert.Equal("completed", await rig.RunAsync("refresh").WaitAsync(RenewalRig.Limit));
+
+        await rig.Storage.SavedBesideRead.WaitAsync(RenewalRig.Limit);
+        Assert.Equal("left-by-container", rig.StoredToken());
+        Assert.Equal(1, rig.Storage.GetAuthData().GamesDiscovered);
+    }
+
     [Fact]
     public async Task AContainerThatAsksDuringARenewalWaitsAndGetsTheNewLoginWhileTheStatusAnswersAtOnceAsync()
     {
@@ -797,6 +817,73 @@ public sealed class EpicTokenWriteTests
         await Record.ExceptionAsync(() => renewal.WaitAsync(RenewalRig.Limit));
         Assert.True(renewal.IsCompleted, "the renewal still waits for the sign-in's mapping");
         Assert.False(rig.Service.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task ASignInWhoseAccountCopyCannotBeWrittenEndsSignedInAndTheNextRenewalUsesItAsync()
+    {
+        using var rig = new RenewalRig();
+        EpicLoginUrlResponse start = await rig.Service.GetAuthorizationUrl(rig.Owner);
+        rig.Storage.FailNextSave(accountCopy: true);
+
+        await rig.Service.OnAuthCodeReceivedAsync("code", caller: rig.Owner, attemptId: start.AttemptId).WaitAsync(RenewalRig.Limit);
+
+        EpicMappingAuthStatus status = rig.Service.GetAuthStatus(rig.Owner, start.AttemptId);
+        Assert.True(status.IsAuthenticated);
+        Assert.Equal(OperationStatus.Completed, status.LoginEnding?.Status);
+        Assert.Equal("for-the-container", rig.StoredToken());
+        Assert.NotEqual("original", rig.Storage.GetSavedLogin(rig.Owner.AccountId!.Value).RefreshToken);
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => Field("_processingLogin").GetValue(rig.Service) is null);
+        Assert.Equal("completed", await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit));
+        Assert.Equal(["for-the-container"], rig.Handler.SentTokens);
+    }
+
+    [Fact]
+    public async Task ALoginThatCouldNotBeCheckedSaysSoUntilARenewalWorksAsync()
+    {
+        using var rig = new RenewalRig();
+        Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
+        rig.Handler.OnRenewal = () => throw StubHttpMessageHandler.UnreachableException(
+            timeout: false, "account-public-service-prod.ol.epicgames.com");
+
+        Assert.Equal("failed", await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit));
+
+        Assert.False(rig.Service.IsAuthenticated);
+        Assert.True(rig.Service.GetAuthStatus().LoginUnchecked);
+        Assert.True(rig.StatusEvents > 0, "no page was told to read the status again");
+
+        rig.Handler.OnRenewal = null;
+        Assert.Equal("completed", await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit));
+        Assert.True(rig.Service.IsAuthenticated);
+        Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
+    }
+
+    [Theory]
+    [InlineData("refusal")]
+    [InlineData("sign-out")]
+    [InlineData("sign-in")]
+    public async Task ARefusalASignOutAndASignInEndTheUncheckedLoginAsync(string ending)
+    {
+        using var rig = new RenewalRig();
+        rig.Handler.OnRenewal = () => throw StubHttpMessageHandler.UnreachableException(
+            timeout: true, "account-public-service-prod.ol.epicgames.com");
+        await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit);
+        Assert.True(rig.Service.GetAuthStatus().LoginUnchecked);
+
+        if (ending == "refusal")
+        {
+            rig.Handler.OnRenewal = () => throw new ValidationException("refused");
+            await rig.RunAsync("reconnect").WaitAsync(RenewalRig.Limit);
+        }
+        else if (ending == "sign-out") await rig.Service.LogoutAsync(rig.Owner).WaitAsync(RenewalRig.Limit);
+        else
+        {
+            EpicLoginUrlResponse start = await rig.Service.GetAuthorizationUrl(rig.Owner);
+            await rig.Service.OnAuthCodeReceivedAsync("code", caller: rig.Owner, attemptId: start.AttemptId).WaitAsync(RenewalRig.Limit);
+        }
+
+        Assert.Equal(ending == "sign-in", rig.Service.IsAuthenticated);
+        Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
     }
 
     private const string WaitingStage = "common.notifications.operationWaiting";
@@ -952,9 +1039,26 @@ public sealed class EpicTokenWriteTests
         : EpicAuthStorageService(NullLogger<EpicAuthStorageService>.Instance, paths, encryption)
     {
         private bool? _failNext;
+        private readonly SaveBesideRead _besideRead = new();
 
         /// <summary>The next write of the main login file, or of the account's own copy, fails once.</summary>
         public void FailNextSave(bool accountCopy) => _failNext = accountCopy;
+
+        public Task SavedBesideRead => _besideRead.Saved;
+
+        /// <summary>Another caller saves the login right after the next <see cref="GetIntegrationSnapshot"/> read it.</summary>
+        public void SaveBesideNextRead(Action<EpicAuthData> updater) => _besideRead.OnNextRead(() =>
+        {
+            UpdateAuthData(updater);
+            return Task.CompletedTask;
+        });
+
+        public override (long Version, EpicAuthData Auth) GetIntegrationSnapshot()
+        {
+            (long Version, EpicAuthData Auth) snapshot = base.GetIntegrationSnapshot();
+            _besideRead.AfterRead(SyncRoot, snapshot.Version, () => IntegrationVersion);
+            return snapshot;
+        }
 
         protected override PersistedEpicAuthData SaveFile(string path, EpicAuthData login, bool savedLogin = false)
         {

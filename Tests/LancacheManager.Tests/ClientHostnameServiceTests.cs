@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
 using DnsClient;
@@ -365,6 +367,75 @@ public sealed class ClientHostnameServiceTests
 
         Assert.Empty(outcome.Addresses);
         Assert.Equal(ClientAddressLookupReason.NoResolver, outcome.Reason);
+    }
+
+    [Theory]
+    [InlineData("empty,knows", ClientAddressLookupReason.None)]
+    [InlineData("missing,knows", ClientAddressLookupReason.None)]
+    [InlineData("refuses,knows", ClientAddressLookupReason.None)]
+    [InlineData("silent,silent,silent,knows", ClientAddressLookupReason.None)]
+    [InlineData("missing,silent", ClientAddressLookupReason.NoRecords)]
+    [InlineData("silent,empty", ClientAddressLookupReason.NoRecords)]
+    [InlineData("silent,refuses", ClientAddressLookupReason.ResolverTimeout)]
+    public async Task AForwardLookupAsksEachDnsServerUntilOneNamesAnAddressAsync(
+        string servers, ClientAddressLookupReason expected)
+    {
+        List<HostnameResolver> chain = [];
+        List<IAsyncDisposable> answering = [];
+        List<UdpClient> silent = [];
+        try
+        {
+            foreach (string server in servers.Split(','))
+            {
+                int port;
+                if (server == "silent")
+                {
+                    UdpClient socket = new(new IPEndPoint(IPAddress.Loopback, 0));
+                    silent.Add(socket);
+                    port = ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
+                }
+                else
+                {
+                    StatusCheckTests.LoopbackDnsServer dns = new(
+                        server switch { "missing" => 0x8183, "refuses" => 0x8185, _ => 0x8180 },
+                        server == "knows" ? IPAddress.Parse("10.0.0.9") : null);
+                    answering.Add(dns);
+                    port = dns.Port;
+                }
+
+                chain.Add(new HostnameResolver(
+                    new LookupClient(new LookupClientOptions(new IPEndPoint(IPAddress.Loopback, port))
+                    {
+                        Timeout = TimeSpan.FromSeconds(2),
+                        Retries = 0
+                    }),
+                    $"10.0.0.{chain.Count + 1}"));
+            }
+
+            ClientHostnameService service = CreateService(enabled: true, _ => null);
+            // The service asks port 53 of each server. Its kept chain takes servers on free ports here.
+            typeof(ClientHostnameService)
+                .GetField("_cachedResolver", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(service, new CachedResolver(
+                    chain, DateTime.UtcNow.AddMinutes(10), new HashSet<string>(), TimeSpan.FromMinutes(10)));
+
+            Stopwatch elapsed = Stopwatch.StartNew();
+            ClientAddressLookupOutcome outcome =
+                await service.ResolveAddressesAsync("gaming-pc.lan", CancellationToken.None);
+
+            Assert.Equal(expected, outcome.Reason);
+            Assert.Equal(expected == ClientAddressLookupReason.None ? ["10.0.0.9"] : [], outcome.Addresses);
+            // The page gives up after 30 seconds.
+            Assert.InRange(elapsed.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(20));
+        }
+        finally
+        {
+            silent.ForEach(socket => socket.Dispose());
+            foreach (IAsyncDisposable dns in answering)
+            {
+                await dns.DisposeAsync();
+            }
+        }
     }
 
     [Fact]
@@ -1148,9 +1219,8 @@ public sealed class ClientHostnameServiceTests
             Assert.Equal(new[] { "172.16.1.222", "172.16.2.98" }, cachedResolvers.Select(resolver => resolver.Address));
         }
 
-        HostnameResolver? next = await service.GetLookupClientAsync(CancellationToken.None);
-        Assert.NotNull(next);
-        Assert.Equal("172.16.1.222", next.Address);
+        CachedResolver next = await service.GetLookupClientsAsync(null, CancellationToken.None);
+        Assert.Equal("172.16.1.222", next.Resolvers[0].Address);
         Assert.Equal(1, Volatile.Read(ref detectCalls));
     }
 

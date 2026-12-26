@@ -281,6 +281,25 @@
   }
 }
 
+/* The longest name takes 69px, and below 380px the switch leaves it less than 72px: at 320px it
+   stood on top of every name. So the switch goes under the icon and name, at the row's left edge
+   like the pane's other switches and the dropdowns below it. */
+@media (max-width: 379.98px) {
+  .users-svc {
+    grid-template-columns: 1.875rem minmax(0, 1fr);
+  }
+
+  .users-svc > button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  /* The name line is lower than the switch was, so a row after a warning needs the rows' gap. */
+  .users-svc__warning + .users-svc {
+    margin-top: 0.75rem;
+  }
+}
+
 /* From 1280px: at 1024px the pane is about 510px wide, and two 10rem columns beside the switch
    left the service name 8px, so "Steam" ran into its switch. */
 @media (min-width: 1280px) {

@@ -15,7 +15,10 @@ import { Alert } from '@components/ui/Alert';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
 import FormField from '@components/ui/FormField';
 import { PostgresConnectionFields } from '@components/ui/PostgresConnectionFields';
-import type { PostgresConnectionField } from '@components/ui/PostgresConnectionFields.types';
+import type {
+  PostgresConnectionField,
+  PostgresConnectionValues
+} from '@components/ui/PostgresConnectionFields.types';
 import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { formatCount } from '@utils/formatters';
@@ -25,13 +28,16 @@ import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import {
   IMPORT_CANCELED_STAGE_KEY,
   type ImportResult,
-  type ValidationResult,
-  type PostgresConnectionConfig
+  type ValidationResult
 } from '@/types/migration';
 import './DatabaseImportForm.css';
 
 // The server answers for an ended run for about 5 minutes, so the reads must come well within that.
 const FOLLOW_READ_MS = 10_000;
+
+// Shown in an empty field, and sent for it.
+const DEFAULT_PORT = '5432';
+const DEFAULT_BATCH_SIZE = '1000';
 
 /** The import this form started, until it has ended. */
 interface SentImport {
@@ -63,16 +69,16 @@ export function DatabaseImportForm({
 }: DatabaseImportFormProps) {
   const { t } = useTranslation();
 
-  const [pgConfig, setPgConfig] = useState<PostgresConnectionConfig>({
+  const [pgConfig, setPgConfig] = useState<PostgresConnectionValues>({
     host: 'localhost',
-    port: 5432,
+    port: DEFAULT_PORT,
     database: 'lancache',
     username: 'lancache',
     password: ''
   });
   const [showRawConnectionString, setShowRawConnectionString] = useState(false);
   const [rawConnectionString, setRawConnectionString] = useState('');
-  const [batchSize, setBatchSize] = useState(1000);
+  const [batchSize, setBatchSize] = useState(DEFAULT_BATCH_SIZE);
   const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [validating, setValidating] = useState(false);
@@ -246,10 +252,7 @@ export function DatabaseImportForm({
   };
 
   const handlePostgresFieldChange = (field: PostgresConnectionField, value: string) => {
-    setPgConfig((prev) => ({
-      ...prev,
-      [field]: field === 'port' ? parseInt(value) || 5432 : value
-    }));
+    setPgConfig((prev) => ({ ...prev, [field]: value }));
     resetValidation();
   };
 
@@ -260,7 +263,7 @@ export function DatabaseImportForm({
     // which the parser reads as not given.
     const quoted = (value: string): string =>
       value === '' ? '' : `"${value.replace(/"/g, '""')}"`;
-    return `Host=${quoted(host.trim())};Port=${port};Database=${quoted(database)};Username=${quoted(username)};Password=${quoted(password)}`;
+    return `Host=${quoted(host.trim())};Port=${Number(port.trim() || DEFAULT_PORT)};Database=${quoted(database)};Username=${quoted(username)};Password=${quoted(password)}`;
   };
 
   const handleValidate = async () => {
@@ -270,6 +273,20 @@ export function DatabaseImportForm({
         valid: false,
         message: '',
         stageKey: 'initialization.importHistorical.pleaseEnter'
+      });
+      return;
+    }
+
+    const port = pgConfig.port.trim();
+    if (
+      !showRawConnectionString &&
+      port !== '' &&
+      (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
+    ) {
+      setValidationResult({
+        valid: false,
+        message: '',
+        stageKey: 'initialization.externalDb.errors.portRange'
       });
       return;
     }
@@ -308,7 +325,11 @@ export function DatabaseImportForm({
 
     try {
       showImportResult(
-        await ApiService.importFromLancacheManager(cs, batchSize, overwriteExisting)
+        await ApiService.importFromLancacheManager(
+          cs,
+          parseInt(batchSize) || Number(DEFAULT_BATCH_SIZE),
+          overwriteExisting
+        )
       );
     } catch (error: unknown) {
       const status = error instanceof ApiError ? error.status : null;
@@ -345,13 +366,7 @@ export function DatabaseImportForm({
       <div className="database-import-form__postgres-fields">
         {!showRawConnectionString && (
           <PostgresConnectionFields
-            values={{
-              host: pgConfig.host,
-              port: String(pgConfig.port),
-              database: pgConfig.database,
-              username: pgConfig.username,
-              password: pgConfig.password
-            }}
+            values={pgConfig}
             labels={{
               host: t('initialization.postgresFields.host'),
               port: t('initialization.postgresFields.port'),
@@ -360,6 +375,7 @@ export function DatabaseImportForm({
               password: t('initialization.postgresFields.password')
             }}
             onFieldChange={handlePostgresFieldChange}
+            portPlaceholder={DEFAULT_PORT}
             inputClassName="w-full px-3 py-2.5 themed-input"
             disabled={isDisabled}
           />
@@ -428,7 +444,8 @@ export function DatabaseImportForm({
               {...noAutofill}
               type="number"
               value={batchSize}
-              onChange={(e) => setBatchSize(parseInt(e.target.value) || 1000)}
+              onChange={(e) => setBatchSize(e.target.value)}
+              placeholder={DEFAULT_BATCH_SIZE}
               min="100"
               max="10000"
               step="100"

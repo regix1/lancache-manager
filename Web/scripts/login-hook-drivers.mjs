@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createComponent, reactUrl } from './component-hooks.mjs';
+import { createComponent, reactUrl, turns } from './component-hooks.mjs';
 import { isTimeoutError } from './failure-attempt.mjs';
 import {
   bindLifted,
@@ -285,7 +285,7 @@ async function persistent(storage, service = 'Steam', rearm = false, errorUrl = 
     handlers,
     // The one read the push hook makes when the socket comes back.
     reconnect: () => globalThis.loginTest.reconnect(),
-    // The platform hook at `path` (Xbox, Epic), run on this driver's core hook and store.
+    // The platform hook at `path` (Steam, Epic, Xbox), run on this driver's core hook and store.
     async platformHook(path) {
       return import(
         await compileToUrl(path, {
@@ -391,6 +391,28 @@ const sendCode = (signIn, type) => {
   return signIn.render().actions.handleAuthenticate();
 };
 
+/** The Prefill page of `flow` at the code step of `service`, whose daemon asks for `type` with `fields`. */
+const pageAtCodeStep = async (flow, service, type, fields) => {
+  const page = await flow.sessionDriver(service);
+  flow.startReply = async () => ask('code-1', type, fields);
+  void page.logIn();
+  await turns(3);
+  return page;
+};
+
+/** The sign-in window of the container of `flow`, at the same step. */
+const containerAtCodeStep = async (flow, service, type, fields) => {
+  flow.reply = { ...challenge('code-1', type), ...fields, sessionId: 'session' };
+  await flow.start();
+  const hook = `usePersistent${service}Auth`;
+  const { [hook]: useContainerAuth } = await flow.platformHook(`../src/hooks/${hook}.ts`);
+  const component = createComponent();
+  return {
+    render: () => component.render(() => useContainerAuth()),
+    unmount: component.unmount
+  };
+};
+
 /** A persistent Steam sign-in at its code step, showing a failure. */
 const persistentCodeStep = async () => {
   const flow = await persistent(new MemoryStorage());
@@ -476,11 +498,13 @@ export {
   challenge,
   CODE_STEPS,
   codeDuringPhoneWait,
+  containerAtCodeStep,
   deferred,
   getAuthStage,
   logoutOf,
   messages,
   openTabOn,
+  pageAtCodeStep,
   permissions,
   persistent,
   persistentCodeStep,

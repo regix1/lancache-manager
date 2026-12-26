@@ -29,6 +29,8 @@ export interface SteamLoginFlowState {
    *  inside themselves: they cover the notification bar, so a failure that only lands there is
    *  invisible to the person looking at the login. */
   error: string | null;
+  /** The i18n key `error` was translated from, when the sign-in's own hook names one. */
+  errorKey?: string;
 }
 
 export interface SteamAuthActions {

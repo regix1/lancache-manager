@@ -8,7 +8,8 @@ import { server, settle, translator, withBrowser } from './transpile-module.mjs'
 // has never signed in. That account then signs in from another browser: the server answers the next
 // session and account reads with its new session and the new session's preferences, and sends the
 // live events of that sign-in. The test reads whether the open pane shows the new session's
-// preferences with no reload and no second pick. Runs only with PLAYWRIGHT_PATH set to a
+// preferences with no reload and no second pick. A second test deletes that session while the list
+// could not be read again, and presses Retry. Runs only with PLAYWRIGHT_PATH set to a
 // playwright-core install whose Chromium is downloaded.
 
 const translate = translator('en');
@@ -205,6 +206,66 @@ const paneHeadings = () =>
   [...globalThis.document.querySelectorAll('.split-view-detail h3')]
     .filter((heading) => heading.getClientRects().length > 0)
     .map((heading) => heading.textContent.replace(/\s+/g, ' ').trim());
+
+test(
+  'one Retry marks the box in the list and the box in the pane while the open session is gone',
+  { skip: !process.env.PLAYWRIGHT_PATH },
+  () =>
+    withBrowser(async (browser) => {
+      const answers = answersBefore();
+      signInNewAccount(answers);
+      const base = server(answers);
+      let held = null;
+      let fails = false;
+      let reads = 0;
+      const { context, page, hub } = await openUsers(browser, {
+        width: 1440,
+        language: 'en',
+        route: async (route) => {
+          if (new URL(route.request().url()).pathname !== '/api/sessions') return base(route);
+          reads += 1;
+          await held?.promise;
+          return fails ? route.fulfill({ status: 500, json: {} }) : base(route);
+        }
+      });
+      try {
+        await hub.handshakesReach(1);
+        await pickFilter(page, translate, 'activeSessions.accountFilter');
+        await pickRow(page, translate, newName);
+        await pickFilter(page, translate, 'user.panes.list.filters.signedIn');
+        const boxes = page
+          .locator('.alert', { hasText: translate('activeSessions.initialLoadFailed') })
+          .locator('visible=true');
+
+        // A later read fails over the loaded rows, and then the session in the open pane is deleted.
+        fails = true;
+        hub.send('UserSessionRevoked', { sessionId: 'another-session' });
+        await boxes.first().waitFor();
+        hub.send('UserSessionDeleted', { sessionId: newSessionId, sessionType: 'user' });
+        await boxes.nth(1).waitFor();
+
+        held = Promise.withResolvers();
+        fails = false;
+        const before = reads;
+        const retries = boxes.locator('.alert-action button');
+        await retries.first().click();
+        await page.evaluate(settle);
+        const busy = await retries.evaluateAll((all) =>
+          all.map((button) => button.getAttribute('aria-disabled'))
+        );
+        assert.deepEqual(busy, ['true', 'true'], 'a Retry looks idle while the list is read');
+        await retries.evaluateAll((all) => all.forEach((button) => button.click()));
+        await page.evaluate(settle);
+        assert.equal(reads, before + 1, 'a second press sent another read');
+
+        held.resolve();
+        await boxes.first().waitFor({ state: 'detached' });
+        assert.equal(await boxes.count(), 0);
+      } finally {
+        await context.close();
+      }
+    })
+);
 
 test(
   "the open pane of an account that never signed in shows its new session's preferences once it signs in",

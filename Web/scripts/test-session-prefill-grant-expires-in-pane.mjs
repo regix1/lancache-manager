@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
 import { elementsIn } from './component-tree.mjs';
-import { PREFILL_SERVICES, mountPane } from './session-preferences-pane.mjs';
+import { PREFILL_SERVICES, guestSession, mountPane } from './session-preferences-pane.mjs';
 
 /**
  * Users > a guest session > Prefill access. An admin opens a guest session that holds a time-bound
@@ -27,17 +27,15 @@ const prefillToggle = (pane, service) => {
 };
 
 /** Builds a guest session whose `grantedService` expires at `expiresAt`. */
-const guestSessionWithGrant = (grantedService, expiresAt) => ({
-  id: 'guest-1',
-  sessionType: 'guest',
-  isCurrentSession: false,
-  ...Object.fromEntries(
-    PREFILL_SERVICES.flatMap((service) => [
-      [service.sessionEnabledField, service.id === grantedService.id],
-      [service.sessionExpiresAtField, service.id === grantedService.id ? expiresAt : null]
-    ])
-  )
-});
+const guestSessionWithGrant = (grantedService, expiresAt) =>
+  guestSession(
+    Object.fromEntries(
+      PREFILL_SERVICES.flatMap((service) => [
+        [service.sessionEnabledField, service.id === grantedService.id],
+        [service.sessionExpiresAtField, service.id === grantedService.id ? expiresAt : null]
+      ])
+    )
+  );
 
 test('a guest prefill grant toggle in SessionPreferences flips off once its expiry passes', async () => {
   assert.ok(PREFILL_SERVICES.length > 0, 'no prefill service was checked');

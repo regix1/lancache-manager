@@ -17,7 +17,12 @@ import {
 } from '@utils/eventColors';
 import { clampToViewport, POPOVER_GUTTER_PX } from '@utils/viewportClamp';
 import { type AnchorRect } from '@hooks/useAnchorFollow';
-import { useAnchoredPanel, type PanelPlacement, type PanelSpace } from '@hooks/useAnchoredPanel';
+import {
+  placeBelowAnchor,
+  useAnchoredPanel,
+  type PanelPlacement,
+  type PanelSpace
+} from '@hooks/useAnchoredPanel';
 import { Tooltip } from '@components/ui/Tooltip';
 import Badge from '@components/ui/Badge';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
@@ -29,8 +34,10 @@ import type { Event } from '../../../types';
 // Gap between the anchor day column and the popover's near edge, preserved from
 // the original percentage-based offset.
 const EXPANDED_DAY_POPOVER_GAP_PX = 8;
-// Drop below the week row's top edge so the row's own date numbers stay readable.
-const EXPANDED_DAY_POPOVER_DROP_PX = 4;
+// The line of date numbers and counts at the week row's top edge. The list opens beside it, never
+// over it, so a second click on the count still reaches the count.
+const EXPANDED_DAY_LINE_HEIGHT_PX = 30;
+const EXPANDED_DAY_LINE_GAP_PX = 4;
 // Pre-measurement guess, matching the className's max-w-[260px] below; the real
 // width is measured off the rendered node once it exists.
 const EXPANDED_DAY_POPOVER_MAX_WIDTH_PX = 260;
@@ -58,14 +65,23 @@ function computeExpandedDayPopoverPosition(
 
   const left = clampToViewport(desiredLeft, popoverWidth, viewportWidth, POPOVER_GUTTER_PX);
 
-  // A day in the last week row holds its popover below most of the viewport, so
-  // clamping the top is what keeps a tall list of events fully on screen.
-  const top = clampToViewport(
-    rowRect.top + EXPANDED_DAY_POPOVER_DROP_PX,
-    popoverHeight,
-    viewportHeight,
-    POPOVER_GUTTER_PX
+  const beside = placeBelowAnchor(
+    {
+      anchor: { ...rowRect, bottom: rowRect.top + EXPANDED_DAY_LINE_HEIGHT_PX },
+      panelWidth: popoverWidth,
+      panelHeight: popoverHeight,
+      viewportWidth,
+      viewportHeight,
+      gutter: POPOVER_GUTTER_PX
+    },
+    'left',
+    EXPANDED_DAY_LINE_GAP_PX
   );
+  // A list with too little room on both sides of the line covers it, so that it stays whole.
+  const top =
+    beside.availableHeight === undefined
+      ? beside.top
+      : clampToViewport(beside.top, popoverHeight, viewportHeight, POPOVER_GUTTER_PX);
 
   return { left, top, openUpward: false };
 }
@@ -99,7 +115,15 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
   // block starts at 640: a query that includes 640 puts the component in phone mode on the
   // exact pixel where the CSS has already switched to desktop tokens.
   const isMobile = useMediaQuery('(max-width: 639.98px)');
-  const [currentMonth, setCurrentMonth] = useState(() => new Date());
+  // The date it is now in the zone the events are drawn in.
+  const getToday = (): Date => {
+    const { year, month, day } = getDateInTimezone(
+      new Date(),
+      getEffectiveTimezone(useLocalTimezone, useUtcTimezone)
+    );
+    return new Date(year, month, day);
+  };
+  const [currentMonth, setCurrentMonth] = useState(getToday);
   const [expandedDay, setExpandedDay] = useState<{ day: number; weekIndex: number } | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const weekRowRef = useRef<HTMLDivElement>(null);
@@ -118,7 +142,13 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
     if (expandedDay === null) return;
 
     const handleClickOutside = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      // The count that opened the list closes it with its own click.
+      if (
+        popoverRef.current &&
+        !popoverRef.current.contains(target) &&
+        !lastDayButtonRef.current?.contains(target)
+      ) {
         setExpandedDay(null);
       }
     };
@@ -217,15 +247,10 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
     return Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
   };
 
-  // Which day counts as today, and which days are already gone, are read from the browser's own
-  // calendar. The event modal and its two date pickers build their minimum date from a browser-local
-  // midnight, so reading today through the display timezone instead let the grid gray out and refuse
-  // a click on a day the modal was still happily accepting. currentMonth is itself a browser-local
-  // date, so both sides of the comparison speak the same calendar and the numbers compare directly.
-  // getEventsForDay keeps binning events with getDateInTimezone in the display timezone, because
-  // that is what decides which cell an event belongs in.
+  // The ring of today follows the display timezone, as getEventsForDay does, so it stands on the
+  // day of an event that runs now.
   const isToday = (day: number): boolean => {
-    const today = new Date();
+    const today = getToday();
 
     return (
       currentMonth.getFullYear() === today.getFullYear() &&
@@ -234,6 +259,11 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
     );
   };
 
+  // Which days are already gone is read from the browser's own calendar. The event modal and its two
+  // date pickers build their minimum date from a browser-local midnight, so reading it through the
+  // display timezone instead let the grid gray out and refuse a click on a day the modal was still
+  // happily accepting. currentMonth is itself a browser-local date, so both sides of the comparison
+  // speak the same calendar and the numbers compare directly.
   const isPastDay = (day: number): boolean => {
     const today = new Date();
 
@@ -247,7 +277,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
   };
 
   const goToToday = () => {
-    setCurrentMonth(new Date());
+    setCurrentMonth(getToday());
   };
 
   const daysInMonth = getDaysInMonth(currentMonth);
@@ -390,8 +420,8 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
 
   /**
    * The popover hangs off the expanded WEEK ROW and its left edge comes from the day's
-   * column index, so the shared below/above placement does not apply. The row itself is
-   * the anchor the popover follows.
+   * column index, so the shared below/above placement only picks its side of the row's
+   * line of numbers. The row itself is the anchor the popover follows.
    */
   const placeExpandedDayPopover = useCallback(
     (space: PanelSpace): PanelPlacement => {
@@ -449,7 +479,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
   });
 
   // Check if current view includes today
-  const now = new Date();
+  const now = getToday();
   const isCurrentMonth =
     currentMonth.getFullYear() === now.getFullYear() && currentMonth.getMonth() === now.getMonth();
 

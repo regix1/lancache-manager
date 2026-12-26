@@ -13,11 +13,17 @@ interface SteamAuthOptions {
 export function useSteamAuthentication(options: SteamAuthOptions = {}) {
   const { autoStartPics = false, onSuccess, onError } = options;
   const { authenticationEnabled, authMode, accountId, sessionId } = useAuth();
-  const { access, steamAuthMode, error, refreshSteamAuth } = useSteamAuth();
+  const { access, steamAuthMode, error, refreshSteamAuth, setSteamAuthMode, setUsername } =
+    useSteamAuth();
 
   return useSteamLoginFlow({
     loginUrl: '/api/steam-auth/login',
-    onSuccess,
+    // The Steam card names the account that was signed in until the next status read lands.
+    onSuccess: (message, username) => {
+      setSteamAuthMode('authenticated');
+      setUsername(username);
+      onSuccess?.(message);
+    },
     onError,
     integration: {
       identity: JSON.stringify([authenticationEnabled, authMode, accountId, sessionId]),

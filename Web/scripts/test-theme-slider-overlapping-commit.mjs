@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { turns } from './component-hooks.mjs';
+import { hasClass } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { mountThemeSlider, SLIDER_STOPS } from './theme-page.mjs';
 
@@ -38,11 +39,7 @@ const mountSlider = () => {
 
   const render = () => {
     const { slider, thumb, elements } = view.input();
-    const label = elements.find(
-      (el) =>
-        typeof el.props?.className === 'string' &&
-        el.props.className.split(' ').includes('theme-slider-value')
-    );
+    const label = elements.find((el) => hasClass(el, 'theme-slider-value'));
     assert.ok(label, 'ThemeSlider must render the name of the theme under the thumb');
     return { slider, thumb, name: label.props.children };
   };

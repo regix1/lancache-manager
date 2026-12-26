@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
+import { eventHub, hookStore, quietConsole, turn } from './component-hooks.mjs';
+import { elementsIn, inert } from './component-tree.mjs';
+import { guestPane, guestProps } from './guest-pane.mjs';
 import { deferred } from './login-hook-drivers.mjs';
+import { PREFILL_SERVICES } from './session-preferences-pane.mjs';
+import { reply } from './sign-out-auth-service.mjs';
 import {
   MemoryStorage,
   bindLifted,
@@ -466,6 +471,7 @@ const guestHarness = () => {
   // Rebound per call, so each sees the row values the latest render would hold.
   const edit = (change) =>
     bindLifted(liftConstArrow(guestConfiguration, 'editPrefill'), {
+      saving: false,
       prefillConfigs: state.configs.value,
       setDraftPrefill: state.draft.set
     })(service, change);
@@ -476,6 +482,7 @@ const guestHarness = () => {
       ApiService: { getJsonFetchOptions: (body, options) => ({ body, ...options }) },
       SAVE_TIMEOUT_MS: 30000,
       assertOk: async () => undefined,
+      prefillPushesRef: { current: new Map() },
       prefillChangedRef,
       setPrefillConfigs: state.configs.set,
       toGuestPrefillConfig
@@ -492,6 +499,7 @@ const guestHarness = () => {
       ApiService: { getFetchOptions: () => ({}) },
       assertOk: async () => undefined,
       prefillConfigRequestRef: { current: 1 },
+      prefillLoadedRef: { current: new Set() },
       prefillChangedRef,
       setPrefillConfigs: state.configs.set,
       toGuestPrefillConfig,
@@ -573,6 +581,280 @@ test('guest prefill: a read that started before a save answered keeps the saved 
   await guest.answer('GET', { enabledByDefault: false, durationHours: 2, maxThreadCount: 4 });
   await reading;
   assert.equal(guest.state.configs.value.steam.enabledByDefault, true, 'the older read won');
+});
+
+/**
+ * Users > Guest access, drawn whole on props a stored host setting changes. A read answers at once
+ * with `stored`, or with a 503 while `readsFail` is set; every save waits in `saves` until the test
+ * stores or refuses it. The mark of a running save is shared by the whole file, so the end of `t`
+ * stores what a failed case left waiting.
+ */
+const openGuestAccess = async (t) => {
+  const store = hookStore();
+  const hub = eventHub();
+  const Row = inert('PaneSettingRow');
+  const Bar = inert('SaveBar');
+  const Switch = inert('ToggleSwitch');
+  const Dropdown = inert('EnhancedDropdown');
+  const Formats = inert('MultiSelectDropdown');
+  const Reset = inert('Button');
+  const saves = [];
+  /** Holds one save; a stored one hands its request `answer()`, a refused one an error. */
+  const hold = (answer) => {
+    const request = deferred();
+    saves.push({
+      store: () => request.resolve(answer()),
+      refuse: () => request.reject(new Error('server said no'))
+    });
+    return request.promise;
+  };
+  const props = guestProps({ durationHours: 12, source: 'ui', envVarValue: 6 });
+  props.onToggleGuestLock = (locked) =>
+    hold(() => {
+      props.guestModeLocked = locked;
+    });
+  props.onGuestRefreshRateLockChange = (locked) =>
+    hold(() => {
+      props.guestRefreshRateLocked = locked;
+    });
+  props.onDurationChange = () =>
+    hold(() => {
+      props.guestDuration = { durationHours: 6, source: 'config', envVarValue: 6 };
+    });
+  const page = { readsFail: false };
+  const stored = { ...storedDefaults(), allowedTimeFormats: ['server-24h', 'utc'] };
+  const fetch = async (url, options) => {
+    if (options.method !== undefined)
+      return hold(() => reply(200, options.method === 'POST' ? JSON.parse(options.body) : {}));
+    if (page.readsFail) return reply(503, {});
+    return reply(
+      200,
+      url === '/api/system/default-guest-preferences'
+        ? stored
+        : { enabledByDefault: false, durationHours: 2, maxThreadCount: null }
+    );
+  };
+  let reconnect;
+  const Pane = guestPane(store.hooks, (key) => key, {
+    useSignalR: () => hub,
+    useReconnectRefetch: (_connected, refetch) => {
+      reconnect = refetch;
+    },
+    PaneSettingRow: Row,
+    SaveBar: Bar,
+    ToggleSwitch: Switch,
+    EnhancedDropdown: Dropdown,
+    MultiSelectDropdown: Formats,
+    Button: Reset,
+    fetch
+  });
+  const draw = () => elementsIn(store.draw(() => Pane(props)));
+  const settlePane = async () => {
+    for (let step = 0; step < 8; step += 1) {
+      await turn();
+      draw();
+    }
+  };
+  /** The control `type` of the row `label`. */
+  const row = (label, type) =>
+    elementsIn(
+      draw().find((element) => element.type === Row && element.props.label === label)
+    ).find((element) => element.type === type).props;
+  t.after(async () => {
+    for (const save of saves) save.store();
+    await settlePane();
+    store.unmount();
+  });
+  await settlePane();
+  return {
+    props,
+    saves,
+    page,
+    settle: settlePane,
+    deliver: hub.deliver,
+    reconnect: () => reconnect(),
+    toggle: (label) => row(label, Switch),
+    sessionLength: () => row('user.panes.prefs.sessionLength', Dropdown),
+    resetLength: () => row('user.panes.prefs.sessionLength', Reset),
+    formats: () => draw().find((element) => element.type === Formats).props,
+    steamLength: () =>
+      draw().find(
+        (element) =>
+          element.type === Dropdown &&
+          element.props.triggerAriaLabel === 'user.panes.prefs.accessLastsFor'
+      )?.props,
+    save: () => draw().find((element) => element.type === Bar).props
+  };
+};
+
+const SIGN_IN = 'user.panes.prefs.newGuestsCanSignIn';
+const MAY_CHANGE_RATE = 'user.panes.prefs.mayChangeRate';
+const SHARP_CORNERS = 'user.guest.preferences.sharpCorners.label';
+
+/**
+ * One guest setting per kind of draft: how to change it, how to put it back, what its control then
+ * shows, and for a pushed one the push the server sends before it answers the save.
+ */
+const guestSettings = [
+  {
+    name: 'New guests can sign in',
+    change: (pane) => pane.toggle(SIGN_IN).onChange('off'),
+    putBack: (pane) => pane.toggle(SIGN_IN).onChange('on'),
+    shown: (pane) => pane.toggle(SIGN_IN).value,
+    changed: 'off',
+    old: 'on',
+    push: (pane) => {
+      pane.props.guestModeLocked = true;
+    }
+  },
+  {
+    // A Reset waits as null, and the length it is stored as is the config file's.
+    name: 'Session length Reset',
+    change: (pane) => pane.resetLength().onClick(),
+    putBack: (pane) => pane.sessionLength().onChange('12'),
+    shown: (pane) => pane.sessionLength().value,
+    changed: '6',
+    old: '12',
+    push: (pane) => {
+      pane.props.guestDuration = { durationHours: 6, source: 'config', envVarValue: 6 };
+    }
+  },
+  {
+    // Put back in another order: the formats are one set.
+    name: 'Time formats',
+    change: (pane) => pane.formats().onChange(['server-24h']),
+    putBack: (pane) => pane.formats().onChange(['utc', 'server-24h']),
+    shown: (pane) => [...pane.formats().values].sort().join(),
+    changed: 'server-24h',
+    old: 'server-24h,utc',
+    push: (pane) => pane.deliver('AllowedTimeFormatsChanged', { formats: ['server-24h'] })
+  },
+  {
+    name: 'Sharp corners',
+    change: (pane) => pane.toggle(SHARP_CORNERS).onChange('on'),
+    putBack: (pane) => pane.toggle(SHARP_CORNERS).onChange('off'),
+    shown: (pane) => pane.toggle(SHARP_CORNERS).value,
+    changed: 'on',
+    old: 'off',
+    push: (pane) =>
+      pane.deliver('DefaultGuestPreferencesChanged', { key: 'sharpCorners', value: true })
+  },
+  {
+    name: 'Steam access length',
+    change: (pane) => pane.steamLength().onChange('3'),
+    putBack: (pane) => pane.steamLength().onChange('2'),
+    shown: (pane) => pane.steamLength().value,
+    changed: '3',
+    old: '2',
+    push: (pane) =>
+      pane.deliver(PREFILL_SERVICES[0].guestConfigChangedEvent, {
+        enabledByDefault: false,
+        durationHours: 3,
+        [PREFILL_SERVICES[0].configEventThreadField]: null
+      })
+  }
+];
+
+/** Opens the pane, changes `setting` and presses Save, whose one request is then out. */
+const saveGuestSetting = async (t, setting) => {
+  const pane = await openGuestAccess(t);
+  assert.equal(setting.shown(pane), setting.old);
+  setting.change(pane);
+  await pane.settle();
+  assert.equal(setting.shown(pane), setting.changed);
+  pane.save().onSave();
+  await pane.settle();
+  assert.equal(pane.saves.length, 1);
+  return pane;
+};
+
+for (const setting of guestSettings) {
+  for (const pushed of [false, true]) {
+    test(`guest access: ${setting.name} put back while its save runs stays put back and waits for Save (${pushed ? 'the push comes first' : 'no push'})`, async (t) => {
+      const pane = await saveGuestSetting(t, setting);
+      setting.putBack(pane);
+      await pane.settle();
+      if (pushed) {
+        setting.push(pane);
+        await pane.settle();
+        assert.equal(setting.shown(pane), setting.old, 'the push moved the control');
+      }
+      pane.saves[0].store();
+      await pane.settle();
+      assert.equal(setting.shown(pane), setting.old, 'the control moved to the sent value');
+      assert.equal(pane.save().saving, false);
+      assert.equal(pane.save().dirty, true, 'Save is dark over a change nobody stored');
+    });
+  }
+
+  test(`guest access: ${setting.name} put back while its save runs leaves nothing unsaved when the save is refused`, async (t) => {
+    const pane = await saveGuestSetting(t, setting);
+    setting.putBack(pane);
+    await pane.settle();
+    pane.saves[0].refuse();
+    await pane.settle();
+    assert.equal(setting.shown(pane), setting.old);
+    assert.equal(pane.save().saving, false);
+    assert.equal(pane.save().dirty, false, 'Save stays lit with nothing to store');
+  });
+
+  for (const [ends, dirty] of [
+    ['store', false],
+    ['refuse', true]
+  ]) {
+    test(`guest access: ${setting.name} put back and changed again while its save runs does not move by itself (${ends})`, async (t) => {
+      const pane = await saveGuestSetting(t, setting);
+      setting.putBack(pane);
+      await pane.settle();
+      setting.change(pane);
+      await pane.settle();
+      assert.equal(setting.shown(pane), setting.changed);
+      pane.saves[0][ends]();
+      await pane.settle();
+      assert.equal(setting.shown(pane), setting.changed, 'the control moved by itself');
+      assert.equal(pane.save().dirty, dirty);
+    });
+  }
+}
+
+for (const [ends, dirty] of [
+  ['store', false],
+  ['refuse', true]
+]) {
+  test(`guest access: the second of two saved settings keeps its value when the first is stored and after its own answer (${ends})`, async (t) => {
+    const pane = await openGuestAccess(t);
+    pane.toggle(SIGN_IN).onChange('off');
+    pane.toggle(MAY_CHANGE_RATE).onChange('off');
+    await pane.settle();
+    pane.save().onSave();
+    await pane.settle();
+    pane.saves[0].store();
+    await pane.settle();
+    assert.equal(pane.toggle(SIGN_IN).value, 'off');
+    assert.equal(pane.toggle(MAY_CHANGE_RATE).value, 'off', 'the first answer moved the second');
+    pane.saves[1][ends]();
+    await pane.settle();
+    assert.equal(pane.toggle(MAY_CHANGE_RATE).value, 'off');
+    assert.equal(pane.save().dirty, dirty);
+  });
+}
+
+test('guest access: an unsaved prefill change survives a failed read after a reconnect', async (t) => {
+  const pane = await openGuestAccess(t);
+  pane.steamLength().onChange('3');
+  await pane.settle();
+  pane.page.readsFail = true;
+  await quietConsole(async () => {
+    pane.reconnect();
+    await pane.settle();
+  });
+  assert.equal(pane.steamLength(), undefined, 'the error takes the place of the rows');
+  assert.equal(pane.save().dirty, true, 'the failed read dropped the change');
+  pane.page.readsFail = false;
+  pane.reconnect();
+  await pane.settle();
+  assert.equal(pane.steamLength().value, '3');
+  assert.equal(pane.save().dirty, true);
 });
 
 /** The stored guest defaults a read answers with. */

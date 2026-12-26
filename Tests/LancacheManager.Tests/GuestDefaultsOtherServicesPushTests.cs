@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -8,6 +9,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -150,6 +152,90 @@ public sealed class GuestDefaultsOtherServicesPushTests : IDisposable
             notifier.Events.Last(push => push.EventName == SignalREvents.RiotGuestPrefillConfigChanged).Payload, JsonSerializerOptions.Web);
         Assert.Equal(8, battleNetEvent.GetProperty("battleNetMaxThreadCount").GetInt32());
         Assert.Equal(3, riotEvent.GetProperty("riotMaxThreadCount").GetInt32());
+    }
+
+    /// <summary>
+    /// The Battle.net and Riot hours follow the same rule as the Steam hours: a refused save stores nothing and
+    /// gives no running guest more time.
+    /// </summary>
+    [Theory]
+    [InlineData(100, null)]
+    [InlineData(0, null)]
+    [InlineData(null, 100)]
+    [InlineData(null, 0)]
+    public async Task HoursOutsideOneToThreeAreRefusedBeforeAnythingIsStoredAsync(int? battleNetHours, int? riotHours)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        DateTime now = DateTime.UtcNow;
+        await using (AppDbContext seed = database.Factory.CreateDbContext())
+        {
+            seed.UserSessions.Add(new UserSession
+            {
+                Id = Guid.NewGuid(),
+                SessionTokenHash = Guid.NewGuid().ToString("N"),
+                SessionType = SessionType.Guest,
+                CreatedAtUtc = now,
+                LastSeenAtUtc = now,
+                ExpiresAtUtc = now.AddHours(1)
+            });
+            await seed.SaveChangesAsync();
+        }
+        _stateService.SetGuestPrefillEnabledByDefault(false);
+        _stateService.SetGuestPrefillDurationHours(2);
+        _stateService.SetBattleNetGuestPrefillEnabledByDefault(false);
+        _stateService.SetBattleNetGuestPrefillDurationHours(2);
+        _stateService.SetRiotGuestPrefillEnabledByDefault(false);
+        _stateService.SetRiotGuestPrefillDurationHours(2);
+        var notifier = new ScheduledRunReporterTests.CapturingNotificationService();
+        AuthController controller = NewController(database, notifier);
+
+        ActionResult<SetGuestPrefillConfigResponse> saved = await controller.SetGuestPrefillConfigAsync(new GuestPrefillConfigRequest
+        {
+            EnabledByDefault = true,
+            DurationHours = 3,
+            BattleNetEnabledByDefault = true,
+            BattleNetDurationHours = battleNetHours,
+            RiotEnabledByDefault = true,
+            RiotDurationHours = riotHours
+        });
+
+        Assert.IsType<BadRequestObjectResult>(saved.Result);
+        Assert.False(_stateService.GetGuestPrefillEnabledByDefault());
+        Assert.Equal(2, _stateService.GetGuestPrefillDurationHours());
+        Assert.False(_stateService.GetBattleNetGuestPrefillEnabledByDefault());
+        Assert.Equal(2, _stateService.GetBattleNetGuestPrefillDurationHours());
+        Assert.False(_stateService.GetRiotGuestPrefillEnabledByDefault());
+        Assert.Equal(2, _stateService.GetRiotGuestPrefillDurationHours());
+        Assert.Empty(notifier.Events);
+        await using AppDbContext context = database.Factory.CreateDbContext();
+        UserSession guest = await context.UserSessions.SingleAsync();
+        Assert.Null(SessionService.GetPrefillExpiresAt(guest, PrefillPlatform.Steam));
+        Assert.Null(SessionService.GetPrefillExpiresAt(guest, PrefillPlatform.BattleNet));
+        Assert.Null(SessionService.GetPrefillExpiresAt(guest, PrefillPlatform.Riot));
+    }
+
+    [Theory]
+    [InlineData(1, 3)]
+    [InlineData(3, 1)]
+    [InlineData(null, null)]
+    public async Task HoursFromOneToThreeAreStoredAndMissingOnesKeepTheStoredValueAsync(int? battleNetHours, int? riotHours)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        _stateService.SetBattleNetGuestPrefillDurationHours(2);
+        _stateService.SetRiotGuestPrefillDurationHours(2);
+        AuthController controller = NewController(database, new ScheduledRunReporterTests.CapturingNotificationService());
+
+        ActionResult<SetGuestPrefillConfigResponse> saved = await controller.SetGuestPrefillConfigAsync(new GuestPrefillConfigRequest
+        {
+            EnabledByDefault = false,
+            DurationHours = 2,
+            BattleNetDurationHours = battleNetHours,
+            RiotDurationHours = riotHours
+        });
+
+        Assert.IsType<OkObjectResult>(saved.Result);
+        Assert.Equal(battleNetHours ?? 2, _stateService.GetBattleNetGuestPrefillDurationHours());
+        Assert.Equal(riotHours ?? 2, _stateService.GetRiotGuestPrefillDurationHours());
     }
 
     private AuthController NewController(TestDatabase database, ScheduledRunReporterTests.CapturingNotificationService notifier)

@@ -670,7 +670,16 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             });
         }
         clients.Enqueue(client);
-        var (_, daemon, gateway, _) = SetupRecreateScenario(DateTime.UtcNow.AddDays(30), clientFactory: clients.Dequeue);
+        var (_, database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)),
+            gateway,
+            clients.Dequeue);
+        // The app's start ends before the row is there, so the Start below is what creates the container.
+        await daemon.StartAsync(CancellationToken.None);
+        await SeedActivePersistentRowAsync(sessionService, DateTime.UtcNow.AddDays(30));
         using var cts = new CancellationTokenSource();
 
         var first = daemon.StartPersistentSessionAsync(
@@ -980,6 +989,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var errored = InjectedPersistentSession(daemon, new FakeReconnectDaemonClient());
         errored.Status = DaemonSessionStatus.Failed;
         errored.ContainerId = "container-a";
+        errored.ContainerName = SteamPersistentContainerName;
         gateway.AddContainer(new FakeContainer { Id = errored.ContainerId, Name = SteamPersistentContainerName, Running = true });
         await sessionService.CreateSessionAsync(
             errored.Id, errored.UserId, errored.ContainerId, SteamPersistentContainerName, errored.ExpiresAt, DateTime.UtcNow);
@@ -1367,7 +1377,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         await ((Task)execute.Invoke(scheduler, [CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(10));
         await scheduler.StopAsync(CancellationToken.None);
 
-        Assert.Equal(1, gateway.CountOf("List"));
+        // One list of the startup's clean-up, which never ran here, and one of the adopt. A second adopt would ask twice more.
+        Assert.Equal(2, gateway.CountOf("List"));
         Assert.Contains("errors.prefill.dockerUnavailable", ((StageKeyRecorder)(object)notifications).StageKeys);
     }
 
@@ -1585,6 +1596,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var leftover = RunningPersistentContainer(Guid.NewGuid().ToString("N")[..16]);
         leftover.Running = false;
         leftover.Labels["lancache.prefill.install"] = TestInstallId;
+        // The app's own clean-up ends first, so the Start's removal is the one that fails.
+        await daemon.StartAsync(CancellationToken.None);
         gateway.AddContainer(leftover);
         if (failure == "refused")
             gateway.FailNextRemoveContainer(new DockerApiException(HttpStatusCode.InternalServerError, "driver failed"));
@@ -1803,6 +1816,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var gateway = new RecordingContainerGateway { CreateConflicts = 4 };
         var deps = MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true));
         using var daemon = new TestSteamDaemon(deps, gateway);
+        // The app's own clean-up ends first, so the Start's removal is the one that fails.
+        await daemon.StartAsync(CancellationToken.None);
         gateway.AddContainer(new FakeContainer
         {
             Id = "name-holder",
@@ -3903,6 +3918,68 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains("Docker did not answer", StringComparison.Ordinal));
     }
 
+    // A new container that takes the connection and then stays silent answers with the lost container connection, on
+    // the Prefill page and for an always-on Start, and the container is removed.
+    [Theory]
+    [InlineData(SessionType.Guest)]
+    [InlineData(SessionType.User)]
+    [InlineData(null)]
+    public async Task SilentNewContainer_AnswersWithTheLostContainerConnectionAsync(SessionType? pageSession)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway,
+            () => new FakeReconnectDaemonClient
+            {
+                // The daemon client ends a command without an answer as a cancel that carries the timeout.
+                ConnectHandler = _ => Task.FromException(
+                    new OperationCanceledException("The daemon did not answer auth in time.", new TimeoutException()))
+            });
+
+        Guid pageOwner = pageSession == SessionType.Guest ? await SeedGuestAsync(database) : Guid.NewGuid();
+
+        DaemonCommandException failure = await Assert.ThrowsAsync<DaemonCommandException>(() => (pageSession is { } type
+            ? daemon.CreateSessionAsync(pageOwner, sessionType: type)
+            : daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId()))
+            .WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.Equal("errors.prefill.requestFailed", failure.StageKey);
+        Assert.Equal(1, gateway.CountOf("Create:"));
+        Assert.Equal(0, gateway.ContainerCount);
+        Assert.Empty(SessionsOf(daemon));
+    }
+
+    // A person's cancel while the new container is silent still ends as a cancel.
+    [Fact]
+    public async Task SilentNewContainer_CanceledByThePersonEndsAsACancelAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        var connecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway,
+            () => new FakeReconnectDaemonClient
+            {
+                ConnectHandler = cancellationToken =>
+                {
+                    connecting.TrySetResult();
+                    return Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+            });
+        using var cancel = new CancellationTokenSource();
+
+        Task<DaemonSession> create = daemon.CreateSessionAsync(
+            Guid.NewGuid(), sessionType: SessionType.User, cancellationToken: cancel.Token);
+        await connecting.Task.WaitAsync(TestTimeout);
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => create.WaitAsync(TestTimeout));
+        Assert.Equal(0, gateway.ContainerCount);
+    }
+
     // A caller that read Docker as unconnected just before another caller's connect finished starts no second
     // connect.
     [Fact]
@@ -4325,7 +4402,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
                 await sessionService.TerminateSessionAsync(priorId, "admin stop");
                 break;
             case PrefillSessionStatus.Orphaned:
-                await sessionService.MarkOrphansAsync(PrefillPlatform.Steam);
+                await sessionService.MarkOrphansAsync(PrefillPlatform.Steam, new HashSet<string>());
                 break;
         }
     }
@@ -4870,6 +4947,22 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             Client = client
         };
         daemon.InjectSession(session);
+        return session;
+    }
+
+    private static Task<DaemonSession> StartAlwaysOnAsync(TestSteamDaemon daemon)
+        => daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
+
+    // An always-on session with its running container and its Active row.
+    private static async Task<DaemonSession> RegisterAlwaysOnAsync(
+        TestSteamDaemon daemon, RecordingContainerGateway gateway, PrefillSessionService sessions, IDaemonClient client)
+    {
+        DaemonSession session = InjectedPersistentSession(daemon, client);
+        FakeContainer container = gateway.AddContainer(RunningPersistentContainer(session.Id));
+        session.ContainerId = container.Id;
+        session.ContainerName = container.Name;
+        await sessions.CreateSessionAsync(session.Id, session.UserId, container.Id, container.Name, session.ExpiresAt,
+            session.LastLoginAt, PrefillPlatform.Steam.ToString());
         return session;
     }
 

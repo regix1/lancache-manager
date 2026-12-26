@@ -1006,7 +1006,7 @@ public class PersistentEraseOnStopTests
                 await sessionService.TerminateSessionAsync(priorId, "admin stop");
                 break;
             case PrefillSessionStatus.Orphaned:
-                await sessionService.MarkOrphansAsync(PrefillPlatform.Steam);
+                await sessionService.MarkOrphansAsync(PrefillPlatform.Steam, new HashSet<string>());
                 break;
             // Active: leave exactly as created.
         }

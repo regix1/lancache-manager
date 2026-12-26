@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mount, setup, steamContext, useSteamAuthentication } from './integration-sign-in.mjs';
 import { settle } from './sign-in-ending.mjs';
-import { CODE_BUTTON, CODE_INPUT, drawModal, mounts } from './steam-auth-modal.mjs';
+import { CODE_BUTTON, openSteamSignIn } from './steam-auth-modal.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -15,7 +14,6 @@ const ATTEMPT = 'attempt-1';
 const EMAIL_CODE = 'EMAIL';
 const CONFIRM = 'modals.steamAuth.actions.confirm';
 const VERIFY = 'modals.steamAuth.actions.verify';
-const window = mounts.find(({ file }) => file.endsWith('SteamLoginManager.tsx'));
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -25,9 +23,6 @@ const json = (body, status = 200) =>
 
 /** The sign-in window past the password, waiting for the phone approval. */
 const openPhoneWait = async (codeAnswer) => {
-  setup();
-  globalThis.hubConnected = true;
-  globalThis.steamSignIn = steamContext({ saved: false });
   const server = { posts: [], pendingPrompt: undefined };
   const shippedFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -40,27 +35,7 @@ const openPhoneWait = async (codeAnswer) => {
       options.signal.addEventListener('abort', () => reject(options.signal.reason));
     });
   };
-  const view = await mount(() => useSteamAuthentication());
-  const drawn = () => {
-    const { state, actions } = view.render();
-    return drawModal(window, state, actions).elements;
-  };
-  const button = (label) => drawn().find((element) => element.props.children === label);
-  const press = async (label) => {
-    const found = button(label);
-    assert.ok(found, `the window draws no ${label}`);
-    found.props.onClick();
-    await settle(view);
-  };
-  const type = async (value) => {
-    drawn()
-      .find((element) => element.type === 'input' && element.props.placeholder === CODE_INPUT)
-      .props.onChange({ target: { value } });
-    await settle(view);
-  };
-  view.read().actions.setUsername('user');
-  view.read().actions.setPassword('password');
-  view.render();
+  const { view, button, press, type } = await openSteamSignIn();
   void view.read().actions.handleAuthenticate();
   await settle(view);
   assert.ok(view.render().state.waitingForMobileConfirmation, 'the phone wait never started');

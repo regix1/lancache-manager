@@ -141,4 +141,8 @@ public class ThemeInfo
 
     [JsonPropertyName("format")]
     public string Format { get; set; } = string.Empty;
+
+    /// <summary>The name in the themes folder, which can hold characters the ID has not.</summary>
+    [JsonPropertyName("fileName")]
+    public string FileName { get; set; } = string.Empty;
 }

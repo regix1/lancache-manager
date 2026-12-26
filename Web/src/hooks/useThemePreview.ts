@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import themeService from '@services/theme.service';
 import { APP_EVENTS } from '@utils/constants';
 
+/** The theme this window previews, or null; a preview that another window shows does not count. */
 export const useThemePreview = (): string | null => {
   const [previewTheme, setPreviewTheme] = useState<string | null>(() =>
-    themeService.getPreviewTheme()
+    themeService.getPreviewShownHere()
   );
 
   useEffect(() => {
-    const readPreviewTheme = () => setPreviewTheme(themeService.getPreviewTheme());
+    const readPreviewTheme = () => setPreviewTheme(themeService.getPreviewShownHere());
     window.addEventListener(APP_EVENTS.THEME_PREVIEW_CHANGE, readPreviewTheme);
     return () => window.removeEventListener(APP_EVENTS.THEME_PREVIEW_CHANGE, readPreviewTheme);
   }, []);

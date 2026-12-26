@@ -3,8 +3,11 @@ import test from 'node:test';
 import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { turn as settle } from './component-hooks.mjs';
+import { hookStore, turn as settle } from './component-hooks.mjs';
+import { elementsIn, inert } from './component-tree.mjs';
+import { guestPane, guestProps } from './guest-pane.mjs';
 import { deferred } from './login-hook-drivers.mjs';
+import { reply } from './sign-out-auth-service.mjs';
 import { bindLifted, liftConstArrow, liftHookCallback } from './transpile-module.mjs';
 
 /**
@@ -16,6 +19,9 @@ import { bindLifted, liftConstArrow, liftHookCallback } from './transpile-module
 
 const USERS = 'src/components/features/user/UserTab.tsx';
 const LOAD_FAILURE = 'The server could not be reached.';
+
+/** Stands in for the guest settings, whose props a test reads. */
+const GuestSettings = () => React.createElement('form', null, 'guest settings');
 
 /** The Users screen's guest-defaults state, its shipped loader, and the shipped Guest access pane. */
 const guestAccessScreen = () => {
@@ -44,10 +50,11 @@ const guestAccessScreen = () => {
         current: { duration: 0, guestLock: 0, theme: 0, refreshRate: 0, refreshRateLock: 0 }
       },
       ApiService: {
-        getGuestConfig: () => read({ isLocked: false }),
+        // Each stored value differs from the one the page starts at.
+        getGuestConfig: () => read({ isLocked: true }),
         getGuestSessionDuration: () => read({ durationHours: 6, source: 'ui' }),
-        getGuestThemePreference: () => read({ themeId: 'dark-default' }),
-        getDefaultGuestRefreshRate: () => read({ refreshRate: 'STANDARD', locked: true })
+        getGuestThemePreference: () => read({ themeId: 'light-default' }),
+        getDefaultGuestRefreshRate: () => read({ refreshRate: 'LIVE', locked: false })
       },
       themeService: {
         loadThemes: () =>
@@ -66,8 +73,8 @@ const guestAccessScreen = () => {
     }
   );
   const paneSource = liftConstArrow(USERS, 'guestAccessPane');
-  /** The pane's markup as the screen draws it from the current state. */
-  const render = () => {
+  /** What the screen draws from the current state, the settings themselves as a plain form. */
+  const elements = () => {
     const pane = bindLifted(
       paneSource,
       {
@@ -82,7 +89,7 @@ const guestAccessScreen = () => {
             `error: ${message}`,
             React.createElement('button', null, retryLabel)
           ),
-        GuestConfiguration: () => React.createElement('form', null, 'guest settings'),
+        GuestConfiguration: GuestSettings,
         PaneSkeleton: () => React.createElement('div', null, 'loading skeleton'),
         handleUpdateDuration: () => undefined,
         updatingDuration: false,
@@ -99,8 +106,10 @@ const guestAccessScreen = () => {
       },
       { jsx: ts.JsxEmit.React }
     );
-    return renderToStaticMarkup(React.createElement(React.Fragment, null, pane()));
+    return pane();
   };
+  /** The pane's markup as the screen draws it from the current state. */
+  const render = () => renderToStaticMarkup(elements());
   /** Ends the reads now out: answered, or refused with `error`. */
   const answer = async (error = null) => {
     if (error === null) answers.resolve();
@@ -108,7 +117,7 @@ const guestAccessScreen = () => {
     answers = deferred();
     await settle();
   };
-  return { state, loadGuestDefaults, render, answer };
+  return { state, loadGuestDefaults, elements, render, answer };
 };
 
 test('clicking Retry after a failed guest-defaults read keeps the pane and its error until the answer', async () => {
@@ -139,3 +148,134 @@ test('clicking Retry after a failed guest-defaults read keeps the pane and its e
   assert.ok(!recovered.includes('error:'), 'a good answer clears the error');
   assert.ok(recovered.includes('guest settings'));
 });
+
+const SHARP_CORNERS = 'user.guest.preferences.sharpCorners.label';
+/** The rows whose values only the guest-defaults read brings, with what the server stores. */
+const STORED_ROWS = {
+  'user.panes.prefs.newGuestsCanSignIn': 'off',
+  'user.guest.sections.defaultTheme': 'light-default',
+  'user.panes.prefs.refreshRate': 'LIVE',
+  'user.panes.prefs.mayChangeRate': 'on'
+};
+
+test('after a failed first read the guest settings show no value nobody read, and Retry brings the stored ones into the same pane', async () => {
+  const screen = guestAccessScreen();
+  const store = hookStore();
+  const Row = inert('PaneSettingRow');
+  const Pane = guestPane(store.hooks, (key) => key, {
+    PaneSettingRow: Row,
+    fetch: async (url) =>
+      reply(
+        200,
+        url === '/api/system/default-guest-preferences'
+          ? {
+              useLocalTimezone: false,
+              useUtcTimezone: false,
+              use24HourFormat: true,
+              sharpCorners: false,
+              disableTooltips: false,
+              showDatasourceLabels: true,
+              showClientNicknames: false,
+              allowedTimeFormats: ['server-24h']
+            }
+          : { enabledByDefault: false, durationHours: 2, maxThreadCount: null }
+      )
+  });
+  /** Where the screen mounts the settings: a change of place or key would build a new pane. */
+  const mountedAt = [];
+  /** The control of each row the settings draw, by the row's label. */
+  const drawRows = async () => {
+    let rows;
+    for (let step = 0; step < 6; step += 1) {
+      await settle();
+      const children = screen.elements().props.children;
+      const index = children.findIndex((child) => child?.type === GuestSettings);
+      mountedAt.push(`${index} ${children[index]?.key}`);
+      rows = elementsIn(store.draw(() => Pane(children[index].props))).filter(
+        (element) => element.type === Row
+      );
+    }
+    return Object.fromEntries(
+      rows.map((row) => [
+        row.props.label,
+        elementsIn(row).find((element) => element.props.onChange !== undefined).props
+      ])
+    );
+  };
+  const storedRows = (rows) =>
+    Object.fromEntries(
+      Object.keys(STORED_ROWS)
+        .filter((label) => label in rows)
+        .map((label) => [label, rows[label].value])
+    );
+
+  const firstLoad = screen.loadGuestDefaults();
+  await screen.answer(new Error(LOAD_FAILURE));
+  await firstLoad;
+  assert.ok(screen.render().includes(`error: ${LOAD_FAILURE}`));
+  const failed = await drawRows();
+  assert.deepEqual(storedRows(failed), {}, 'the pane shows values nobody read');
+  failed[SHARP_CORNERS].onChange('on');
+
+  const retry = screen.loadGuestDefaults();
+  assert.deepEqual(storedRows(await drawRows()), {}, 'the running Retry shows values nobody read');
+  await screen.answer();
+  await retry;
+  const recovered = await drawRows();
+  assert.deepEqual(storedRows(recovered), STORED_ROWS);
+  assert.equal(recovered[SHARP_CORNERS].value, 'on', 'the change made before Retry is gone');
+
+  const laterLoad = screen.loadGuestDefaults();
+  await screen.answer(new Error(LOAD_FAILURE));
+  await laterLoad;
+  assert.ok(screen.render().includes(`error: ${LOAD_FAILURE}`));
+  assert.deepEqual(storedRows(await drawRows()), STORED_ROWS, 'a later failure took the rows away');
+  assert.deepEqual([...new Set(mountedAt)], ['1 guestAccess'], 'the pane was built again');
+  store.unmount();
+});
+
+const GROUPS = ['guestSignIn', 'guestPrefill', 'guestSees'].map(
+  (name) => `user.panes.sections.${name}`
+);
+
+const READ = guestProps({ durationHours: 6, source: 'ui', envVarValue: 6 });
+const UNREAD = Object.assign(guestProps(null), {
+  guestDefaultsLoaded: false,
+  guestDefaultsError: LOAD_FAILURE
+});
+
+for (const [name, settings, paneReads, drawn] of [
+  ['the guest settings and the pane read', READ, 200, GROUPS],
+  ['the guest settings unread', UNREAD, 200, GROUPS.slice(1)],
+  ['neither of the two read', UNREAD, 500, GROUPS.slice(1)]
+])
+  test(`every group heading of the Guest access pane has something under it, ${name}`, async () => {
+    const store = hookStore();
+    const Group = inert('PaneSection');
+    const [Row, Failure] = [inert('PaneSettingRow'), inert('ErrorBlock')];
+    const Pane = guestPane(store.hooks, (key) => key, {
+      PaneSection: Group,
+      PaneSettingRow: Row,
+      ErrorBlock: Failure,
+      fetch: async () => reply(paneReads, { enabledByDefault: false, durationHours: 2 })
+    });
+    let groups;
+    for (let step = 0; step < 6; step += 1) {
+      await settle();
+      groups = elementsIn(store.draw(() => Pane(settings))).filter(({ type }) => type === Group);
+    }
+    store.unmount();
+    const holds = ({ type, props }) =>
+      type === Row || type === Failure || props.className?.startsWith('users-svc ');
+    assert.deepEqual(
+      groups
+        .filter((group) => !elementsIn(group.props.children).some(holds))
+        .map((group) => group.props.title),
+      [],
+      'a heading stands with nothing under it'
+    );
+    assert.deepEqual(
+      groups.map((group) => group.props.title),
+      drawn
+    );
+  });

@@ -7,6 +7,7 @@ import { guestPane, guestProps } from './guest-pane.mjs';
 import {
   DEFAULT_PREFERENCES,
   PREFILL_SERVICES,
+  guestSession,
   mountSessionPreferencesPane
 } from './session-preferences-pane.mjs';
 import { reply } from './sign-out-auth-service.mjs';
@@ -22,12 +23,7 @@ const SHARP_CORNERS = 'user.guest.preferences.sharpCorners.label';
 const TIME_FORMATS = 'user.panes.prefs.timeFormats';
 const SIGN_IN = 'user.panes.prefs.newGuestsCanSignIn';
 
-const GUEST_SESSION = {
-  id: 'guest-1',
-  sessionType: 'guest',
-  isCurrentSession: false,
-  ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false]))
-};
+const GUEST_SESSION = guestSession();
 
 const storedSessionPrefs = (overrides = {}) => ({
   ...DEFAULT_PREFERENCES,

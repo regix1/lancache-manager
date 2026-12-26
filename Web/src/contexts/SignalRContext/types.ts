@@ -1411,7 +1411,10 @@ export interface OperationRun {
   error?: string | null;
   /** The datasource a failed log processing run stopped on; the values its error key's text names. */
   failedDatasource?: string | null;
-  /** The datasource a log removal or a waiting request for one works in; null for every other run. */
+  /**
+   * The datasource a log removal or a waiting request for one works in, or the one a cache clear was
+   * asked for; null for a clear of all datasources and for every other run.
+   */
   datasource?: string | null;
   /** The database error that stopped it, when there was one. */
   databaseError?: string | null;
@@ -1423,7 +1426,7 @@ export interface OperationRun {
   blockedByTarget?: string | null;
   /** The scope kind of blockedByTarget, the same values as targetKind; null when the blocker's scope is bulk. */
   blockedByTargetKind?: string | null;
-  /** The datasource that blocker works in when it is a log removal; null otherwise. */
+  /** The datasource that blocker works in when it is a log removal or the clear of one datasource; null otherwise. */
   blockedByDatasource?: string | null;
   /** The scan mode a structural corruption scan or a game detection runs in; the browser names it beside the waiting line's title. */
   scanMode?: StructuralScanMode | null;

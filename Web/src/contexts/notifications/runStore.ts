@@ -664,7 +664,8 @@ export function applyRun(
     result.ended.push({
       operationId: id,
       status: endStatus(row.status),
-      error: row.error ?? undefined
+      error: row.error ?? undefined,
+      ...(endedWithWarning(row) ? { warned: true } : {})
     });
     if (entry && !entry.leaving) next.entries.set(id, { ...entry, run: row, leaving: true });
     else if (!entry && !record)
@@ -790,7 +791,8 @@ export function applyRun(
   result.ended.push({
     operationId: id,
     status: endStatus(row.status),
-    error: row.error ?? undefined
+    error: row.error ?? undefined,
+    ...(endedWithWarning(row) ? { warned: true } : {})
   });
   // The job ended but the cache repair it owes still runs, so its card stays. It is not a kept
   // ending: Keep Notifications Visible never releases it, and its next row decides how it ends.
@@ -1440,6 +1442,7 @@ function drawRun(entry: RunEntry): UnifiedNotification {
         : detail.progressAriaValueText,
     startedAt: entry.startedAt,
     ...(targetKind && targetKey ? { targetKind, targetKey } : {}),
+    ...(run.datasource ? { datasource: run.datasource } : {}),
     ...(run.resultExpiresAt ? { resultExpiresAt: run.resultExpiresAt } : {}),
     error:
       run.status === 'failed'

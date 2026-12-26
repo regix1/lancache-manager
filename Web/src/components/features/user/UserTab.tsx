@@ -340,8 +340,8 @@ const UserTab: React.FC = () => {
   const signInVisible = isMainAdmin || !authenticationEnabled;
   // Guest settings change every guest, which a user-role account may not do.
   const guestAccessVisible = sessionType !== 'user';
-  // A list is judged only once it has loaded and no first load is under way: before that its rows
-  // are empty because they have not arrived, not because the pick's target is gone.
+  // A list is judged only once it has loaded and no first load or Retry is under way: before that its
+  // rows are missing because they have not arrived, not because the pick's target is gone.
   const sessionsReady = sessionsState.loaded && !sessionsState.loading;
   const accountsReady = accountsState.loaded && !accountsState.loading;
 
@@ -791,6 +791,7 @@ const UserTab: React.FC = () => {
           guestDuration={guestDuration}
           onDurationChange={handleUpdateDuration}
           guestDefaultsError={guestDefaultsError}
+          guestDefaultsLoaded={guestDefaultsLoaded}
           guestModeLocked={guestModeLocked}
           onToggleGuestLock={handleToggleGuestLock}
           guestCount={sessionsState.loaded ? guestSessions.length : null}

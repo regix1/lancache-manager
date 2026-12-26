@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
-import { failedAttempt } from './failure-attempt.mjs';
+import { failedWith } from './failure-attempt.mjs';
 import {
   challenge,
   codeDuringPhoneWait,
@@ -68,7 +68,7 @@ const cardOn = (flow) => {
       usePersistentLoginCanceling: flow.store.usePersistentLoginCanceling,
       usePersistentLoginStoreState: flow.store.usePersistentLoginStoreState,
       getIntegrationReasonKey: (reason) => `errors.integration.${reason}`,
-      failedAttempt
+      failedWith
     })
   );
   // `loginDialogOpen` is what the container dialog passes while the sign-in dialog is over it; the

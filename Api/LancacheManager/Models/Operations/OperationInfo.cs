@@ -13,7 +13,7 @@ public class OperationInfo
     [System.Text.Json.Serialization.JsonIgnore]
     public string? Target { get; init; }
 
-    /// <summary>The datasource a log removal or a request for one works in; null for every other type.</summary>
+    /// <summary>The datasource a log removal or a request for one works in, or the one a cache clear was asked for; null for a clear of all datasources and for every other type.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? Datasource { get; init; }
 
@@ -70,7 +70,7 @@ public class OperationInfo
     [System.Text.Json.Serialization.JsonIgnore]
     public string? BlockedByTargetKind { get; set; }
 
-    /// <summary>The datasource the blocker works in when it is a log removal; null otherwise.</summary>
+    /// <summary>The datasource the blocker works in when it is a log removal or the clear of one datasource; null otherwise.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? BlockedByDatasource { get; set; }
 

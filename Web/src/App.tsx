@@ -169,7 +169,10 @@ const AppContent: React.FC = () => {
 
   // Switch away from auth-required tabs if auth is lost
   useEffect(() => {
-    if (authMode !== 'authenticated' && (activeTab === 'users' || activeTab === 'management')) {
+    if (
+      authMode !== 'authenticated' &&
+      (activeTab === 'users' || activeTab === 'management' || activeTab === 'events')
+    ) {
       handleTabChange('dashboard');
     }
   }, [authMode, activeTab, handleTabChange]);

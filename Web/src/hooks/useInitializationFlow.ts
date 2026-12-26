@@ -538,11 +538,13 @@ export function useInitializationFlow({
           await refreshSetupStatus();
           return;
         }
-        // A person in the steps of a source keeps that source and the step, and both are sent.
+        // A person in the steps of a source keeps that source and the step, and both are sent. A step
+        // of another window's source is not taken over either, because it would come without its source.
         if (
           late &&
           field !== 'completedPlatforms' &&
           heldRef.current.dataSourceChoice === null &&
+          (field !== 'currentSetupStep' || storedSetupValues(stored).dataSourceChoice === null) &&
           storedValue !== storedRef.current[field] &&
           !sent.includes(storedValue)
         ) {

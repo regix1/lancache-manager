@@ -13,6 +13,7 @@ import {
 import { elementsIn, inert, ofType } from './component-tree.mjs';
 import { send } from './grafana-card.mjs';
 import { guestPane, guestProps } from './guest-pane.mjs';
+import { PREFILL_SERVICES } from './session-preferences-pane.mjs';
 import { make, ordersOf } from './transpile-module.mjs';
 import { USERS } from './users-page.mjs';
 
@@ -276,7 +277,7 @@ const CLOCK_LOCAL_24H = { useLocalTimezone: true, useUtcTimezone: false, use24Ho
 
 /**
  * Mounts GuestConfiguration on a stand-in server whose default-guest-preferences reads and saves
- * are held, while prefill config reads answer immediately.
+ * and whose prefill config saves are held, while prefill config reads answer immediately.
  */
 const openGuestPane = (initialPrefs) => {
   const server = {
@@ -294,6 +295,7 @@ const openGuestPane = (initialPrefs) => {
   const MultiSelectDropdown = inert('MultiSelectDropdown');
   const PaneSettingRow = inert('PaneSettingRow');
   const SaveBar = inert('SaveBar');
+  const EnhancedDropdown = inert('EnhancedDropdown');
   let page = null;
 
   const snapshot = () => ({
@@ -306,6 +308,7 @@ const openGuestPane = (initialPrefs) => {
     if (path === DEFAULT_PREFS_PATH || path.startsWith(`${DEFAULT_PREFS_PATH}/`)) {
       return send(page, `${method} ${path}`, snapshot, options);
     }
+    if (method === 'POST') return send(page, `${method} ${path}`, snapshot, options);
     return Promise.resolve({
       ok: true,
       status: 200,
@@ -319,7 +322,8 @@ const openGuestPane = (initialPrefs) => {
     ToggleSwitch,
     MultiSelectDropdown,
     PaneSettingRow,
-    SaveBar
+    SaveBar,
+    EnhancedDropdown
   });
   const props = guestProps({ durationHours: 6, source: 'ui', envVarValue: 6 });
   page = heldPage(() => store.draw(() => Pane(props)), store.unmount);
@@ -333,13 +337,14 @@ const openGuestPane = (initialPrefs) => {
     entry.resolve(ok(entry.value));
     await page.settle();
   };
-  const answerPatch = async (suffix, body = {}) => {
-    const api = `PATCH ${DEFAULT_PREFS_PATH}/${suffix}`;
+  const answerSave = async (api, body) => {
     const index = page.reads.findIndex((entry) => entry.api === api);
     assert.notEqual(index, -1, `no ${api} request is out`);
     page.reads.splice(index, 1)[0].resolve(ok(body));
     await page.settle();
   };
+  const answerPatch = (suffix, body = {}) =>
+    answerSave(`PATCH ${DEFAULT_PREFS_PATH}/${suffix}`, body);
   const reconnect = () => reconnectHub(hub, page);
   const rowSwitch = (label) => {
     let found = null;
@@ -362,6 +367,11 @@ const openGuestPane = (initialPrefs) => {
     assert.ok(found, 'GuestConfiguration missing allowed-formats dropdown');
     return found.props;
   };
+  /** The prefill row dropdown named `label`, on the first service's row. */
+  const prefillDropdown = (label) =>
+    elementsIn(page.drawOnce()).find(
+      (el) => el.type === EnhancedDropdown && el.props.triggerAriaLabel === label
+    ).props;
   const saveBar = () => {
     const found = elementsIn(page.drawOnce()).find(
       (el) => el.type === SaveBar && el.props.label === 'common.save'
@@ -375,10 +385,13 @@ const openGuestPane = (initialPrefs) => {
     page,
     hasPrefsRead,
     answerPrefsRead,
+    answerSave,
     answerPatch,
     reconnect,
+    deliver: hub.deliver,
     rowSwitch,
     formatsDropdown,
+    prefillDropdown,
     saveBar
   };
 };
@@ -460,6 +473,51 @@ const GUEST_PANE_SAVES = [
     expected: 'local-24h'
   }
 ];
+
+test("a prefill row saved while another admin's push arrives keeps the pushed row when the save answers", async () => {
+  const steam = PREFILL_SERVICES[0];
+  const shippedFetch = globalThis.fetch;
+  const push = (pane, row) =>
+    pane.deliver(steam.guestConfigChangedEvent, {
+      enabledByDefault: row.enabledByDefault,
+      durationHours: row.durationHours,
+      [steam.configEventThreadField]: row.maxThreadCount
+    });
+  const saved = { enabledByDefault: false, durationHours: 3, maxThreadCount: null };
+  const other = { enabledByDefault: false, durationHours: 1, maxThreadCount: 8 };
+  try {
+    // The server announces each save before it answers it, so the row's own push may come first.
+    for (const [pushes, shown] of [
+      [[saved, other], { hours: '1', threads: '8' }],
+      [[other], { hours: '1', threads: '8' }],
+      [[saved], { hours: '3', threads: '' }],
+      [[], { hours: '3', threads: '' }]
+    ]) {
+      const pane = openGuestPane({});
+      pane.page.drawOnce();
+      await pane.page.settle();
+      pane.prefillDropdown('user.panes.prefs.accessLastsFor').onChange('3');
+      await pane.page.settle();
+      pane.saveBar().onSave();
+      await pane.page.settle();
+      for (const row of pushes) push(pane, row);
+      await pane.page.settle();
+      await pane.answerSave(`POST ${steam.guestConfigPath}`, saved);
+      assert.deepEqual(
+        {
+          hours: pane.prefillDropdown('user.panes.prefs.accessLastsFor').value,
+          threads: pane.prefillDropdown('user.panes.prefs.threadsFor').value
+        },
+        shown,
+        `after ${pushes.length} pushes`
+      );
+      assert.equal(pane.saveBar().dirty, false);
+      pane.page.unmount();
+    }
+  } finally {
+    globalThis.fetch = shippedFetch;
+  }
+});
 
 test("a slow GuestConfiguration default-preference save does not paint over a newer read that carries another admin's save", async () => {
   assert.ok(GUEST_PANE_SAVES.length > 0);

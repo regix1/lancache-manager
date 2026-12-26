@@ -9,17 +9,29 @@ namespace LancacheManager.Core.Services;
 public abstract partial class PrefillDaemonServiceBase
 {
     /// <summary>
-    /// The one adopt a person's Start, a scheduled run, the scheduler tick and Clear stored logins use. It
-    /// connects Docker and refuses with the typed Docker-unavailable error, then under the start lock it
-    /// finishes a pending image update, returns the registered session, or adopts the running container.
-    /// Apart from finishing that image update, it creates no container and removes only a running container
-    /// whose session was stopped with no teardown left. Returns the active persistent session, or null when
-    /// no container can be adopted.
+    /// The adopt a person's Start, a scheduled run and the scheduler tick use. It connects Docker, runs the
+    /// start's Docker work when that is still owed, and then adopts as
+    /// <see cref="AdoptRunningPersistentSessionCoreAsync"/> does.
     /// </summary>
     public async Task<DaemonSession?> AdoptRunningPersistentSessionAsync(CancellationToken cancellationToken)
     {
-        // The Docker sentence answers the HTTP Start as a 503 with its key, and the scheduler reports the key.
         await ConnectDockerAsync(cancellationToken);
+        await RunOwedDockerStartWorkAsync(cancellationToken);
+        return await AdoptRunningPersistentSessionCoreAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The adopt after the connect. It refuses with the typed Docker-unavailable error, then under the start
+    /// lock it finishes a pending image update, returns the registered session, or adopts the running container.
+    /// Apart from finishing that image update, it creates no container and removes only a running container
+    /// whose session was stopped with no teardown left. Returns the active persistent session, or null when
+    /// no container can be adopted. Clear stored logins calls it after a connect of its own: this does not run
+    /// the start's owed work, because under FullPersistence that work can start a container from the very login
+    /// the Clear removes.
+    /// </summary>
+    private async Task<DaemonSession?> AdoptRunningPersistentSessionCoreAsync(CancellationToken cancellationToken)
+    {
+        // The Docker sentence answers the HTTP Start as a 503 with its key, and the scheduler reports the key.
         if (!_containerGateway.IsAvailable)
         {
             throw new ServiceUnavailableException(

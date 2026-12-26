@@ -9,7 +9,7 @@ const t = translator('en');
  * Opens `tab` at `width` with `stored` in localStorage, and plays the view whose read is `url` (a
  * path of the app, or a whole URL of another site) through a first load that fails, a Retry that
  * fails too and a Retry that `works` answers, holding every read until the page has been measured.
- * `route` answers everything else, a stub or a route handler.
+ * `route` answers everything else, a stub or a route handler, but for the stored game scan: there is none.
  *
  * The first load draws `placeholder` (a selector); with `cardHeight`, in a card at least that tall.
  * While a Retry is out the error box titled `title` (a text or a RegExp) stays, no placeholder is
@@ -59,6 +59,9 @@ export const checkRetryKeepsHeight = async (
     stored,
     route: async (request) => {
       const asked = new URL(request.request().url());
+      // The Storage page announces a stored game scan in a line that fades later and takes its height along.
+      if (asked.pathname === '/api/games/detect/cached')
+        return request.fulfill({ json: { hasCachedResults: false } });
       if (asked.pathname !== url && asked.href !== url) return base(request);
       reads += 1;
       return request.fulfill(await read.promise);

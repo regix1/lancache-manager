@@ -1219,7 +1219,10 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                               name="evictionMode"
                               value={mode}
                               checked={evictionMode === mode}
-                              onChange={() => setEvictionMode(mode)}
+                              aria-disabled={evictionSaving || undefined}
+                              onChange={() => {
+                                if (!evictionSaveInFlightRef.current) setEvictionMode(mode);
+                              }}
                               className="eviction-radio mt-1"
                             />
                             <div className="flex-1 min-w-0">

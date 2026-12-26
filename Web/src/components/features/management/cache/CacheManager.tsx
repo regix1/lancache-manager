@@ -100,10 +100,12 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   const cacheSizeError = mockMode ? null : cacheSizeState.error;
   const cacheSizeDenialReason = mockMode ? null : cacheSizeState.denialReason;
   const { cacheInfo: cacheStatus, refreshStats } = useStats();
-  const { isAnyRemovalRunning } = useNotifications();
+  const { isAnyRemovalRunning, runs } = useNotifications();
 
-  // Derive cache clearing state from notifications (standardized pattern)
-  const isCacheClearing = useOperationBusy({ types: ['cache_clearing'] });
+  // The clear the server runs now, whichever window started it; its row names the disk it was asked for.
+  const runningClear = runs.find(
+    (run) => run.type === 'cache_clearing' && run.status === 'running'
+  );
   // Own-card gate: any running OR waiting cache clear (all or per-datasource)
   // disables every Clear button in this card; other cards' removals still enqueue.
   const isCacheClearActive = useOperationBusy({
@@ -128,10 +130,11 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   // Read from the config on every draw, so a mode saved in another window shows here too.
   const deleteMode = config.cacheDeleteMode as 'preserve' | 'full' | 'rsync';
   const [deleteModeLoading, setDeleteModeLoading] = useState(false);
-  const [clearingDatasource, setClearingDatasource] = useState<string | null>(null); // null = all, string = specific
+  // The disk the confirmation dialog asks about, kept while it fades: null = all, string = specific.
+  const [clearingDatasource, setClearingDatasource] = useState<string | null>(null);
   // Own-run gate: a running clear-all disables the Clear All button (a re-click is a
   // no-op); a per-datasource clear leaves it clickable so the click can enqueue.
-  const isClearAllRunning = isCacheClearing && !clearingDatasource;
+  const isClearAllRunning = runningClear !== undefined && !runningClear.datasource;
   const { selected: expandedDatasources, toggle: toggleExpanded } = useSelectionSet<string>();
   const [sectionExpanded, setSectionExpanded] = useSectionExpanded(
     'management-disk-cache-expanded',
@@ -151,23 +154,10 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   // Read the persisted cache-size result once. A valid empty response marks the context as
   // fetched so the empty state cannot turn into a request loop; only Scan cache size starts a scan.
   useEffect(() => {
-    if (
-      !mockMode &&
-      !cacheReadOnly &&
-      !hasFetchedCacheSize &&
-      !cacheSizeLoading &&
-      !cacheSizeError
-    ) {
+    if (!mockMode && !hasFetchedCacheSize && !cacheSizeLoading && !cacheSizeError) {
       fetchCacheSize();
     }
-  }, [
-    mockMode,
-    cacheReadOnly,
-    hasFetchedCacheSize,
-    cacheSizeLoading,
-    cacheSizeError,
-    fetchCacheSize
-  ]);
+  }, [mockMode, hasFetchedCacheSize, cacheSizeLoading, cacheSizeError, fetchCacheSize]);
 
   // Get estimated time based on current delete mode
   const getEstimatedTime = useCallback(() => {
@@ -588,7 +578,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                           handleClearCache(ds.name);
                         }}
                         awaitPermissions
-                        loading={isCacheClearing && clearingDatasource === ds.name}
+                        loading={runningClear?.datasource === ds.name}
                         disabled={
                           actionLoading ||
                           isCacheClearActive ||

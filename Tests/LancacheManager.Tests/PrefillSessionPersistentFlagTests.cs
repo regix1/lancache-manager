@@ -278,13 +278,31 @@ public class PrefillSessionPersistentFlagTests
         await service.CreateSessionAsync("steam-active", Guid.NewGuid(), "c-steam", "steam-daemon-persistent", DateTime.UtcNow.AddHours(1), DateTime.UtcNow, "Steam");
         await service.CreateSessionAsync("epic-active", Guid.NewGuid(), "c-epic", "epic-daemon-persistent", DateTime.UtcNow.AddHours(1), DateTime.UtcNow, "Epic");
 
-        await service.MarkOrphansAsync(PrefillPlatform.Steam);
+        await service.MarkOrphansAsync(PrefillPlatform.Steam, new HashSet<string>());
 
         await using var verify = new AppDbContext(options);
         var steamRow = await verify.PrefillSessions.FirstAsync(s => s.SessionId == "steam-active");
         var epicRow = await verify.PrefillSessions.FirstAsync(s => s.SessionId == "epic-active");
         Assert.Equal(PrefillSessionStatus.Orphaned, steamRow.Status);
         Assert.Equal(PrefillSessionStatus.Active, epicRow.Status);
+    }
+
+    // A sweep after the start leaves the rows of the sessions this run of the app already has.
+    [Fact]
+    public async Task MarkOrphansAsync_LeavesTheGivenLiveSessionsActive()
+    {
+        DbContextOptions<AppDbContext> options = NewInMemoryOptions();
+        PrefillSessionService service = NewSessionService(options);
+        await service.CreateSessionAsync("earlier-run", Guid.NewGuid(), "c-earlier", "steam-daemon-earlier", DateTime.UtcNow.AddHours(1), DateTime.UtcNow, "Steam");
+        await service.CreateSessionAsync("live", Guid.NewGuid(), "c-live", "steam-daemon-live", DateTime.UtcNow.AddHours(1), DateTime.UtcNow, "Steam");
+
+        await service.MarkOrphansAsync(PrefillPlatform.Steam, new HashSet<string> { "live" });
+
+        await using var verify = new AppDbContext(options);
+        PrefillSession earlier = await verify.PrefillSessions.FirstAsync(s => s.SessionId == "earlier-run");
+        PrefillSession live = await verify.PrefillSessions.FirstAsync(s => s.SessionId == "live");
+        Assert.Equal(PrefillSessionStatus.Orphaned, earlier.Status);
+        Assert.Equal(PrefillSessionStatus.Active, live.Status);
     }
 
     // === GetLatestPersistentSessionAsync evidence source: the FullPersistence lifecycle

@@ -6,9 +6,15 @@ import { useAuth } from '@contexts/useAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { createUuid } from '@utils/uuid';
 import { ApiError } from '@services/apiError';
-import { getIntegrationReasonKey, type EpicMappingAuthStatus } from '../types';
+import { signInRefusalKey } from '@components/modals/auth/accessReason';
+import type { EpicMappingAuthStatus } from '../types';
 import { useReconnectRefetch } from './useReconnectRefetch';
-import { attemptAfterRefusal, useEndedAttemptAccess } from './useEndedAttemptAccess';
+import {
+  attemptAfterRefusal,
+  isOwnSignInSaved,
+  useEndedAttemptAccess,
+  useRunningSignInRefusal
+} from './useEndedAttemptAccess';
 import {
   ENDING_STATUS_RETRIES,
   ENDING_STATUS_RETRY_MS,
@@ -36,6 +42,8 @@ export interface EpicAuthState {
   authorizationCode: string;
   /** Why the last attempt failed, or `null` while nothing has failed. */
   error: string | null;
+  /** The i18n key `error` was translated from, when the hook or the server's refusal named one. */
+  errorKey?: string;
   /** True from the moment the server accepted the code: the account is saved and the games are mapped in the background. */
   codeAccepted?: boolean;
   /** How the mapping after the accepted code is going, or ended. */
@@ -106,10 +114,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       setStatus(next);
       setStatusIdentity(identity);
       setStatusError(null);
-      const signedIn =
-        next.isAuthenticated &&
-        (next.canManage === true || next.ownershipReason === 'login-in-progress');
-      if (signedIn) {
+      if (isOwnSignInSaved(next, wasSignedInRef.current || uncertainEndingRef.current)) {
         if (!wasSignedInRef.current || uncertainEndingRef.current) {
           setError(null);
           uncertainEndingRef.current = false;
@@ -145,7 +150,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   const [needsAuthorizationCode, setNeedsAuthorizationCode] = useState(false);
   const [authorizationUrl, setAuthorizationUrl] = useState('');
   const [authorizationCode, setAuthorizationCode] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; key?: string } | null>(null);
+  useRunningSignInRefusal(status, error, setError);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
 
   const resetAuthForm = useCallback(() => {
@@ -219,11 +225,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     if (identityRef.current !== identity || !formCurrent || busyRef.current || attemptRef.current)
       return false;
     if (authStatus?.canSignIn !== true && authStatus?.canRecover !== true) {
-      setError(
-        accessUnavailable
-          ? t('errors.integration.statusUnavailable')
-          : t(getIntegrationReasonKey(authStatus?.ownershipReason))
-      );
+      const key = signInRefusalKey(accessUnavailable, authStatus?.ownershipReason);
+      setError({ text: t(key), key });
       return false;
     }
     resetAuthForm();
@@ -267,7 +270,10 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         attemptEnded(submittedAttempt);
       else cancelAttempt(submittedAttempt);
       const message = getChangeErrorMessage(error);
-      setError(message);
+      setError({
+        text: message,
+        key: error instanceof ApiError ? error.body?.stageKey : undefined
+      });
       onError?.(message);
       setLoading(false);
       return false;
@@ -310,7 +316,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         setNeedsAuthorizationCode(false);
         setAuthorizationCode('');
         setAuthorizationUrl('');
-        setError(message);
+        setError({ text: message });
         onError?.(message);
         return false;
       };
@@ -331,10 +337,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       }
       const ending = next.loginEnding?.attemptId === askedAttempt ? next.loginEnding : null;
       if (ending?.status === 'completed') {
-        if (
-          next.isAuthenticated &&
-          (next.canManage === true || next.ownershipReason === 'login-in-progress')
-        ) {
+        if (isOwnSignInSaved(next, true)) {
           attemptRef.current = null;
           setAttemptId(null);
           setCodeAccepted(true);
@@ -470,7 +473,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
       }
       setMappingArmed(false);
       clearMapping();
-      setError(message);
+      setError({ text: message, key: error.body.stageKey });
       onError?.(message);
       return false;
     } finally {
@@ -524,7 +527,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     needsAuthorizationCode: formCurrent && needsAuthorizationCode,
     authorizationUrl: formCurrent ? authorizationUrl : '',
     authorizationCode: formCurrent ? authorizationCode : '',
-    error: formCurrent ? error : null,
+    error: formCurrent && error ? error.text : null,
+    errorKey: formCurrent ? error?.key : undefined,
     codeAccepted: formCurrent && codeAccepted,
     mapping
   };
@@ -551,7 +555,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     startLogin,
     authStatus,
     refreshStatus,
-    loginDeadline: formCurrent ? loginDeadline : null,
+    // Only a sign-in at its code step has a time left.
+    loginDeadline: formCurrent && needsAuthorizationCode ? loginDeadline : null,
     statusLoading,
     statusError,
     identity

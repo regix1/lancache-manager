@@ -14,7 +14,7 @@ import {
   moduleUrl
 } from './transpile-module.mjs';
 import { hookStore, turns } from './component-hooks.mjs';
-import { failedAttempt, shownTexts } from './failure-attempt.mjs';
+import { failedAttempt, failedWith, shownTexts } from './failure-attempt.mjs';
 import { ask, challenge, deferred, openTabOn } from './login-hook-drivers.mjs';
 
 const { supportsConcurrentPrefill, canStartPrefill, getPrefillRunProgress } = await import(
@@ -531,6 +531,78 @@ test('while a cancel is ending the old login, the status line says so and Log in
     );
   } finally {
     loginStore.canceling = false;
+  }
+});
+
+/** The card on a store of its own: `failure(state, running)` is the failure it shows for a stored sign-in. */
+const liveCard = () => {
+  const store = hookStore();
+  const live = {
+    ...bindings,
+    ...store.hooks,
+    failedAttempt,
+    failedWith,
+    loginAttemptTimeoutMs: () => 600_000
+  };
+  const Card = new Function(
+    ...Object.keys(live),
+    `${compiled}\nreturn ScheduledPrefillPersistentCard;`
+  )(...Object.values(live));
+  const failure = (state, authenticating = false) => {
+    loginStore.state = state;
+    const draw = () =>
+      store.draw(() =>
+        Card({
+          serviceKey: 'steam',
+          container: { isRunning: true, isAuthenticated: false, activeRunCount: 0 },
+          listLoaded: true,
+          listFailed: false,
+          action: null,
+          authenticating
+        })
+      );
+    // React draws again at once when a draw sets the component's own state; the store does not.
+    draw();
+    const alerts = flatten(draw()).filter((node) => node.type === 'Alert');
+    assert.ok(alerts.length < 2, 'the card shows two failures');
+    return alerts.map(({ props, children }) => ({
+      title: props.title ?? null,
+      text: children[0]
+    }))[0];
+  };
+  return { failure, unmount: store.unmount };
+};
+
+test('a cancel the server did not confirm shows its sentence without "Failed to sign in", also during the next sign-in', () => {
+  const NOT_CANCELED = translate('prefill.persistent.loginNotCanceled');
+  const SIGN_IN_FAILED = translate('common.errors.signInFailed', {
+    platform: translate('prefill.persistent.services.steam')
+  });
+  const canceled = { error: NOT_CANCELED, endReason: 'cancelFailed' };
+  const running = { error: null, endReason: null };
+  const timedOut = {
+    title: translate('prefill.persistent.loginTimedOutTitle'),
+    text: translate('prefill.persistent.loginTimedOutBody', { count: 10 })
+  };
+  const account = liveCard();
+  try {
+    assert.deepEqual(account.failure(canceled), { title: null, text: NOT_CANCELED });
+    assert.deepEqual(
+      account.failure(running, true),
+      { title: null, text: NOT_CANCELED },
+      'the sentence changed when the next sign-in started'
+    );
+
+    const refused = { title: SIGN_IN_FAILED, text: 'Wrong password' };
+    assert.deepEqual(account.failure({ error: 'Wrong password', endReason: null }), refused);
+    assert.deepEqual(account.failure(running, true), refused, 'held during the next sign-in');
+
+    const expired = { error: 'Signed out', endReason: 'timedOut' };
+    assert.deepEqual(account.failure(expired), timedOut);
+    assert.deepEqual(account.failure(running, true), timedOut, 'held during the next sign-in');
+  } finally {
+    account.unmount();
+    loginStore.state = { error: null };
   }
 });
 

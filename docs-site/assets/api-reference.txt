@@ -502,7 +502,7 @@ Access: requires a signed-in session
 
 Uploads a custom TOML or JSON theme (max 1MB).
 
-Body (inline object): `file?: IFormFile`, `expectedVersion?: string?`, `createOnly?: boolean`, `keepId?: boolean`
+Body (inline object): `file?: IFormFile`, `expectedVersion?: string?`, `createOnly?: boolean`, `keepId?: boolean`, `fileName?: string?`
 Response 200 (`ThemeUploadResponse`): `success?: boolean`, `themeId?: string`, `message?: string`, `version?: string`
 
 ### PUT /api/accounts/{id}
@@ -671,7 +671,7 @@ Access: requires a signed-in session
 
 Deletes one custom theme's file.
 
-Parameters: `id` (path): string, `format`? (query): string
+Parameters: `id` (path): string, `format`? (query): string, `fileName`? (query): string, `expectedVersion`? (query): string
 Response 200 (`ThemeDeleteResponse`): `success?: boolean`, `message?: string`, `filesDeleted?: string[]`, `errors?: string[]`
 
 ## Cache and Games
@@ -830,7 +830,7 @@ Access: requires a signed-in session
 Gets the current mapping auth status (authenticated, displayName, etc.)
 
 Parameters: `attemptId`? (query): string
-Response 200 (`EpicMappingAuthStatus`): `canManage?: boolean`, `canSignIn?: boolean`, `canLogout?: boolean`, `canCancel?: boolean`, `canRecover?: boolean`, `ownershipReason?: string?`, `attemptId?: string?`, `loginExpiresAtUtc?: string?`, `loginEnding?: object`, `isAuthenticated?: boolean`, `displayName?: string?`, `lastCollectionUtc?: string?`, `gamesDiscovered?: integer`
+Response 200 (`EpicMappingAuthStatus`): `canManage?: boolean`, `canSignIn?: boolean`, `canLogout?: boolean`, `canCancel?: boolean`, `canRecover?: boolean`, `ownershipReason?: string?`, `attemptId?: string?`, `loginExpiresAtUtc?: string?`, `loginEnding?: object`, `isAuthenticated?: boolean`, `loginUnchecked?: boolean`, `displayName?: string?`, `lastCollectionUtc?: string?`, `gamesDiscovered?: integer`
 
 ### GET /api/epic/game-mappings/schedule
 
@@ -960,7 +960,7 @@ Access: requires a signed-in session
 Gets the current manager-side mapping auth status.
 
 Parameters: `attemptId`? (query): string
-Response 200 (`XboxMappingAuthStatus`): `canManage?: boolean`, `canSignIn?: boolean`, `canLogout?: boolean`, `canCancel?: boolean`, `canRecover?: boolean`, `ownershipReason?: string?`, `attemptId?: string?`, `loginExpiresAtUtc?: string?`, `isAuthenticated?: boolean`, `displayName?: string?`, `lastCollectionUtc?: string?`, `gamesDiscovered?: integer`, `loginInProgress?: boolean`, `loginEnding?: object`, `expiresAtUtc?: string?`
+Response 200 (`XboxMappingAuthStatus`): `canManage?: boolean`, `canSignIn?: boolean`, `canLogout?: boolean`, `canCancel?: boolean`, `canRecover?: boolean`, `ownershipReason?: string?`, `attemptId?: string?`, `loginExpiresAtUtc?: string?`, `isAuthenticated?: boolean`, `loginUnchecked?: boolean`, `displayName?: string?`, `lastCollectionUtc?: string?`, `gamesDiscovered?: integer`, `loginInProgress?: boolean`, `loginEnding?: object`, `expiresAtUtc?: string?`
 
 ### GET /api/xbox/game-mappings/search
 

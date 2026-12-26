@@ -1031,7 +1031,11 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(SetGuestPrefillConfigResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<SetGuestPrefillConfigResponse>> SetGuestPrefillConfigAsync([FromBody] GuestPrefillConfigRequest request)
     {
-        if (!GuestPrefillValidation.TryValidateDurationHours(request.DurationHours, out var durationError))
+        if (!GuestPrefillValidation.TryValidateDurationHours(request.DurationHours, out string durationError)
+            || (request.BattleNetDurationHours is { } battleNetHours
+                && !GuestPrefillValidation.TryValidateDurationHours(battleNetHours, out durationError))
+            || (request.RiotDurationHours is { } riotHours
+                && !GuestPrefillValidation.TryValidateDurationHours(riotHours, out durationError)))
         {
             return BadRequest(ApiResponse.Invalid(durationError));
         }

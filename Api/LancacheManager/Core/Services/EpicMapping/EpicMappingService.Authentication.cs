@@ -98,6 +98,7 @@ public partial class EpicMappingService
                 {
                     _currentTokens = tokens;
                     _displayName = tokens.DisplayName;
+                    _loginUnchecked = false;
                     signedIn?.Invoke();
                 },
                 cancellationToken);
@@ -285,6 +286,7 @@ public partial class EpicMappingService
                 releaseVersion = _authStorage.IntegrationReleaseVersion;
                 _currentTokens = tokens;
                 _isAuthenticated = true;
+                _loginUnchecked = false;
                 _displayName = tokens.DisplayName;
                 // Recorded with the save, under the store's lock, so no status read finds the attempt over without
                 // it and a later cancel of the banner pass cannot replace it.
@@ -706,6 +708,7 @@ public partial class EpicMappingService
     private void DropSignIn()
     {
         _isAuthenticated = false;
+        _loginUnchecked = false;
         _displayName = null;
         _gamesDiscovered = 0;
         _currentTokens = null;
@@ -728,8 +731,7 @@ public partial class EpicMappingService
     private async Task<RunWarning?> TryAutoReconnectAsync(CancellationToken cancellationToken)
     {
         long releaseVersion = _authStorage.IntegrationReleaseVersion;
-        (long Version, EpicAuthData Auth) snapshot = _authStorage.GetIntegrationSnapshot();
-        if (string.IsNullOrEmpty(snapshot.Auth.RefreshToken) || !_authStorage.IsIntegrationCurrent(snapshot.Version)) return null;
+        if (_authStorage.GetCurrentIntegrationSnapshot() is not { } snapshot || string.IsNullOrEmpty(snapshot.Auth.RefreshToken)) return null;
         bool statusChanged = false;
         try
         {
@@ -766,6 +768,7 @@ public partial class EpicMappingService
             statusChanged |= _authStorage.RunIfCurrent(snapshot.Version, () =>
             {
                 _isAuthenticated = false;
+                _loginUnchecked = true;
                 _currentTokens = null;
             });
             return RefusalReason(ex) ?? new RunWarning(

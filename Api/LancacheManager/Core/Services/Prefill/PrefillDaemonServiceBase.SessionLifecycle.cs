@@ -11,6 +11,18 @@ namespace LancacheManager.Core.Services;
 
 public abstract partial class PrefillDaemonServiceBase
 {
+    // Guards the three fields below and _createsUnderWay.
+    private readonly object _dockerStartWorkSync = new();
+    // Whether the work RunDockerStartWorkAsync does after the last run of the app still has to run through once.
+    private bool _dockerStartWorkOwed = true;
+    // The run of that work in flight, shared by every caller that finds it owed.
+    private Task? _dockerStartWork;
+    // Ends that work when the app stops; a caller's own cancel never does.
+    private readonly CancellationTokenSource _dockerStartWorkStop = new();
+    // The session id and container name of each create whose session is not registered yet. The container can exist
+    // while no list of this process names it.
+    private readonly Dictionary<string, string> _createsUnderWay = new(StringComparer.Ordinal);
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("{ServiceName}PrefillDaemonService starting...", ServiceName);
@@ -20,60 +32,180 @@ public abstract partial class PrefillDaemonServiceBase
         {
             await ConnectDockerAsync(cancellationToken);
 
-            // Startup skips registry calls so the app comes up even when a registry never answers;
-            // PersistentContainerImageService runs the first digest check and pull after startup. A
-            // startup Docker timeout ends startup at the catch below, the client stays connected, and
-            // the next Start adopts or creates.
-            if (_containerGateway.IsAvailable)
-            {
-                lock (_imageStateLock)
-                {
-                    _firstImageCheckOwed = true;
-                }
-
-                // Cleanup orphaned containers from previous runs
-                await CleanupOrphanedContainersAsync(cancellationToken);
-
-                // Re-adopt persistent containers that survived this restart (reconnect, don't recreate)
-                IReadOnlySet<string>? listedSessionIds = await ReadoptPersistentContainersAsync(cancellationToken);
-
-                // A container removed while the manager was down is never listed, so its open run would
-                // otherwise stay "running" forever. A listed container may be downloading even when its
-                // re-adopt failed, and a failed list proves nothing, so neither closes a run.
-                if (listedSessionIds is not null)
-                {
-                    try
-                    {
-                        await _sessionService.InterruptRunsOfEndedSessionsAsync(Platform, listedSessionIds, cancellationToken);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex) when (ex is not TimeoutException)
-                    {
-                        _logger.LogWarning(ex,
-                            "Could not close the {ServiceName} prefill runs whose container is gone; the next startup tries again",
-                            ServiceName);
-                    }
-                }
-            }
+            // This token ends when the app stops while it still starts, and StopAsync may never run then.
+            using CancellationTokenRegistration appStop = cancellationToken.Register(_dockerStartWorkStop.Cancel);
+            // A Docker that is not ready leaves the work owed, and the next create or adopt runs it.
+            await RunOwedDockerStartWorkAsync(cancellationToken);
         }
         catch (Exception ex)
         {
-            // Log clean message without stack trace
-            if (ex is TimeoutException)
-            {
-                _logger.LogWarning("Docker did not answer while {ServiceName} Prefill started; the client stays connected and the next Start adopts or creates.", ServiceName);
-            }
-            else
-            {
-                _logger.LogInformation("{ServiceName} Prefill startup was canceled.", ServiceName);
-            }
+            _logger.LogInformation("{ServiceName} Prefill startup was canceled.", ServiceName);
             _logger.LogTrace(ex, "Docker initialization error details");
         }
 
         _logger.LogInformation("{ServiceName}PrefillDaemonService started. Docker available: {DockerAvailable}", ServiceName, _containerGateway.IsAvailable);
+    }
+
+    /// <summary>
+    /// Runs the start's Docker work while it is owed and Docker is connected, and returns at once otherwise. Callers at
+    /// the same time share one run. A run that fails is logged and leaves the work owed, so the caller goes on and the
+    /// next one tries again. No caller may hold <see cref="_persistentStartLock"/>, which the re-adoption takes.
+    /// </summary>
+    private Task RunOwedDockerStartWorkAsync(CancellationToken cancellationToken)
+    {
+        Task work;
+        lock (_dockerStartWorkSync)
+        {
+            if (!_dockerStartWorkOwed || _stopping || !_containerGateway.IsAvailable)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (_dockerStartWork is null || _dockerStartWork.IsCompleted)
+            {
+                _dockerStartWork = RunOnceAsync();
+            }
+            work = _dockerStartWork;
+        }
+        // Shared _dockerStartWork task takes no caller token so one caller's cancel ends only its own wait.
+        return work.WaitAsync(cancellationToken);
+
+        async Task RunOnceAsync()
+        {
+            try
+            {
+                if (await RunDockerStartWorkAsync(_dockerStartWorkStop.Token))
+                {
+                    lock (_dockerStartWorkSync)
+                    {
+                        _dockerStartWorkOwed = false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (ex is TimeoutException)
+                {
+                    _logger.LogWarning("Docker did not answer while {ServiceName} Prefill cleaned up after its last run; the client stays connected and the next use of a prefill container tries again.", ServiceName);
+                }
+                else if (_dockerStartWorkStop.IsCancellationRequested)
+                {
+                    _logger.LogInformation("{ServiceName} Prefill clean-up after its last run was canceled.", ServiceName);
+                }
+                else
+                {
+                    _logger.LogError(ex, "{ServiceName} Prefill could not clean up after its last run; the next use of a prefill container tries again.", ServiceName);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The work of a start that needs Docker: removes the containers an earlier run left behind, takes a running
+    /// always-on container back, and closes the runs whose container is gone. Returns whether every step ran through; a
+    /// failure a step only logs answers false. A run after the start leaves everything of this process alone.
+    /// </summary>
+    private async Task<bool> RunDockerStartWorkAsync(CancellationToken cancellationToken)
+    {
+        // The start skips registry calls so the app comes up even when a registry never answers;
+        // PersistentContainerImageService runs the first digest check and pull after it.
+        lock (_imageStateLock)
+        {
+            _firstImageCheckOwed = true;
+        }
+
+        // Cleanup orphaned containers from previous runs
+        bool cleanedUp = await CleanupOrphanedContainersAsync(cancellationToken);
+
+        // Re-adopt persistent containers that survived this restart (reconnect, don't recreate)
+        IReadOnlySet<string>? listedSessionIds = await ReadoptPersistentContainersAsync(cancellationToken);
+        if (listedSessionIds is null)
+        {
+            // With a live session the container was already listed; without one nothing was.
+            return cleanedUp && GetActivePersistentSession() is not null;
+        }
+
+        // A container removed while the manager was down is never listed, so its open run would
+        // otherwise stay "running" forever. A listed container may be downloading even when its
+        // re-adopt failed, and a failed list proves nothing, so neither closes a run. A session of this
+        // process ends its own runs.
+        HashSet<string> keptSessionIds = ReadOwnSessions().SessionIds;
+        keptSessionIds.UnionWith(listedSessionIds);
+        try
+        {
+            await _sessionService.InterruptRunsOfEndedSessionsAsync(Platform, keptSessionIds, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not TimeoutException)
+        {
+            _logger.LogWarning(ex,
+                "Could not close the {ServiceName} prefill runs whose container is gone; the next use of a prefill container tries again",
+                ServiceName);
+            return false;
+        }
+
+        return cleanedUp;
+    }
+
+    /// <summary>
+    /// The session ids and container names that belong to this process: each create under way, each session, each
+    /// teardown not finished, and both sessions of a pending image update. The creates are read first, because a create
+    /// registers its session before it drops its record.
+    /// </summary>
+    private (HashSet<string> SessionIds, HashSet<string> ContainerNames) ReadOwnSessions()
+    {
+        var sessionIds = new HashSet<string>(StringComparer.Ordinal);
+        var containerNames = new HashSet<string>(StringComparer.Ordinal);
+        lock (_dockerStartWorkSync)
+        {
+            sessionIds.UnionWith(_createsUnderWay.Keys);
+            containerNames.UnionWith(_createsUnderWay.Values);
+        }
+        var sessions = new List<DaemonSession>(_sessions.Values);
+        lock (_terminationSync)
+        {
+            sessions.AddRange(_terminations.Values.Select((SessionTermination termination) => termination.Session));
+        }
+        if (GetPendingImageChange() is { } pending)
+        {
+            sessions.Add(pending.Session);
+            if (pending.CreatedSessionId is { Length: > 0 } createdSessionId)
+            {
+                sessionIds.Add(createdSessionId);
+            }
+        }
+        foreach (DaemonSession session in sessions)
+        {
+            sessionIds.Add(session.Id);
+            containerNames.Add(session.ContainerName);
+        }
+        return (sessionIds, containerNames);
+    }
+
+    // Keeps a create on record until its session is registered or its own clean-up ended, however it ends.
+    private sealed class CreateRecord : IDisposable
+    {
+        private readonly PrefillDaemonServiceBase _daemon;
+        private readonly string _sessionId;
+
+        public CreateRecord(PrefillDaemonServiceBase daemon, string sessionId)
+        {
+            _daemon = daemon;
+            _sessionId = sessionId;
+        }
+
+        public void Dispose() => _daemon.DropCreateRecord(_sessionId);
+    }
+
+    private void DropCreateRecord(string sessionId)
+    {
+        lock (_dockerStartWorkSync)
+        {
+            _createsUnderWay.Remove(sessionId);
+        }
     }
 
     /// <summary>
@@ -198,6 +330,9 @@ public abstract partial class PrefillDaemonServiceBase
         // Close the creation gate before snapshotting _sessions: a create that completes after this point
         // is rejected at (or pulled back out by) its registration re-check.
         _stopping = true;
+
+        // The owed work of the start holds the start lock while it re-adopts, so it ends before this waits for it.
+        await _dockerStartWorkStop.CancelAsync();
 
         await _persistentStartLock.WaitAsync(cancellationToken);
         try
@@ -453,6 +588,7 @@ public abstract partial class PrefillDaemonServiceBase
         CancellationToken cancellationToken = default)
     {
         await ConnectDockerAsync(cancellationToken);
+        await RunOwedDockerStartWorkAsync(cancellationToken);
         if (!_containerGateway.IsAvailable)
         {
             throw new ServiceUnavailableException(
@@ -530,6 +666,8 @@ public abstract partial class PrefillDaemonServiceBase
                     {
                         _logger.LogWarning(ex, "Guest creation cancellation callback failed for {UserId}", userId);
                     }
+                    if (start.SessionId is { } createdSessionId)
+                        DropCreateRecord(createdSessionId);
                     if (!completed)
                         GuestGate.FinishCreate(start, cleanupPending);
                     start.Cancellation.Dispose();
@@ -921,6 +1059,14 @@ public abstract partial class PrefillDaemonServiceBase
         var installId = _stateService.GetOrCreatePrefillInstallId();
         var containerName = isPersistent ? GetPersistentContainerName(installId) : $"{ContainerPrefix}{sessionId}";
         var imageName = ResolveImageName();
+
+        // On record before the container is made, so a clean-up that runs meanwhile leaves the container alone. A
+        // guest's failed create is cleaned up by CreateSessionAsync after this method ended, which drops the record then.
+        lock (_dockerStartWorkSync)
+        {
+            _createsUnderWay[sessionId] = containerName;
+        }
+        using CreateRecord? createRecord = guestStart is null ? new CreateRecord(this, sessionId) : null;
 
         // Get network configuration for prefill container
         // Auto-detect from lancache-dns container if not explicitly configured
@@ -1316,8 +1462,10 @@ public abstract partial class PrefillDaemonServiceBase
                     imageId: resolvedImageId,
                     replacedSession: replacedSession);
             }
-            // Only here, not in the connect itself: the startup re-adopt reads the missing socket's own exception.
-            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
+            // Only here, not in the connect itself: the startup re-adopt reads the missing socket's own exception. A
+            // daemon that takes the connection and never answers ends the connect as a cancel carrying a TimeoutException.
+            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException
+                or OperationCanceledException { InnerException: TimeoutException })
             {
                 throw DaemonConnectionLost(ex, sessionId);
             }

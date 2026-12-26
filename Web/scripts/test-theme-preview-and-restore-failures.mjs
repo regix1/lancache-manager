@@ -67,6 +67,7 @@ const trackRejectedCall = (promise, label, unhandled) => {
 
 const createThemeRuntime = async (unhandled) => {
   const store = new MemoryStorage();
+  globalThis.__themeStore = store;
   const applied = [];
   const themeService = await loadThemeService({
     '@utils/storage': moduleUrl(
@@ -77,7 +78,6 @@ const createThemeRuntime = async (unhandled) => {
       };`
     )
   });
-  globalThis.__themeStore = store;
   themeService.applyTheme = (theme) => {
     themeService.currentTheme = theme;
     applied.push(theme.meta.id);
@@ -295,7 +295,8 @@ test('custom theme fetch failures during preview or editor cancel report i18n er
       ]
     ]) {
       const unhandled = [];
-      const { themeService, applied } = await createThemeRuntime(unhandled);
+      const { themeService, store, applied } = await createThemeRuntime(unhandled);
+      store.setItem('lancache_selected_theme', 'custom-saved');
       themeService.currentTheme = {
         meta: { id: 'custom-saved', name: 'Saved', isDark: true },
         colors: {}

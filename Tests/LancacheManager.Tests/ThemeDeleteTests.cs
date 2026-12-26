@@ -137,7 +137,7 @@ public sealed class ThemeDeleteTests : IDisposable
         Assert.Empty(Assert.IsType<List<ThemeInfo>>(Assert.IsType<OkObjectResult>(listed.Result).Value));
         ActionResult<ThemeUploadResponse> saved = await controller.UploadThemeAsync(
             ThemeConcurrentSaveTests.Form("mine.toml", "name = \"Mine\""), createOnly: true);
-        Assert.Equal("mine", Assert.IsType<ThemeUploadResponse>(Assert.IsType<OkObjectResult>(saved.Result).Value).ThemeId);
+        Assert.Equal("mine", ThemeConcurrentSaveTests.SavedOf(saved.Result).ThemeId);
         Assert.IsType<OkObjectResult>(cleanup ? controller.CleanupThemes().Result : controller.DeleteTheme("mine").Result);
 
         Assert.Empty(Directory.GetFileSystemEntries(_themes.ThemesDirectory));
@@ -230,16 +230,11 @@ public sealed class ThemeDeleteTests : IDisposable
         return sessionId;
     }
 
-    // Bound by name, as ASP.NET binds the route and the query.
     private ActionResult Delete(
         string id, string? format, IStateService? state = null, IDbContextFactory<AppDbContext>? contexts = null)
     {
         ThemeController controller = _themes.Themes(state, contexts: contexts);
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
-        MethodInfo action = typeof(ThemeController).GetMethod(nameof(ThemeController.DeleteTheme))!;
-        object?[] arguments = action.GetParameters()
-            .Select(object? (ParameterInfo parameter) => parameter.Name == "id" ? id : format)
-            .ToArray();
-        return ((ActionResult<ThemeDeleteResponse>)action.Invoke(controller, arguments)!).Result!;
+        return controller.DeleteTheme(id, format).Result!;
     }
 }

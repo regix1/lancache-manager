@@ -559,6 +559,7 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
         if (_disposed) return;
 
         _containerGateway.Dispose();
+        _dockerStartWorkStop.Dispose();
 
         foreach (var session in _sessions.Values)
         {

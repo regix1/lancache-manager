@@ -4,6 +4,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -15,7 +16,7 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// The detection schedule's startup warm stops when the host stops. The test cancels only while the run
 /// waits inside the call that takes the token, because every earlier await in the member already stops
-/// on it.
+/// on it. A startup run waits for the eviction scan only when that scan runs at the start.
 /// </summary>
 public sealed class GameDetectionServiceCancelTests
 {
@@ -125,6 +126,76 @@ public sealed class GameDetectionServiceCancelTests
             {
                 detectionCacheLock.Release();
             }
+            await startup.WaitAsync(Timeout);
+            File.Delete(detectorPath);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public async Task GameDetectionStartup_WaitsOnlyForAnEvictionScanThatRunsAtTheStartAsync(
+        bool evictionRunsAtStart, bool evictionSwitchedOn, bool waits)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        TaskCompletionSource<bool> firstScan = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CacheReconciliationService reconciliation = (CacheReconciliationService)RuntimeHelpers.GetUninitializedObject(
+            typeof(CacheReconciliationService));
+        CacheScanGateHarness.SetField(reconciliation, "_firstStartupScanComplete", firstScan);
+        CacheScanGateHarness.SetField(reconciliation, "_runOnStartupOverride", evictionRunsAtStart);
+        typeof(ScheduledBackgroundService)
+            .GetProperty(nameof(ScheduledBackgroundService.DisabledInConfiguration))!
+            .SetValue(reconciliation, !evictionSwitchedOn);
+
+        string detectorPath = Path.GetTempFileName();
+        IPathResolver paths = CacheScanGateHarness.CreateProxy<IPathResolver>((_, _) => detectorPath);
+        using ServiceProvider services = new ServiceCollection()
+            .AddScoped(_ => new AppDbContext(database.Options))
+            .BuildServiceProvider();
+        TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CapturingLogger<GameDetectionService> logger = new()
+        {
+            OnLogged = entry =>
+            {
+                if (entry.Message.Contains("first startup scan to complete", StringComparison.Ordinal))
+                {
+                    waiting.TrySetResult();
+                }
+            }
+        };
+        using GameDetectionService loop = new(
+            detectionService: null!,
+            DispatchProxy.Create<IStateService, NullReturningProxy>(),
+            paths,
+            services.GetRequiredService<IServiceScopeFactory>(),
+            reconciliation,
+            operationQueue: null!,
+            logger,
+            new ConfigurationBuilder().Build());
+        loop.SelectRunNotice(new RunNotice(NotificationMode.All, RunTrigger.Startup));
+
+        // The database is empty, so the run ends right after the wait.
+        Task startup = (Task)typeof(GameDetectionService)
+            .GetMethod("OnStartupAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(loop, [CancellationToken.None])!;
+        try
+        {
+            if (waits)
+            {
+                await waiting.Task.WaitAsync(Timeout);
+                Assert.False(startup.IsCompleted);
+                firstScan.SetResult(true);
+            }
+
+            await startup.WaitAsync(Timeout);
+            Assert.Equal(waits, waiting.Task.IsCompleted);
+            Assert.Contains(logger.Entries, entry => entry.Message.Contains("No downloads in database", StringComparison.Ordinal));
+        }
+        finally
+        {
+            firstScan.TrySetResult(true);
             await startup.WaitAsync(Timeout);
             File.Delete(detectorPath);
         }

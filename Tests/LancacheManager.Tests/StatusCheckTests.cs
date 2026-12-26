@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -633,7 +635,7 @@ public class StatusCheckTests
             _ =>
             {
                 Interlocked.Increment(ref probeCount);
-                return Task.FromResult(new HeartbeatResult { Reachable = false });
+                return Task.FromResult(new HeartbeatResult { Reachable = true });
             },
             ttl: TimeSpan.Zero,
             maxConcurrency: 1);
@@ -642,6 +644,95 @@ public class StatusCheckTests
         await cache.GetAsync("10.0.0.5", CancellationToken.None);
 
         Assert.Equal(2, probeCount);
+    }
+
+    [Fact]
+    public async Task HeartbeatVerdictCache_AsksADeadCacheAgainFiveSecondsAfterTheProbeEndedAsync()
+    {
+        TestClock clock = new(DateTimeOffset.UtcNow);
+        bool cacheAnswers = false;
+        int probeCount = 0;
+        HeartbeatVerdictCache cache = new(
+            ip =>
+            {
+                probeCount++;
+                // A probe of a dead cache takes a while, and the five seconds start when it ends.
+                clock.UtcNow += TimeSpan.FromSeconds(2);
+                return Task.FromResult(new HeartbeatResult { Reachable = cacheAnswers, CacheIp = ip });
+            },
+            ttl: TimeSpan.FromSeconds(60),
+            maxConcurrency: 1,
+            clock);
+
+        Assert.False((await cache.GetAsync("10.0.0.5", CancellationToken.None)).Reachable);
+        cacheAnswers = true;
+        clock.UtcNow += TimeSpan.FromSeconds(5);
+        Assert.False((await cache.GetAsync("10.0.0.5", CancellationToken.None)).Reachable);
+        Assert.Equal(1, probeCount);
+
+        clock.UtcNow += TimeSpan.FromMilliseconds(1);
+        Assert.True((await cache.GetAsync("10.0.0.5", CancellationToken.None)).Reachable);
+        Assert.Equal(2, probeCount);
+
+        // A reachable answer stands for 60 seconds from the start of its probe, which took two of them.
+        clock.UtcNow += TimeSpan.FromSeconds(58);
+        Assert.True((await cache.GetAsync("10.0.0.5", CancellationToken.None)).Reachable);
+        Assert.Equal(2, probeCount);
+        clock.UtcNow += TimeSpan.FromMilliseconds(1);
+        await cache.GetAsync("10.0.0.5", CancellationToken.None);
+        Assert.Equal(3, probeCount);
+    }
+
+    [Fact]
+    public async Task HeartbeatVerdictCache_TwentyAskersShareAProbeThatTakesLongerThanFiveSecondsAsync()
+    {
+        TestClock clock = new(DateTimeOffset.UtcNow);
+        TaskCompletionSource<HeartbeatResult> answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int probeCount = 0;
+        HeartbeatVerdictCache cache = new(
+            _ =>
+            {
+                Interlocked.Increment(ref probeCount);
+                return answer.Task;
+            },
+            ttl: TimeSpan.FromSeconds(60),
+            maxConcurrency: 4,
+            clock);
+
+        List<Task<HeartbeatResult>> askers = [];
+        for (int asker = 0; asker < 20; asker++)
+        {
+            askers.Add(cache.GetAsync("10.0.0.5", CancellationToken.None));
+            clock.UtcNow += TimeSpan.FromSeconds(1);
+        }
+        answer.SetResult(new HeartbeatResult { Reachable = false });
+
+        Assert.All(await Task.WhenAll(askers), result => Assert.False(result.Reachable));
+        Assert.Equal(1, probeCount);
+    }
+
+    [Theory]
+    [InlineData("fd00::10", "http://[fd00::10]/lancache-heartbeat")]
+    [InlineData("[fd00::11]", "http://[fd00::11]/lancache-heartbeat")]
+    [InlineData("127.0.0.77", "http://127.0.0.77/lancache-heartbeat")]
+    public async Task ProbeHeartbeatAsync_AsksAnIPv6AddressInSquareBracketsAsync(string cacheIp, string expectedUrl)
+    {
+        ConcurrentQueue<string?> askedUrls = new();
+        using ActivityListener requests = new()
+        {
+            ShouldListenTo = source => source.Name == "System.Net.Http",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = request => askedUrls.Enqueue(request.GetTagItem("url.full") as string)
+        };
+        ActivitySource.AddActivityListener(requests);
+
+        HeartbeatResult result = await CreateLocator(new PrefillNetworkOptions())
+            .ProbeHeartbeatAsync(cacheIp, CancellationToken.None);
+
+        Assert.Contains(expectedUrl, askedUrls);
+        Assert.False(result.Reachable);
+        Assert.Equal(cacheIp, result.CacheIp);
+        Assert.Equal("errors.statusCheck.heartbeatNoAnswer", result.Error);
     }
 
     // ===== Contract amendment v1.2: CacheDomainsService.DetermineEnvSource tier precedence =====
@@ -1538,16 +1629,19 @@ public class StatusCheckTests
         Assert.Null(service.CurrentOperationId);
     }
 
-    private sealed class LoopbackDnsServer : IAsyncDisposable
+    /// <summary>Answers every query with the given flags, and an A query with the address when there is one.</summary>
+    internal sealed class LoopbackDnsServer : IAsyncDisposable
     {
         private readonly UdpClient _socket = new(new IPEndPoint(IPAddress.Loopback, 0));
         private readonly CancellationTokenSource _cts = new();
         private readonly ushort _responseFlags;
+        private readonly IPAddress? _address;
         private readonly Task _loop;
 
-        public LoopbackDnsServer(ushort responseFlags)
+        public LoopbackDnsServer(ushort responseFlags, IPAddress? address = null)
         {
             _responseFlags = responseFlags;
+            _address = address;
             _loop = ServeAsync();
         }
 
@@ -1563,7 +1657,7 @@ public class StatusCheckTests
                     byte[] query = received.Buffer;
                     ushort queryFlags = (ushort)((query[2] << 8) | query[3]);
                     ushort flags = (ushort)(_responseFlags | (queryFlags & 0x0100));
-                    byte[] response = BuildResponse(query, flags);
+                    byte[] response = BuildResponse(query, flags, _address);
                     await _socket.SendAsync(response, received.RemoteEndPoint, _cts.Token);
                 }
             }
@@ -1572,7 +1666,7 @@ public class StatusCheckTests
             }
         }
 
-        private static byte[] BuildResponse(byte[] query, ushort flags)
+        private static byte[] BuildResponse(byte[] query, ushort flags, IPAddress? address)
         {
             int index = 12;
             while (index < query.Length && query[index] != 0)
@@ -1589,7 +1683,17 @@ public class StatusCheckTests
             response[4] = query[4];
             response[5] = query[5];
             Buffer.BlockCopy(query, 12, response, 12, questionEnd - 12);
-            return response;
+
+            bool asksForIPv4 = query[index + 1] == 0 && query[index + 2] == 1;
+            if (address is null || !asksForIPv4)
+            {
+                return response;
+            }
+
+            response[7] = 1;
+            // The name of the question, type A, class IN, 60 seconds, 4 bytes.
+            byte[] record = [0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4];
+            return [.. response, .. record, .. address.GetAddressBytes()];
         }
 
         public async ValueTask DisposeAsync()

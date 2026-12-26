@@ -8,6 +8,7 @@ import type { DaemonSessionTerminatedEvent } from '@contexts/SignalRContext/type
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import {
   dropUnlistedFinishedRuns,
   isPrefillRunActive,
@@ -54,6 +55,23 @@ import { normalizePersistentLoginClearResults } from './persistentLoginClearResu
 import type { ScheduledPrefillPersistentActionState } from './scheduledPrefillPersistentTypes';
 import type { ScheduledPrefillServiceKey } from './types';
 import { getIntegrationReasonKey } from '../../../../../types';
+
+/**
+ * Ends with `load`, or after one read's time limit. A load asked for during a read waits for the
+ * read after it, so a button that waited for the load itself could stay busy for two limits. The
+ * read goes on and fills the list when it answers.
+ */
+function waitForContainerList(
+  load: Promise<PersistentPrefillContainerDto[] | null>
+): Promise<void> {
+  return new Promise((resolve) => {
+    const limit = setTimeout(resolve, SAVE_TIMEOUT_MS);
+    void load.then(() => {
+      clearTimeout(limit);
+      resolve();
+    });
+  });
+}
 
 export function useScheduledPrefillContainers(activeService: ScheduledPrefillServiceKey | null) {
   const { t } = useTranslation();
@@ -870,7 +888,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     // The last error stays on the card while this attempt runs; its outcome replaces it.
     try {
       await run(current);
-      await loadPersistentContainers();
+      await waitForContainerList(loadPersistentContainers());
       setErrors((previous) => ({ ...previous, [serviceKey]: undefined }));
       setErrorActions((previous) => ({ ...previous, [serviceKey]: undefined }));
     } catch (error: unknown) {
@@ -1089,7 +1107,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
               : item
           ) ?? current
       );
-      await loadPersistentContainers();
+      await waitForContainerList(loadPersistentContainers());
     } catch (error: unknown) {
       setRunErrors((errors) => ({
         ...errors,
@@ -1131,7 +1149,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       await ApiService.endReconnectingPersistentRun(serviceId, container.sessionId, runId);
       unansweredCancelsRef.current.delete(runId);
       setRunErrors((errors) => ({ ...errors, [runId]: null }));
-      await loadPersistentContainers();
+      await waitForContainerList(loadPersistentContainers());
     } catch (error: unknown) {
       unansweredCancelsRef.current.delete(runId);
       setRunErrors((errors) => ({

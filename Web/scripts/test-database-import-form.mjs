@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { eventHub, heldPage, mount, quietConsole, reconnectHub } from './component-hooks.mjs';
-import { buttonLabeled, ofType, textsIn } from './component-tree.mjs';
+import { buttonLabeled, elementsIn, ofType, textsIn } from './component-tree.mjs';
 import { openImportForm } from './database-import-form.mjs';
 import { ApiError, isUnansweredError } from './failure-attempt.mjs';
 import { english } from './transpile-module.mjs';
@@ -123,6 +123,89 @@ test('an import that ended leaves the form ready for another import', async () =
     form.unmount();
   }
   assert.deepEqual(wrong, [], 'the form is locked after an import ended');
+});
+
+const PORT_RANGE = 'initialization.externalDb.errors.portRange';
+
+test('the port and the batch size can be emptied and typed anew', async () => {
+  const wrong = [];
+  for (const [port, batchSize, expected] of [
+    ['', '', { port: '5432', batchSize: 1000 }],
+    ['6543', '250', { port: '6543', batchSize: 250 }]
+  ]) {
+    const form = await openForm();
+    const batchField = () =>
+      elementsIn(form.drawOnce()).find(
+        ({ type, props }) => type === 'input' && props.type === 'number'
+      ).props;
+    form.fields().onFieldChange('port', '');
+    batchField().onChange({ target: { value: '' } });
+    form.fields().onFieldChange('port', port);
+    batchField().onChange({ target: { value: batchSize } });
+    const shown = {
+      port: form.fields().values.port,
+      batchSize: batchField().value,
+      portPlaceholder: form.fields().portPlaceholder,
+      batchPlaceholder: batchField().placeholder
+    };
+    const typed = { port, batchSize, portPlaceholder: '5432', batchPlaceholder: '1000' };
+    for (const [field, value] of Object.entries(typed))
+      if (shown[field] !== value) wrong.push(`${field} shows ${shown[field]}, not ${value}`);
+
+    const checked = readConnection(await form.check()).port;
+    if (checked !== expected.port) wrong.push(`the check sends port ${checked}`);
+    await form.startImport();
+    const [connection, sentBatchSize] = form.reads[0].args;
+    if (readConnection(connection).port !== expected.port)
+      wrong.push(`the import sends ${connection}`);
+    if (sentBatchSize !== expected.batchSize) wrong.push(`the import sends ${sentBatchSize} rows`);
+    await form.answer([...form.reads], COMPLETED);
+    form.unmount();
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('a port outside 1 to 65535 is named before anything is sent, only while its field is shown', async () => {
+  const wrong = [];
+  for (const port of ['abc', '54x32', '0', '65536', '-1', '5432.5']) {
+    const form = await openForm();
+    form.fields().onFieldChange('port', port);
+    form.button(VALIDATE).props.onClick();
+    await form.settle();
+    if (form.reads.length > 0) wrong.push(`${port}: a request went out`);
+    const box = ofType(form.drawOnce(), 'Alert').find(({ props }) => props.color === 'error');
+    if (!box || !textsIn(box).includes(PORT_RANGE)) wrong.push(`${port}: the box does not name it`);
+
+    form.button('initialization.importHistorical.useConnectionString').props.onClick();
+    elementsIn(form.drawOnce(), {})
+      .find(({ type, props }) => type === 'input' && props.type === 'text')
+      .props.onChange({ target: { value: 'Host=db' } });
+    form.button(VALIDATE).props.onClick();
+    await form.settle();
+    if (form.reads.length !== 1) wrong.push(`${port}: the hidden port stops a connection string`);
+    form.unmount();
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('the setup step refuses an empty port and shows no default for it', async () => {
+  const sent = [];
+  const step = mount(
+    'src/components/initialization/steps/ExternalDatabaseSetupStep.tsx',
+    'ExternalDatabaseSetupStep',
+    {
+      useTranslation: () => ({ t: (key) => key }),
+      ApiService: { setExternalDbCredentials: async (...args) => sent.push(args) }
+    }
+  );
+  const draw = () => step.draw({ onSetupComplete: () => undefined });
+  const fields = () => ofType(draw(), 'PostgresConnectionFields')[0].props;
+  fields().onFieldChange('port', '');
+  assert.equal(fields().portPlaceholder, undefined);
+  await buttonLabeled(draw(), 'initialization.externalDb.submit').props.onClick();
+  assert.deepEqual(sent, []);
+  assert.equal(fields().errors.port, PORT_RANGE);
+  step.unmount();
 });
 
 // Below, the import runs on while its request ends without an answer.

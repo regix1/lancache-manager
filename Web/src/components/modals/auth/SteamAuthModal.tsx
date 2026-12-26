@@ -5,6 +5,7 @@ import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { Button } from '@components/ui/Button';
 import { SteamIcon } from '@components/ui/SteamIcon';
 import FormField from '@components/ui/FormField';
+import { accessReasonKey } from './accessReason';
 import { cancelAuthModalLogin, cancelHiddenLogin } from './authModalCancel';
 import { LoginSteps } from './LoginSteps';
 import { LoginAttemptStatus } from './LoginAttemptStatus';
@@ -12,7 +13,6 @@ import { type SteamLoginFlowState, type SteamAuthActions } from '@hooks/useSteam
 import { useHeldValue } from '@hooks/useHeldValue';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useTranslation } from 'react-i18next';
-import { getIntegrationReasonKey } from '../../../types';
 
 interface SteamAuthModalProps {
   opened: boolean;
@@ -148,6 +148,8 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
   };
 
   const handleExplicitCancel = () => {
+    // The canceled submit may still wait for a status read; the next sign-in does not wait for it.
+    setIsSubmitting(false);
     cancelAuthModalLogin({
       cancelPendingRequest,
       resetAuthForm: actions.resetAuthForm,
@@ -207,6 +209,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
   const showManualCodeButton =
     shown.waitingForMobileConfirmation && actions.switchToManualCode !== undefined;
   const isPhoneStage = !shown.awaitingChallenge && shown.waitingForMobileConfirmation;
+  const accessReason = accessReasonKey(shown);
 
   return (
     <Modal
@@ -241,12 +244,6 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
               variant="default"
               onClick={
                 isHide ? cancelHidden : isKeepPending ? handleExplicitCancel : handleCloseModal
-              }
-              disabled={
-                !isKeepPending &&
-                !isHide &&
-                (loading || isSubmitting) &&
-                !waitingForMobileConfirmation
               }
               className="min-h-[44px] sm:min-h-10"
             >
@@ -286,11 +283,9 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
         {shown.recovering && (
           <p className="text-sm text-themed-secondary">{t('errors.integration.recovery')}</p>
         )}
-        {shown.canAuthenticate === false && (
+        {accessReason && (
           <p className="text-sm text-themed-secondary" role="status">
-            {shown.accessUnavailable
-              ? t('errors.integration.statusUnavailable')
-              : t(getIntegrationReasonKey(shown.ownershipReason))}
+            {t(accessReason)}
           </p>
         )}
         <LoginSteps

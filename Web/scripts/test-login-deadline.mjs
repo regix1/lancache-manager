@@ -5,6 +5,7 @@ import { createComponent, turn } from './component-hooks.mjs';
 import {
   ApiError,
   challenge,
+  containerAtCodeStep,
   deferred,
   getAuthStage,
   messages,
@@ -2322,21 +2323,17 @@ test('D5 Epic empty code shows authCodeRequired and sends no request', async () 
   let flow;
   try {
     flow = await persistent(new MemoryStorage(), 'Epic');
-    flow.reply = { ...challenge('epic-ask', 'authorization-url'), sessionId: 'session' };
-    await flow.start();
-    const epicModule = await flow.platformHook('../src/hooks/usePersistentEpicAuth.ts');
-    const epicInstance = createComponent();
-    const epicView = () => epicInstance.render(() => epicModule.usePersistentEpicAuth());
+    const container = await containerAtCodeStep(flow, 'Epic', 'authorization-url');
     try {
       flow.calls.length = 0;
-      assert.equal(await epicView().actions.handleAuthenticate(), false);
+      assert.equal(await container.render().actions.handleAuthenticate(), false);
       assert.equal(
         flow.store.getPersistentLoginState('Epic').error,
         'prefill.auth.errors.authCodeRequired'
       );
       assert.equal(flow.calls.filter(([name]) => name === 'submit').length, 0);
     } finally {
-      epicInstance.unmount();
+      container.unmount();
     }
   } finally {
     flow?.close();

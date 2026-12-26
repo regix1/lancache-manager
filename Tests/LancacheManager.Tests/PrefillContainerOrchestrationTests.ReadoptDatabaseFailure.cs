@@ -112,7 +112,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         AssertKept(test);
     }
 
-    // No startup take-back runs here, so only the Start meets the refused write.
+    // No startup ran here, so the Start first runs the startup's take-back, which meets the refused write and keeps the
+    // container; the Start's own adopt then meets it again and names it.
     [Theory]
     [InlineData(PersistenceMode.KillOnRestart)]
     [InlineData(PersistenceMode.KeepAcrossRestart)]
@@ -120,7 +121,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     public async Task StartPersistentSession_AdoptWriteRefused_FailsAndRemovesNothingAsync(PersistenceMode mode)
     {
         await using ReadoptRefusal test = await ReadoptRefusal.CreateAsync(this, mode);
-        await test.Sessions.MarkOrphansAsync(PrefillPlatform.Steam);
+        await test.Sessions.MarkOrphansAsync(PrefillPlatform.Steam, new HashSet<string>());
 
         await Assert.ThrowsAsync<DbUpdateException>(() => test.Daemon.StartPersistentSessionAsync(
             PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId()).WaitAsync(TestTimeout));

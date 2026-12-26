@@ -7,10 +7,13 @@ import { elementsIn, featureTree, inert, ofType, textsIn, withStubs } from './co
 import { shippedUtils } from './lifted-handlers.mjs';
 import { ApiError, deferred } from './login-hook-drivers.mjs';
 import {
+  appTranslator,
   authModule,
   builtStyles,
   compileToUrl,
   compileTree,
+  declaredValue,
+  english,
   englishI18n,
   make,
   moduleUrl,
@@ -127,6 +130,7 @@ export const markupOf = (file, name, bindings, props) => {
 
 const COMMANDS = 'src/components/features/prefill/PrefillCommandButtons.tsx';
 const RUN_CARD = 'src/components/features/prefill/PrefillProgressCard.tsx';
+const PICKER = 'src/components/features/prefill/GameSelectionModal.tsx';
 
 const {
   getPrefillProgressStateKey,
@@ -227,54 +231,50 @@ export const gameSelectionModalHtml = (props) => {
         )
       : null;
 
-  const GameSelectionModal = make(
-    'src/components/features/prefill/GameSelectionModal.tsx',
-    'GameSelectionModal',
-    {
-      React,
-      useState: React.useState,
-      useMemo: React.useMemo,
-      useCallback: React.useCallback,
-      useEffect: React.useEffect,
-      useLayoutEffect: React.useLayoutEffect,
-      useRef: React.useRef,
-      useTranslation: () => ({ t: en }),
-      Modal,
-      Button,
-      Tooltip: ({ children }) => children,
-      Badge: ({ className, children }) => React.createElement('span', { className }, children),
-      Alert: ({ className, children }) => React.createElement('div', { className }, children),
-      ErrorBlock: ({ className, title, message }) =>
-        React.createElement('div', { className }, title, message),
-      CollapsibleRegion: ({ open, children }) =>
-        open ? React.createElement('div', null, children) : null,
-      CustomScrollbar,
-      SearchInput: ({ placeholder, value }) =>
-        React.createElement(
-          'div',
-          { className: 'relative' },
-          React.createElement('input', {
-            type: 'text',
-            placeholder,
-            value,
-            readOnly: true,
-            className: 'themed-input w-full pl-10 control-h-md py-2 pr-11 text-sm'
-          })
-        ),
-      Check: svgIcon,
-      Gamepad2: svgIcon,
-      Database: svgIcon,
-      LoadingSpinner,
-      ConfirmationModal: () => null,
-      EmptyState,
-      useErrorHandler: () => ({ notifyError: () => undefined }),
-      noAutofill: {},
-      formatBytes,
-      shownGameName,
-      CACHE_REASON_KEYS,
-      resolveCacheStatus
-    }
-  );
+  const GameSelectionModal = make(PICKER, 'GameSelectionModal', {
+    React,
+    useState: React.useState,
+    useMemo: React.useMemo,
+    useCallback: React.useCallback,
+    useEffect: React.useEffect,
+    useLayoutEffect: React.useLayoutEffect,
+    useRef: React.useRef,
+    useTranslation: () => ({ t: en }),
+    Modal,
+    Button,
+    Tooltip: ({ children }) => children,
+    Badge: ({ className, children }) => React.createElement('span', { className }, children),
+    Alert: ({ className, children }) => React.createElement('div', { className }, children),
+    ErrorBlock: ({ className, title, message }) =>
+      React.createElement('div', { className }, title, message),
+    CollapsibleRegion: ({ open, children }) =>
+      open ? React.createElement('div', null, children) : null,
+    CustomScrollbar,
+    SearchInput: ({ placeholder, value }) =>
+      React.createElement(
+        'div',
+        { className: 'relative' },
+        React.createElement('input', {
+          type: 'text',
+          placeholder,
+          value,
+          readOnly: true,
+          className: 'themed-input w-full pl-10 control-h-md py-2 pr-11 text-sm'
+        })
+      ),
+    Check: svgIcon,
+    Gamepad2: svgIcon,
+    Database: svgIcon,
+    LoadingSpinner,
+    ConfirmationModal: () => null,
+    EmptyState,
+    useErrorHandler: () => ({ notifyError: () => undefined }),
+    noAutofill: {},
+    formatBytes,
+    shownGameName,
+    CACHE_REASON_KEYS,
+    resolveCacheStatus
+  });
 
   const markup = renderToStaticMarkup(
     React.createElement(GameSelectionModal, {
@@ -292,6 +292,39 @@ export const gameSelectionModalHtml = (props) => {
   );
 
   return `<!doctype html><html><head><style>${builtStyles()}</style></head><body>${markup}</body></html>`;
+};
+
+/**
+ * The element tree the shipped game picker draws for `props`, opened on a Steam library, with its
+ * real cache status modules and byte formatter and its English text.
+ */
+export const drawPicker = async (props) => {
+  const { hooks, draw } = hookStore({ effects: false });
+  const { Root: GameSelectionModal } = await featureTree(PICKER, 'GameSelectionModal', {
+    React: { ...React, ...hooks },
+    ...hooks,
+    useTranslation: () => ({ t: english }),
+    useErrorHandler: () => ({ notifyError: () => undefined }),
+    // The shipped formatter; its module reaches the app's i18n setup, which a test cannot load, and
+    // reads the translator only for a negative size.
+    formatBytes: make('src/utils/formatters.ts', 'formatBytes', {
+      i18n: appTranslator,
+      FILE_SIZE_UNITS: declaredValue('src/utils/constants.ts', 'FILE_SIZE_UNITS')
+    }),
+    getErrorMessage: (error) => error.message,
+    isTimeoutError: () => false
+  });
+  return draw(() =>
+    GameSelectionModal({
+      opened: true,
+      onClose: () => undefined,
+      serviceId: 'steam',
+      games: [],
+      selectedAppIds: [],
+      onSave: async () => undefined,
+      ...props
+    })
+  );
 };
 
 const icon = () => null;

@@ -32,17 +32,38 @@ public class EpicAuthCodeRejectionTests
 {
     private const string GenericServerMessage = "An unexpected error occurred";
 
-    [Fact]
-    public async Task RejectedAuthCode_ThrowsValidationException()
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task RejectedAuthCode_ThrowsValidationException(HttpStatusCode status)
     {
-        using var client = new HttpClient(new StubResponseHandler(HttpStatusCode.BadRequest));
+        using var client = new HttpClient(new StubResponseHandler(status));
         var epicClient = new EpicApiDirectClient(client, NullLogger<EpicApiDirectClient>.Instance);
 
-        var thrown = await Assert.ThrowsAsync<ValidationException>(
+        ValidationException thrown = await Assert.ThrowsAsync<ValidationException>(
             () => epicClient.ExchangeAuthCodeAsync("expired-code"));
 
         Assert.Contains("Check your authorization code", thrown.Message, StringComparison.Ordinal);
-        Assert.Equal(400, thrown.Context!["status"]);
+        Assert.Equal("errors.epic.oauthFailed", thrown.StageKey);
+        Assert.Equal((int)status, thrown.Context!["status"]);
+    }
+
+    /// <summary>Epic's own failure says nothing about the code, so the answer does not blame it.</summary>
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task AuthCodeWhileEpicFails_ThrowsServiceUnavailableException(HttpStatusCode status)
+    {
+        using var client = new HttpClient(new StubResponseHandler(status));
+        var epicClient = new EpicApiDirectClient(client, NullLogger<EpicApiDirectClient>.Instance);
+
+        ServiceUnavailableException thrown = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => epicClient.ExchangeAuthCodeAsync("good-code"));
+
+        Assert.Equal("errors.epic.unavailable", thrown.StageKey);
+        Assert.Equal((int)status, thrown.Context!["status"]);
+        Assert.DoesNotContain("code", thrown.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

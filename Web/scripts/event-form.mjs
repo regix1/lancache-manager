@@ -4,6 +4,7 @@ import { hookStore, turns } from './component-hooks.mjs';
 import {
   buttonLabeled,
   elementsIn,
+  featureTree,
   inert,
   ofType,
   passThrough,
@@ -18,8 +19,9 @@ import {
 } from './failure-attempt.mjs';
 import { compileToUrl, make } from './transpile-module.mjs';
 
-/** The shipped event dialog and its date picker, each mounted by hand on its own hook store. */
+/** The shipped event dialog, its date picker and the calendar, each mounted by hand on its own hook store. */
 
+const CALENDAR_FILE = 'src/components/features/events/EventCalendar.tsx';
 const MODAL_FILE = 'src/components/features/events/EventModal.tsx';
 const PICKER_FILE = 'src/components/common/DateTimePicker.tsx';
 const MONTH_NAMES = [
@@ -157,6 +159,41 @@ export const mountEventModal = ({
     alerts: () => ofType(tree, 'Alert'),
     changedAlerts: () => drawn.filter((el) => el.type === ChangedElsewhereAlert)
   };
+};
+
+/** The calendar in the UTC zone with `props`; `render` draws it once and returns its tree. */
+export const mountCalendar = async (props, eventDisplayStyle = 'spanning', compactMode = false) => {
+  const { hooks, draw, unmount } = hookStore();
+  const { Root: EventCalendar, draw: drawFeatures } = await featureTree(
+    CALENDAR_FILE,
+    'EventCalendar',
+    {
+      React: { ...React, ...hooks },
+      ...hooks,
+      createPortal: (node) => node,
+      useTranslation: () => ({ t: (key) => key }),
+      useTimezone: () => ({ useLocalTimezone: false, useUtcTimezone: true }),
+      useCalendarSettings: () => ({
+        settings: {
+          weekStartDay: 'sunday',
+          hideEndedEvents: false,
+          showWeekNumbers: false,
+          compactMode,
+          showAdjacentMonths: false,
+          eventDisplayStyle,
+          eventOpacity: 'transparent'
+        }
+      }),
+      useMediaQuery: () => false,
+      useActiveExpiry: () => null,
+      useAnchoredPanel: ({ open }) => ({
+        present: open,
+        closing: false,
+        position: { left: 0, top: 0 }
+      })
+    }
+  );
+  return { render: () => draw(() => drawFeatures(EventCalendar(props))), unmount };
 };
 
 export const mountDateTimePicker = (getProps, use24HourFormat = true) => {

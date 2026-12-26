@@ -163,16 +163,20 @@ public class GameDetectionService : ScheduledBackgroundService
             // Wait for CacheReconciliationService to complete its first startup eviction scan.
             // This ensures evicted games are upserted into CachedGameDetections BEFORE we read from it,
             // so GetCachedDetectionAsync sees a consistent state even in "Remove" eviction mode.
-            _logger.LogInformation("[GameDetection] Waiting for CacheReconciliationService first startup scan to complete...");
-            var completionTask = _cacheReconciliationService.FirstStartupScanComplete;
-            Task timeoutTask = Task.Delay(TimeSpan.FromSeconds(60), cancellationToken);
-            if (await Task.WhenAny(completionTask, timeoutTask) == timeoutTask)
+            // A schedule without an interval still runs at the start, so only these two settings count.
+            if (_cacheReconciliationService is { RunOnStartup: true, DisabledInConfiguration: false })
             {
-                _logger.LogWarning("[GameDetection] Timed out waiting for CacheReconciliationService first scan; proceeding anyway");
-            }
-            else
-            {
-                _logger.LogInformation("[GameDetection] CacheReconciliationService first scan complete");
+                _logger.LogInformation("[GameDetection] Waiting for CacheReconciliationService first startup scan to complete...");
+                var completionTask = _cacheReconciliationService.FirstStartupScanComplete;
+                Task timeoutTask = Task.Delay(TimeSpan.FromSeconds(60), cancellationToken);
+                if (await Task.WhenAny(completionTask, timeoutTask) == timeoutTask)
+                {
+                    _logger.LogWarning("[GameDetection] Timed out waiting for CacheReconciliationService first scan; proceeding anyway");
+                }
+                else
+                {
+                    _logger.LogInformation("[GameDetection] CacheReconciliationService first scan complete");
+                }
             }
 
             // A request or an owed run taken as the startup run asks for its scan whatever is cached;

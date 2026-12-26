@@ -246,6 +246,64 @@ public sealed class SteamSessionPolicyTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ensure);
     }
 
+    /// <summary>A saved Steam mode leaves the open session out of date, and the mode is saved again while a scan replaces it.</summary>
+    [Fact]
+    public async Task AScanStillConnectsWhenTheModeIsSavedBesideItsReadOfTheLoginAsync()
+    {
+        using var fixture = new Fixture();
+        var caller = new IntegrationCaller(fixture.Owner, Guid.NewGuid(), true);
+        await fixture.Service.SetModeAsync(caller, SteamAuthMode.Authenticated);
+        fixture.Storage.SaveBesideNextRead(() => fixture.Service.SetModeAsync(caller, SteamAuthMode.Authenticated));
+        using var cancel = new CancellationTokenSource();
+
+        var ensure = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
+
+        Assert.False(ensure.IsCanceled, "the scan ended as canceled and nobody canceled it");
+        Assert.Equal(true, Invoke(fixture.Service, "HasCurrentSteamSession"));
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ensure);
+        await fixture.Storage.SavedBesideRead.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    /// <summary>An always-on container holds the saved login for its own sign-in while a scan replaces an outdated session.</summary>
+    [Fact]
+    public async Task AScanStillConnectsWhileAContainerSignsInWithTheSavedLoginAsync()
+    {
+        using var fixture = new Fixture();
+        var caller = new IntegrationCaller(fixture.Owner, Guid.NewGuid(), true);
+        await fixture.Service.SetModeAsync(caller, SteamAuthMode.Authenticated);
+        await using IntegrationLease container = await fixture.Storage.AcquireIntegrationLoginAsync(caller);
+        using var cancel = new CancellationTokenSource();
+
+        var ensure = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
+
+        Assert.False(ensure.IsCanceled, "the scan ended as canceled and nobody canceled it");
+        Assert.Equal(true, Invoke(fixture.Service, "HasCurrentSteamSession"));
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ensure);
+    }
+
+    /// <summary>A scan does not replace an outdated session while a person signs in or out.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AScanOnAnOutdatedSessionStopsBesideASignInAndASignOutAsync(bool signOut)
+    {
+        using var fixture = new Fixture();
+        var caller = new IntegrationCaller(fixture.Owner, Guid.NewGuid(), true);
+        await fixture.Service.SetModeAsync(caller, SteamAuthMode.Authenticated);
+        await using IntegrationLease? release = signOut ? await fixture.Storage.BeginIntegrationReleaseAsync(caller) : null;
+        if (!signOut) await fixture.Storage.BeginIntegrationLoginAsync(caller);
+        using var cancel = new CancellationTokenSource();
+
+        var ensure = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
+
+        bool stopped = ensure.IsCanceled;
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ensure);
+        Assert.True(stopped, "the scan went on");
+    }
+
     [Fact]
     public async Task AKeptSignInWhoseWindowEndsDuringAConnectStillLogsOnAsync()
     {
@@ -617,6 +675,33 @@ public sealed class SteamSessionPolicyTests
         Assert.Equal("prefill.auth.signInRefused", ending?.StageKey);
     }
 
+    [Fact]
+    public async Task ASignInWhoseAccountCopyCannotBeWrittenEndsSignedInAsync()
+    {
+        using Fixture fixture = new();
+        SteamClient client = ConnectedClient(fixture);
+        Set(fixture.Service, "_steamUser", client.GetHandler<SteamUser>()!);
+        IntegrationCaller caller = new(fixture.Owner, Guid.NewGuid(), true);
+        fixture.Storage.FailSavedWrite = true;
+
+        Task<SteamKit2Service.AuthenticationResult> signIn = fixture.Service.AuthenticateAsync(
+            "user", "password", allowMobileConfirmation: true, caller: caller);
+        await AnswerPasswordAsync(client, EResult.OK, EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation);
+        await AnswerAsync(client, EResult.OK, new CAuthentication_PollAuthSessionStatus_Response
+        {
+            account_name = "user", refresh_token = "new-token", access_token = "access"
+        });
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => fixture.LogonWaits);
+        fixture.LoggedOn(EResult.OK);
+        SteamKit2Service.AuthenticationResult result = await signIn.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(OperationStatus.Completed,
+            fixture.Service.GetIntegrationLoginEnding(caller, Assert.IsType<Guid>(result.AttemptId))?.Status);
+        Assert.Equal("new-token", fixture.Storage.GetAuthData().RefreshToken);
+        Assert.Null(fixture.Storage.GetSavedLogin(fixture.Owner).RefreshToken);
+    }
+
     [Theory]
     [InlineData(EResult.FileNotFound)]
     [InlineData(EResult.Fail)]
@@ -781,16 +866,15 @@ public sealed class SteamSessionPolicyTests
         private readonly ServiceProvider _services = new ServiceCollection().BuildServiceProvider();
         public Guid Owner { get; } = Guid.NewGuid();
         public Guid OtherOwner { get; } = Guid.NewGuid();
-        public SteamAuthStorageService Storage { get; }
+        public IntegrationFixture.FailingStorage Storage { get; }
         public SteamKit2Service Service { get; }
 
         public Fixture()
         {
             Directory.CreateDirectory(_root);
             var paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
-            (_, SecureStateEncryptionService encryption, SteamAuthStorageService storage) =
-                OperationRepairTests.StateParts(_root);
-            Storage = storage;
+            (_, SecureStateEncryptionService encryption, _) = OperationRepairTests.StateParts(_root);
+            Storage = new IntegrationFixture.FailingStorage(paths, encryption);
             Storage.SaveAuthData(new SteamAuthData
             {
                 OwnerAccountId = Owner,
@@ -818,6 +902,9 @@ public sealed class SteamSessionPolicyTests
             Set(Service, "_sessionAuthVersion", Storage.GetIntegrationSnapshot().Version);
             Set(Service, "_isLoggedOn", true);
         }
+
+        /// <summary>True while a logon waits for Steam's answer.</summary>
+        public bool LogonWaits => Get<TaskCompletionSource?>(Service, "_loggedOnTcs") is { Task.IsCompleted: false };
 
         public void LoggedOff(EResult result)
         {

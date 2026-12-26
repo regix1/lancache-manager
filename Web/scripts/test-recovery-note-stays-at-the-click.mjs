@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
 import { DIALOG, openCodeStep, RECOVERABLE } from './integration-sign-in-page.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { waitFor } from './tab-page.mjs';
-import { settle, translator, withBrowser } from './transpile-module.mjs';
+import { browserTest, settle, translator } from './transpile-module.mjs';
 
 /**
  * A sign-in that takes over a login of unknown owner says so above its button. The note stays while the start request
@@ -17,23 +15,20 @@ const NOTE = t('errors.integration.recovery');
 /** Runs `check` on the code step of a recoverable sign-in, at `width`. */
 const atCodeStep = (name, options, check) => {
   for (const width of [1440, 390]) {
-    test(`${name}, at ${width} px`, { skip: !process.env.PLAYWRIGHT_PATH }, () =>
-      withBrowser(async (browser) => {
-        const opened = await openCodeStep(browser, width, { ...options, free: RECOVERABLE });
-        try {
-          await check(opened);
-        } finally {
-          await opened.context.close();
-        }
-      })
-    );
+    browserTest(`${name}, at ${width} px`, async (browser) => {
+      const opened = await openCodeStep(browser, width, { ...options, free: RECOVERABLE });
+      try {
+        await check(opened);
+      } finally {
+        await opened.context.close();
+      }
+    });
   }
 };
 
 /** Ends the sign-in with a refused code, which brings back the dialog's first step with its `next` button. */
-const backToFirstStep = async ({ page, server, submit }, next) => {
-  await submit.click();
-  await waitFor(() => server.code !== null, 'the code was never sent');
+const backToFirstStep = async ({ page, server, sendCode }, next) => {
+  await sendCode();
   server.attemptId = null;
   server.code.resolve('refused');
   await next.waitFor();

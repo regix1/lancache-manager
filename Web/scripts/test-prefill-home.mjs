@@ -7,6 +7,7 @@ import {
   bindLifted,
   collectNodes,
   compileToUrl,
+  declaredValue,
   englishI18n,
   findSoleNode,
   liftHookCallback,
@@ -23,6 +24,10 @@ const panelUtil = await shippedUtils(panelPath, {
   '@/i18n': englishI18n,
   '@services/auth.service': moduleUrl('export default { sessionId: null };')
 });
+const MAX_THREAD_VALUE = declaredValue(
+  'src/components/features/prefill/hooks/prefillConstants.ts',
+  'MAX_THREAD_VALUE'
+);
 const eventPath = 'src/components/features/prefill/hooks/usePrefillEventHandlers.ts';
 const signalRPath = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
 const prefillTypes = await import(
@@ -235,7 +240,7 @@ test('a failed or overtaken settings read never shows values nobody saved', asyn
       }
     },
     serviceId: 'steam',
-    MAX_THREAD_VALUE: 128,
+    MAX_THREAD_VALUE,
     getErrorMessage: (error) => error.message,
     defaultsRequestRef: { current: 0 },
     localPickRef: { current: null },
@@ -275,7 +280,7 @@ test('a settings read keeps an unsaved pick and caps every value at the thread l
   const load = bindLifted(liftHookCallback(panelPath, 'useCallback', 'setMaxThreadLimit'), {
     ApiService: { getPrefillDefaults: async () => reply },
     serviceId: 'steam',
-    MAX_THREAD_VALUE: 128,
+    MAX_THREAD_VALUE,
     getErrorMessage: (error) => error.message,
     defaultsRequestRef: { current: 0 },
     localPickRef,
@@ -332,7 +337,7 @@ test('a reconnect reload clears a failed settings read and brings the controls b
   const load = bindLifted(liftHookCallback(panelPath, 'useCallback', 'setMaxThreadLimit'), {
     ApiService: { getPrefillDefaults: () => replies.shift()() },
     serviceId: 'steam',
-    MAX_THREAD_VALUE: 128,
+    MAX_THREAD_VALUE,
     getErrorMessage: (error) => error.message,
     defaultsRequestRef: { current: 0 },
     localPickRef: { current: null },

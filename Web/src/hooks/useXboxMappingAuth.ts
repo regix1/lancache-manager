@@ -4,13 +4,20 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import ApiService from '@services/api.service';
 import { useErrorHandler } from './useErrorHandler';
 import { useReconnectRefetch } from './useReconnectRefetch';
+import {
+  attemptAfterRefusal,
+  isOwnSignInSaved,
+  useEndedAttemptAccess,
+  useRunningSignInRefusal
+} from './useEndedAttemptAccess';
 import { ENDING_STATUS_RETRIES, ENDING_STATUS_RETRY_MS } from './useSignInEndingWait';
 import { useTimeoutCallback } from './useTimeoutCallback';
 import { useAuth } from '@contexts/useAuth';
 import { getChangeErrorMessage, getErrorMessage } from '@utils/error';
 import { ApiError } from '@services/apiError';
 import { createUuid } from '@utils/uuid';
-import { getIntegrationReasonKey, type XboxMappingAuthStatus } from '../types';
+import { signInRefusalKey } from '@components/modals/auth/accessReason';
+import type { XboxMappingAuthStatus } from '../types';
 
 interface UseXboxMappingAuthOptions {
   onSuccess?: () => void;
@@ -29,6 +36,8 @@ export interface XboxAuthState {
   deviceVerificationUri: string;
   /** Why the last attempt failed, or `null` while nothing has failed. */
   error: string | null;
+  /** The i18n key `error` was translated from, when the hook or the server's refusal named one. */
+  errorKey?: string;
 }
 
 export interface XboxAuthActions {
@@ -70,7 +79,9 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       (authMode === 'authenticated' && Boolean(accountId && sessionId)));
   const formIdentityRef = useRef(identity);
   const formCurrent = formIdentityRef.current === identity && hasAccess;
-  const authStatus = statusIdentity === identity && hasAccess ? status : null;
+  const storedStatus = statusIdentity === identity && hasAccess ? status : null;
+  // A saved sign-in is not reported as ended: the server maps its games next and calls that a sign-in in progress too.
+  const { access: authStatus, attemptStarted, attemptEnded } = useEndedAttemptAccess(storedStatus);
   const accessUnavailable = !formCurrent || authStatus === null || statusError !== null;
   const refreshStatus = useCallback(async () => {
     if (!hasAccess || identityRef.current !== identity) return null;
@@ -83,10 +94,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       setStatus(next);
       setStatusIdentity(identity);
       setStatusError(null);
-      const signedIn =
-        next.isAuthenticated &&
-        (next.canManage === true || next.ownershipReason === 'login-in-progress');
-      if (signedIn) {
+      if (isOwnSignInSaved(next, wasSignedInRef.current || uncertainEndingRef.current)) {
         if (!wasSignedInRef.current || uncertainEndingRef.current) {
           setError(null);
           uncertainEndingRef.current = false;
@@ -119,7 +127,8 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   const [needsDeviceCode, setNeedsDeviceCode] = useState(false);
   const [deviceUserCode, setDeviceUserCode] = useState('');
   const [deviceVerificationUri, setDeviceVerificationUri] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; key?: string } | null>(null);
+  useRunningSignInRefusal(storedStatus, error, setError);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
 
   // True while a manager-side login is in flight; gates the auth-state listener so
@@ -190,25 +199,24 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       setLoginDeadline(null);
       setLoading(false);
       uncertainEndingRef.current = false;
-      setError(message);
+      setError({ text: message });
       onError?.(message);
     },
     [onError]
   );
 
   // Every status read asks for the waiting sign-in's ending by its attempt id, so whichever read lands (after the
-  // ending event, a reconnect, a retry or the card's own reload) ends the dialog on this sign-in's own result.
+  // ending event, a reconnect, a retry or the card's own reload) ends the dialog on this sign-in's own result. That
+  // is the status as it was read, never the access that stands in for it after another attempt ended.
   useEffect(() => {
     const submittedAttempt = attemptRef.current;
-    if (!authStatus || !submittedAttempt || !loginInProgressRef.current || !needsDeviceCode) return;
-    const ending = authStatus.loginEnding;
+    if (!storedStatus || !submittedAttempt || !loginInProgressRef.current || !needsDeviceCode)
+      return;
+    const ending = storedStatus.loginEnding;
     if (ending?.attemptId === submittedAttempt) {
       if (ending.status !== 'completed') {
         failLogin(t(ending.stageKey, ending.context ?? {}));
-      } else if (
-        authStatus.isAuthenticated &&
-        (authStatus.canManage === true || authStatus.ownershipReason === 'login-in-progress')
-      ) {
+      } else if (isOwnSignInSaved(storedStatus, true)) {
         finishLogin();
       } else {
         // The account was saved, then signed out (a logout from another tab) before this read.
@@ -216,13 +224,13 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       }
     } else if (
       statusAttemptRef.current === submittedAttempt &&
-      authStatus.attemptId !== submittedAttempt
+      storedStatus.attemptId !== submittedAttempt
     ) {
       // No ending and no longer this caller's own pending sign-in: an ending is recorded before an attempt stops being
       // its caller's pending sign-in, so only a restart reads this way.
       failLogin(t('errors.integration.attemptExpired'));
     }
-  }, [authStatus, needsDeviceCode, finishLogin, failLogin, t]);
+  }, [storedStatus, needsDeviceCode, finishLogin, failLogin, t]);
 
   // At the device code's deadline the dialog reads once; a read that failed or no longer names this attempt as the
   // caller's pending one ends it.
@@ -280,6 +288,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     async (canceled: string) => {
       try {
         await ApiService.cancelXboxMappingLogin(canceled);
+        attemptEnded(canceled);
       } catch (error) {
         // Best-effort: the poll will expire on its own if the cancel request fails.
         notifyError('Failed to cancel Xbox mapping login', error, {
@@ -290,7 +299,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
         void refreshStatus();
       }
     },
-    [notifyError, refreshStatus]
+    [notifyError, refreshStatus, attemptEnded]
   );
 
   // Resolves true once the start answered for this attempt; a failure reaches onError.
@@ -298,17 +307,15 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     if (identityRef.current !== identity || !formCurrent || busyRef.current || attemptRef.current)
       return false;
     if (authStatus?.canSignIn !== true && authStatus?.canRecover !== true) {
-      setError(
-        accessUnavailable
-          ? t('errors.integration.statusUnavailable')
-          : t(getIntegrationReasonKey(authStatus?.ownershipReason))
-      );
+      const key = signInRefusalKey(accessUnavailable, authStatus?.ownershipReason);
+      setError({ text: t(key), key });
       return false;
     }
     resetAuthForm();
     const submittedAttempt = createUuid();
     attemptRef.current = submittedAttempt;
     setAttemptId(submittedAttempt);
+    attemptStarted();
     busyRef.current = true;
     const request = ++requestRef.current;
     const current = () => identityRef.current === identity && requestRef.current === request;
@@ -342,10 +349,15 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
       setLoading(false);
       if (error instanceof Error && error.name === 'AbortError') return false;
       // The server may hold an attempt whose answer was lost, and a held attempt keeps every new sign-in off.
-      if (!(error instanceof ApiError && error.body?.stageKey))
-        void cancelAttempt(submittedAttempt);
+      // A refusal the server sends before it looks at the sign-in never opened this one.
+      if (error instanceof ApiError && attemptAfterRefusal(error) !== 'unknown')
+        attemptEnded(submittedAttempt);
+      else void cancelAttempt(submittedAttempt);
       const message = getChangeErrorMessage(error);
-      setError(message);
+      setError({
+        text: message,
+        key: error instanceof ApiError ? error.body?.stageKey : undefined
+      });
       onError?.(message);
       return false;
     } finally {
@@ -363,6 +375,8 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     identity,
     refreshStatus,
     cancelAttempt,
+    attemptStarted,
+    attemptEnded,
     formCurrent,
     accessUnavailable
   ]);
@@ -401,7 +415,8 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     needsDeviceCode: formCurrent && needsDeviceCode,
     deviceUserCode: formCurrent ? deviceUserCode : '',
     deviceVerificationUri: formCurrent ? deviceVerificationUri : '',
-    error: formCurrent ? error : null
+    error: formCurrent && error ? error.text : null,
+    errorKey: formCurrent ? error?.key : undefined
   };
 
   const actions: XboxAuthActions = {

@@ -360,8 +360,9 @@ test('both picker load failures translate typed reasons and expose missing requi
         setOutdatedAppIds: () => undefined,
         setUnknownAppIds: () => undefined,
         setCacheApps: () => undefined,
-        setGameLoadError: (message) => {
-          ordinaryMessage = message;
+        setGameLoadError: (failed) => {
+          assert.equal(failed.title, t('prefill.log.failedLoadLibrary'));
+          ordinaryMessage = failed.message;
         },
         addLog: () => undefined,
         fetch: async () => ({}),

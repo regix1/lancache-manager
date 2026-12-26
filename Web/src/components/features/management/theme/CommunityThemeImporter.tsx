@@ -22,6 +22,7 @@ import { getErrorMessage, isTimeoutError } from '@utils/error';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useMockMode } from '@contexts/useMockMode';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
+import { type StoredTheme } from './types';
 import { uploadBody } from './uploadBody';
 
 const COMMUNITY_THEMES_GITHUB_URL = `${MANAGER_REPO_URL}/tree/main/community-themes`;
@@ -315,7 +316,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
       );
 
       await assertOk(response);
-      const { themeId } = (await response.json()) as { themeId: string };
+      const { themeId } = (await response.json()) as StoredTheme;
 
       showToast(
         'success',
@@ -429,7 +430,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
       );
 
       await assertOk(response);
-      const { themeId } = (await response.json()) as { themeId: string };
+      const { themeId } = (await response.json()) as StoredTheme;
 
       if (onThemeImported) {
         void onThemeImported(themeId);

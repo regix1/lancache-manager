@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
 import { deferred } from './login-hook-drivers.mjs';
 import { answers, isFocused, openTab, waitFor } from './tab-page.mjs';
-import { server, settle, translator, withBrowser } from './transpile-module.mjs';
+import { browserTest, server, settle, translator } from './transpile-module.mjs';
 
 // Management > Status Check while a check runs, in the built app (run `npm run build` first) with
 // every API answer faked. A Cancel button beside Run Check stops the run: one POST per run, busy
@@ -119,9 +118,6 @@ const clickTwice = (button) => {
   button.click();
   button.click();
 };
-
-const browserTest = (name, body) =>
-  test(name, { skip: !process.env.PLAYWRIGHT_PATH }, () => withBrowser(body));
 
 browserTest(
   'Cancel beside Run Check sends one cancel, stays busy at its size, and ends on the canceled note',

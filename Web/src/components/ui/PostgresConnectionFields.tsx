@@ -12,6 +12,8 @@ interface PostgresConnectionFieldsProps {
   values: PostgresConnectionValues;
   labels: PostgresConnectionLabels;
   onFieldChange: (field: PostgresConnectionField, value: string) => void;
+  /** Shown in an empty port field, for a caller that sends a default for it. */
+  portPlaceholder?: string;
   /** Full input class string, copied verbatim from the caller's family of forms. */
   inputClassName: string;
   disabled?: boolean;
@@ -21,7 +23,8 @@ interface PostgresConnectionFieldsProps {
    *  `ExternalDatabaseSetupStep` offers a reveal today; `DatabaseImportForm` does not. */
   passwordReveal?: { showLabel: string; hideLabel: string };
   /** Per-field validation message, shown under the matching input. `ExternalDatabaseSetupStep`
-   *  validates before submit; `DatabaseImportForm` has no client-side validation and omits this. */
+   *  validates before submit; `DatabaseImportForm` names a wrong port in its result box and
+   *  omits this. */
   errors?: Partial<Record<PostgresConnectionField, string | null>>;
   /** The caller's check count, handed to each field so a repeat of the same error is read again. */
   attempt?: number;
@@ -37,6 +40,7 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
   values,
   labels,
   onFieldChange,
+  portPlaceholder,
   inputClassName,
   disabled,
   readOnly,
@@ -78,6 +82,7 @@ export const PostgresConnectionFields: React.FC<PostgresConnectionFieldsProps> =
                 inputMode="numeric"
                 value={values.port}
                 onChange={handleChange('port')}
+                placeholder={portPlaceholder}
                 disabled={disabled}
                 readOnly={readOnly}
                 className={inputClassName}

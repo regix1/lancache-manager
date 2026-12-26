@@ -712,13 +712,22 @@ public abstract partial class PrefillDaemonServiceBase
                     resolvedImageId: change.DesiredImageId,
                     persistentLastLoginAtUtc: change.LastLoginAt);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception)
             {
                 // The old container is gone, so its row no longer reads Active while the update waits for the next
                 // pass. Orphaned keeps the login for that pass, and a person's Stop still ends it.
                 if (!change.OldSessionRetired)
                 {
-                    await _sessionService.MarkOrphanedAsync(change.Session.Id);
+                    try
+                    {
+                        await _sessionService.MarkOrphanedAsync(change.Session.Id);
+                    }
+                    catch (Exception ex)
+                    {
+                        // The create's own failure is the answer; the next pass ends the row when it succeeds.
+                        _logger.LogWarning(ex, "Could not mark the replaced {ServiceName} session {SessionId} as orphaned",
+                            ServiceName, change.Session.Id);
+                    }
                 }
                 throw;
             }
@@ -732,10 +741,12 @@ public abstract partial class PrefillDaemonServiceBase
                 ? "Persistent container restarted to apply new settings"
                 : "Persistent container image updated";
             var reasonKey = change.SettingsOnly ? SettingsUpdatedReasonKey : ImageUpdatedReasonKey;
+            // An earlier pass that failed left the old row Orphaned.
             await _sessionService.TerminateSessionAsync(
                 change.Session.Id,
                 reason,
-                terminatedBy: "system");
+                terminatedBy: "system",
+                replaceOrphaned: true);
             // The owner's tabs get SessionEnded just below, so only the account holders need this copy.
             await NotifySessionAdminsAsync(
                 change.Session,
@@ -765,7 +776,7 @@ public abstract partial class PrefillDaemonServiceBase
         // does not bring the container back.
         if (!change.OldSessionRetired)
         {
-            // A canceled pass left the old row Orphaned.
+            // A canceled or failed pass left the old row Orphaned.
             await _sessionService.TerminateSessionAsync(
                 change.Session.Id,
                 "Persistent session stopped",

@@ -49,10 +49,10 @@ const themeAnswer = (id, status) =>
 /**
  * A fresh theme service on its own storage. Every custom theme fetch is held until the test answers
  * its theme; `painted` lists the themes the page drew, in order. `aliases` replaces any of the
- * service's other imports.
+ * service's other imports. A page given the `store` of another one is a second window of the same
+ * browser, or that page after a reload; the newest page answers the fetches of all of them.
  */
-export const themePage = async (aliases = {}) => {
-  const store = new MemoryStorage();
+export const themePage = async (aliases = {}, store = new MemoryStorage()) => {
   const fetches = [];
   const answers = new Map();
   globalThis.__themeStore = store;
@@ -66,16 +66,18 @@ export const themePage = async (aliases = {}) => {
   const themeService = await loadThemeService({
     '@utils/storage': moduleUrl(
       `// load ${++loads}
+      const store = globalThis.__themeStore;
       export const storage = {
-        getItem: (k) => globalThis.__themeStore.getItem(k),
-        setItem: (k, v) => globalThis.__themeStore.setItem(k, v),
-        removeItem: (k) => globalThis.__themeStore.removeItem(k)
+        getItem: (k) => store.getItem(k),
+        setItem: (k, v) => store.setItem(k, v),
+        removeItem: (k) => store.removeItem(k)
       };`
     ),
     '@utils/constants': moduleUrl(
       `export const APP_EVENTS = {
         SHOW_TOAST: 'show-toast',
         PREFERENCE_CHANGED: 'preference-changed',
+        PREFERENCES_RESET: 'preferences-reset',
         THEME_CHANGE: 'themechange',
         THEME_PREVIEW_CHANGE: 'themepreviewchange',
         THEMES_CHANGED: 'themes-changed'
@@ -137,6 +139,7 @@ export const themeManagerOn = (hooks, bindings) =>
       isTimeoutError,
       isUnansweredError,
       assertOkOrGone,
+      ApiError,
       SAVE_TIMEOUT_MS,
       ...bindings
     })
@@ -320,7 +323,7 @@ export const mountManager = ({
         resyncs += 1;
       }
     }),
-    useThemePreview: () => previewTheme ?? page.themeService.getPreviewTheme()
+    useThemePreview: () => previewTheme ?? page.themeService.getPreviewShownHere()
   });
 
   const drawn = () => elementsIn(draw(() => Manager({ isAdmin: true })));
@@ -355,7 +358,7 @@ export const mountThemeManager = (page) => {
     },
     useNotifications: () => ({ addNotification: () => undefined }),
     useErrorHandler: () => ({ notifyError: () => undefined }),
-    useThemePreview: () => page.themeService.getPreviewTheme()
+    useThemePreview: () => page.themeService.getPreviewShownHere()
   });
   const drawn = () => elementsIn(draw(() => Manager({ isAdmin: true })));
   const card = (id) =>
@@ -370,7 +373,7 @@ export const bannerStop = (page) => {
     Tooltip: passThrough,
     themeService: page.themeService,
     useTranslation: () => ({ t: (key) => key }),
-    useThemePreview: () => page.themeService.getPreviewTheme(),
+    useThemePreview: () => page.themeService.getPreviewShownHere(),
     useErrorHandler: () => ({ notifyError: () => undefined })
   });
   const button = elementsIn(draw({ iconOnly: false })).find((el) => el.type?.name === 'Button');
@@ -433,12 +436,17 @@ export const dialogIn = (manager, name) =>
 /**
  * A theme editor opened on the custom theme `custom-saved`, its draft previewed, with the theme
  * service listening for other windows' theme choices. `close` closes it, which sends the restore.
+ * Given an `opened` page, the editor opens on what that page shows.
  */
-export const openEditorOnDraft = async (editor) => {
-  globalThis.window = new EventTarget();
-  const page = await themePage();
-  page.themeService.setupPreferenceListeners();
-  page.themeService.currentTheme = customTheme('custom-saved');
+export const openEditorOnDraft = async (editor, opened = null) => {
+  let page = opened;
+  if (!page) {
+    globalThis.window = new EventTarget();
+    page = await themePage();
+    page.themeService.setupPreferenceListeners();
+    page.themeService.currentTheme = customTheme('custom-saved');
+    page.store.setItem(SELECTED_THEME, 'custom-saved');
+  }
   const timers = heldTimers();
   const { draw, unmount } = mountEditorView(editor.file, editor.label, page, {
     setTimeout: timers.setTimeout,

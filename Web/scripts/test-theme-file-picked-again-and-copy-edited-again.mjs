@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { themeCard } from './live-refetch-harness.mjs';
 import {
   descriptionInput,
   editSaveButton,
@@ -106,9 +107,7 @@ test(
         nord: themeToml('nord', 'Nord', { isCommunityTheme: true })
       });
       try {
-        const copyCard = v.page
-          .locator('.grid > *', { has: v.page.getByText('Nord (Custom)', { exact: true }) })
-          .first();
+        const copyCard = themeCard(v.page, 'Nord (Custom)');
         const edit = async (name, description) => {
           const dialog = await v.openEdit(name);
           await descriptionInput(dialog).fill(description);

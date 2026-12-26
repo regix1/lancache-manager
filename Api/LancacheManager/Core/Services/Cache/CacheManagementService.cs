@@ -7,6 +7,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.StatusCheck;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
@@ -808,26 +809,7 @@ public partial class CacheManagementService
             // Read /proc/mounts to find the correct mount point
             if (File.Exists("/proc/mounts"))
             {
-                var mounts = File.ReadAllLines("/proc/mounts");
-                var bestMatch = "/";
-                var bestMatchLength = 0;
-
-                foreach (var mount in mounts)
-                {
-                    var parts = mount.Split(' ');
-                    if (parts.Length >= 2)
-                    {
-                        var mountPoint = parts[1];
-                        // Check if this mount point is a parent of our path
-                        if (IsSameOrNestedCachePath(path, mountPoint) && mountPoint.Length > bestMatchLength)
-                        {
-                            bestMatch = mountPoint;
-                            bestMatchLength = mountPoint.Length;
-                        }
-                    }
-                }
-
-                return bestMatch;
+                return LinuxPathResolver.FindMount(path, File.ReadAllLines("/proc/mounts"))?.MountPoint ?? "/";
             }
 
             // Fallback: check if the cache path is a mount point
@@ -2567,7 +2549,7 @@ public partial class CacheManagementService
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(currentPath));
     }
 
-    private static bool IsSameOrNestedCachePath(string path, string possibleParent)
+    internal static bool IsSameOrNestedCachePath(string path, string possibleParent)
     {
         if (CachePathComparer.Equals(path, possibleParent))
         {

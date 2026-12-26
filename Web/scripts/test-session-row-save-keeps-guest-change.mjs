@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PREFILL_SERVICES, mountPane } from './session-preferences-pane.mjs';
+import { guestSession, mountPane } from './session-preferences-pane.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -17,16 +17,9 @@ import { ordersOf } from './transpile-module.mjs';
 
 const SHARP_CORNERS = 'user.guest.preferences.sharpCorners.label';
 
-const GUEST_SESSION = {
-  id: 'guest-1',
-  sessionType: 'guest',
-  isCurrentSession: false,
-  ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false]))
-};
-
 test("an admin's Save on a session's row keeps the change the guest stored meanwhile", async () => {
   for (const order of ordersOf(['admin saves', 'guest stores its change', 'admin save lands'])) {
-    const pane = await mountPane(GUEST_SESSION, { sharpCorners: false, disableTooltips: false });
+    const pane = await mountPane(guestSession(), { sharpCorners: false, disableTooltips: false });
     await pane.settle();
     pane.rowSwitch(pane.view(), SHARP_CORNERS).onChange('on');
     await pane.settle();

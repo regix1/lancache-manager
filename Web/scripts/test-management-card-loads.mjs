@@ -3,12 +3,14 @@ import test from 'node:test';
 import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { turn as settle } from './component-hooks.mjs';
+import { hookStore, turn as settle } from './component-hooks.mjs';
+import { elementsIn, withStubs } from './component-tree.mjs';
 import {
   bindLifted,
   findSoleNode,
   liftConstArrow,
   liftHookCallback,
+  make,
   parseSource,
   stripNulls
 } from './transpile-module.mjs';
@@ -634,6 +636,12 @@ const liftSteamSignIn = (fetch, open = {}) => {
     loading: []
   };
   const attemptRef = { current: null };
+  // React applies a function argument to the previous state; `errors` keeps the text of each value.
+  let shownError = null;
+  const setError = (value) => {
+    shownError = typeof value === 'function' ? value(shownError) : value;
+    state.errors.push(shownError === null ? null : shownError.text);
+  };
   const shared = {
     identityRef: { current: undefined },
     integration: {
@@ -644,11 +652,12 @@ const liftSteamSignIn = (fetch, open = {}) => {
     attemptStarted: () => undefined,
     attemptEnded: () => undefined,
     attemptSaved: () => undefined,
+    isOwnSignInSaved: make('src/hooks/useEndedAttemptAccess.ts', 'isOwnSignInSaved', {}),
     attemptRef,
     uncertainEndingRef: { current: false },
     errorAccessRef: { current: null },
     integrationAccessRef: { current: null },
-    setError: (value) => state.errors.push(value),
+    setError,
     setLoading: (value) => state.loading.push(value),
     setWaitingForMobileConfirmation: () => undefined,
     needsTwoFactor: false,
@@ -695,7 +704,7 @@ const liftSteamSignIn = (fetch, open = {}) => {
     ApiError: class ApiError extends Error {},
     notifyLoginFailure: (message) => state.popups.push(message)
   });
-  return { state, handleAuthenticate, readLoginEnding, attemptRef };
+  return { state, setError, handleAuthenticate, readLoginEnding, attemptRef };
 };
 
 /** What GET /api/steam-auth/status answers: the caller's running attempt and the asked attempt's ending, nulls omitted. */
@@ -895,14 +904,16 @@ test('a lost Steam answer read on an open code box keeps why the last code was r
         })
     ]
   );
-  const { state, readLoginEnding, attemptRef } = liftSteamSignIn(fetch, { needsTwoFactor: true });
+  const { state, setError, readLoginEnding, attemptRef } = liftSteamSignIn(fetch, {
+    needsTwoFactor: true
+  });
   attemptRef.current = 'attempt-a';
-  state.errors.push('modals.steamAuth.errors.codeRejected');
+  setError({ text: 'modals.steamAuth.errors.codeRejected' });
 
-  assert.equal(await readLoginEnding('attempt-a', 'user', false), false);
+  assert.equal(await readLoginEnding('attempt-a', 'user', false, 'twoFactor'), false);
 
   assert.deepEqual(state.prompts, ['twoFactor']);
-  assert.deepEqual(state.errors, ['modals.steamAuth.errors.codeRejected']);
+  assert.deepEqual([...new Set(state.errors)], ['modals.steamAuth.errors.codeRejected']);
 });
 
 test('a Steam sign-in saved and then signed out reads as not gone through', async () => {
@@ -1033,6 +1044,62 @@ test('resetting the Steam sign-in form ends its countdown', () => {
     [null],
     'a closed or refused attempt keeps no countdown for the next'
   );
+});
+
+test('the Epic and Xbox cards name a saved login that could not be checked', () => {
+  for (const service of ['epic', 'xbox']) {
+    const name = `${service === 'epic' ? 'Epic' : 'Xbox'}DaemonStatus`;
+    const path = `src/components/features/management/${service}/${name}.tsx`;
+    const cardFor = (status) => {
+      const { hooks, draw, unmount } = hookStore();
+      const auth = () => ({
+        state: { attemptId: null },
+        actions: {},
+        authStatus: { canManage: true, isAuthenticated: false, loginUnchecked: false, ...status },
+        statusLoading: false,
+        statusError: null,
+        loginDeadline: null,
+        identity: 'admin'
+      });
+      const Status = make(
+        path,
+        name,
+        withStubs(path, {
+          React: { ...React, ...hooks },
+          ...hooks,
+          useTranslation: () => ({ t: (key) => key }),
+          useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
+          useEpicMappingAuth: auth,
+          useXboxMappingAuth: auth
+        })
+      );
+      try {
+        const tree = draw(() => Status({ authMode: 'authenticated', mockMode: false }));
+        const card = elementsIn(tree).find((element) => typeof element.props.headline === 'string');
+        return [card.props.connected, card.props.headline, card.props.detail];
+      } finally {
+        unmount();
+      }
+    };
+    const texts = 'management.sections.integrations';
+    const today = [
+      false,
+      `${texts}.${service}DaemonStatus.notConnected`,
+      `${texts}.${service}DaemonStatus.notConnectedDesc`
+    ];
+    assert.deepEqual(cardFor({ loginUnchecked: true }), [
+      false,
+      today[1],
+      `${texts}.loginUnchecked`
+    ]);
+    assert.deepEqual(cardFor({}), today, `${service}: refused, signed out or never signed in`);
+    assert.deepEqual(cardFor({ loginUnchecked: true, canManage: false }), today);
+    assert.deepEqual(cardFor({ isAuthenticated: true }), [
+      true,
+      `${texts}.${service}DaemonStatus.connected`,
+      `${texts}.${service}DaemonStatus.connectedDesc`
+    ]);
+  }
 });
 
 test('the Epic and Xbox cards leave a sign-in failure to their open dialog', () => {

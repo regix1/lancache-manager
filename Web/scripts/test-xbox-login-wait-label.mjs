@@ -57,7 +57,9 @@ const modalUrl = await compileToUrl(
     'react-i18next': moduleUrl(
       'export const useTranslation = () => ({ t: globalThis.xboxWaitLabelTest.translate });'
     ),
-    '../../../types': moduleUrl('export const getIntegrationReasonKey = (reason) => reason;')
+    './accessReason': await compileToUrl('../src/components/modals/auth/accessReason.ts', {
+      '../../../types': moduleUrl('export const getIntegrationReasonKey = (reason) => reason;')
+    })
   },
   { jsx: typescript.JsxEmit.React }
 );

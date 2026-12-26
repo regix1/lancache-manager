@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { failedAttempt, shownTexts } from './failure-attempt.mjs';
-import { findSoleNode, parseSource, transpile } from './transpile-module.mjs';
+import { declaredValue, findSoleNode, parseSource, transpile } from './transpile-module.mjs';
 
 /**
  * The always-on prefill containers of the Schedules page: the shipped `useScheduledPrefillContainers`
@@ -100,6 +100,13 @@ export function hooks() {
   return runtime;
 }
 
+/** The shipped wait for the container list after an action, on the page's timers or the pair in `clock`. */
+export const containerListWait = (clock = {}) =>
+  component(containerSource, 'waitForContainerList', {
+    SAVE_TIMEOUT_MS: declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS'),
+    ...clock
+  });
+
 /**
  * Mounts the whole container hook over a list the test controls and a SignalR stub it can emit on.
  * `bindings` replace any name the hook imports, for a test that runs the shipped sign-in store or
@@ -167,7 +174,7 @@ export const mountContainers = (initial, bindings = {}) => {
           ...common,
           MIN_REFRESH_INTERVAL_MS: 500
         }),
-        PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS: []
+        PERSISTENT_PREFILL_CONTAINER_SIGNALR_EVENTS: ['SteamDaemonSessionUpdated']
       }
     ),
     usePersistentLoginChallengeSignalR: () => undefined,
@@ -175,6 +182,7 @@ export const mountContainers = (initial, bindings = {}) => {
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
     failedAttempt,
+    waitForContainerList: containerListWait(),
     ...bindings
   });
   const draw = () => {

@@ -40,6 +40,14 @@ const SAVED = {
   displayName: 'alice'
 };
 
+/** Answers a status read with `FREE` or a failure, once `read` is let go. */
+const heldStatus = (read, ending) => async (route) => {
+  await read.promise;
+  return ending === 'answers'
+    ? route.fulfill({ json: FREE })
+    : route.fulfill({ status: 500, json: {} });
+};
+
 /** `own` maps `"<METHOD> <path>"` to a route handler and is asked first; `stub` answers the rest. */
 const openPage = async (browser, { width, own, stub = answers(), ...options }) => {
   const rest = builtApp(stub);
@@ -87,7 +95,11 @@ const openWizard = (browser, width, own, step, shown) => {
   return openPage(browser, { width, own, stub, tab: 'dashboard', shown });
 };
 
-/** How each platform's sign-in is reached in each place: its requests, the buttons at its code step, and its opening. */
+/**
+ * How each platform's sign-in is reached in each place: its requests and the buttons at its code step. `open` starts it
+ * from the page, `start` starts another one from the dialog's first step, and `codeStep` waits for the code step and
+ * returns its box. Xbox has no box and no button to send: its code is typed at Microsoft.
+ */
 const PLATFORMS = {
   Steam: {
     status: '/api/steam-auth/status',
@@ -95,6 +107,8 @@ const PLATFORMS = {
     posts: ['/api/steam-auth/login'],
     cancel: 'POST /api/steam-auth/login/cancel',
     started: { requiresEmailCode: true },
+    // How a status read names the ending of an attempt it is asked about, once that one is saved.
+    savedKey: 'modals.steamAuth.success.authenticatedAs',
     wizard: ['steam-auth', 'input[name="steam-auth-mode"]'],
     buttons: () => ['modals.steamAuth.actions.verify', 'common.cancel'],
     async open({ page, dialog, button }, place) {
@@ -106,11 +120,13 @@ const PLATFORMS = {
         await opener.click();
       }
       await dialog.locator('input[type="text"]').fill('alice');
-      return this.start({ dialog, button });
+      await this.start({ dialog, button });
     },
     async start({ dialog, button }) {
       await dialog.locator('input[type="password"]').fill('secret');
       await button('modals.steamAuth.actions.login').click();
+    },
+    async codeStep({ dialog }) {
       await dialog.getByText(t('modals.steamAuth.emailVerification.title')).waitFor();
       return dialog.locator('input');
     }
@@ -125,19 +141,41 @@ const PLATFORMS = {
       place === 'wizard'
         ? ['initialization.epicAuth.submitCode', 'initialization.epicAuth.back']
         : ['modals.epicAuth.actions.submitCode', 'common.cancel'],
-    async open({ page, dialog, button }, place) {
-      if (place === 'wizard') {
-        await button('initialization.epicAuth.connectButton').click();
-        return page.locator('input[type="password"]');
-      }
-      const opener = button('management.sections.integrations.epicDaemonStatus.loginButton');
+    async open({ button }, place) {
+      const opener = button(
+        place === 'wizard'
+          ? 'initialization.epicAuth.connectButton'
+          : 'management.sections.integrations.epicDaemonStatus.loginButton'
+      );
       await opener.scrollIntoViewIfNeeded();
       await opener.click();
-      return dialog.locator('input');
     },
-    async start({ dialog, button }) {
-      await button('modals.epicAuth.actions.continue').click();
-      return dialog.locator('input');
+    start: ({ button }) => button('modals.epicAuth.actions.continue').click(),
+    codeStep: async ({ page, dialog }, place) =>
+      place === 'wizard' ? page.locator('input[type="password"]') : dialog.locator('input')
+  },
+  Xbox: {
+    status: '/api/xbox/game-mappings/auth-status',
+    posts: ['/api/xbox/game-mappings/auth/login'],
+    cancel: 'POST /api/xbox/game-mappings/auth/cancel',
+    started: { userCode: 'ABCD-EFGH', verificationUri: 'https://microsoft.example/link' },
+    wizard: ['xbox-auth', `button:has-text("${t('initialization.xboxAuth.connectButton')}")`],
+    buttons: (place) => [
+      null,
+      place === 'wizard' ? 'initialization.xboxAuth.back' : 'common.cancel'
+    ],
+    async open({ button }, place) {
+      const opener = button(
+        place === 'wizard'
+          ? 'initialization.xboxAuth.connectButton'
+          : 'management.sections.integrations.xboxDaemonStatus.loginButton'
+      );
+      await opener.scrollIntoViewIfNeeded();
+      await opener.click();
+    },
+    async codeStep({ page }) {
+      await page.getByText('ABCD-EFGH').waitFor();
+      return null;
     }
   }
 };
@@ -148,17 +186,19 @@ const REFUSED = { status: 400, stageKey: 'prefill.auth.signInRefused' };
 /**
  * Opens the sign-in of `platform` in `place` at its code step, with a code typed and the status read that names the
  * attempt on the page. `free` is the status while no attempt runs. A sent code waits on `server.code`, which is
- * resolved with `'refused'`, `'saved'` or a refusal's own `{ status, stageKey }`. Once `server.holdReads` is set each
- * status read waits in `server.reads`, and a start waits on `server.start` when that is set. `server.mapping` is the
- * time after a saved Epic sign-in in which the server still maps its games. `startAgain` starts another attempt from the
- * dialog's first step and leaves it at its code step.
+ * resolved with `'refused'`, `'saved'`, `'lost'` for an answer that never arrives, or a refusal's own
+ * `{ status, stageKey }`. Once `server.holdReads` is set each status read waits in `server.reads`, `asksEnding` telling
+ * the ones that ask how one attempt ended, and a start waits on `server.start` when that is set. `server.mapping` is the
+ * time after a saved Epic sign-in in which the server still maps its games. `sendCode` sends the typed code and waits
+ * until it is at the server. `startAgain` starts another attempt from the dialog's first step and leaves it at its code
+ * step.
  */
 const openCodeStep = async (
   browser,
   width,
   { platform = 'Steam', place = 'integrations', free = FREE } = {}
 ) => {
-  const { status, posts, cancel, started, wizard, buttons } = PLATFORMS[platform];
+  const { status, posts, cancel, started, savedKey, wizard, buttons } = PLATFORMS[platform];
   const server = {
     attemptId: null,
     saved: false,
@@ -167,6 +207,8 @@ const openCodeStep = async (
     reads: [],
     start: null,
     code: null,
+    // The attempt that ran at each cancel the page sent.
+    cancels: [],
     statusReads: 0
   };
   const statusNow = () => {
@@ -196,20 +238,27 @@ const openCodeStep = async (
     server.code = deferred();
     const answer = await server.code.promise;
     if (answer === 'saved') return route.fulfill({ json: { success: true } });
+    if (answer === 'lost') return route.abort();
     const { status: refusedWith, stageKey } = answer === 'refused' ? REFUSED : answer;
     return route.fulfill({ status: refusedWith, json: { error: 'refused', stageKey } });
   };
   const own = {
     [`GET ${status}`]: async (route) => {
+      const asked = new URL(route.request().url()).searchParams.get('attemptId');
       if (server.holdReads) {
-        const read = deferred();
+        const read = { ...deferred(), asksEnding: asked !== null };
         server.reads.push(read);
         await read.promise;
       }
-      await route.fulfill({ json: statusNow() });
+      const loginEnding =
+        savedKey && asked !== null && server.saved
+          ? { attemptId: asked, status: 'completed', stageKey: savedKey }
+          : undefined;
+      await route.fulfill({ json: { ...statusNow(), loginEnding } });
       server.statusReads += 1;
     },
     [cancel]: (route) => {
+      server.cancels.push(server.attemptId);
       server.attemptId = null;
       return route.fulfill({ json: { message: 'ok' } });
     }
@@ -220,13 +269,39 @@ const openCodeStep = async (
       ? await openWizard(browser, width, own, ...wizard)
       : await openIntegrations(browser, width, own);
   const readsBefore = server.statusReads;
-  const box = await PLATFORMS[platform].open(page, place);
+  await PLATFORMS[platform].open(page, place);
+  const box = await PLATFORMS[platform].codeStep(page, place);
   await waitFor(() => server.statusReads > readsBefore, 'the attempt was never read');
-  await box.fill('LATE1');
+  await box?.fill('LATE1');
   await page.page.evaluate(settle);
-  const [submit, back] = buttons(place).map((key) => page.button(key));
-  const startAgain = async () => (await PLATFORMS[platform].start(page)).fill('LATE2');
-  return { ...page, server, box, submit, back, startAgain };
+  const [submit, back] = buttons(place).map((key) => key && page.button(key));
+  const sendCode = async () => {
+    const before = server.code;
+    await submit.click();
+    await waitFor(() => server.code !== before, 'the code was never sent');
+  };
+  const startAgain = async () => {
+    await PLATFORMS[platform].start(page);
+    await (await PLATFORMS[platform].codeStep(page, place)).fill('LATE2');
+  };
+  return { ...page, server, box, submit, back, sendCode, startAgain };
 };
 
-export { DIALOG, FREE, openCodeStep, openIntegrations, openWizard, RECOVERABLE };
+/** Whether `page` says anywhere that a sign-in is already in progress. */
+const saysRunning = (page) =>
+  page.evaluate(
+    (running) => globalThis.document.body.textContent.includes(running),
+    t('errors.integration.loginInProgress')
+  );
+
+export {
+  DIALOG,
+  FREE,
+  heldStatus,
+  openCodeStep,
+  openIntegrations,
+  openWizard,
+  PLATFORMS,
+  RECOVERABLE,
+  saysRunning
+};

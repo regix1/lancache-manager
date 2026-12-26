@@ -165,8 +165,13 @@ const signInHook = async (runUrl) => {
     '@utils/uuid': moduleUrl(
       "export const createUuid = () => globalThis.__server?.nextAttempt ?? 'attempt-a';"
     ),
-    '../types': moduleUrl(
-      "export const getIntegrationReasonKey = (reason) => { throw new Error('Unrecognized integration reason: ' + reason); };"
+    '@components/modals/auth/accessReason': await compileToUrl(
+      '../src/components/modals/auth/accessReason.ts',
+      {
+        '../../../types': moduleUrl(
+          "export const getIntegrationReasonKey = (reason) => { throw new Error('Unrecognized integration reason: ' + reason); };"
+        )
+      }
     )
   });
   return (await import(url)).useEpicMappingAuth;

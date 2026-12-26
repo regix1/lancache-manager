@@ -265,7 +265,8 @@ public sealed class ScheduledPrefillConfigControllerTests
         await Assert.ThrowsAsync<ValidationException>(() => test.Controller.SetScheduleAsync(PrefillPlatform.Steam, id, Schedule(Guid.NewGuid(), "New")));
         await Assert.ThrowsAsync<NotFoundException>(() => test.Controller.SetEnabledAsync(PrefillPlatform.Epic, id, new() { Enabled = true }));
         await Assert.ThrowsAsync<NotFoundException>(() => test.Controller.DeleteScheduleAsync(PrefillPlatform.Steam, Guid.NewGuid()));
-        await Assert.ThrowsAsync<ValidationException>(() => test.Controller.DeleteScheduleAsync(PrefillPlatform.Steam, id));
+        ValidationException lastSchedule = await Assert.ThrowsAsync<ValidationException>(() => test.Controller.DeleteScheduleAsync(PrefillPlatform.Steam, id));
+        Assert.Equal("errors.prefill.lastSchedule", lastSchedule.StageKey);
         await Assert.ThrowsAsync<ValidationException>(() => test.Controller.CreateScheduleAsync(PrefillPlatform.Steam, Schedule(id, "Duplicate")));
         await Assert.ThrowsAsync<ValidationException>(() => test.Controller.CreateScheduleAsync(PrefillPlatform.Steam, Schedule(Guid.NewGuid(), config.Steam.Schedules[0].Name)));
         await Assert.ThrowsAsync<ValidationException>(() => test.Controller.CreateScheduleAsync(PrefillPlatform.Steam, Schedule(Guid.Empty, "New")));

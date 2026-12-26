@@ -503,7 +503,8 @@ test('unmapped groups count, summarize, and stay visible without mapped removal 
     evalExpression(emptyGuard, {
       hasResults: unmappedOnly,
       loading: false,
-      loadError: null
+      loadError: null,
+      firstReadOut: false
     }),
     false
   );
@@ -511,16 +512,27 @@ test('unmapped groups count, summarize, and stay visible without mapped removal 
     evalExpression(emptyGuard, {
       hasResults: hasResults([], [], []),
       loading: false,
-      loadError: null
+      loadError: null,
+      firstReadOut: false
     }),
     true
   );
   assert.equal(
-    evalExpression(emptyGuard, { hasResults: false, loading: true, loadError: null }),
+    evalExpression(emptyGuard, {
+      hasResults: false,
+      loading: true,
+      loadError: null,
+      firstReadOut: false
+    }),
     false
   );
   assert.equal(
-    evalExpression(emptyGuard, { hasResults: false, loading: false, loadError: 'failed' }),
+    evalExpression(emptyGuard, {
+      hasResults: false,
+      loading: false,
+      loadError: 'failed',
+      firstReadOut: false
+    }),
     false
   );
 

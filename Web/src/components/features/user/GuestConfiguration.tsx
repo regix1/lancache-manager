@@ -118,6 +118,9 @@ interface GuestConfigurationProps {
   // The host's guest-defaults load error; with guestDuration null it means the first read failed,
   // so the Session length row hides instead of spinning
   guestDefaultsError: string | null;
+  // False until the host first reads the guest defaults: the sign-in, theme and rate values below
+  // are then starting values nobody stored, so their rows are not drawn
+  guestDefaultsLoaded: boolean;
   guestModeLocked: boolean;
   onToggleGuestLock: (locked: boolean) => Promise<void>;
   // Active guest sessions, or null while the session list has had no load without error; only 0
@@ -138,6 +141,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   guestDuration,
   onDurationChange,
   guestDefaultsError,
+  guestDefaultsLoaded,
   guestModeLocked,
   onToggleGuestLock,
   guestCount,
@@ -179,6 +183,10 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   const prefillConfigRequestRef = useRef(0);
   // Services saved or pushed since the newest prefill batch started keep their values when it answers.
   const prefillChangedRef = useRef(new Set<GameServiceId>());
+  // Pushes received per service, so a save's reply applies only when no push arrived while it was open.
+  const prefillPushesRef = useRef(new Map<GameServiceId, number>());
+  // Services whose stored row was read at least once.
+  const prefillLoadedRef = useRef(new Set<GameServiceId>());
 
   // Guest prefill permissions, one entry per service in PREFILL_SERVICES. The load and
   // update calls below are keyed off the same table, so a new service needs no state here.
@@ -415,6 +423,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   // capability rather than off a fixed field.
   const handlePrefillConfigChanged = useCallback(
     (service: PrefillServiceConfig, data: GuestPrefillConfigChangedPayload) => {
+      prefillPushesRef.current.set(service.id, (prefillPushesRef.current.get(service.id) ?? 0) + 1);
       prefillChangedRef.current.add(service.id);
       setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig>) => ({
         ...prev,
@@ -500,6 +509,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       await assertOk(configResponse);
       const config = (await configResponse.json()) as GuestPrefillConfigResponse;
       if (request !== prefillConfigRequestRef.current) return false;
+      prefillLoadedRef.current.add(service.id);
       if (!prefillChangedRef.current.has(service.id)) {
         setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig>) => ({
           ...prev,
@@ -509,12 +519,15 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       return true;
     } catch (err) {
       if (request !== prefillConfigRequestRef.current) return false;
-      // A change made during the read sits on the panel's starting values, which Save would send.
-      setDraftPrefill((prev: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
-        const rest = { ...prev };
-        delete rest[service.id];
-        return rest;
-      });
+      // A change made before the first read that worked sits on the panel's starting values, which
+      // Save would send. After one it sits on the stored row and stays.
+      if (!prefillLoadedRef.current.has(service.id)) {
+        setDraftPrefill((prev: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
+          const rest = { ...prev };
+          delete rest[service.id];
+          return rest;
+        });
+      }
       setPrefillConfigError(getErrorMessage(err));
       return false;
     } finally {
@@ -547,6 +560,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     service: PrefillServiceConfig,
     change: Partial<GuestPrefillConfig>
   ): Promise<void> => {
+    const pushesBefore = prefillPushesRef.current.get(service.id);
     const next = { ...prefillConfigs[service.id], ...change };
     const body: Record<string, unknown> = {
       enabledByDefault: next.enabledByDefault,
@@ -565,6 +579,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
 
     await assertOk(response);
     const config = (await response.json()) as GuestPrefillConfigResponse;
+    if (prefillPushesRef.current.get(service.id) !== pushesBefore) return;
     prefillChangedRef.current.add(service.id);
     setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig>) => ({
       ...prev,
@@ -583,7 +598,11 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     refreshRateLocked: guestRefreshRateLocked
   };
 
+  // A draft that equals the saved value is dropped, but not while Save runs: the saved value moves
+  // when an answer or push arrives, and a value put back meanwhile must still differ from it then.
+  // Each of these three effects runs again when the save ends.
   useEffect(() => {
+    if (saving) return;
     const currentHost: GuestAccessSettings = {
       guestModeLocked,
       durationHours,
@@ -610,10 +629,12 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     durationSource,
     defaultGuestTheme,
     defaultGuestRefreshRate,
-    guestRefreshRateLocked
+    guestRefreshRateLocked,
+    saving
   ]);
 
   useEffect(() => {
+    if (saving) return;
     setDraftPrefs((previous: Partial<Pick<DefaultGuestPreferences, DraftedPreference>>) => {
       const keys = Object.keys(previous) as DraftedPreference[];
       const matched = keys.filter((key: DraftedPreference) =>
@@ -624,9 +645,10 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       for (const key of matched) delete rest[key];
       return rest;
     });
-  }, [defaultGuestPreferences]);
+  }, [defaultGuestPreferences, saving]);
 
   useEffect(() => {
+    if (saving) return;
     setDraftPrefill((previous: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
       let anyChanged = false;
       const rest: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>> = { ...previous };
@@ -650,7 +672,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       }
       return anyChanged ? rest : previous;
     });
-  }, [prefillConfigs]);
+  }, [prefillConfigs, saving]);
 
   // What the controls draw: the saved values with the changes waiting for Save on top.
   const shownHost: GuestAccessSettings = { ...savedHost, ...draftHost };
@@ -660,14 +682,15 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     ...draftPrefill[service.id]
   });
 
-  // A change back to the saved value is no change, so it leaves the draft.
+  // A change back to the saved value is no change, so it leaves the draft. While Save runs it stays,
+  // as in the effects above.
   const editHost = <K extends keyof GuestAccessSettings>(
     key: K,
     value: GuestAccessSettings[K]
   ): void => {
     setDraftHost((previous: Partial<GuestAccessSettings>) => {
       const rest = { ...previous };
-      if (value === savedHost[key]) delete rest[key];
+      if (!saving && value === savedHost[key]) delete rest[key];
       else rest[key] = value;
       return rest;
     });
@@ -678,7 +701,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     key: K,
     value: DefaultGuestPreferences[K]
   ): void => {
-    const same = sameStoredValue(value, defaultGuestPreferences[key]);
+    const same = !saving && sameStoredValue(value, defaultGuestPreferences[key]);
     setDraftPrefs((previous: Partial<Pick<DefaultGuestPreferences, DraftedPreference>>) => {
       const rest = { ...previous };
       if (same) delete rest[key];
@@ -695,7 +718,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     setDraftPrefill((previous: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
       const edits: Partial<GuestPrefillConfig> = { ...previous[service.id], ...change };
       for (const key of Object.keys(change) as (keyof GuestPrefillConfig)[])
-        if (edits[key] === saved[key]) delete edits[key];
+        if (!saving && edits[key] === saved[key]) delete edits[key];
       const rest = { ...previous };
       if (Object.keys(edits).length === 0) delete rest[service.id];
       else rest[service.id] = edits;
@@ -1103,64 +1126,69 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       />
 
       <div className="pane-body">
-        <PaneSection title={t('user.panes.sections.guestSignIn')}>
-          <PaneSettingRow
-            label={t('user.panes.prefs.newGuestsCanSignIn')}
-            help={
-              <HelpPopover aria-label={t('user.panes.help.lockAria')}>
-                <p>{t('user.panes.help.lock')}</p>
-              </HelpPopover>
-            }
-          >
-            <ToggleSwitch
-              size="md"
-              options={onOffOptions}
-              value={shownHost.guestModeLocked ? 'off' : 'on'}
-              onChange={(value: string) => editHost('guestModeLocked', value !== 'on')}
-            />
-          </PaneSettingRow>
-          {guestDuration !== null ? (
-            <PaneSettingRow
-              label={t('user.panes.prefs.sessionLength')}
-              help={
-                <HelpPopover aria-label={t('user.panes.help.lengthAria')}>
-                  <p>{t(sessionLengthHelpKey)}</p>
-                </HelpPopover>
-              }
-            >
-              {/* One row across the field column: the dropdown alone fills it, and with Reset
-                  beside it the two take equal halves. */}
-              <div className="grid grid-flow-col auto-cols-fr gap-2 w-full max-w-md">
-                {isAdmin ? (
-                  sessionLengthDropdown
-                ) : (
-                  <Tooltip
-                    content={t('user.guest.guestDurationToggle.adminRequired')}
-                    position="top"
-                  >
-                    {sessionLengthDropdown}
-                  </Tooltip>
-                )}
-                {isAdmin && guestDuration.source === 'ui' && shownHost.durationHours !== null && (
-                  <Button
-                    variant="default"
-                    size="md"
-                    onClick={() => editHost('durationHours', null)}
-                  >
-                    {t('common.reset')}
-                  </Button>
-                )}
-              </div>
-            </PaneSettingRow>
-          ) : (
-            // A failed first read shows only in the host's error box above the pane
-            guestDefaultsError === null && (
-              <PaneSettingRow label={t('user.panes.prefs.sessionLength')}>
-                <LoadingSpinner inline size="sm" />
+        {/* A failed first read leaves the group without a row, so its heading goes too */}
+        {(guestDefaultsLoaded || guestDuration !== null || guestDefaultsError === null) && (
+          <PaneSection title={t('user.panes.sections.guestSignIn')}>
+            {guestDefaultsLoaded && (
+              <PaneSettingRow
+                label={t('user.panes.prefs.newGuestsCanSignIn')}
+                help={
+                  <HelpPopover aria-label={t('user.panes.help.lockAria')}>
+                    <p>{t('user.panes.help.lock')}</p>
+                  </HelpPopover>
+                }
+              >
+                <ToggleSwitch
+                  size="md"
+                  options={onOffOptions}
+                  value={shownHost.guestModeLocked ? 'off' : 'on'}
+                  onChange={(value: string) => editHost('guestModeLocked', value !== 'on')}
+                />
               </PaneSettingRow>
-            )
-          )}
-        </PaneSection>
+            )}
+            {guestDuration !== null ? (
+              <PaneSettingRow
+                label={t('user.panes.prefs.sessionLength')}
+                help={
+                  <HelpPopover aria-label={t('user.panes.help.lengthAria')}>
+                    <p>{t(sessionLengthHelpKey)}</p>
+                  </HelpPopover>
+                }
+              >
+                {/* One row across the field column: the dropdown alone fills it, and with Reset
+                    beside it the two take equal halves. */}
+                <div className="grid grid-flow-col auto-cols-fr gap-2 w-full max-w-md">
+                  {isAdmin ? (
+                    sessionLengthDropdown
+                  ) : (
+                    <Tooltip
+                      content={t('user.guest.guestDurationToggle.adminRequired')}
+                      position="top"
+                    >
+                      {sessionLengthDropdown}
+                    </Tooltip>
+                  )}
+                  {isAdmin && guestDuration.source === 'ui' && shownHost.durationHours !== null && (
+                    <Button
+                      variant="default"
+                      size="md"
+                      onClick={() => editHost('durationHours', null)}
+                    >
+                      {t('common.reset')}
+                    </Button>
+                  )}
+                </div>
+              </PaneSettingRow>
+            ) : (
+              // A failed first read shows only in the host's error box above the pane
+              guestDefaultsError === null && (
+                <PaneSettingRow label={t('user.panes.prefs.sessionLength')}>
+                  <LoadingSpinner inline size="sm" />
+                </PaneSettingRow>
+              )
+            )}
+          </PaneSection>
+        )}
 
         <PaneSection
           title={t('user.panes.sections.guestPrefill')}
@@ -1205,36 +1233,40 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
             />
           ) : (
             <>
-              <PaneSettingRow label={t('user.guest.sections.defaultTheme')}>
-                <span className="user-settings-dropdown">
-                  <EnhancedDropdown
-                    options={themeOptions}
-                    value={shownHost.theme}
-                    onChange={(value: string) => editHost('theme', value)}
-                    size="md"
-                    className="w-full"
-                  />
-                </span>
-              </PaneSettingRow>
-              <PaneSettingRow label={t('user.panes.prefs.refreshRate')}>
-                <span className="user-settings-dropdown">
-                  <EnhancedDropdown
-                    options={translatedRefreshRateOptions}
-                    value={shownHost.refreshRate}
-                    onChange={(value: string) => editHost('refreshRate', value)}
-                    size="md"
-                    className="w-full"
-                  />
-                </span>
-              </PaneSettingRow>
-              <PaneSettingRow label={t('user.panes.prefs.mayChangeRate')}>
-                <ToggleSwitch
-                  size="md"
-                  options={onOffOptions}
-                  value={shownHost.refreshRateLocked ? 'off' : 'on'}
-                  onChange={(value: string) => editHost('refreshRateLocked', value === 'off')}
-                />
-              </PaneSettingRow>
+              {guestDefaultsLoaded && (
+                <>
+                  <PaneSettingRow label={t('user.guest.sections.defaultTheme')}>
+                    <span className="user-settings-dropdown">
+                      <EnhancedDropdown
+                        options={themeOptions}
+                        value={shownHost.theme}
+                        onChange={(value: string) => editHost('theme', value)}
+                        size="md"
+                        className="w-full"
+                      />
+                    </span>
+                  </PaneSettingRow>
+                  <PaneSettingRow label={t('user.panes.prefs.refreshRate')}>
+                    <span className="user-settings-dropdown">
+                      <EnhancedDropdown
+                        options={translatedRefreshRateOptions}
+                        value={shownHost.refreshRate}
+                        onChange={(value: string) => editHost('refreshRate', value)}
+                        size="md"
+                        className="w-full"
+                      />
+                    </span>
+                  </PaneSettingRow>
+                  <PaneSettingRow label={t('user.panes.prefs.mayChangeRate')}>
+                    <ToggleSwitch
+                      size="md"
+                      options={onOffOptions}
+                      value={shownHost.refreshRateLocked ? 'off' : 'on'}
+                      onChange={(value: string) => editHost('refreshRateLocked', value === 'off')}
+                    />
+                  </PaneSettingRow>
+                </>
+              )}
               <PaneSettingRow label={t('user.panes.prefs.timeFormats')}>
                 <span className="user-settings-dropdown">
                   <MultiSelectDropdown

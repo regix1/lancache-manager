@@ -185,6 +185,7 @@ const createBatchHarness = (queueName = 'runCacheQueue') => {
   });
 
   const setOperationId = bindLifted(liftItemContextMember('setOperationId'), {
+    itemHadRun: false,
     currentItemOperationIdRef,
     setCardOperationId,
     cancelRequestedRef,

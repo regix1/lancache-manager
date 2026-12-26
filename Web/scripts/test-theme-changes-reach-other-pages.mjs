@@ -232,6 +232,29 @@ test('an edit of the theme in use repaints any page once, and the last of two qu
   }
 });
 
+test('an edit of a theme whose file name has a space reaches other pages by its id, and the list names the file', async () => {
+  await onDashboard('MyTheme', async (page) => {
+    await page.edit();
+    assert.deepEqual(
+      page.downloads.map(({ id }) => id),
+      ['MyTheme']
+    );
+    await page.answer(0, reply(200, edited('MyTheme', 'first')));
+    assert.deepEqual(page.painted, ['first']);
+    assert.equal(page.store.getItem(SELECTED_THEME), 'MyTheme');
+
+    const listed = { id: 'MyTheme', name: 'My Theme', fileName: 'My Theme.toml', format: 'toml' };
+    globalThis.fetch = async (url) =>
+      String(url).endsWith('/themes')
+        ? reply(200, [listed])
+        : reply(200, edited(String(url).split('/themes/')[1], 'first'));
+    const { themes, loadError } = await page.themeService.loadThemes();
+    assert.equal(loadError, null);
+    const { meta, fileName } = themes.at(-1);
+    assert.deepEqual([meta.id, meta.name, fileName], ['MyTheme', 'first', 'My Theme.toml']);
+  });
+});
+
 test('a repaint that fails is reported once, unless a newer one replaced it', async () => {
   for (const response of [bareAnswer(503), bareAnswer(404)]) {
     await onDashboard('mine', async (page) => {

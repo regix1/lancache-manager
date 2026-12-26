@@ -45,6 +45,8 @@ interface Theme {
   css?: { content?: string };
   /** Version hash of the theme file on the server; built-in themes have none. */
   fileVersion?: string;
+  /** Name of the theme file on the server; a theme without one is `<id>.toml`. */
+  fileName?: string;
 }
 
 interface ThemeLoadResult {
@@ -93,6 +95,13 @@ class ThemeService {
   // Numbers each paint of the stored theme choice (a push, a reset, the read after sign-in). They
   // answer out of order, so only the newest one paints or reports a failure
   private storedThemeRequest = 0;
+  // Numbers the pushes of a theme choice, apart from the number above: a push that this window only
+  // stores must not end the download of its own preview
+  private themePushes = 0;
+  // The preview this window shows, or null. Every window of the browser shares the stored id of the
+  // running preview, so that one alone does not say whose screen it is on. After a reload the page
+  // paints the running preview, so it starts with that one
+  private _previewShownHere: string | null = this.getPreviewTheme();
   // Numbers each repaint of an edited theme, apart from the number above: a repaint must not end the
   // load of a stored choice
   private repaintRequest = 0;
@@ -143,9 +152,10 @@ class ThemeService {
       try {
         switch (key) {
           case 'selectedTheme': {
+            const push = ++this.themePushes;
             // Taken before the painted-theme check, so a later push of the theme already on screen
             // still retires an older download
-            const request = ++this.storedThemeRequest;
+            let request = this.showsRunningPreview() ? null : ++this.storedThemeRequest;
             // Awaited, so a failed download or guest default read reaches the catch below
             try {
               let themeId: string | null = null;
@@ -155,15 +165,31 @@ class ThemeService {
               } else if (typeof value === 'string') {
                 themeId = value;
               }
-              if (themeId === null || themeId === this.getCurrentThemeId()) break;
+              if (themeId === null || push !== this.themePushes) break;
+              const previewing = this.getPreviewTheme() !== null;
+              if (previewing) this.setOriginalThemeBeforePreview(themeId);
+              // The preview stays in the window that shows it and returns to the pushed theme
+              if (this.showsRunningPreview()) break;
+              // A theme on screen that the browser does not store yet, such as a preview that just
+              // ended, still has to be stored
+              if (
+                themeId === this.getCurrentThemeId() &&
+                (previewing || storage.getItem('lancache_selected_theme') === themeId)
+              )
+                break;
+              request ??= ++this.storedThemeRequest;
               const theme = await this.getTheme(themeId);
-              if (request !== this.storedThemeRequest) break;
+              if (request !== this.storedThemeRequest || push !== this.themePushes) break;
+              // A preview started here during the download returns to this theme too
+              if (this.getPreviewTheme()) this.setOriginalThemeBeforePreview(themeId);
+              if (this.showsRunningPreview()) break;
               // A theme deleted before it downloaded paints nothing and keeps the old theme on screen
               if (theme) this.applyTheme(theme);
               else notifyThemeError('management.themes.notifications.preferenceChangeFailed');
             } catch (err) {
               // A newer choice replaced this one, so its failure names a theme no longer chosen
-              if (request !== this.storedThemeRequest) break;
+              if (push !== this.themePushes) break;
+              if (request !== null && request !== this.storedThemeRequest) break;
               throw err;
             }
             break;
@@ -172,12 +198,7 @@ class ThemeService {
           case 'sharpCorners':
             // Store the value locally before applying
             this._sharpCorners = value as boolean;
-            // Re-apply current theme to update border radius
-            if (this.currentTheme) {
-              this.applyTheme(this.currentTheme);
-            } else {
-              this.applyDefaultVariables();
-            }
+            this.repaintCorners();
             break;
 
           case 'disableFocusOutlines':
@@ -218,6 +239,11 @@ class ThemeService {
 
     window.addEventListener(APP_EVENTS.THEMES_CHANGED, () => void this.repaintThemeInUse());
 
+    // The browser sends this to every other window of the app when one writes to the storage. A
+    // preview can also have ended before this listener was set
+    window.addEventListener('storage', () => void this.followPreviewOfOtherWindow());
+    void this.followPreviewOfOtherWindow();
+
     // Listen for preferences reset event
     window.addEventListener(APP_EVENTS.PREFERENCES_RESET, async (event: Event) => {
       // Prevent duplicate processing
@@ -231,6 +257,7 @@ class ThemeService {
       const quiet = (event as CustomEvent<{ quiet: boolean } | null>).detail?.quiet === true;
 
       const request = ++this.storedThemeRequest;
+      const pushes = this.themePushes;
 
       try {
         const prefs = quiet
@@ -238,17 +265,26 @@ class ThemeService {
           : await preferencesService.loadPreferences();
         if (prefs === null) return;
 
-        // Clear localStorage theme cache
-        storage.removeItem('lancache_selected_theme');
-        storage.removeItem('lancache_theme_css');
-        storage.removeItem('lancache_theme_dark');
-
         // Reinitialize local state from the preferences read above
         this.initializePreferences(prefs);
 
         // Load and apply default theme, unless a theme chosen in another window was pushed during
         // the read above: that choice is newer than the read
-        if (request === this.storedThemeRequest) await this.loadSavedTheme(prefs);
+        if (request === this.storedThemeRequest && pushes === this.themePushes) {
+          // Clear localStorage theme cache
+          storage.removeItem('lancache_selected_theme');
+          storage.removeItem('lancache_theme_css');
+          storage.removeItem('lancache_theme_dark');
+          // The default is painted over a preview too, so its badge goes
+          this.showPreviewHere(null);
+          await this.loadSavedTheme(prefs);
+          if (this.getPreviewTheme() && pushes === this.themePushes) {
+            this.setOriginalThemeBeforePreview(this.getCurrentThemeId());
+          }
+        } else if (request === this.storedThemeRequest) {
+          // This window kept the pushed theme for the end of its preview, which ends here
+          await this.leavePreview();
+        }
         if (quiet) return;
 
         // Show notification with different message for guest vs authenticated users
@@ -306,6 +342,7 @@ class ThemeService {
             const theme = this.parseStoredTheme(tomlContent, listedTheme.id);
             if (theme) {
               theme.fileVersion = themeResponse.headers.get('X-Theme-Version') ?? undefined;
+              theme.fileName = listedTheme.fileName;
               apiThemes.push(theme);
             }
           } catch (error) {
@@ -1689,6 +1726,8 @@ class ThemeService {
     if (preloadStyle && savedThemeId) {
       // We have a preloaded theme, load the fresh version from server
       const theme = await this.getTheme(savedThemeId);
+      // A theme painted during the download (the account's own, another window's choice) is newer
+      if (this.currentTheme) return;
       if (theme) {
         // Apply the fresh theme (this will remove the preload and apply the real theme)
         this.applyTheme(theme);
@@ -1846,13 +1885,7 @@ class ThemeService {
     // Update local state immediately
     this._sharpCorners = enabled;
 
-    const apply = (): void => {
-      if (this.currentTheme) {
-        this.applyTheme(this.currentTheme);
-      } else {
-        this.applyDefaultVariables();
-      }
-    };
+    const apply = (): void => this.repaintCorners();
 
     // Save to API (this will trigger SignalR broadcast to other users)
     const saved = await this.saveSwitch(
@@ -1872,6 +1905,16 @@ class ThemeService {
 
   getSharpCornersSync(): boolean {
     return this._sharpCorners;
+  }
+
+  // Paints what is on screen again with the corners as they are now. It is stored only when the
+  // browser stores that theme already: an editor's draft, or the default after a failed download, is
+  // nobody's choice
+  private repaintCorners(): void {
+    const theme = this.currentTheme ?? this.getDefaultTheme();
+    this.applyTheme(theme, {
+      persist: storage.getItem('lancache_selected_theme') === theme.meta.id
+    });
   }
 
   /**
@@ -2054,6 +2097,7 @@ class ThemeService {
     // A theme chosen in another window and pushed while this reads is newer than the read, so its
     // paint stays and this one stops
     const request = ++this.storedThemeRequest;
+    const pushes = this.themePushes;
     // Reload preferences from API and reinitialize local state. A failed read does not say what the
     // account chose, so the switches stay as they are and nothing is stored below
     const read = ++this.switchReadSent;
@@ -2064,76 +2108,143 @@ class ThemeService {
       this.initializePreferences({ ...prefs, ...this.takeAnnouncedSwitches(read) });
     }
 
+    const isGuest = authService.authMode === 'guest';
+    let named = prefs?.selectedTheme || null;
+    // A guest without a theme of its own follows the default for guests. It is not stored, so a
+    // later change of that default still reaches this guest
+    if (named === null && prefs !== null && isGuest) {
+      named = await this.fetchGuestDefaultThemeId().catch((error: unknown) => {
+        // A running preview is painted without it, and keeps the theme it returns to
+        if (!this.getPreviewTheme()) throw error;
+        console.error('[ThemeService] Failed to fetch default guest theme:', error);
+        return null;
+      });
+    }
+    if (request !== this.storedThemeRequest) return;
+
     // A theme preview survives the page reload the Preview button triggers -
     // it must win over the real saved preference until the preview is toggled off.
     const previewThemeId = this.getPreviewTheme();
     if (previewThemeId) {
-      const previewTheme = await this.getTheme(previewThemeId);
+      // The choice can have changed while no window was open. A push during the read is newer
+      if (named !== null && pushes === this.themePushes) this.setOriginalThemeBeforePreview(named);
+      // A file that cannot be read throws, so the page and the preview stay as they are
+      const previewTheme = await this.getThemeToRestore(previewThemeId);
       if (request !== this.storedThemeRequest) return;
-      if (previewTheme) {
+      if (previewTheme && this.getPreviewTheme() === previewThemeId) {
         this.applyTheme(previewTheme);
+        this.showPreviewHere(previewThemeId);
         return;
       }
     }
+    if (this._previewShownHere !== null) this.showPreviewHere(null);
 
-    // Load theme from preferences. A saved choice that does not load (deleted, or a file that
-    // cannot be parsed) stays the saved choice: the theme already painted stays on screen, and the
-    // browser's own theme below is never saved over it
-    if (prefs?.selectedTheme) {
-      const theme = await this.getTheme(prefs.selectedTheme);
-      if (theme && request === this.storedThemeRequest) this.applyTheme(theme);
-      return;
-    }
-
-    // A guest without a theme of its own follows the default for guests. It is not stored, so a
-    // later change of that default still reaches this guest
-    if (prefs !== null && authService.authMode === 'guest') {
-      const theme = await this.getTheme(await this.fetchGuestDefaultThemeId());
-      if (theme && request === this.storedThemeRequest) this.applyTheme(theme);
-      return;
-    }
-
-    // Fallback to localStorage if API didn't have a preference
-    const localThemeId = storage.getItem('lancache_selected_theme');
-    if (localThemeId) {
-      const theme = await this.getTheme(localThemeId);
-      if (request !== this.storedThemeRequest) return;
-      if (theme) {
-        this.applyTheme(theme);
-        if (hasSession && prefs !== null) {
-          // Save to API for future use
-          await preferencesService.setPreference('selectedTheme', localThemeId);
-        }
-        return;
-      }
+    // Load theme from preferences, else the browser's own. After a preview that is gone, or a push
+    // that this window only stored, the browser holds the newest choice. A saved choice that does
+    // not load (deleted, or a file that cannot be parsed) stays the saved choice: the theme already
+    // painted stays on screen, and the browser's own theme is never saved over it
+    const themeId =
+      previewThemeId || pushes !== this.themePushes
+        ? this.getThemeAfterPreview()
+        : (named ?? storage.getItem('lancache_selected_theme'));
+    if (!themeId) return;
+    const theme = await this.getTheme(themeId);
+    if (!theme || request !== this.storedThemeRequest) return;
+    this.applyTheme(theme);
+    if (named === null && hasSession && prefs !== null && !isGuest) {
+      // Save to API for future use
+      await preferencesService.setPreference('selectedTheme', themeId);
     }
   }
 
   // Preview theme state management
-  setPreviewTheme(themeId: string | null): void {
+  // `shownHere` is false when another window shows the preview, so its badge does not come up here
+  setPreviewTheme(themeId: string | null, shownHere = true): void {
     if (themeId) {
       storage.setItem('lancache_preview_theme', themeId);
     } else {
       storage.removeItem('lancache_preview_theme');
     }
-    window.dispatchEvent(new Event(APP_EVENTS.THEME_PREVIEW_CHANGE));
+    if (shownHere) this.showPreviewHere(themeId);
   }
 
+  /** The running preview, whichever window shows it: what the next page load paints. */
   getPreviewTheme(): string | null {
     return storage.getItem('lancache_preview_theme');
   }
 
-  clearPreviewTheme(): void {
-    storage.removeItem('lancache_preview_theme');
+  /** The preview on this window's own screen, or null. */
+  getPreviewShownHere(): string | null {
+    return this._previewShownHere;
+  }
+
+  private showPreviewHere(themeId: string | null): void {
+    this._previewShownHere = themeId;
     window.dispatchEvent(new Event(APP_EVENTS.THEME_PREVIEW_CHANGE));
   }
 
-  // Save the original theme before starting preview
-  setOriginalThemeBeforePreview(themeId: string): void {
-    // Only save if we're not already in preview mode
-    if (!this.getPreviewTheme()) {
-      storage.setItem('lancache_original_theme_before_preview', themeId);
+  private showsRunningPreview(): boolean {
+    return this._previewShownHere !== null && this._previewShownHere === this.getPreviewTheme();
+  }
+
+  /**
+   * The id of the chosen theme, also while a preview runs in any window: the preview stores itself
+   * as the theme the next page load paints first, and the chosen one beside it.
+   */
+  getThemeAfterPreview(): string {
+    const chosen = this.getPreviewTheme()
+      ? this.getOriginalThemeBeforePreview()
+      : storage.getItem('lancache_selected_theme');
+    return chosen || 'dark-default';
+  }
+
+  // Loads the theme `wanted` names. It is asked again after the download, on success and on failure
+  // alike, because another window can choose a theme meanwhile and the newer answer counts
+  private async loadWantedTheme(
+    wanted: () => string
+  ): Promise<{ themeId: string; theme: Theme | null }> {
+    for (;;) {
+      const themeId = wanted();
+      try {
+        const theme = await this.getThemeToRestore(themeId);
+        if (themeId === wanted()) return { themeId, theme };
+      } catch (error) {
+        if (themeId === wanted()) throw error;
+      }
     }
+  }
+
+  private async followPreviewOfOtherWindow(): Promise<void> {
+    if (this._previewShownHere === null || this.showsRunningPreview()) return;
+    await this.leavePreview();
+  }
+
+  // Shows the chosen theme in place of this window's preview, for this page only: the window that
+  // ended the preview has stored what the browser keeps. The built-in default stands in for a theme
+  // that is gone or does not download, so the preview's colors never stay without its badge
+  private async leavePreview(): Promise<void> {
+    this.showPreviewHere(null);
+    const shown = this.getCurrentThemeId();
+    // An editor's draft stays; closing the editor shows the chosen theme
+    if (shown === PREVIEW_THEME_ID) return;
+    let theme: Theme | null = null;
+    try {
+      ({ theme } = await this.loadWantedTheme(() => this.getThemeAfterPreview()));
+    } catch (error) {
+      console.error('[ThemeService] Failed to load the chosen theme:', error);
+    }
+    // Anything painted during the download, a new preview included, is newer
+    if (this.getCurrentThemeId() !== shown || this._previewShownHere !== null) return;
+    this.applyTheme(theme ?? this.getDefaultTheme(), { persist: false });
+  }
+
+  clearPreviewTheme(): void {
+    this.setPreviewTheme(null);
+  }
+
+  // The theme the running preview returns to: the chosen one at its start, or one chosen since
+  setOriginalThemeBeforePreview(themeId: string): void {
+    storage.setItem('lancache_original_theme_before_preview', themeId);
   }
 
   getOriginalThemeBeforePreview(): string | null {
@@ -2149,10 +2260,11 @@ class ThemeService {
     // original painted now would cover that choice
     const previewThemeId = this.getPreviewTheme();
     if (!previewThemeId) return;
-    const originalTheme = this.getOriginalThemeBeforePreview() || 'dark-default';
     // A theme file that cannot be parsed throws here, so the preview stays on and the caller
     // reports it; the person's choice is not replaced
-    const theme = await this.getThemeToRestore(originalTheme);
+    const { theme } = await this.loadWantedTheme(
+      () => this.getOriginalThemeBeforePreview() || 'dark-default'
+    );
     // The header's stop runs outside the page's queue, so a choice or another preview can land
     // while the original downloads; that one is newer and stays
     if (this.getPreviewTheme() !== previewThemeId) return;
@@ -2164,24 +2276,30 @@ class ThemeService {
     this.clearOriginalThemeBeforePreview();
   }
 
-  // Puts back the theme a temporary paint (an editor's draft, `replacingThemeId`) stood in for.
-  // Anything else on screen, before the download or when it answers, was painted after the draft
-  // (another window's choice, a preview) and stays, on success and on failure alike. A failed
-  // download, or a theme file that cannot be parsed, shows the built-in default for this page only,
-  // so the draft colors do not stay and the stored choice is kept. A theme deleted in another
-  // window (404) can never load again, so the default is stored instead.
+  // Puts back what this window shows without a temporary paint (an editor's draft,
+  // `replacingThemeId`): its own preview, else the chosen theme. Another window can have changed
+  // either since the editor opened on `themeId`. Anything else on screen, before the download or when
+  // it answers, was painted after the draft (another window's choice, a preview) and stays, on
+  // success and on failure alike. A failed download, or a theme file that cannot be parsed, shows the
+  // built-in default for this page only, so the draft colors do not stay and the stored choice is
+  // kept. A theme deleted in another window (404) can never load again, so the default is stored
+  // instead. A theme other than `themeId` is stored already, by the window that changed it.
   async restoreTheme(themeId: string, replacingThemeId: string): Promise<void> {
     if (this.getCurrentThemeId() !== replacingThemeId) return;
-    let theme: Theme | null;
+    let restored: { themeId: string; theme: Theme | null };
     try {
-      theme = await this.getThemeToRestore(themeId);
+      restored = await this.loadWantedTheme(
+        () => this._previewShownHere ?? this.getThemeAfterPreview()
+      );
     } catch (error) {
       if (this.getCurrentThemeId() !== replacingThemeId) return;
       this.applyTheme(this.getDefaultTheme(), { persist: false });
       throw error;
     }
     if (this.getCurrentThemeId() !== replacingThemeId) return;
-    this.applyTheme(theme ?? this.getDefaultTheme());
+    this.applyTheme(restored.theme ?? this.getDefaultTheme(), {
+      persist: restored.themeId === themeId
+    });
   }
 }
 

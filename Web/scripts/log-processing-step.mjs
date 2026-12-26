@@ -230,7 +230,7 @@ export async function startWizard(overrides) {
             ? {
                 isProcessing: true,
                 operationId: server.operationId,
-                progress: 40,
+                percentComplete: 40,
                 status: 'processing'
               }
             : { isProcessing: false, operationId: null, status: 'idle' }

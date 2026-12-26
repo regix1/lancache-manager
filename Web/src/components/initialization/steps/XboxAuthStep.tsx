@@ -7,9 +7,9 @@ import { XboxIcon } from '@components/ui/XboxIcon';
 import { StepHeader } from '@components/initialization/StepHeader';
 import { SignInReason } from '@components/initialization/SignInReason';
 import LoadingSpinner from '@components/common/LoadingSpinner';
+import { accessReasonKey } from '@components/modals/auth/accessReason';
 import { useXboxMappingAuth } from '@hooks/useXboxMappingAuth';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
-import { getIntegrationReasonKey } from '../../../types';
 
 interface XboxAuthStepProps {
   onComplete: () => void;
@@ -48,28 +48,27 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
     onError: handleError
   });
 
-  const succeededForCaller =
-    succeeded === identity || (authStatus?.canManage === true && authStatus.isAuthenticated);
-  const signedInStatus =
-    authStatus?.isAuthenticated === true &&
-    (authStatus.canManage === true || authStatus.ownershipReason === 'login-in-progress');
-  // While the first read is out nothing is known yet, so nothing is said.
-  const reason = statusLoading
+  const savedSignIn = authStatus?.canManage === true && authStatus.isAuthenticated;
+  const succeededForCaller = succeeded === identity || savedSignIn;
+  // The hook drops a failure that no longer holds, and the box goes in the same draw.
+  const shownError = state.error === null ? null : error;
+  // While the first read is out nothing is known yet, so nothing is said. A failure on the page that already gives the
+  // reason says it alone.
+  const reasonKey = statusLoading
     ? null
     : state.canAuthenticate === false
-      ? state.accessUnavailable
-        ? t('errors.integration.statusUnavailable')
-        : t(getIntegrationReasonKey(state.ownershipReason))
+      ? accessReasonKey({ ...state, errorKey: shownError ? state.errorKey : undefined })
       : state.recovering
-        ? t('errors.integration.recovery')
+        ? 'errors.integration.recovery'
         : null;
+  const reason = reasonKey && t(reasonKey);
   useEffect(() => {
     setError(null);
   }, [identity]);
 
   useEffect(() => {
-    if (signedInStatus) setError(null);
-  }, [signedInStatus]);
+    if (savedSignIn) setError(null);
+  }, [savedSignIn]);
 
   useEffect(() => {
     // Xbox has no code-paste step: once the device code is issued the server actively polls
@@ -223,9 +222,9 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
           onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
         />
       )}
-      {error && (
-        <Alert color="error" key={error.attempt}>
-          {error.text}
+      {shownError && (
+        <Alert color="error" key={shownError.attempt}>
+          {shownError.text}
         </Alert>
       )}
 

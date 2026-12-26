@@ -18,8 +18,9 @@ import {
   parseSource,
   collectNodes
 } from './transpile-module.mjs';
-import { failedAttempt } from './failure-attempt.mjs';
+import { failedAttempt, failedWith } from './failure-attempt.mjs';
 import { ModalScrollLayout } from './component-tree.mjs';
+import { containerListWait } from './scheduled-containers.mjs';
 import {
   ApiError,
   ApiService,
@@ -44,6 +45,10 @@ const renderBindings = {
   useState: React.useState,
   useTranslation: () => ({ t: (key) => key }),
   getIntegrationReasonKey,
+  accessReasonKey: make('src/components/modals/auth/accessReason.ts', 'accessReasonKey', {
+    getIntegrationReasonKey
+  }),
+  failedWith,
   Button: ({ children, disabled, onClick }) =>
     React.createElement('button', { disabled, onClick }, children),
   Modal: ({ opened, children }) =>
@@ -1176,6 +1181,7 @@ const savedLoginAction = ({
     setActions,
     setErrors,
     setErrorActions,
+    waitForContainerList: containerListWait(),
     loadPersistentContainers: async () => {
       counters.loads += 1;
     },
@@ -1413,7 +1419,7 @@ test('all integration modal submissions and provider links refuse disabled actio
     assert.doesNotMatch(source, /handleSoftClose/);
     assert.match(source, /onClose=\{isKeepPending \? handleExplicitCancel : handleCloseModal\}/);
     assert.match(source, /dismissOnBackdrop=\{!isKeepPending\}/);
-    assert.match(source, /getIntegrationReasonKey\(shown\.ownershipReason\)/);
+    assert.match(source, /accessReasonKey\(shown\)/);
   }
   let opens = 0;
   for (const [platform, name] of [
@@ -1692,6 +1698,7 @@ test(
       SegmentedControl,
       LoadingSpinner,
       getIntegrationReasonKey,
+      accessReasonKey: renderBindings.accessReasonKey,
       integrationReasonKeys,
       useEffect: noop,
       useRef: (value) => ({ current: value }),

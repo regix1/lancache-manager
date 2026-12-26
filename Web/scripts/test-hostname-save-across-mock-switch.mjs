@@ -96,6 +96,7 @@ test('a hostname save cut short by mock mode never says the whole form was saved
       mockMode: false,
       savingHostnamesRef: { current: false },
       setSavingHostnames: () => undefined,
+      setDraft: () => undefined,
       setHostnameSettings: shownAtClick.setSettings,
       setHostnamesEnabled: shownAtClick.setEnabled,
       // The admin changed the resolver and turned the lookup on.

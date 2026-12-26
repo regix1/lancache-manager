@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import PaneHeader from '@components/common/PaneHeader';
 import PaneSection from '@components/common/PaneSection';
@@ -9,6 +9,7 @@ import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { HelpPopover } from '@components/ui/HelpPopover';
 import { TextInput } from '@components/ui/TextInput';
 import { ToggleSwitch } from '@components/ui/ToggleSwitch';
+import { withoutSent } from '@components/features/user/draftEdits';
 import { getOnOffOptions } from '@components/features/user/onOffOptions';
 import { useClientHostnames } from '@contexts/useClientHostnames';
 import { useSaveFailure } from '@hooks/useSaveFailure';
@@ -76,49 +77,44 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
     title: t(failed.key),
     reason: failed.detail
   }));
-  const [hostnameForm, setHostnameForm] = useState<HostnameForm>({
-    enabled: false,
-    guestAccess: false,
-    routerLookup: true,
-    dockerLookup: true,
-    resolver: ''
-  });
-  // The stored values the form was last seeded from. It starts as the form's own first state, so
-  // every field still matches it and the first stored values fill the whole form.
-  const seededHostnamesRef = useRef<HostnameForm>(hostnameForm);
-
-  // The stored values arrive after the first render, so the form is seeded once they do and
-  // follows any later change, including one made from another browser. Only a field the user has
-  // not edited moves: typing survives the push, and an untouched field takes the new value instead
-  // of Save writing the old one back, since Save sends every field.
-  useEffect(() => {
-    const stored: HostnameForm = {
+  const stored = useMemo<HostnameForm>(
+    () => ({
       enabled: hostnamesEnabled,
       guestAccess: hostnameSettings.guestAccess,
       routerLookup: hostnameSettings.routerLookup,
       dockerLookup: hostnameSettings.dockerLookup,
       resolver: hostnameSettings.resolver ?? ''
-    };
-    const seeded = seededHostnamesRef.current;
-    seededHostnamesRef.current = stored;
-    setHostnameForm((form) => ({
-      enabled: form.enabled === seeded.enabled ? stored.enabled : form.enabled,
-      guestAccess: form.guestAccess === seeded.guestAccess ? stored.guestAccess : form.guestAccess,
-      routerLookup:
-        form.routerLookup === seeded.routerLookup ? stored.routerLookup : form.routerLookup,
-      dockerLookup:
-        form.dockerLookup === seeded.dockerLookup ? stored.dockerLookup : form.dockerLookup,
-      resolver: form.resolver === seeded.resolver ? stored.resolver : form.resolver
-    }));
-  }, [hostnamesEnabled, hostnameSettings]);
+    }),
+    [hostnamesEnabled, hostnameSettings]
+  );
+  // Only the fields the user edited wait here, drawn on top of the stored values. Typing survives a
+  // change from another browser, and an untouched field takes the new value instead of Save writing
+  // the old one back, since Save sends every field.
+  const [draft, setDraft] = useState<Partial<HostnameForm>>({});
+  const hostnameForm = useMemo<HostnameForm>(() => ({ ...stored, ...draft }), [stored, draft]);
+
+  // An edit that equals the stored value is no change, so it leaves the draft. While Save runs it
+  // stays: a value put back meanwhile must still differ from the sent one once that is stored.
+  // Runs again when the save ends.
+  useEffect(() => {
+    if (savingHostnames) return;
+    setDraft((previous: Partial<HostnameForm>) => {
+      const keys = Object.keys(previous) as (keyof HostnameForm)[];
+      const matched = keys.filter((key: keyof HostnameForm) => previous[key] === stored[key]);
+      if (matched.length === 0) return previous;
+      const rest = { ...previous };
+      for (const key of matched) delete rest[key];
+      return rest;
+    });
+  }, [stored, draft, savingHostnames]);
 
   // Nothing is written until Save, so the pane needs to know whether anything is waiting.
   const hostnamesChanged =
-    hostnameForm.enabled !== hostnamesEnabled ||
-    hostnameForm.guestAccess !== hostnameSettings.guestAccess ||
-    hostnameForm.routerLookup !== hostnameSettings.routerLookup ||
-    hostnameForm.dockerLookup !== hostnameSettings.dockerLookup ||
-    hostnameForm.resolver.trim() !== (hostnameSettings.resolver ?? '');
+    hostnameForm.enabled !== stored.enabled ||
+    hostnameForm.guestAccess !== stored.guestAccess ||
+    hostnameForm.routerLookup !== stored.routerLookup ||
+    hostnameForm.dockerLookup !== stored.dockerLookup ||
+    hostnameForm.resolver.trim() !== stored.resolver;
 
   // The server's push showed the change as stored, so the failure has nothing left to say.
   if (saveFailure?.unanswered && !hostnamesChanged) setSaveFailure(null);
@@ -130,6 +126,15 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
     savingHostnamesRef.current = true;
     setSavingHostnames(true);
     let settingsWritten = false;
+    // A field edited again while the save runs stays a change.
+    const dropSent = (keys: readonly (keyof HostnameForm)[]): void =>
+      setDraft((previous: Partial<HostnameForm>) =>
+        keys.reduce(
+          (rest: Partial<HostnameForm>, key: keyof HostnameForm) =>
+            withoutSent(rest, key, hostnameForm[key]),
+          previous
+        )
+      );
     try {
       // The servers to ask are written before the lookup is switched on, so the first queries the
       // toggle sets off already go where the admin just said they should.
@@ -139,6 +144,7 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
         routerLookup: hostnameForm.routerLookup,
         dockerLookup: hostnameForm.dockerLookup
       });
+      if (settingsWritten) dropSent(['resolver', 'guestAccess', 'routerLookup', 'dockerLookup']);
       // Mock mode turned on while the save ran refuses the write still to come, so the form is not
       // all saved and the save says which part was not.
       let saved = settingsWritten;
@@ -146,6 +152,7 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
         saved = await setHostnamesEnabled(hostnameForm.enabled);
       }
       if (saved) {
+        dropSent(['enabled']);
         // The last failure stayed on screen until this save answered.
         setSaveFailure(null);
         onSuccess(t('management.sections.clients.hostnames.settingsSaved'));
@@ -251,7 +258,7 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
                       options={getOnOffOptions(t)}
                       value={hostnameForm[key] ? 'on' : 'off'}
                       onChange={(value: string) =>
-                        setHostnameForm((previous) => ({ ...previous, [key]: value === 'on' }))
+                        setDraft((previous) => ({ ...previous, [key]: value === 'on' }))
                       }
                     />
                   </PaneSettingRow>
@@ -279,7 +286,7 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
                     className="clients-field max-w-md"
                     value={hostnameForm.resolver}
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                      setHostnameForm((previous) => ({
+                      setDraft((previous) => ({
                         ...previous,
                         resolver: event.target.value
                       }))

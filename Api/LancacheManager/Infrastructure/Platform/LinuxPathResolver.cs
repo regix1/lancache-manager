@@ -1,3 +1,5 @@
+using LancacheManager.Core.Services;
+
 namespace LancacheManager.Infrastructure.Platform;
 
 /// <summary>
@@ -216,33 +218,12 @@ public class LinuxPathResolver : PathResolverBase
             var fullPath = Path.GetFullPath(directoryPath);
             var mounts = File.ReadAllLines("/proc/mounts");
 
-            // Find the longest matching mount point (most specific)
-            string? matchingMount = null;
-            string? matchingOptions = null;
-
-            foreach (var line in mounts)
-            {
-                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length < 4) continue;
-
-                var mountPoint = parts[1];
-                var mountOptions = parts[3];
-
-                // Check if directory is under this mount point
-                if (fullPath.StartsWith(mountPoint) && (matchingMount == null || mountPoint.Length > matchingMount.Length))
-                {
-                    matchingMount = mountPoint;
-                    matchingOptions = mountOptions;
-                }
-            }
-
-            if (matchingOptions != null)
+            if (FindMount(fullPath, mounts) is { } mount)
             {
                 // Check if 'ro' is in the mount options
-                var options = matchingOptions.Split(',');
-                var isReadOnly = options.Contains("ro");
+                bool isReadOnly = mount.Options.Split(',').Contains("ro");
                 _logger.LogDebug("Mount options for {Path}: {Options} (read-only: {IsReadOnly})",
-                    directoryPath, matchingOptions, isReadOnly);
+                    directoryPath, mount.Options, isReadOnly);
                 return isReadOnly;
             }
 
@@ -254,4 +235,39 @@ public class LinuxPathResolver : PathResolverBase
             return null;
         }
     }
+
+    /// <summary>
+    /// The nearest mount above a full path, or the mount at the path itself, from the lines of
+    /// /proc/mounts. Null when no line holds one.
+    /// </summary>
+    internal static (string MountPoint, string Options)? FindMount(string fullPath, IEnumerable<string> mountLines)
+    {
+        (string MountPoint, string Options)? nearest = null;
+        foreach (string line in mountLines)
+        {
+            string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 4) continue;
+
+            string mountPoint = DecodeMountPath(parts[1]);
+            if (CacheManagementService.IsSameOrNestedCachePath(fullPath, mountPoint)
+                && (nearest is null || mountPoint.Length > nearest.Value.MountPoint.Length))
+            {
+                nearest = (mountPoint, parts[3]);
+            }
+        }
+
+        return nearest;
+    }
+
+    /// <summary>
+    /// A path as /proc/mounts writes it, turned back into the path on the disk. The kernel writes a
+    /// space, a tab, a line break and a backslash as octal codes; the backslash is decoded last, so
+    /// one that belongs to the path never starts a code.
+    /// </summary>
+    internal static string DecodeMountPath(string mountPath)
+        => mountPath
+            .Replace("\\040", " ")
+            .Replace("\\011", "\t")
+            .Replace("\\012", "\n")
+            .Replace("\\134", "\\");
 }

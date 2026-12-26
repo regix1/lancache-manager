@@ -1,9 +1,13 @@
 using System.Reflection;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
+using LancacheManager.Security;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
@@ -239,6 +243,49 @@ public partial class XboxScheduledRefreshProgressTests
         await AssertOneMoreRefreshRunsAsync(harness);
     }
 
+    /// <summary>The refresh waited for the sign-in, and the sign-in stores its game count right after the refresh read the login.</summary>
+    [Fact]
+    public async Task ARefreshReadsTheGamesWhenTheSignInStoresItsCountBesideItsFirstReadOfTheLoginAsync()
+    {
+        using var auth = new StubDeviceCodeHandler { TokenBody = ApprovedTokenBody, CompleteHarvest = true };
+        using var answers = new SignInPollHandler(auth);
+        using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
+        CountBesideTheReadStorage? storage = null;
+        using var harness = new Harness(catalog, answers,
+            createStorage: (paths, encryption) => storage = new CountBesideTheReadStorage(paths, encryption));
+        await harness.Service.StartLoginAsync();
+        await WaitForAsync(() => SignInStates(harness.Notifications).Contains(OperationStatus.Queued));
+        Task<XboxCatalogRefreshResult> asked = harness.Service.RefreshNowAsync();
+        answers.TitlesWaitFor = storage!.HoldTheCountUntilTheNextRead();
+
+        answers.PollBody = SignedInTokenBody;
+        await asked.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(["signed-in"], answers.RenewedTokens);
+        await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
+    }
+
+    /// <summary>The sign-in was saved beside the running refresh, and stores its game count while the refresh looks who is signed in.</summary>
+    [Fact]
+    public async Task ARunningRefreshGoesOnWhenTheSignInStoresItsCountBesideItsCheckOfTheLoginAsync()
+    {
+        using var auth = new StubDeviceCodeHandler { TokenBody = ApprovedTokenBody, CompleteHarvest = true, HoldFirstHarvest = true };
+        using var answers = new SignInPollHandler(auth) { PollBody = SignedInTokenBody };
+        using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
+        CountBesideTheReadStorage? storage = null;
+        using var harness = new Harness(catalog, answers,
+            createStorage: (paths, encryption) => storage = new CountBesideTheReadStorage(paths, encryption));
+        Task<XboxCatalogRefreshResult> held = await HoldRefreshGateOnAStalledTitleReadAsync(harness, auth, xuid: "xuid");
+        answers.TitlesWaitFor = storage!.HoldTheCountUntilTheNextRead();
+        await harness.Service.StartLoginAsync();
+        await WaitForAsync(() => SignInStates(harness.Notifications).Contains(OperationStatus.Completed));
+
+        auth.ReleaseFirstHarvest();
+        await held.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
+    }
+
     /// <summary>The card ends as canceled, so the schedule must not count a failure and try again after a minute.</summary>
     [Fact]
     public async Task AScheduledXboxRefreshWhoseAccountIsDeletedIsNoFailureOfTheScheduleAsync()
@@ -319,11 +366,17 @@ public partial class XboxScheduledRefreshProgressTests
         /// <summary>Not approved yet unless a test sets it.</summary>
         public string PollBody { get; set; } = """{"error":"authorization_pending"}""";
 
+        /// <summary>A read of the owned titles that starts from now on waits for this.</summary>
+        public Task TitlesWaitFor { get; set; } = Task.CompletedTask;
+
         public List<string> RenewedTokens { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            if (request.RequestUri!.ToString() == XboxAuthConstants.TokenUrl)
+            string url = request.RequestUri!.ToString();
+            // TaskCompletionSource.Task takes no token
+            if (url.StartsWith(XboxAuthConstants.TitleHubBaseUrl, StringComparison.Ordinal)) await TitlesWaitFor.WaitAsync(cancellationToken);
+            if (url == XboxAuthConstants.TokenUrl)
             {
                 string body = await request.Content!.ReadAsStringAsync(cancellationToken);
                 if (!body.Contains("grant_type=refresh_token", StringComparison.Ordinal)) return StubHttpMessageHandler.JsonResponse(PollBody);
@@ -331,6 +384,31 @@ public partial class XboxScheduledRefreshProgressTests
             }
 
             return await base.SendAsync(request, cancellationToken);
+        }
+    }
+
+    /// <summary>Lets a sign-in go on to store its game count once a refresh has read the login.</summary>
+    private sealed class CountBesideTheReadStorage(IPathResolver paths, SecureStateEncryptionService encryption)
+        : XboxAuthStorageService(NullLogger<XboxAuthStorageService>.Instance, paths, encryption)
+    {
+        private readonly SaveBesideRead _besideRead = new();
+
+        public Task HoldTheCountUntilTheNextRead()
+        {
+            var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _besideRead.OnNextRead(() =>
+            {
+                read.SetResult();
+                return Task.CompletedTask;
+            });
+            return read.Task;
+        }
+
+        public override (long Version, XboxAuthData Auth) GetIntegrationSnapshot()
+        {
+            (long Version, XboxAuthData Auth) snapshot = base.GetIntegrationSnapshot();
+            _besideRead.AfterRead(SyncRoot, snapshot.Version, () => IntegrationVersion);
+            return snapshot;
         }
     }
 }

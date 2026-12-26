@@ -1082,6 +1082,8 @@ export interface CredentialChallenge {
 
 export interface EpicMappingAuthStatus extends IntegrationAccess {
   isAuthenticated: boolean;
+  /** A login is saved, but the last try to renew it ended without a refusal; the next refresh tries again. */
+  loginUnchecked: boolean;
   displayName: string | null;
   lastCollectionUtc: string | null;
   gamesDiscovered: number;
@@ -1090,6 +1092,8 @@ export interface EpicMappingAuthStatus extends IntegrationAccess {
 
 export interface XboxMappingAuthStatus extends IntegrationAccess {
   isAuthenticated: boolean;
+  /** A login is saved, but the last try to renew it ended without a refusal; the next refresh tries again. */
+  loginUnchecked: boolean;
   displayName: string | null;
   lastCollectionUtc: string | null;
   gamesDiscovered: number;

@@ -116,6 +116,10 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public TaskCompletionSource VersionEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ReleaseVersion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool HoldListContainers { get; set; }
+    /// <summary>While set, every container list is refused with this error, as an engine that answers but cannot list.</summary>
+    public Exception? ListRefusal { get; set; }
+    /// <summary>Runs inside every container list before it answers, so a test can hold the list.</summary>
+    public Func<Task>? OnList { get; set; }
     /// <summary>Holds every network list until <see cref="ReleaseNetworkList"/>.</summary>
     public bool HoldNetworkList { get; set; }
     public TaskCompletionSource ReleaseNetworkList { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -246,19 +250,23 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
         }
     }
 
-    public Task<IList<ContainerListResponse>> ListContainersAsync(ContainersListParameters parameters, CancellationToken cancellationToken)
+    public async Task<IList<ContainerListResponse>> ListContainersAsync(ContainersListParameters parameters, CancellationToken cancellationToken)
     {
         EnsureConnected();
         lock (_sync) Calls.Add("List");
+        if (OnList is { } onList)
+            await onList();
         if (HoldListContainers)
-            return Task.FromException<IList<ContainerListResponse>>(NoAnswer());
+            throw NoAnswer();
+        if (ListRefusal is { } refusal)
+            throw refusal;
         lock (_sync)
         {
             if (_pendingListFailure != null)
             {
                 Exception failure = _pendingListFailure;
                 _pendingListFailure = null;
-                return Task.FromException<IList<ContainerListResponse>>(failure);
+                throw failure;
             }
 
             IEnumerable<FakeContainer> query = _containers;
@@ -282,7 +290,7 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
                 }
             }
 
-            return Task.FromResult<IList<ContainerListResponse>>(query.Select(c => c.ToListResponse()).ToList());
+            return query.Select(c => c.ToListResponse()).ToList();
         }
     }
 

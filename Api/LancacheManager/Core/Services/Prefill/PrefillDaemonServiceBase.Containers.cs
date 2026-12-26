@@ -19,17 +19,19 @@ public abstract partial class PrefillDaemonServiceBase
 {
     /// <summary>
     /// Cleans up orphaned prefill daemon containers from previous app runs.
-    /// Looks for containers matching THIS service's container prefix pattern.
+    /// Looks for containers matching THIS service's container prefix pattern, and leaves every container and
+    /// row of this process alone. Returns whether it reached its end; a single container that could not be
+    /// removed is only logged.
     /// </summary>
-    private async Task CleanupOrphanedContainersAsync(CancellationToken cancellationToken)
+    private async Task<bool> CleanupOrphanedContainersAsync(CancellationToken cancellationToken)
     {
-        if (!_containerGateway.IsAvailable) return;
+        if (!_containerGateway.IsAvailable) return false;
 
         try
         {
             // Mark this service's "Active" sessions in DB as orphaned. Platform-scoped so a later
             // daemon's startup cannot re-orphan a row an earlier daemon just reactivated.
-            await _sessionService.MarkOrphansAsync(Platform);
+            await _sessionService.MarkOrphansAsync(Platform, ReadOwnSessions().SessionIds);
 
             var listedContainers = await _containerGateway.ListContainersAsync(
                 new ContainersListParameters
@@ -45,12 +47,21 @@ public abstract partial class PrefillDaemonServiceBase
                 },
                 cancellationToken);
 
-            var containers = await FilterOwnedContainersAsync(listedContainers, cancellationToken);
+            List<ContainerListResponse> containers = await FilterOwnedContainersAsync(listedContainers, cancellationToken);
+
+            // Read after the list: a container that was made before the list came is on record or registered by now. A
+            // Prefill page container carries no session id, so its name is what tells it apart.
+            (HashSet<string> ownSessionIds, HashSet<string> ownContainerNames) = ReadOwnSessions();
+            containers.RemoveAll(container =>
+                (container.Labels is { } labels
+                    && labels.TryGetValue(SessionIdLabelKey, out string? sessionId)
+                    && ownSessionIds.Contains(sessionId))
+                || container.Names?.Any(name => ownContainerNames.Contains(name.TrimStart('/'))) == true);
 
             if (containers.Count == 0)
             {
                 _logger.LogInformation("No orphaned {ServiceName} prefill daemon containers found", ServiceName);
-                return;
+                return true;
             }
 
             _logger.LogWarning("Found {Count} orphaned {ServiceName} prefill daemon containers to cleanup", containers.Count, ServiceName);
@@ -115,11 +126,13 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogWarning(ex, "Failed to cleanup orphaned container {Id}", container.ID[..12]);
                 }
             }
+            return true;
         }
-        // A list Docker does not answer in time reaches the startup catch, which logs it and keeps the client.
+        // A list Docker does not answer in time reaches RunOwedDockerStartWorkAsync, which logs it.
         catch (Exception ex) when (ex is not TimeoutException && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error during orphaned container cleanup");
+            return false;
         }
     }
 
@@ -218,8 +231,8 @@ public abstract partial class PrefillDaemonServiceBase
     /// the admin to Start. A database error says nothing about the container, so a running one is kept and
     /// the next image check calls this again. Returns the session ids of every persistent container the list
     /// returned, adopted or not, less the ones this method removed; null when Docker is not connected, a
-    /// persistent session is already listed, or the list or a read before the re-adopt failed, since then
-    /// nothing proves which containers exist.
+    /// persistent session, its unfinished teardown or its image update already owns the container, or the list
+    /// or a read before the re-adopt failed, since then nothing proves which containers exist.
     /// </summary>
     private async Task<IReadOnlySet<string>?> ReadoptPersistentContainersAsync(CancellationToken cancellationToken)
     {
@@ -232,6 +245,20 @@ public abstract partial class PrefillDaemonServiceBase
             if (GetActivePersistentSession() is not null)
             {
                 SetReadoptOwed(false);
+                return null;
+            }
+
+            // An errored session, a teardown that has not ended and a pending image update each own their container,
+            // and the next Start or Stop finishes them, so none of those containers is adopted or removed here.
+            bool ownsContainer = GetPendingImageChange() is not null
+                || _sessions.Values.Any((DaemonSession session) => session.IsPersistent);
+            lock (_terminationSync)
+            {
+                ownsContainer = ownsContainer
+                    || _terminations.Values.Any((SessionTermination termination) => termination.Session.IsPersistent);
+            }
+            if (ownsContainer)
+            {
                 return null;
             }
 

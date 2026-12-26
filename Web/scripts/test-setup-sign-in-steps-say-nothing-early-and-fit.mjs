@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { FREE, heldStatus } from './integration-sign-in-page.mjs';
 import { answers, openTab } from './tab-page.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
@@ -12,16 +13,6 @@ import { server, settle, translator, withBrowser } from './transpile-module.mjs'
  */
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
-const SIGNED_OUT = {
-  isAuthenticated: false,
-  loginInProgress: false,
-  canSignIn: true,
-  canManage: true,
-  canLogout: false,
-  canCancel: false,
-  canRecover: false,
-  gamesDiscovered: 0
-};
 
 /** Setup on the sign-in step of `service`, whose status reads `readStatus` answers. */
 const openStep = async (browser, { service, width, language, readStatus }) => {
@@ -69,12 +60,7 @@ for (const service of ['epic', 'xbox']) {
               service,
               width,
               language: 'en',
-              readStatus: async (request) => {
-                await read.promise;
-                return ending === 'answers'
-                  ? request.fulfill({ json: SIGNED_OUT })
-                  : request.fulfill({ status: 500, json: {} });
-              }
+              readStatus: heldStatus(read, ending)
             });
             try {
               const reason = page.getByText(t('errors.integration.statusUnavailable'));
@@ -113,7 +99,7 @@ for (const service of ['epic', 'xbox']) {
             service,
             width,
             language,
-            readStatus: (request) => request.fulfill({ json: SIGNED_OUT })
+            readStatus: (request) => request.fulfill({ json: FREE })
           });
           try {
             const skip = page.getByRole('button', {

@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deferred } from './login-hook-drivers.mjs';
 import {
+  createSaveButton,
   descriptionInput,
   editSaveButton,
+  message,
+  nameInput,
   nameOf,
-  openThemePage,
+  onThemePage,
+  saveWithoutAnswer,
   themeToml
 } from './stored-theme-files.mjs';
 import { waitFor } from './tab-page.mjs';
-import { settle, translator, withBrowser } from './transpile-module.mjs';
+import { settle, translator } from './transpile-module.mjs';
 
 /**
  * A new theme, or the copy of a community theme, whose save was stored but got no answer. The next
@@ -21,10 +25,6 @@ import { settle, translator, withBrowser } from './transpile-module.mjs';
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const t = translator('en');
 
-const nameInput = (dialog) => dialog.locator('input[type="text"]').first();
-const createSaveButton = (dialog) =>
-  dialog.getByRole('button', { name: t('modals.theme.create.saveButton') });
-const message = (dialog) => dialog.locator('p[role="alert"]');
 const descriptionOf = (toml) => /^description = "(.*)"$/m.exec(toml)?.[1];
 
 /** The open create dialog with a name and a first description. */
@@ -33,14 +33,6 @@ const startTheme = async (v) => {
   await nameInput(dialog).fill('My theme');
   await descriptionInput(dialog).fill('one');
   return dialog;
-};
-
-/** Presses Save, whose upload is stored and gets no answer, and waits for the message. */
-const saveWithoutAnswer = async (v, dialog, button) => {
-  v.state.loseAnswer = true;
-  await button(dialog).click();
-  await waitFor(async () => (await message(dialog).count()) === 1, 'the lost save says nothing');
-  assert.equal(await dialog.isVisible(), true);
 };
 
 /** Presses Create while its answer is held, types `text` meanwhile, and lets the answer come. */
@@ -58,17 +50,6 @@ const typeDuringCreate = async (v, dialog, text) => {
   );
   await v.page.evaluate(settle);
   assert.equal(await dialog.isVisible(), true, 'the dialog closed over the newer text');
-};
-
-const onThemePage = (files, run) => async () => {
-  await withBrowser(async (browser) => {
-    const v = await openThemePage(browser, files);
-    try {
-      await run(v);
-    } finally {
-      await v.context.close();
-    }
-  });
 };
 
 test(

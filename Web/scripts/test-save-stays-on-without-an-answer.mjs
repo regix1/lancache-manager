@@ -3,7 +3,7 @@ import test from 'node:test';
 import { buttonLabeled, inert, modalTitled, ofType } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { LOST_ANSWERS, refusedChange } from './lost-answers.mjs';
-import { mountDialog } from './schedule-dialog.mjs';
+import { mountCustomSchedule, mountDialog } from './schedule-dialog.mjs';
 
 const SCHEDULES = 'src/components/features/management/schedules';
 const CONFIG_KEY = 'management.schedules.services.scheduledPrefill.config';
@@ -45,16 +45,7 @@ test('the old custom schedule can be saved again after a save without an answer'
         return { status: 'saved' };
       }
     };
-    const dialog = await mountDialog(
-      `${SCHEDULES}/custom-schedule/CustomScheduleModal.tsx`,
-      'CustomScheduleModal',
-      props,
-      {
-        // The time zone menu is not read here, and its few hundred rows take most of each draw.
-        listZoneRegions: () => [],
-        useReaderClock: () => ({ use24Hour: true, useLocalTimezone: false, useUtc: true })
-      }
-    );
+    const dialog = await mountCustomSchedule(props);
     const windowSwitch = () => ofType(dialog.render(), 'ToggleSwitch')[0].props;
     try {
       windowSwitch().onChange('true');

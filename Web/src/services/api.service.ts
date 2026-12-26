@@ -3876,15 +3876,22 @@ class ApiService {
     }
   }
 
+  // The container buttons wait for this read, so it ends by itself, also when the caller brings a
+  // signal of its own.
   static async getPersistentPrefillContainers(
     signal?: AbortSignal
   ): Promise<PersistentPrefillContainerDto[]> {
-    try {
+    const read = async (limited: AbortSignal): Promise<PersistentPrefillContainerDto[]> => {
       const res = await fetch(
         `${API_BASE}/system/prefill/persistent/list`,
-        this.getFetchOptions({ signal })
+        this.getFetchOptions({ signal: limited })
       );
       return await this.handleResponse<PersistentPrefillContainerDto[]>(res);
+    };
+    try {
+      return signal
+        ? await withSaveLimit(signal, read)
+        : await read(AbortSignal.timeout(SAVE_TIMEOUT_MS));
     } catch (error: unknown) {
       if (isAbortError(error)) {
         // Silently ignore abort errors

@@ -1,5 +1,5 @@
 import { noAutofill } from '@utils/autofill';
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Key, Lock, ExternalLink, CheckCircle, XCircle } from 'lucide-react';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
@@ -7,6 +7,7 @@ import FormField from '@components/ui/FormField';
 import { Modal } from '@components/ui/Modal';
 import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { useTranslation } from 'react-i18next';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { useSteamApiKey } from '@hooks/useSteamApiKey';
 
 interface SteamWebApiKeyModalProps {
@@ -43,10 +44,16 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
   } = useSteamApiKey({
     statusNotifications,
     onSaveSuccess: () => {
+      setApiKey('');
+      resetTestResult();
       onSuccess?.();
       onClose();
     }
   });
+  // Closing empties the form for the next opening; the box keeps drawing what it held until it has
+  // faded out. It keeps the keyboard focus that long, so its controls do nothing in that time.
+  const live = useMemo(() => ({ apiKey, testResult }), [apiKey, testResult]);
+  const shown = useHeldValue(isOpen ? live : null) ?? live;
 
   const resultRef = useRef<HTMLDivElement>(null);
 
@@ -97,9 +104,9 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
             </Button>
 
             <Button
-              onClick={() => handleTest(t('modals.steamWebApi.errors.enterKey'))}
+              onClick={() => isOpen && handleTest(t('modals.steamWebApi.errors.enterKey'))}
               variant="default"
-              disabled={!canManage || !apiKey.trim() || saving}
+              disabled={!canManage || !shown.apiKey.trim() || saving}
               loading={testing}
               className="flex-1"
             >
@@ -107,10 +114,15 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
             </Button>
 
             <Button
-              onClick={() => handleSave(t('modals.steamWebApi.errors.enterKey'))}
+              onClick={() => isOpen && handleSave(t('modals.steamWebApi.errors.enterKey'))}
               variant="filled"
               color="primary"
-              disabled={!canManage || !apiKey.trim() || testing || testResult?.keyRefused === true}
+              disabled={
+                !canManage ||
+                !shown.apiKey.trim() ||
+                testing ||
+                shown.testResult?.keyRefused === true
+              }
               loading={saving}
               className="flex-1"
             >
@@ -168,8 +180,9 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
                 {...field}
                 type="password"
                 disabled={!canManage}
-                value={apiKey}
+                value={shown.apiKey}
                 onChange={(e) => {
+                  if (!isOpen) return;
                   setApiKey(e.target.value);
                   resetTestResult();
                 }}
@@ -187,20 +200,20 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
         </div>
 
         {/* Test Result */}
-        {testResult && (
+        {shown.testResult && (
           <div ref={resultRef}>
             <Alert
-              color={testResult.valid ? 'success' : 'error'}
+              color={shown.testResult.valid ? 'success' : 'error'}
               icon={
-                testResult.valid ? (
+                shown.testResult.valid ? (
                   <CheckCircle className="w-4 h-4" />
                 ) : (
                   <XCircle className="w-4 h-4" />
                 )
               }
-              title={testResult.title}
+              title={shown.testResult.title}
             >
-              {testResult.message}
+              {shown.testResult.message}
             </Alert>
           </div>
         )}

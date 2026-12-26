@@ -612,6 +612,30 @@ for (const { name, stored, press, source, ends } of [
   });
 }
 
+test('a page with no source is not moved into the steps of a source another window picked', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'epic-auth', dataSourceChoice: 'epic' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  const lostWith = (field) => server.lost.filter(({ save }) => field in save);
+  server.loses = (save) => !('dataSourceChoice' in save);
+  await wizard.press('handleEpicAuthComplete');
+  for (let tries = 0; tries < 2; tries += 1) {
+    lostWith('currentSetupStep').at(-1).timeOut();
+    await wizard.settle();
+  }
+  assert.equal(wizard.message(), FAILURE);
+
+  Object.assign(server.stored, { currentSetupStep: 'depot-init', dataSourceChoice: 'github' });
+  server.loses = () => false;
+  lostWith('completedPlatforms')[0].timeOut();
+  await wizard.settle();
+  assert.equal(wizard.shown().currentSetupStep, 'platform-setup');
+  assert.equal(wizard.shown().dataSourceChoice, null);
+  assert.equal(server.stored.currentSetupStep, 'platform-setup');
+  assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
 test('platforms two windows finished during an outage are joined', async (t) => {
   const { server, wizard } = await openAfterOutage(t);
   server.stored.completedPlatforms = platforms({ steam: 'github', xbox: true });
@@ -701,13 +725,13 @@ test('an older save of this page that landed during an outage does not count as 
   server.loses = (save) => save.dataSourceChoice === 'epic';
   await wizard.press('handleSelectPlatform', 'epic');
   server.away = true;
-  await wizard.press('handleSelectPlatform', 'xbox');
+  await wizard.press('handleEpicAuthSkip');
   for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
   server.lost[0].land();
   server.away = false;
   await wizard.press('handlePlatformContinue');
-  assert.equal(server.stored.dataSourceChoice, 'xbox');
-  assert.equal(wizard.shown().dataSourceChoice, 'xbox');
+  assert.equal(server.stored.dataSourceChoice, null);
+  assert.equal(wizard.shown().dataSourceChoice, null);
   assert.equal(wizard.message(), null);
   wizard.unmount();
 });

@@ -193,6 +193,15 @@ export const mountSessionPreferencesPane = async ({
 
 const PREFERENCES_SECTION = 'user.panes.sections.prefs';
 
+/** A guest's session row with no prefill access, plus `changes`. */
+export const guestSession = (changes) => ({
+  id: 'guest-1',
+  sessionType: 'guest',
+  isCurrentSession: false,
+  ...Object.fromEntries(PREFILL_SERVICES.map((service) => [service.sessionEnabledField, false])),
+  ...changes
+});
+
 /** A stored preferences row as the server sends it, with every admin-only column empty. */
 export const storedRow = (changes = {}) => ({
   ...DEFAULT_PREFERENCES,

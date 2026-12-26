@@ -216,6 +216,7 @@ export const useState = (...args) => runtime.hooks.useState(...args);
 export const useCallback = (...args) => runtime.hooks.useCallback(...args);
 export const useMemo = (...args) => runtime.hooks.useMemo(...args);
 export const useEffect = (...args) => runtime.hooks.useEffect(...args);
+export const useLayoutEffect = (...args) => runtime.hooks.useLayoutEffect(...args);
 export const useSyncExternalStore = (_subscribe, read) => read();
 // A stand-in context carries the value its provider would hand down.
 export const useContext = (context) => context.value;

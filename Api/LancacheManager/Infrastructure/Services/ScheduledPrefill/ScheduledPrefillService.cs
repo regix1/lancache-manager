@@ -177,7 +177,10 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             return _stateService.UpdateScheduledPrefillConfig(update, removedIds =>
             {
                 if (removedIds.Count > 0 && (recovering || removedIds.Overlaps(activeIds)))
-                    throw new ConflictException("An active or recovering scheduled prefill record cannot be deleted.");
+                    throw new ConflictException("An active or recovering scheduled prefill record cannot be deleted.")
+                    {
+                        StageKey = "errors.prefill.scheduleRunning"
+                    };
             });
         }
     }

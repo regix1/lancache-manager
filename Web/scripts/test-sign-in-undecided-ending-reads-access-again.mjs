@@ -3,13 +3,7 @@ import path from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
 import { quietConsole } from './component-hooks.mjs';
-import {
-  loseSteamAnswer,
-  mount,
-  setup,
-  steamContext,
-  useSteamAuthentication
-} from './integration-sign-in.mjs';
+import { loseSteamAnswer, steamContext, useSteamAuthentication } from './integration-sign-in.mjs';
 import { FAILED_FETCH, STEAM_ENDING_WAIT_MS, epicEnding, settle } from './sign-in-ending.mjs';
 import {
   collectNodes,
@@ -18,6 +12,7 @@ import {
   repository,
   sourceFiles
 } from './source-contracts.mjs';
+import { openSteamSignIn } from './steam-auth-modal.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -79,20 +74,14 @@ const steamEnding = async (t) => {
  */
 const steamPhoneEnding = async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  setup();
-  globalThis.hubConnected = true;
-  globalThis.steamSignIn = steamContext({ saved: false });
   const originalFetch = globalThis.fetch;
   // Every ending read fails; the sign-in request itself waits on the phone and never answers.
   globalThis.fetch = async (url) => {
     if (url.startsWith('/api/steam-auth/status')) throw FAILED_FETCH();
     return new Promise(() => undefined);
   };
-  const view = await mount(() => useSteamAuthentication());
+  const { view } = await openSteamSignIn();
   try {
-    view.read().actions.setUsername('steam');
-    view.read().actions.setPassword('password');
-    view.render();
     void view.read().actions.handleAuthenticate();
     await settle(view);
     assert.equal(

@@ -54,7 +54,7 @@ test('session loads stage every page and reject late identity responses', () => 
   assert.match(sessionsSource, /requestedIdentity !== sessionIdentityRef\.current/);
   assert.match(sessionsSource, /useLayoutEffect\(\(\) => \{[\s\S]*loadRequestRef\.current \+= 1/);
   assert.match(sessionsSource, /`shared:\$\{sessionId \?\? 'none'\}`/);
-  assert.match(sessionsSource, /sessionsRef\.current = \[\][\s\S]*setSessions\(\[\]\)/);
+  assert.match(sessionsSource, /loadRequestRef\.current \+= 1;[\s\S]*?setSessions\(\[\]\)/);
 });
 
 test('a failed sessions load shows one box with the reason, above rows loaded earlier', () => {

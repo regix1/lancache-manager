@@ -217,7 +217,10 @@ public class ScheduledPrefillConfigController : ControllerBase
             if (!schedules.Any(schedule => schedule.Id == scheduleId))
                 throw new NotFoundException("Scheduled prefill record");
             if (schedules.Count == 1)
-                throw new ValidationException("The final schedule for a service cannot be deleted.");
+                throw new ValidationException("The final schedule for a service cannot be deleted.")
+                {
+                    StageKey = "errors.prefill.lastSchedule"
+                };
             return schedules.Where(schedule => schedule.Id != scheduleId).ToList();
         })));
 

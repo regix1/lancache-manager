@@ -21,6 +21,8 @@ const importForm = () => {
   const bindings = {
     validationRequestRef: { current: 0 },
     getEffectiveConnectionString: () => 'Host=db',
+    pgConfig: { port: '5432' },
+    showRawConnectionString: false,
     setValidating: (value) => {
       shown.validating = value;
     },

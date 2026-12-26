@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openCreateTheme, themeAnswers } from './live-refetch-harness.mjs';
+import { openCreateTheme, openEditTheme, themeAnswers } from './live-refetch-harness.mjs';
 import { themeToml, versionOf } from './stored-theme-files.mjs';
 import { openTab } from './tab-page.mjs';
-import { server, settle, translator, withBrowser } from './transpile-module.mjs';
+import { server, translator, withBrowser } from './transpile-module.mjs';
 
 /**
  * The tabs of the two theme dialogs show their whole label on a phone.
@@ -13,20 +13,9 @@ import { server, settle, translator, withBrowser } from './transpile-module.mjs'
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const FILE = themeToml('mine', 'Mine');
 
-const openEditTheme = async (page, t) => {
-  const card = page.locator('.grid > *', { has: page.getByText('Mine', { exact: true }) }).first();
-  await card.locator('button').last().click();
-  await page.evaluate(settle);
-  await page.getByText(t('management.themes.actions.editTheme'), { exact: true }).click();
-  const dialog = page.locator('[role="dialog"]').last();
-  await dialog.waitFor({ state: 'visible' });
-  await page.evaluate(settle);
-  return dialog;
-};
-
 for (const [name, open] of [
   ['create', openCreateTheme],
-  ['edit', openEditTheme]
+  ['edit', (page, t) => openEditTheme(page, t, 'Mine')]
 ]) {
   test(`the tabs of the ${name} theme dialog read whole at 390 px`, runsIfPlaywright, async () => {
     await withBrowser(async (browser) => {

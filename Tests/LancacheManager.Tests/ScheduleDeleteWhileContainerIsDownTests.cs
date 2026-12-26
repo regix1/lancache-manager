@@ -74,5 +74,6 @@ public sealed class ScheduleDeleteWhileContainerIsDownTests
         Exception? refusal = await Record.ExceptionAsync(
             () => controller.DeleteScheduleAsync(PrefillPlatform.Steam, scheduleId));
         Assert.True(refusal is ConflictException, $"the Steam schedule was deleted although {reason}: {refusal?.Message}");
+        Assert.Equal("errors.prefill.scheduleRunning", (refusal as ConflictException)?.StageKey);
     }
 }

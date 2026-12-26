@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FREE, openIntegrations, openWizard } from './integration-sign-in-page.mjs';
+import { heldStatus, openIntegrations, openWizard } from './integration-sign-in-page.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
@@ -13,14 +13,6 @@ import { settle, translator, withBrowser } from './transpile-module.mjs';
 const t = translator('en');
 const CHOICE = 'input[name="steam-auth-mode"]';
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
-
-/** Answers a status read with `FREE` or a failure, once `read` is let go. */
-const heldStatus = (read, ending) => async (route) => {
-  await read.promise;
-  return ending === 'answers'
-    ? route.fulfill({ json: FREE })
-    : route.fulfill({ status: 500, json: {} });
-};
 
 for (const width of [1440, 390]) {
   for (const ending of ['answers', 'fails']) {

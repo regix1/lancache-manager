@@ -29,6 +29,7 @@ import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { MODAL_EXIT_MS, useExitPresence } from '@hooks/useExitPresence';
 import { useHeldValue } from '@hooks/useHeldValue';
+import { useMinuteClock } from '@hooks/useMinuteClock';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { ScheduledPrefillConfigModal } from './ScheduledPrefillConfigModal';
@@ -525,7 +526,7 @@ export function ScheduledPrefillScheduleDetail({
     controller: AbortController;
     promise: Promise<void>;
   } | null>(null);
-  const [now, setNow] = useState(Date.now);
+  const now = useMinuteClock();
   const refreshSchedule = useCallback(() => {
     if (request.current) {
       request.current.again = true;
@@ -604,10 +605,6 @@ export function ScheduledPrefillScheduleDetail({
   useReconnectRefetch(isConnected, () => {
     void refreshSchedule();
   });
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
   const confirmRecord = useCallback(
     (
       serviceKey: ScheduledPrefillServiceKey,

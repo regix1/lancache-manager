@@ -9,7 +9,7 @@ import { formatTimeRemaining } from '@components/features/prefill/types';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import { useCountdownTimer } from '@hooks/useCountdownTimer';
 import { loginAttemptTimeoutMs } from '@hooks/loginAttemptTimeout';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { SCHEDULED_PREFILL_BUTTON_SIZE } from './constants';
 import {
   getPersistentServiceId,
@@ -72,9 +72,14 @@ export function ScheduledPrefillPersistentCard({
   });
   // The last failure stays on screen while a new attempt runs, so the dialog does not shrink and
   // grow back when the retry fails too. Each failure gets its own attempt count: a retry that fails
-  // with the same text is then a new alert, which a screen reader reads out again.
-  const [heldLoginError, setHeldLoginError] = useState<FailureAttempt | null>(() =>
-    loginError === null ? null : failedAttempt(loginError)(null)
+  // with the same text is then a new alert, which a screen reader reads out again. `endReason` is held
+  // with the text it was written with, because the store clears it when the new attempt starts.
+  const [heldLoginError, setHeldLoginError] = useState<
+    (FailureAttempt & { endReason: typeof loginState.endReason }) | null
+  >(() =>
+    loginError === null
+      ? null
+      : failedWith({ text: loginError, endReason: loginState.endReason })(null)
   );
   const [retried, setRetried] = useState(false);
   const attemptRunning = status.account === 'loggingIn';
@@ -84,7 +89,9 @@ export function ScheduledPrefillPersistentCard({
       ? loginError !== heldLoginError?.text || (retried && !attemptRunning)
       : !attemptRunning && heldLoginError !== null
   ) {
-    setHeldLoginError(loginError === null ? null : failedAttempt(loginError));
+    setHeldLoginError(
+      loginError === null ? null : failedWith({ text: loginError, endReason: loginState.endReason })
+    );
     setRetried(false);
   }
   const shownLoginError = loginError !== null || attemptRunning ? heldLoginError : null;
@@ -210,10 +217,11 @@ export function ScheduledPrefillPersistentCard({
             </Alert>
           )}
           {/* The open sign-in dialog shows this failure in its own box; drawing it here as well would
-              read it out twice. */}
+              read it out twice. A cancel the server could not confirm is no failed sign-in, so its
+              sentence stands without that title. */}
           {shownLoginError &&
             !loginDialogOpen &&
-            (loginState.endReason === 'timedOut' ? (
+            (shownLoginError.endReason === 'timedOut' ? (
               <Alert
                 key={shownLoginError.attempt}
                 color="error"
@@ -227,7 +235,11 @@ export function ScheduledPrefillPersistentCard({
               <Alert
                 key={shownLoginError.attempt}
                 color="error"
-                title={t('common.errors.signInFailed', { platform: serviceName })}
+                title={
+                  shownLoginError.endReason === 'cancelFailed'
+                    ? undefined
+                    : t('common.errors.signInFailed', { platform: serviceName })
+                }
               >
                 {shownLoginError.text}
               </Alert>

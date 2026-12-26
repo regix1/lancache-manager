@@ -12,6 +12,7 @@ import { HelpPopover, HelpSection, HelpNote, HelpDefinition } from '@components/
 import { AccordionGroupToggle } from '@components/ui/AccordionGroupToggle';
 import { GroupHeading } from '@components/ui/GroupHeading';
 import { TabPanel } from '@components/features/management/TabPanel';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { type AuthMode } from '@services/auth.service';
 import ApiService from '@services/api.service';
 import { APP_EVENTS } from '@utils/constants';
@@ -157,6 +158,8 @@ const DataSection: React.FC<DataSectionProps> = ({
   showClearModalRef.current = showClearModal;
   const [clearError, setClearError] = useState<FailureAttempt | null>(null);
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
+  // A finished clear empties the selection, so the dialog keeps the picked tables while it fades.
+  const shownTables = useHeldValue(showClearModal ? selectedTables : null) ?? selectedTables;
   const [databaseManagementExpanded, setDatabaseManagementExpanded] = useState(false);
   useAccordionGroupItem('data-database-management', databaseManagementExpanded, () =>
     setDatabaseManagementExpanded((prev) => !prev)
@@ -379,7 +382,7 @@ const DataSection: React.FC<DataSectionProps> = ({
     }
   };
 
-  const getSelectedTableInfo = () => tables.filter((t) => selectedTables.includes(t.name));
+  const getSelectedTableInfo = () => tables.filter((t) => shownTables.includes(t.name));
 
   const databaseHelp = (
     <HelpPopover position="left" width={320} aria-label={t('common.help')}>
@@ -545,7 +548,7 @@ const DataSection: React.FC<DataSectionProps> = ({
         onClose={() => setShowClearModal(false)}
         onConfirm={confirmClear}
         title={t('management.sections.data.confirmClearTitle')}
-        confirmLabel={t('management.sections.data.clearTables', { count: selectedTables.length })}
+        confirmLabel={t('management.sections.data.clearTables', { count: shownTables.length })}
         loading={loading}
         size="lg"
       >

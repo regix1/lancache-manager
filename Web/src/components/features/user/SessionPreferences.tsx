@@ -307,12 +307,13 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   };
 
   // A change back to the stored value is no change, so it leaves the draft. Formats are compared as
-  // sets, the way the Use default check below compares them.
+  // sets, the way the Use default check below compares them. While Save runs every change stays: the
+  // value shown is then the one on its way, which a refused save takes back.
   const editPreference = <K extends keyof UserPreferences>(
     key: K,
     value: UserPreferences[K]
   ): void => {
-    const same = sameStoredValue(value, prefs[key]);
+    const same = !saving && sameStoredValue(value, prefs[key]);
     setDraftPrefs((previous: Partial<UserPreferences>) => {
       const rest = { ...previous };
       if (same) delete rest[key];
@@ -458,7 +459,8 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
 
   // A requested access is let go once the pushed session shows it, so a later change made
   // elsewhere is drawn as it arrives; any drafted access that now matches the shown session
-  // without an active request is also cleared.
+  // without an active request is also cleared, again at the end of a save, which keeps every change
+  // made while it ran.
   useEffect(() => {
     setRequestedAccess((previous: Partial<Record<GameServiceId, boolean>>) => {
       const shown = PREFILL_SERVICES.filter(
@@ -480,14 +482,15 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
       for (const service of matched) delete rest[service.id];
       return rest;
     });
-  }, [grantActive, requestedAccess]);
+  }, [grantActive, requestedAccess, saving]);
 
-  // A change back to the value the row shows without it is no change, so it leaves the draft.
+  // A change back to the value the row shows without it is no change, so it leaves the draft, except
+  // while Save runs, as in editPreference.
   const editAccess = (service: PrefillServiceConfig, enabled: boolean): void => {
     const shown = requestedAccess[service.id] ?? grantActive[service.id];
     setDraftAccess((previous: Partial<Record<GameServiceId, boolean>>) => {
       const rest = { ...previous };
-      if (enabled === shown) delete rest[service.id];
+      if (!saving && enabled === shown) delete rest[service.id];
       else rest[service.id] = enabled;
       return rest;
     });
@@ -497,7 +500,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     const stored = prefs[service.preferenceThreadField] ?? null;
     setDraftThreads((previous: Partial<Record<GameServiceId, number | null>>) => {
       const rest = { ...previous };
-      if (threadCount === stored) delete rest[service.id];
+      if (!saving && threadCount === stored) delete rest[service.id];
       else rest[service.id] = threadCount;
       return rest;
     });

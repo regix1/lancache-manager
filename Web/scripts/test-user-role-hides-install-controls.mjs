@@ -3,7 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import typescript from 'typescript';
 import { hookStore, turn } from './component-hooks.mjs';
-import { ModalScrollLayout, elementsIn, featureTree, inert } from './component-tree.mjs';
+import { ModalScrollLayout, elementsIn, inert } from './component-tree.mjs';
+import { mountCalendar } from './event-form.mjs';
 import {
   bindLifted,
   compileTree,
@@ -596,36 +597,12 @@ test('a read-only event dialog disables every field and draws no Save or Delete'
 
 test('a calendar without a day handler draws its future days plain, with no click and no hover look', async () => {
   const drawDays = async (onDayClick) => {
-    const { hooks, draw } = hookStore();
-    const { Root: EventCalendar, draw: drawFeatures } = await featureTree(
-      'src/components/features/events/EventCalendar.tsx',
-      'EventCalendar',
-      {
-        React: { ...React, ...hooks },
-        ...hooks,
-        createPortal: () => null,
-        useTranslation: () => ({ t: (key) => key }),
-        useTimezone: () => ({ useLocalTimezone: false, useUtcTimezone: true }),
-        useCalendarSettings: () => ({
-          settings: {
-            weekStartDay: 'sunday',
-            hideEndedEvents: false,
-            showWeekNumbers: false,
-            compactMode: false,
-            showAdjacentMonths: false,
-            eventDisplayStyle: 'spanning',
-            eventOpacity: 100
-          }
-        }),
-        useMediaQuery: () => false,
-        useActiveExpiry: (expiresAt, active) => (active ? (expiresAt ?? null) : null),
-        useAnchoredPanel: () => ({ present: false, closing: false, position: null })
-      }
-    );
-    const tree = draw(() =>
-      drawFeatures(EventCalendar({ events: [], onEventClick: () => undefined, onDayClick }))
-    );
-    return elementsIn(tree).filter(
+    const { render } = await mountCalendar({
+      events: [],
+      onEventClick: () => undefined,
+      onDayClick
+    });
+    return elementsIn(render()).filter(
       (element) =>
         typeof element.props.className === 'string' &&
         element.props.className.includes('calendar-day ') &&

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hasClass } from './component-tree.mjs';
 import { mountThemeSlider, SLIDER_STOPS } from './theme-page.mjs';
 
 /**
@@ -55,13 +56,7 @@ test('a selected stop with no description draws no stand-in sentence under the s
   assert.equal(selected.meta.description, undefined, 'the selected stop has no description');
   const view = mountThemeSlider(selected.meta.id);
   try {
-    const hint = view
-      .drawn()
-      .find(
-        (el) =>
-          typeof el.props?.className === 'string' &&
-          el.props.className.split(' ').includes('theme-slider-hint')
-      );
+    const hint = view.drawn().find((el) => hasClass(el, 'theme-slider-hint'));
     assert.ok(hint, 'the slider draws its hint line');
     const words = [hint.props.children].flat().filter((child) => typeof child === 'string');
     assert.deepEqual(

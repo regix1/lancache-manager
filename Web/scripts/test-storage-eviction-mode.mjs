@@ -132,6 +132,12 @@ const mountStorage = () => {
       .props.onChange();
     tree();
   };
+  /** Whether all four choices are off; fails when only some are. */
+  const modesOff = () => {
+    const off = radios().filter((input) => input.props['aria-disabled'] === true).length;
+    assert.ok(off === 0 || off === MODES.length, `${off} of the choices are off`);
+    return off > 0;
+  };
   const saveButton = () =>
     elementsIn(tree()).find(
       (element) => element.type?.name === 'Button' && element.props.children === SAVE_LABEL
@@ -151,6 +157,7 @@ const mountStorage = () => {
     ...page,
     radio,
     pick,
+    modesOff,
     saveButton,
     savedMode,
     push: (mode) => hub.deliver(PUSH, { evictedDataMode: mode }),
@@ -292,3 +299,26 @@ test("a save's own in-tab event does not count as a push", async () => {
     }
   });
 });
+
+for (const answered of [true, false])
+  test(`the mode cannot be changed during a save, and can be after it ${answered ? 'was stored' : 'failed'}`, async () => {
+    await quietConsole(async () => {
+      const storage = await loadedStorage('show');
+      try {
+        await startSave(storage, 'hide');
+        assert.equal(storage.modesOff(), true, 'the choices are on during the save');
+        storage.pick('remove');
+        assert.equal(storage.radio(), 'hide', 'a pick during the save changed the mode');
+
+        const [save] = storage.callsTo('updateEvictionSettings');
+        if (answered) save.resolve({ evictedDataMode: 'hide' });
+        else save.reject(new Error('disk full'));
+        await storage.settle();
+        assert.equal(storage.modesOff(), false, 'the choices stayed off');
+        assert.equal(storage.radio(), 'hide');
+        assert.equal(storage.savedMode(), answered ? 'hide' : 'show');
+      } finally {
+        storage.unmount();
+      }
+    });
+  });

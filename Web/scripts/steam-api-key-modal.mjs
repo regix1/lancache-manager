@@ -91,6 +91,7 @@ const mountKeyModal = (options = {}) => {
   harness.refreshes = 0;
   harness.testReply = options.testReply ?? (async () => ({ valid: true }));
   let closed = 0;
+  let isOpen = true;
   const component = createComponent();
   const file = options.step ? STEP_FILE : MODAL_FILE;
   const Form = make(
@@ -100,6 +101,10 @@ const mountKeyModal = (options = {}) => {
       React: { ...React, useEffect: forwarded.useEffect, useRef: forwarded.useRef },
       useEffect: forwarded.useEffect,
       useRef: forwarded.useRef,
+      useMemo: forwarded.useMemo,
+      useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', {
+        useState: forwarded.useState
+      }),
       useTranslation: () => ({ t: (key) => key }),
       noAutofill: {},
       ModalScrollLayout: ({ children, actions }) =>
@@ -114,7 +119,7 @@ const mountKeyModal = (options = {}) => {
   };
   const render = () =>
     component.render(() =>
-      Form({ isOpen: true, statusNotifications: true, onClose: countEnd, onComplete: countEnd })
+      Form({ isOpen, statusNotifications: true, onClose: countEnd, onComplete: countEnd })
     );
   const input = () => {
     const field = elementsIn(render(), {}).find((el) => el.type === 'input');
@@ -157,6 +162,11 @@ const mountKeyModal = (options = {}) => {
     saves: harness.saves,
     unmount: component.unmount,
     closed: () => closed,
+    // What the page behind the dialog does with it. The dialog stays mounted and drawn either way.
+    setOpen: (open) => {
+      isOpen = open;
+      return render();
+    },
     closeModal: () => {
       const [dialog] = ofType(render(), 'Modal');
       assert.ok(dialog, 'Modal was not drawn');

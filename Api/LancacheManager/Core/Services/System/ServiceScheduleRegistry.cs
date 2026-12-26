@@ -290,12 +290,20 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         // after the scan finishes rather than when it starts, so a run that died partway through does
         // not push the next hybrid full scan out by a week. Manual full scans stamp it too: switching
         // to hybrid the day after any full scan should wait a week, not start a second one. Stamped
-        // before the schedules broadcast, which carries the scan type Run Now would now request.
+        // before the schedules broadcast, which carries the scan type Run Now would now request. The scan
+        // is over by the time this runs, so a failed write is logged and the ending goes on.
         if (operation.Type == OperationType.GameDetection
             && operation.Status == OperationStatus.Completed
             && operation.Metadata is GameDetectionMetrics { ScanType: DetectionScanType.Full })
         {
-            _stateService.SetGameDetectionLastFullScan(DateTime.UtcNow);
+            try
+            {
+                _stateService.SetGameDetectionLastFullScan(DateTime.UtcNow);
+            }
+            catch (ServiceUnavailableException ex)
+            {
+                _logger.LogWarning(ex, "Failed to store the time of full game scan {OperationId}", operation.Id);
+            }
         }
 
         if (ScheduleOperationTypes.ByServiceKey.Values.Contains(operation.Type))

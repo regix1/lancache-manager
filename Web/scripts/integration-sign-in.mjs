@@ -79,6 +79,10 @@ const aliases = {
   ),
   '@utils/saveQueue': moduleUrl('export const SAVE_TIMEOUT_MS=30000;'),
   '../types': reasonUrl,
+  '@components/modals/auth/accessReason': await compileToUrl(
+    '../src/components/modals/auth/accessReason.ts',
+    { '../../../types': reasonUrl }
+  ),
   './useErrorHandler': moduleUrl(
     'const handler={notifyError(){}};export const useErrorHandler=()=>handler;'
   ),
